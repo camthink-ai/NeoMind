@@ -10,9 +10,11 @@
 //! 调用 `stop()` 后最长约 30s 才真正退出（设计允许）。
 
 use super::*;
+use crate::im_bridge::session_store::ImSessionStore;
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Telegram 双向 bridge。
 pub struct TelegramBridge {
@@ -20,9 +22,13 @@ pub struct TelegramBridge {
     /// Telegram Bot API 基址，默认 `https://api.telegram.org`；可配代理/私有网关。
     api_base: String,
     client: reqwest::Client,
-    /// 长轮询循环取消标志：`start()` 置 true，`stop()` 置 false。
-    /// 用 `std::sync::atomic` 避免引入 tokio-util 依赖。
+    /// 长轮询循环运行标志：`start()` 置 true，`stop()` 及退出 guard 置 false。
     running: Arc<AtomicBool>,
+    /// Immediate shutdown signal so `stop()` aborts an active 30s `getUpdates`
+    /// long-poll without waiting for the timeout to expire.
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+    /// Optional session store used to persist confirmed `getUpdates` offset.
+    store: Option<Arc<ImSessionStore>>,
     /// Cached bot username from getMe; enables deep-link generation. `None` until
     /// `start()` succeeds at getMe (or if getMe failed — deep-link then unavailable).
     bot_username: tokio::sync::Mutex<Option<String>>,
@@ -32,35 +38,47 @@ impl TelegramBridge {
     pub fn new(token: String, api_base: Option<String>) -> Self {
         // 客户端总超时必须 > getUpdates 长轮询窗口(30s)：否则无消息时 reqwest 会
         // 先于 Telegram 返回而超时。35s = 30s 长轮询 + 连接/延迟余量。
-        // 出站 sendMessage 共用此 client，35s 上限对通常秒级返回的 sendMessage 无影响。
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(35))
-            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(Duration::from_secs(35))
+            .connect_timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let (shutdown_tx, _rx) = tokio::sync::watch::channel(false);
         Self {
             token,
             api_base: Self::normalize_api_base(api_base),
             client,
             running: Arc::new(AtomicBool::new(false)),
+            shutdown_tx,
+            store: None,
             bot_username: tokio::sync::Mutex::new(None),
         }
     }
 
+    /// Attach an [`ImSessionStore`] to persist confirmed `getUpdates` offsets across restarts.
+    pub fn with_store(mut self, store: Arc<ImSessionStore>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// Whether the polling loop is currently active.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
     /// Normalize api_base: None/empty -> default https://api.telegram.org;
-    /// missing scheme -> prepend https:// (same lesson as FeishuBridge::normalize_domain —
-    /// an empty/scheme-less base builds a relative URL and reqwest fails at the builder).
+    /// missing scheme -> prepend https:// after stripping trailing slashes.
     fn normalize_api_base(api_base: Option<String>) -> String {
         const DEFAULT: &str = "https://api.telegram.org";
         let Some(b) = api_base else {
             return DEFAULT.to_string();
         };
-        let b = b.trim();
+        let b = b.trim().trim_end_matches('/');
         if b.is_empty() {
             return DEFAULT.to_string();
         }
         if b.starts_with("http://") || b.starts_with("https://") {
-            b.trim_end_matches('/').to_string()
+            b.to_string()
         } else {
             format!("https://{b}")
         }
@@ -104,53 +122,135 @@ impl TelegramBridge {
             .to_string())
     }
 
-    /// 发送纯文本到指定 chat，按字符分块。返回末条平台 message_id。
+    /// 发送纯文本到指定 chat，按行/词边界分块（每块 <= 4000 chars）并处理 429 重试。
+    /// 返回末条平台 message_id。
     async fn send_text(&self, chat_id: &str, text: &str) -> anyhow::Result<Option<String>> {
-        // 按 Unicode 字符分块，避免多字节字符（中文/emoji）在字节边界被截断。
-        // 上限 4096，留 96 余量取 4000。
-        let chars: Vec<char> = text.chars().collect();
+        let chunks = split_telegram_chunks(text, 4000);
         let mut last_id: Option<String> = None;
-        for chunk in chars.chunks(4000) {
+        for chunk in chunks {
             let body = serde_json::json!({
                 "chat_id": chat_id,
-                "text": chunk.iter().collect::<String>(),
+                "text": chunk,
             });
-            let resp = self
-                .client
-                .post(self.send_url())
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("{}", crate::manager::scrub_credentials(&e.to_string()))
-                })?;
-            if !resp.status().is_success() {
+            let mut rate_retries = 0u32;
+            loop {
+                let resp = self
+                    .client
+                    .post(self.send_url())
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        anyhow::anyhow!("{}", crate::manager::scrub_credentials(&e.to_string()))
+                    })?;
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                anyhow::bail!("telegram sendMessage failed: {} {}", status, body);
-            }
-            let v: serde_json::Value = resp.json().await.unwrap_or_default();
-            if let Some(id) = v
-                .get("result")
-                .and_then(|r| r.get("message_id"))
-                .and_then(|x| x.as_i64())
-            {
-                last_id = Some(id.to_string());
+                let header_retry = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok());
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS && rate_retries < 2 {
+                    rate_retries += 1;
+                    let text_body = resp.text().await.unwrap_or_default();
+                    let json_retry = serde_json::from_str::<serde_json::Value>(&text_body)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("parameters")
+                                .and_then(|p| p.get("retry_after"))
+                                .and_then(|x| x.as_u64())
+                        });
+                    let wait_secs = json_retry.or(header_retry).unwrap_or(2).clamp(1, 30);
+                    tracing::warn!(
+                        chat_id,
+                        wait_secs,
+                        attempt = rate_retries,
+                        "telegram sendMessage 429; backing off"
+                    );
+                    tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                    continue;
+                }
+                if !status.is_success() {
+                    let body_err = resp.text().await.unwrap_or_default();
+                    let scrubbed = crate::manager::scrub_credentials(&body_err);
+                    anyhow::bail!("telegram sendMessage failed: {} {}", status, scrubbed);
+                }
+                let v: serde_json::Value = resp.json().await.map_err(|e| {
+                    anyhow::anyhow!("telegram sendMessage invalid JSON response: {e}")
+                })?;
+                if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                    let scrubbed = crate::manager::scrub_credentials(&v.to_string());
+                    anyhow::bail!("telegram sendMessage ok!=true: {}", scrubbed);
+                }
+                if let Some(id) = v
+                    .get("result")
+                    .and_then(|r| r.get("message_id"))
+                    .and_then(|x| x.as_i64())
+                {
+                    last_id = Some(id.to_string());
+                }
+                break;
             }
         }
         Ok(last_id)
     }
+
+    async fn sleep_or_stop(
+        shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+        dur: Duration,
+    ) -> bool {
+        tokio::select! {
+            _ = shutdown_rx.wait_for(|&stopped| stopped) => true,
+            _ = tokio::time::sleep(dur) => false,
+        }
+    }
 }
 
-/// 从一个 getUpdates 结果项提取文本消息字段，返回 `(chat_id, sender_id, text, msg_id)`。
-///
-/// **`msg_id` 用 `update_id`（全局唯一单调递增），不是 `message.message_id`**：
-/// Telegram 的 `message_id` 是 per-chat 的（不同 chat 会复用同一 id），而 `ImRouter`
-/// 用 `msg_id` 做全局去重——误用 `message_id` 会导致跨 chat 的第二条消息被错误丢弃。
-/// `update_id` 是 update 对象上 `message` 的兄弟字段，全局唯一。
-///
-/// 返回 `None` 表示非文本 message update（edited_message / inline_query / 缺 text 的
-/// 图片 sticker / …）或关键字段缺失。调用方对 `None` 仍按 `update_id + 1` 推进 offset。
+/// Split `text` into chunks of at most `max_chars` Unicode scalar values,
+/// preferring newline then whitespace boundaries. Concatenating all chunks
+/// reproduces `text` verbatim.
+fn split_telegram_chunks(text: &str, max_chars: usize) -> Vec<&str> {
+    if text.is_empty() {
+        return vec![""];
+    }
+    let mut chunks = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.chars().count() <= max_chars {
+            chunks.push(rest);
+            break;
+        }
+        let mut hard_end = 0usize;
+        for (count, (idx, ch)) in rest.char_indices().enumerate() {
+            if count >= max_chars {
+                break;
+            }
+            hard_end = idx + ch.len_utf8();
+        }
+        let window = &rest[..hard_end];
+        let split_at = window
+            .rfind('\n')
+            .filter(|&pos| pos > 0)
+            .map(|pos| pos + 1)
+            .or_else(|| {
+                window
+                    .rfind(char::is_whitespace)
+                    .filter(|&pos| pos > 0)
+                    .map(|pos| {
+                        pos + rest[pos..]
+                            .chars()
+                            .next()
+                            .map(|c| c.len_utf8())
+                            .unwrap_or(1)
+                    })
+            })
+            .unwrap_or(hard_end);
+        chunks.push(&rest[..split_at]);
+        rest = &rest[split_at..];
+    }
+    chunks
+}
+
+/// 从一个 getUpdates 结果项提取文本或媒体说明文字消息字段，返回 `(chat_id, sender_id, text, msg_id)`。
 fn parse_message(update: &serde_json::Value) -> Option<(String, String, String, String)> {
     let message = update.get("message")?;
     let chat_id = message
@@ -163,7 +263,11 @@ fn parse_message(update: &serde_json::Value) -> Option<(String, String, String, 
         .and_then(|f| f.get("id"))
         .and_then(|x| x.as_i64())
         .map(|i| i.to_string())?;
-    let text = message.get("text").and_then(|t| t.as_str())?.to_string();
+    let text = message
+        .get("text")
+        .or_else(|| message.get("caption"))
+        .and_then(|t| t.as_str())?
+        .to_string();
     // update_id 是 message 的兄弟字段（在 update 根上），全局唯一。
     let msg_id = update
         .get("update_id")
@@ -182,25 +286,68 @@ impl ImBridge for TelegramBridge {
         self: Arc<Self>,
         bus: Arc<neomind_core::eventbus::EventBus>,
     ) -> anyhow::Result<()> {
-        self.running.store(true, Ordering::SeqCst);
-        // 启动即识别 bot 身份：getMe 失败不中断 start() —— bridge 仍能长轮询收发消息，
-        // 只是 deep-link（依赖 bot username）会降级为不可用。
-        match self.fetch_bot_username().await {
-            Ok(u) => {
-                *self.bot_username.lock().await = Some(u.clone());
-                tracing::info!(bot_username = %u, "telegram bridge identified");
-            }
-            Err(e) => {
-                let scrubbed = crate::manager::scrub_credentials(&e.to_string());
-                tracing::warn!(error = %scrubbed, "telegram getMe failed; deep-link will be unavailable")
+        struct RunningGuard(Arc<AtomicBool>);
+        impl Drop for RunningGuard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
             }
         }
-        let mut offset: i64 = 0;
+
+        if *self.shutdown_tx.borrow() {
+            return Ok(());
+        }
+        self.running.store(true, Ordering::SeqCst);
+        let _guard = RunningGuard(self.running.clone());
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
+
+        // 启动即识别 bot 身份：短暂失败最多重试 3 次，仍失败时仅降级 deep-link。
+        for attempt in 0..3u32 {
+            if !self.running.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            match self.fetch_bot_username().await {
+                Ok(u) => {
+                    *self.bot_username.lock().await = Some(u.clone());
+                    tracing::info!(bot_username = %u, "telegram bridge identified");
+                    break;
+                }
+                Err(e) => {
+                    let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+                    if attempt < 2 {
+                        tracing::warn!(
+                            error = %scrubbed,
+                            attempt = attempt + 1,
+                            "telegram getMe failed; retrying"
+                        );
+                        if Self::sleep_or_stop(
+                            &mut shutdown_rx,
+                            Duration::from_secs((attempt + 1) as u64),
+                        )
+                        .await
+                        {
+                            return Ok(());
+                        }
+                    } else {
+                        tracing::warn!(
+                            error = %scrubbed,
+                            "telegram getMe failed after retries; deep-link will be unavailable"
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut offset: i64 = self
+            .store
+            .as_ref()
+            .and_then(|s| s.get_telegram_offset().ok().flatten())
+            .unwrap_or(0);
+
         loop {
             if !self.running.load(Ordering::SeqCst) {
                 break;
             }
-            let resp = self
+            let poll_fut = self
                 .client
                 .post(self.updates_url())
                 .json(&serde_json::json!({
@@ -208,20 +355,62 @@ impl ImBridge for TelegramBridge {
                     "timeout": 30,
                     "allowed_updates": ["message"]
                 }))
-                .send()
-                .await;
-            match resp {
-                Ok(r) if r.status().is_success() => {
+                .send();
+            let resp = tokio::select! {
+                _ = shutdown_rx.wait_for(|&stopped| stopped) => break,
+                res = poll_fut => res,
+            };
+
+            let backoff = match resp {
+                Ok(r) => {
+                    let status = r.status();
+                    let header_retry = r
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok());
                     let v: serde_json::Value = r.json().await.unwrap_or_default();
-                    if let Some(arr) = v.get("result").and_then(|x| x.as_array()) {
+
+                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                        let json_retry = v
+                            .get("parameters")
+                            .and_then(|p| p.get("retry_after"))
+                            .and_then(|x| x.as_u64());
+                        let wait_secs = json_retry.or(header_retry).unwrap_or(5).clamp(1, 60);
+                        tracing::warn!(wait_secs, "telegram getUpdates 429 rate-limited");
+                        Some(Duration::from_secs(wait_secs))
+                    } else if status == reqwest::StatusCode::CONFLICT {
+                        tracing::warn!(
+                            "telegram getUpdates 409 Conflict (competing poller); backing off"
+                        );
+                        Some(Duration::from_secs(5))
+                    } else if status == reqwest::StatusCode::UNAUTHORIZED {
+                        tracing::error!(
+                            "telegram getUpdates 401 Unauthorized (invalid token); backing off"
+                        );
+                        Some(Duration::from_secs(30))
+                    } else if !status.is_success() {
+                        let scrubbed = crate::manager::scrub_credentials(&v.to_string());
+                        tracing::warn!(status = %status, body = %scrubbed, "telegram getUpdates non-2xx");
+                        Some(Duration::from_secs(5))
+                    } else if v.get("ok").and_then(|b| b.as_bool()) == Some(false) {
+                        let error_code = v.get("error_code").and_then(|c| c.as_i64()).unwrap_or(0);
+                        let retry_after = v
+                            .get("parameters")
+                            .and_then(|p| p.get("retry_after"))
+                            .and_then(|x| x.as_u64());
+                        let wait_secs = retry_after
+                            .unwrap_or(if error_code == 401 { 30 } else { 5 })
+                            .clamp(1, 60);
+                        let scrubbed = crate::manager::scrub_credentials(&v.to_string());
+                        tracing::warn!(error_code, body = %scrubbed, "telegram getUpdates ok=false");
+                        Some(Duration::from_secs(wait_secs))
+                    } else if let Some(arr) = v.get("result").and_then(|x| x.as_array()) {
+                        let prev_offset = offset;
+                        let mut publish_failed = false;
                         for u in arr {
                             let uid = u.get("update_id").and_then(|x| x.as_i64());
                             if let Some((chat_id, sender_id, text, msg_id)) = parse_message(u) {
-                                // ack 时机：publish 成功（≥1 订阅者）才推进 offset，
-                                // 确保事件入 bus；失败则下轮重收，避免静默丢消息。
-                                // 真实时间戳：update.message.date 是 Telegram 侧的
-                                // 发送时间（Unix 秒）；拿不到再用本地时钟——恒 0 会让
-                                // 下游按时间排序/展示的路径拿到 1970。
                                 let ts = u
                                     .get("message")
                                     .and_then(|m| m.get("date"))
@@ -242,25 +431,45 @@ impl ImBridge for TelegramBridge {
                                         offset = uid + 1;
                                     }
                                 } else {
-                                    // Stop advancing offset for later non-text updates in this batch
-                                    // so Telegram redelivers the un-published text update.
+                                    publish_failed = true;
                                     break;
                                 }
                             } else if let Some(uid) = uid {
-                                // 非 message update（edited/inline/图片…）直接推进。
                                 offset = uid + 1;
                             }
                         }
+                        if offset != prev_offset {
+                            if let Some(store) = &self.store {
+                                if let Err(e) = store.set_telegram_offset(offset) {
+                                    tracing::warn!(error = %e, offset, "failed to persist telegram offset");
+                                }
+                            }
+                        }
+                        if publish_failed {
+                            tracing::warn!(
+                                "telegram event bus publish returned false; backing off"
+                            );
+                            Some(Duration::from_millis(500))
+                        } else {
+                            None
+                        }
+                    } else {
+                        tracing::warn!(
+                            "telegram getUpdates response missing valid result array; backing off"
+                        );
+                        Some(Duration::from_secs(5))
                     }
-                }
-                Ok(r) => {
-                    tracing::warn!(status = %r.status(), "telegram getUpdates non-2xx");
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 }
                 Err(e) => {
                     let scrubbed = crate::manager::scrub_credentials(&e.to_string());
                     tracing::warn!(error = %scrubbed, "telegram poll error");
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    Some(Duration::from_secs(5))
+                }
+            };
+
+            if let Some(delay) = backoff {
+                if Self::sleep_or_stop(&mut shutdown_rx, delay).await {
+                    break;
                 }
             }
         }
@@ -269,7 +478,12 @@ impl ImBridge for TelegramBridge {
 
     async fn stop(&self) -> anyhow::Result<()> {
         self.running.store(false, Ordering::SeqCst);
+        self.shutdown_tx.send_replace(true);
         Ok(())
+    }
+
+    fn is_running(&self) -> bool {
+        TelegramBridge::is_running(self)
     }
 
     async fn reply(&self, chat_id: &str, text: &str) -> anyhow::Result<Option<String>> {
@@ -639,7 +853,14 @@ mod tests {
         assert!(events.iter().all(|e| matches!(e,
                 NeoMindEvent::ImMessageReceived { platform, .. } if platform == "telegram")));
 
-        // 停止 bridge，等待 spawned task 退出（running=false 后下一轮迭代即 break）。
+        // Wait for the second getUpdates poll so the confirmed offset (502) is observed
+        // before stop() immediately aborts the poll loop.
+        let poll_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while server.offsets_snapshot().len() < 2 && std::time::Instant::now() < poll_deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // 停止 bridge，等待 spawned task 退出。
         bridge.stop().await.expect("stop ok");
         match tokio::time::timeout(std::time::Duration::from_secs(5), task).await {
             Ok(Ok(_)) => {}
@@ -928,5 +1149,164 @@ mod tests {
 
         let _ = bridge.stop().await;
         task.abort();
+    }
+
+    #[test]
+    fn parse_message_extracts_caption_and_normalize_api_base_strips_slash() {
+        let captioned_photo = serde_json::json!({
+            "update_id": 888,
+            "message": {
+                "message_id": 5,
+                "chat": {"id": 7},
+                "from": {"id": 8},
+                "photo": [{"file_id": "abc"}],
+                "caption": "look at this sensor"
+            }
+        });
+        let (_, _, text, msg_id) = parse_message(&captioned_photo).expect("caption parsed");
+        assert_eq!(text, "look at this sensor");
+        assert_eq!(msg_id, "888");
+
+        assert_eq!(
+            TelegramBridge::normalize_api_base(Some("tg.proxy.example.com/".into())),
+            "https://tg.proxy.example.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_aborts_active_long_poll_immediately() {
+        let token = "abort-tok";
+        let app = Router::new()
+            .route(
+                &format!("/bot{token}/getMe"),
+                post(|| async {
+                    Json(serde_json::json!({"ok": true, "result": {"id": 1, "username": "b"}}))
+                }),
+            )
+            .route(
+                &format!("/bot{token}/getUpdates"),
+                post(|| async {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    Json(serde_json::json!({"ok": true, "result": []}))
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let bridge = Arc::new(TelegramBridge::new(
+            token.into(),
+            Some(format!("http://{addr}")),
+        ));
+        let bus = Arc::new(EventBus::new());
+        let b = bridge.clone();
+        let task = tokio::spawn(async move { b.start(bus).await });
+
+        // Give start() a moment to enter the 20s getUpdates wait.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        bridge.stop().await.unwrap();
+        let finished = tokio::time::timeout(Duration::from_millis(500), task).await;
+        assert!(
+            finished.is_ok(),
+            "stop() must abort active long-poll immediately"
+        );
+        assert!(!bridge.is_running());
+    }
+
+    #[tokio::test]
+    async fn start_persists_offset_in_session_store() {
+        let token = "offset-tok";
+        let server = PollTestServer::start(token).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+
+        let bridge = Arc::new(
+            TelegramBridge::new(token.into(), Some(server.base_url())).with_store(store.clone()),
+        );
+        let bus = Arc::new(EventBus::new());
+        let _rx = bus.subscribe();
+        let b = bridge.clone();
+        let task = tokio::spawn(async move { b.start(bus).await });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while store.get_telegram_offset().unwrap() != Some(502)
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(store.get_telegram_offset().unwrap(), Some(502));
+        bridge.stop().await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+    }
+
+    #[tokio::test]
+    async fn reply_splits_on_word_boundary_and_retries_429() {
+        use axum::http::{Response, StatusCode};
+        let token = "retry-429";
+        let attempts = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sent_texts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let att = attempts.clone();
+        let st = sent_texts.clone();
+
+        let app = Router::new().route(
+            &format!("/bot{token}/sendMessage"),
+            post(move |Json(body): Json<ReceivedBody>| {
+                let att = att.clone();
+                let st = st.clone();
+                async move {
+                    let n = att.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        return Response::builder()
+                            .status(StatusCode::TOO_MANY_REQUESTS)
+                            .body(axum::body::Body::from(
+                                serde_json::json!({"ok": false, "parameters": {"retry_after": 1}})
+                                    .to_string(),
+                            ))
+                            .unwrap();
+                    }
+                    st.lock().unwrap().push(body.text);
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(
+                            serde_json::json!({"ok": true, "result": {"message_id": 77}})
+                                .to_string(),
+                        ))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let bridge = TelegramBridge::new(token.into(), Some(format!("http://{addr}")));
+        let payload = format!("{}\n{}", "x".repeat(3900), "y".repeat(200));
+        let mid = bridge.reply("123", &payload).await.expect("reply ok");
+        assert_eq!(mid.as_deref(), Some("77"));
+        let chunks = sent_texts.lock().unwrap().clone();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0], format!("{}\n", "x".repeat(3900)));
+        assert_eq!(chunks[1], "y".repeat(200));
+    }
+
+    #[tokio::test]
+    async fn stop_before_start_exits_immediately_without_polling() {
+        let server = PollTestServer::start("prestop").await;
+        let bridge = Arc::new(TelegramBridge::new(
+            "prestop".into(),
+            Some(server.base_url()),
+        ));
+        bridge.stop().await.expect("stop ok");
+
+        let bus = Arc::new(neomind_core::eventbus::EventBus::new());
+        tokio::time::timeout(Duration::from_secs(2), bridge.clone().start(bus))
+            .await
+            .expect("start must exit immediately after stop")
+            .expect("start ok");
+
+        assert!(!bridge.is_running());
+        assert_eq!(server.get_me_call_count(), 0);
+        assert_eq!(server.call_count(), 0);
     }
 }

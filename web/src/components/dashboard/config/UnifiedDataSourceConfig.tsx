@@ -197,7 +197,7 @@ export function UnifiedDataSourceConfig({
   className,
   suggestedMode,
 }: UnifiedDataSourceConfigProps) {
-  const { t } = useTranslation('dashboardComponents')
+  const { t } = useTranslation(['dashboardComponents', 'extensions'])
   const storeDevices = useStore((s) => s.devices)
   const storeDeviceTypes = useStore((s) => s.deviceTypes)
   const storeExtensions = useStore((s) => s.extensions)

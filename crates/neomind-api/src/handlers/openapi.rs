@@ -470,7 +470,7 @@ route index (including not-yet-schematized endpoints): /api/docs/routes.json."
         (name = "memory", description = "Markdown-based system memory"),
         (name = "sessions", description = "Chat sessions (REST; WS chat at /api/chat)"),
         (name = "llm-backends", description = "LLM backend configuration and one-shot generation"),
-        (name = "builtin-llm", description = "Bundled local model (LFM2.5) management"),
+        (name = "builtin-llm", description = "Bundled local model management"),
         (name = "instances", description = "Remote NeoMind instance registry"),
         (name = "messages", description = "Notification message feed"),
         (name = "channels", description = "Notification channels (email, IM, webhook)"),

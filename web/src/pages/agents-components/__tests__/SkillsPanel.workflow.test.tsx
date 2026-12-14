@@ -245,6 +245,7 @@ describe("Skills workflow dialogs", () => {
           {
             id: "rule-management",
             name: "Rule Management",
+            origin: "builtin",
             category: "rule",
             priority: 80,
             keywords: [],
@@ -265,6 +266,7 @@ describe("Skills workflow dialogs", () => {
           {
             id: "unused",
             name: "Unused",
+            origin: "user",
             category: "general",
             priority: 50,
             keywords: [],

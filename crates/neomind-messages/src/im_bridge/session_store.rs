@@ -11,6 +11,7 @@ use std::sync::Arc;
 const IM_SESSIONS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("im_sessions");
 const IM_INVITES_TABLE: TableDefinition<&str, &str> = TableDefinition::new("im_invites");
 const IM_ALLOWLIST_TABLE: TableDefinition<&str, &str> = TableDefinition::new("im_allowlist");
+const IM_META_TABLE: TableDefinition<&str, &str> = TableDefinition::new("im_meta");
 /// 持久化的 IM bridge 凭证。key = platform as_str（`"telegram"` / `"feishu"`，
 /// 每平台最多一条），value = JSON `{bot_token?, api_base?, app_id?, app_secret?, domain?}`
 /// （只存凭证字段，platform 已在 key 里）。重启后 `reload_persisted_bridges`
@@ -51,6 +52,8 @@ pub struct InviteRecord {
     pub used: bool,
     pub bound_chat_id: Option<String>,
     pub bound_at: Option<i64>,
+    #[serde(default)]
+    pub platform: Option<String>,
 }
 
 /// IM session 存储（redb），并发安全（`Arc<Database>` 内部可跨线程共享）。
@@ -70,6 +73,7 @@ impl ImSessionStore {
             tx.open_table(IM_INVITES_TABLE)?;
             tx.open_table(IM_ALLOWLIST_TABLE)?;
             tx.open_table(IM_BRIDGES_TABLE)?;
+            tx.open_table(IM_META_TABLE)?;
         }
         tx.commit()?;
         Ok(Self { db: Arc::new(db) })
@@ -86,32 +90,72 @@ impl ImSessionStore {
     }
 
     /// 不存在则用给定 `(session_id, agent_id)` 建；存在则返回现有（**不覆盖**）。返回当前记录。
+    ///
+    /// 读+写在同一个写事务内完成，避免并发初始化或 `/reset` 竞态。
     pub fn get_or_create(
         &self,
         key: &SessionKey,
         session_id: &str,
         agent_id: &str,
     ) -> Result<ImSessionRecord, anyhow::Error> {
-        if let Some(r) = self.get(key)? {
-            return Ok(r);
-        }
-        let now = now_secs();
-        let rec = ImSessionRecord {
-            neo_session_id: session_id.into(),
-            bound_agent_id: agent_id.into(),
-            alias: None,
-            created_at: now,
-            last_active: now,
+        let composite = key.composite();
+        let tx = self.db.begin_write()?;
+        let (rec, inserted) = {
+            let mut t = tx.open_table(IM_SESSIONS_TABLE)?;
+            let existing: Option<ImSessionRecord> = match t.get(composite.as_str())? {
+                Some(v) => Some(serde_json::from_str(v.value())?),
+                None => None,
+            };
+            match existing {
+                Some(r) => (r, false),
+                None => {
+                    let now = now_secs();
+                    let rec = ImSessionRecord {
+                        neo_session_id: session_id.into(),
+                        bound_agent_id: agent_id.into(),
+                        alias: None,
+                        created_at: now,
+                        last_active: now,
+                    };
+                    let json = serde_json::to_string(&rec)?;
+                    t.insert(composite.as_str(), json.as_str())?;
+                    (rec, true)
+                }
+            }
         };
-        self.put(key, &rec)?;
+        if inserted {
+            tx.commit()?;
+        } else {
+            tx.abort()?;
+        }
         Ok(rec)
     }
 
     /// 更新 `last_active`；不存在则空操作。
+    ///
+    /// 在单个写事务内读-改-写，防止 `/reset` 删除记录后被并发 `touch` 复活。
     pub fn touch(&self, key: &SessionKey) -> Result<(), anyhow::Error> {
-        if let Some(mut r) = self.get(key)? {
-            r.last_active = now_secs();
-            self.put(key, &r)?;
+        let composite = key.composite();
+        let tx = self.db.begin_write()?;
+        let updated = {
+            let mut t = tx.open_table(IM_SESSIONS_TABLE)?;
+            let existing: Option<ImSessionRecord> = match t.get(composite.as_str())? {
+                Some(v) => Some(serde_json::from_str(v.value())?),
+                None => None,
+            };
+            if let Some(mut r) = existing {
+                r.last_active = now_secs();
+                let json = serde_json::to_string(&r)?;
+                t.insert(composite.as_str(), json.as_str())?;
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            tx.commit()?;
+        } else {
+            tx.abort()?;
         }
         Ok(())
     }
@@ -127,6 +171,7 @@ impl ImSessionStore {
         Ok(())
     }
 
+    #[cfg(test)]
     fn put(&self, key: &SessionKey, rec: &ImSessionRecord) -> Result<(), anyhow::Error> {
         let json = serde_json::to_string(rec)?;
         let tx = self.db.begin_write()?;
@@ -171,12 +216,22 @@ impl ImSessionStore {
 
     /// 生成一条未使用的 invite token（32 随机字节 → base64url，无 padding）。
     pub fn create_invite(&self) -> Result<String, anyhow::Error> {
+        self.create_invite_inner(None)
+    }
+
+    /// 生成一条限定平台（如 `"telegram"` / `"feishu"`）的未使用 invite token。
+    pub fn create_invite_for(&self, platform: &str) -> Result<String, anyhow::Error> {
+        self.create_invite_inner(Some(platform.to_string()))
+    }
+
+    fn create_invite_inner(&self, platform: Option<String>) -> Result<String, anyhow::Error> {
         let token = random_token();
         let rec = InviteRecord {
             created_at: now_secs(),
             used: false,
             bound_chat_id: None,
             bound_at: None,
+            platform,
         };
         let json = serde_json::to_string(&rec)?;
         let tx = self.db.begin_write()?;
@@ -194,12 +249,32 @@ impl ImSessionStore {
     /// get + conditional-set 必须在同一个写事务内，否则两个并发的 `/start`
     /// 绑定可能都看到「未使用」并双绑。
     pub fn consume_invite(&self, token: &str, chat_id: &str) -> Result<bool, anyhow::Error> {
-        self.consume_invite_with_ttl(token, chat_id, DEFAULT_INVITE_TTL_SECS)
+        self.consume_invite_inner(None, token, chat_id, DEFAULT_INVITE_TTL_SECS)
+    }
+
+    /// 原子消费（限定平台：若 invite 记录了平台，则必须匹配；兼容 `platform: None` 的历史记录）。
+    pub fn consume_invite_for(
+        &self,
+        platform: &str,
+        token: &str,
+        chat_id: &str,
+    ) -> Result<bool, anyhow::Error> {
+        self.consume_invite_inner(Some(platform), token, chat_id, DEFAULT_INVITE_TTL_SECS)
     }
 
     /// 原子消费（支持自定义 TTL，秒）。
     pub fn consume_invite_with_ttl(
         &self,
+        token: &str,
+        chat_id: &str,
+        ttl_secs: i64,
+    ) -> Result<bool, anyhow::Error> {
+        self.consume_invite_inner(None, token, chat_id, ttl_secs)
+    }
+
+    fn consume_invite_inner(
+        &self,
+        expected_platform: Option<&str>,
         token: &str,
         chat_id: &str,
         ttl_secs: i64,
@@ -220,12 +295,26 @@ impl ImSessionStore {
                     false
                 }
                 Some(mut rec) if !rec.used => {
-                    rec.used = true;
-                    rec.bound_chat_id = Some(chat_id.to_string());
-                    rec.bound_at = Some(now);
-                    let json = serde_json::to_string(&rec)?;
-                    t.insert(token, json.as_str())?;
-                    true
+                    if let (Some(req_p), Some(rec_p)) = (expected_platform, rec.platform.as_deref())
+                    {
+                        if rec_p != req_p {
+                            false
+                        } else {
+                            rec.used = true;
+                            rec.bound_chat_id = Some(chat_id.to_string());
+                            rec.bound_at = Some(now);
+                            let json = serde_json::to_string(&rec)?;
+                            t.insert(token, json.as_str())?;
+                            true
+                        }
+                    } else {
+                        rec.used = true;
+                        rec.bound_chat_id = Some(chat_id.to_string());
+                        rec.bound_at = Some(now);
+                        let json = serde_json::to_string(&rec)?;
+                        t.insert(token, json.as_str())?;
+                        true
+                    }
                 }
                 _ => false,
             }
@@ -274,6 +363,23 @@ impl ImSessionStore {
         Ok(out)
     }
 
+    /// 列出指定平台的 invite（包含历史未标注平台 `platform: None` 的兼容记录）。
+    pub fn list_invites_for(
+        &self,
+        platform: &str,
+    ) -> Result<Vec<(String, InviteRecord)>, anyhow::Error> {
+        let all = self.list_invites()?;
+        Ok(all
+            .into_iter()
+            .filter(|(_, rec)| {
+                rec.platform
+                    .as_deref()
+                    .map(|p| p == platform)
+                    .unwrap_or(true)
+            })
+            .collect())
+    }
+
     /// 撤销 invite；不存在算成功（幂等）。
     pub fn revoke_invite(&self, token: &str) -> Result<(), anyhow::Error> {
         let tx = self.db.begin_write()?;
@@ -309,7 +415,7 @@ impl ImSessionStore {
         Ok(())
     }
 
-    /// 列出全部白名单 chat_id（无顺序保证）。
+    /// 列出全部白名单原始 key（无顺序保证）。
     pub fn allow_list(&self) -> Result<Vec<String>, anyhow::Error> {
         let tx = self.db.begin_read()?;
         let t = tx.open_table(IM_ALLOWLIST_TABLE)?;
@@ -317,6 +423,55 @@ impl ImSessionStore {
         for item in t.iter()? {
             let (k, _v) = item?;
             out.push(k.value().to_string());
+        }
+        Ok(out)
+    }
+
+    /// 将 `(platform, chat_id)` 以 `"{platform}:{chat_id}"` 形式加入白名单。
+    pub fn allow_add_for(&self, platform: &str, chat_id: &str) -> Result<(), anyhow::Error> {
+        let scoped = format!("{platform}:{chat_id}");
+        self.allow_add(&scoped)
+    }
+
+    /// 从白名单移除指定 `(platform, chat_id)`；同时兼容清理历史裸 key `chat_id`。
+    pub fn allow_remove_for(&self, platform: &str, chat_id: &str) -> Result<(), anyhow::Error> {
+        let scoped = format!("{platform}:{chat_id}");
+        let tx = self.db.begin_write()?;
+        {
+            let mut t = tx.open_table(IM_ALLOWLIST_TABLE)?;
+            t.remove(scoped.as_str())?;
+            t.remove(chat_id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 列出解析后的全部白名单条目 `(Option<platform>, chat_id)`。
+    /// 不含 `:` 的历史裸 key 解析为 `(None, key)`。
+    pub fn allow_list_entries(&self) -> Result<Vec<(Option<String>, String)>, anyhow::Error> {
+        let raw = self.allow_list()?;
+        Ok(raw
+            .into_iter()
+            .map(|k| match k.split_once(':') {
+                Some((p, c)) => (Some(p.to_string()), c.to_string()),
+                None => (None, k),
+            })
+            .collect())
+    }
+
+    /// 列出指定平台的白名单 `chat_id`（包含历史未分平台 `None` 条目，并去重）。
+    pub fn allow_list_for(&self, platform: &str) -> Result<Vec<String>, anyhow::Error> {
+        let entries = self.allow_list_entries()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (p, chat_id) in entries {
+            let matches = match p.as_deref() {
+                Some(entry_p) => entry_p == platform,
+                None => true,
+            };
+            if matches && seen.insert(chat_id.clone()) {
+                out.push(chat_id);
+            }
         }
         Ok(out)
     }
@@ -375,12 +530,44 @@ impl ImSessionStore {
         }
         Ok(out)
     }
+
+    // ─────────── metadata (e.g. Telegram polling offset) ───────────
+
+    /// 读取元数据表条目。
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>, anyhow::Error> {
+        let tx = self.db.begin_read()?;
+        let t = tx.open_table(IM_META_TABLE)?;
+        Ok(t.get(key)?.map(|v| v.value().to_string()))
+    }
+
+    /// 写入元数据表条目（upsert）。
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), anyhow::Error> {
+        let tx = self.db.begin_write()?;
+        {
+            let mut t = tx.open_table(IM_META_TABLE)?;
+            t.insert(key, value)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 读取已持久化的 Telegram `getUpdates` offset。
+    pub fn get_telegram_offset(&self) -> Result<Option<i64>, anyhow::Error> {
+        Ok(self
+            .get_meta("telegram_offset")?
+            .and_then(|s| s.parse::<i64>().ok()))
+    }
+
+    /// 持久化已确认的 Telegram `getUpdates` offset。
+    pub fn set_telegram_offset(&self, offset: i64) -> Result<(), anyhow::Error> {
+        self.set_meta("telegram_offset", &offset.to_string())
+    }
 }
 
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_secs() as i64
 }
 
@@ -577,6 +764,7 @@ mod tests {
             used: false,
             bound_chat_id: None,
             bound_at: None,
+            platform: None,
         };
         let tx = store.db.begin_write().unwrap();
         {
@@ -693,5 +881,88 @@ mod tests {
         // delete 不存在的 key 幂等（与 allow_remove 一致）。
         store.delete_bridge("ghost").unwrap();
         assert_eq!(store.list_bridges().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn touch_does_not_resurrect_reset_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ImSessionStore::open(tmp.path()).unwrap();
+        let key = SessionKey {
+            platform: "telegram".into(),
+            chat_id: "123".into(),
+        };
+        store.get_or_create(&key, "s1", "a1").unwrap();
+        store.reset(&key).unwrap();
+        store.touch(&key).unwrap();
+        assert!(store.get(&key).unwrap().is_none());
+    }
+
+    #[test]
+    fn platform_scoped_allowlist_and_legacy_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ImSessionStore::open(tmp.path()).unwrap();
+        store.allow_add("legacy-chat").unwrap();
+        store.allow_add_for("telegram", "tg-1").unwrap();
+        store.allow_add_for("feishu", "fs-1").unwrap();
+
+        let mut tg = store.allow_list_for("telegram").unwrap();
+        tg.sort();
+        assert_eq!(tg, vec!["legacy-chat".to_string(), "tg-1".to_string()]);
+
+        let mut fs = store.allow_list_for("feishu").unwrap();
+        fs.sort();
+        assert_eq!(fs, vec!["fs-1".to_string(), "legacy-chat".to_string()]);
+
+        let entries = store.allow_list_entries().unwrap();
+        assert!(entries.contains(&(None, "legacy-chat".to_string())));
+        assert!(entries.contains(&(Some("telegram".to_string()), "tg-1".to_string())));
+        assert!(entries.contains(&(Some("feishu".to_string()), "fs-1".to_string())));
+
+        // allow_remove_for removes both scoped and legacy bare key.
+        store.allow_remove_for("telegram", "legacy-chat").unwrap();
+        store.allow_remove_for("telegram", "tg-1").unwrap();
+        assert!(store.allow_list_for("telegram").unwrap().is_empty());
+        assert_eq!(
+            store.allow_list_for("feishu").unwrap(),
+            vec!["fs-1".to_string()]
+        );
+    }
+
+    #[test]
+    fn platform_scoped_invites_reject_mismatch_and_accept_legacy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ImSessionStore::open(tmp.path()).unwrap();
+
+        let tg_tok = store.create_invite_for("telegram").unwrap();
+        let legacy_tok = store.create_invite().unwrap();
+
+        // Cross-platform consume must fail and leave the invite unconsumed.
+        assert!(!store.consume_invite_for("feishu", &tg_tok, "fs-1").unwrap());
+        assert!(store
+            .consume_invite_for("telegram", &tg_tok, "tg-1")
+            .unwrap());
+
+        // Legacy invite (platform: None) is accepted on any platform.
+        assert!(store
+            .consume_invite_for("feishu", &legacy_tok, "fs-2")
+            .unwrap());
+
+        // list_invites_for filters out other platforms' invites while retaining legacy ones.
+        let fs_tok = store.create_invite_for("feishu").unwrap();
+        let tg_list = store.list_invites_for("telegram").unwrap();
+        assert!(tg_list.iter().any(|(t, _)| t == &tg_tok));
+        assert!(tg_list.iter().any(|(t, _)| t == &legacy_tok));
+        assert!(!tg_list.iter().any(|(t, _)| t == &fs_tok));
+    }
+
+    #[test]
+    fn telegram_offset_meta_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ImSessionStore::open(tmp.path()).unwrap();
+        assert_eq!(store.get_telegram_offset().unwrap(), None);
+        store.set_telegram_offset(12345).unwrap();
+        assert_eq!(store.get_telegram_offset().unwrap(), Some(12345));
+        store.set_telegram_offset(12350).unwrap();
+        assert_eq!(store.get_telegram_offset().unwrap(), Some(12350));
     }
 }

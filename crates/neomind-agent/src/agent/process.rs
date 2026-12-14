@@ -130,10 +130,16 @@ impl Agent {
             "Agent::process_multimodal starting"
         );
         let start = std::time::Instant::now();
-        let stream = self
-            .process_multimodal_stream_events(user_message, images)
-            .await?;
         let _lock = self.process_lock.lock().await;
+        let stream = self
+            .process_multimodal_stream_events_inner(
+                user_message,
+                images,
+                StreamSafeguards::default(),
+                None,
+                None,
+            )
+            .await?;
         collect_stream_to_response(stream, start, &self.internal_state).await
     }
 }
@@ -167,13 +173,30 @@ impl Agent {
         authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
         content_nodes: Option<(Vec<serde_json::Value>, u32)>,
     ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
+        let _lock = self.process_lock.lock().await;
+        self.process_multimodal_stream_events_inner(
+            user_message,
+            images,
+            safeguards,
+            authorize_new_operation,
+            content_nodes,
+        )
+        .await
+    }
+
+    async fn process_multimodal_stream_events_inner(
+        &self,
+        user_message: &str,
+        images: Vec<String>, // Base64 data URLs
+        safeguards: StreamSafeguards,
+        authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
+        content_nodes: Option<(Vec<serde_json::Value>, u32)>,
+    ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
         tracing::debug!(
             message = %user_message,
             image_count = images.len(),
             "Agent::process_multimodal_stream_events starting"
         );
-
-        let _lock = self.process_lock.lock().await;
 
         // Check if LLM is configured (required for multimodal)
         if !self.llm_interface.is_ready().await {

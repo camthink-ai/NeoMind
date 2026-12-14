@@ -42,7 +42,7 @@ export function DeviceTypeList({
   onPageChange: _onPageChange,
   addTypeDialog,
 }: DeviceTypeListProps) {
-  const { t } = useTranslation(['common', 'devices'])
+  const { t } = useTranslation(['common', 'devices', 'automation'])
   const { toast } = useToast()
   const isMobile = useIsMobile()
   const { deviceTypeCounts, refresh: refreshTransformCounts } = useTransformCounts()

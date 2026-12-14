@@ -1,6 +1,7 @@
 //! Notification channels for sending messages.
 
 pub mod filter;
+pub mod format;
 
 #[cfg(feature = "webhook")]
 pub mod webhook;
@@ -117,6 +118,7 @@ struct ChannelState {
     configs: HashMap<String, serde_json::Value>,
     enabled_states: HashMap<String, bool>,
     recipients: HashMap<String, Vec<String>>,
+    filters: HashMap<String, ChannelFilter>,
 }
 
 /// Channel registry for managing notification channels.
@@ -143,6 +145,7 @@ impl ChannelRegistry {
                 configs: HashMap::new(),
                 enabled_states: HashMap::new(),
                 recipients: HashMap::new(),
+                filters: HashMap::new(),
             }),
             storage: RwLock::new(None),
         }
@@ -174,12 +177,32 @@ impl ChannelRegistry {
             .commit()
             .map_err(|e| Error::Storage(format!("Failed to commit: {}", e)))?;
 
+        // Pre-populate the in-memory filter cache from persisted configs so
+        // get_filter never has to open redb on the hot delivery path.
+        let mut initial_filters = HashMap::new();
+        if let Ok(read_txn) = db.begin_read() {
+            if let Ok(table) =
+                read_txn.open_table(redb::TableDefinition::<&str, &str>::new("channels"))
+            {
+                if let Ok(iter) = table.iter() {
+                    for (_, value) in iter.flatten() {
+                        if let Ok(stored) =
+                            serde_json::from_str::<StoredChannelConfig>(value.value())
+                        {
+                            initial_filters.insert(stored.name, stored.filter);
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(Self {
             state: RwLock::new(ChannelState {
                 channels: HashMap::new(),
                 configs: HashMap::new(),
                 enabled_states: HashMap::new(),
                 recipients: HashMap::new(),
+                filters: initial_filters,
             }),
             storage: RwLock::new(Some(Arc::new(db))),
         })
@@ -229,11 +252,14 @@ impl ChannelRegistry {
                 };
                 if let Ok(stored) = serde_json::from_str::<StoredChannelConfig>(value.value()) {
                     // Also load into memory
-                    self.state
-                        .write()
-                        .await
+                    let mut state = self.state.write().await;
+                    state
                         .configs
                         .insert(stored.name.clone(), stored.config.clone());
+                    state
+                        .filters
+                        .insert(stored.name.clone(), stored.filter.clone());
+                    drop(state);
                     configs.push(stored);
                 }
             }
@@ -323,20 +349,34 @@ impl ChannelRegistry {
     ) {
         let channel_type = channel.channel_type().to_string();
         let enabled = channel.is_enabled();
+        let email_recipients: Option<Vec<String>> = if channel_type == "email" {
+            config.get("recipients").and_then(|v| {
+                v.as_array().map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+            })
+        } else {
+            None
+        };
 
         // Save to memory
-        {
+        let existing_filter = {
             let mut state = self.state.write().await;
             state.channels.insert(name.clone(), channel);
             state.configs.insert(name.clone(), config.clone());
-        }
+            if let Some(ref recips) = email_recipients {
+                state.recipients.insert(name.clone(), recips.clone());
+            }
+            state.filters.entry(name.clone()).or_default().clone()
+        };
 
         // Persist to storage. The filter is NOT this function's to manage —
         // overwriting it with the default wiped a user-configured
         // ChannelFilter whenever the channel was re-registered (e.g. via the
         // update handler), silently routing the channel back to accept-all.
         // Preserve the stored filter; only a fresh channel starts at default.
-        let existing_filter = self.get_filter(&name).await;
         let stored = StoredChannelConfig {
             name: name.clone(),
             channel_type,
@@ -346,6 +386,11 @@ impl ChannelRegistry {
         };
         if let Err(e) = self.save_channel(&stored).await {
             tracing::warn!("Failed to persist channel config: {}", e);
+        }
+        if email_recipients.is_some() {
+            if let Err(e) = self.save_recipients(&name).await {
+                tracing::warn!("Failed to persist channel recipients: {}", e);
+            }
         }
     }
 
@@ -364,6 +409,7 @@ impl ChannelRegistry {
                 let mut state = self.state.write().await;
                 state.enabled_states.remove(name);
                 state.recipients.remove(name);
+                state.filters.remove(name);
             }
 
             // Remove from persistent storage
@@ -567,6 +613,15 @@ impl ChannelRegistry {
                 .ok_or_else(|| Error::NotFound(format!("Channel not found: {}", name)))?
         };
 
+        if !self.is_enabled_effective(name).await {
+            return Ok(TestResult {
+                success: false,
+                message: format!("Channel '{}' is disabled", name),
+                message_zh: format!("通道 '{}' 已禁用", name),
+                duration_ms: 0,
+            });
+        }
+
         let test_message = Message::system_with_severity(
             crate::MessageSeverity::Info,
             "Test Message".to_string(),
@@ -600,6 +655,12 @@ impl ChannelRegistry {
     }
 
     // ========== Recipient Management (for Email Channels) ==========
+
+    /// Get recipients for a channel (`None` if no recipient list was explicitly stored).
+    pub async fn get_persisted_recipients(&self, channel_name: &str) -> Option<Vec<String>> {
+        let state = self.state.read().await;
+        state.recipients.get(channel_name).cloned()
+    }
 
     /// Get recipients for a channel.
     pub async fn get_recipients(&self, channel_name: &str) -> Vec<String> {
@@ -763,7 +824,28 @@ impl ChannelRegistry {
             // Replace the old channel and keep stored config in sync with recipients/enabled
             let mut state = self.state.write().await;
             state.channels.insert(channel_name.to_string(), new_channel);
-            state.configs.insert(channel_name.to_string(), new_config);
+            state
+                .configs
+                .insert(channel_name.to_string(), new_config.clone());
+        }
+
+        #[cfg(feature = "email")]
+        {
+            let existing_filter = self.get_filter(channel_name).await;
+            let stored = StoredChannelConfig {
+                name: channel_name.to_string(),
+                channel_type: "email".to_string(),
+                config: new_config,
+                enabled,
+                filter: existing_filter,
+            };
+            if let Err(e) = self.save_channel(&stored).await {
+                tracing::warn!(
+                    "Failed to persist updated email channel config '{}': {}",
+                    channel_name,
+                    e
+                );
+            }
         }
 
         tracing::debug!(
@@ -931,36 +1013,15 @@ impl ChannelRegistry {
     // ========== Filter Management ==========
 
     /// Get the filter for a channel (returns default filter if not found).
+    /// Reads directly from the in-memory filter cache without opening redb per message.
     pub async fn get_filter(&self, channel_name: &str) -> ChannelFilter {
-        let db = {
-            let storage = self.storage.read().await;
-            storage.as_ref().cloned()
-        };
-        if let Some(db) = db {
-            let read_txn = match db.begin_read() {
-                Ok(txn) => txn,
-                Err(e) => {
-                    tracing::debug!("Failed to read channel filter: {}", e);
-                    return ChannelFilter::default();
-                }
-            };
-
-            let table =
-                match read_txn.open_table(redb::TableDefinition::<&str, &str>::new("channels")) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        tracing::debug!("Channels table not found: {}", e);
-                        return ChannelFilter::default();
-                    }
-                };
-
-            if let Ok(Some(value)) = table.get(channel_name) {
-                if let Ok(stored) = serde_json::from_str::<StoredChannelConfig>(value.value()) {
-                    return stored.filter;
-                }
-            }
-        }
-        ChannelFilter::default()
+        self.state
+            .read()
+            .await
+            .filters
+            .get(channel_name)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Set the filter for a channel.
@@ -990,7 +1051,7 @@ impl ChannelRegistry {
                     })?;
 
                 // Update filter
-                stored.filter = filter;
+                stored.filter = filter.clone();
 
                 // Save updated config
                 let json = serde_json::to_string(&stored).map_err(|e| {
@@ -1016,8 +1077,24 @@ impl ChannelRegistry {
                     .commit()
                     .map_err(|e| Error::Storage(format!("Failed to commit: {}", e)))?;
 
+                self.state
+                    .write()
+                    .await
+                    .filters
+                    .insert(channel_name.to_string(), filter);
                 tracing::info!("Updated filter for channel '{}'", channel_name);
+            } else {
+                let mut state = self.state.write().await;
+                if state.channels.contains_key(channel_name) {
+                    state.filters.insert(channel_name.to_string(), filter);
+                }
             }
+        } else {
+            self.state
+                .write()
+                .await
+                .filters
+                .insert(channel_name.to_string(), filter);
         }
         Ok(())
     }
@@ -1291,6 +1368,7 @@ pub(crate) fn channel_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .connect_timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -1312,24 +1390,33 @@ pub(crate) async fn post_json(
     url: &str,
     body: &serde_json::Value,
 ) -> super::Result<()> {
-    let response = client
-        .post(url)
-        .json(body)
-        .send()
-        .await
-        .map_err(|e| super::Error::SendFailed(format!("{channel} request failed: {e}")))?;
+    let response = client.post(url).json(body).send().await.map_err(|e| {
+        let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+        super::Error::SendFailed(format!("{channel} request failed: {scrubbed}"))
+    })?;
 
     if !response.status().is_success() {
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        let raw_text = response.text().await.map_err(|e| {
+            let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+            super::Error::SendFailed(format!(
+                "{channel} error {status} (failed to read response body: {scrubbed})"
+            ))
+        })?;
+        let snippet = format::truncate_chars(&raw_text, 512);
         return Err(super::Error::SendFailed(format!(
-            "{channel} error {status}: {text}"
+            "{channel} error {status}: {snippet}"
         )));
     }
 
     // IM APIs often answer HTTP 200 with an error body (WeCom errcode,
     // Feishu code, Slack ok:false) — validate the payload, not just 200.
-    let text = response.text().await.unwrap_or_default();
+    let text = response.text().await.map_err(|e| {
+        let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+        super::Error::SendFailed(format!(
+            "{channel} failed to read response body: {scrubbed}"
+        ))
+    })?;
     if let Some(err) = detect_error_body(&text) {
         return Err(super::Error::SendFailed(format!(
             "{channel} reported error: {err}"
@@ -1357,12 +1444,33 @@ pub(crate) async fn post_json(
     feature = "feishu"
 ))]
 pub(crate) fn detect_error_body(body: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("ok") {
+        return None;
+    }
+
+    // Detect HTML error pages returned behind reverse proxies / captive portals.
+    if trimmed.starts_with('<') {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("<html")
+            || lower.contains("<!doctype")
+            || lower.contains("<head")
+            || lower.contains("<body")
+        {
+            return Some("unexpected HTML error response".to_string());
+        }
+    }
+
+    let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
     let obj = v.as_object()?;
     // Feishu/DingTalk/WeCom style: {"code": N, "msg": "..."} or {"errcode": N,
-    // "errmsg": "..."} — a non-zero code is an error.
+    // "errmsg": "..."} — a non-zero code (numeric or string-typed) is an error.
     for key in ["code", "errcode"] {
-        if let Some(code) = obj.get(key).and_then(|c| c.as_i64()) {
+        let parsed_code = obj.get(key).and_then(|c| {
+            c.as_i64()
+                .or_else(|| c.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        });
+        if let Some(code) = parsed_code {
             if code != 0 {
                 let msg = obj
                     .get("msg")
@@ -1375,10 +1483,30 @@ pub(crate) fn detect_error_body(body: &str) -> Option<String> {
     }
     // Telegram/Slack style: {"ok": false} / generic {"success": false}
     if matches!(obj.get("success").and_then(|s| s.as_bool()), Some(false)) {
-        return Some("body reports success=false".to_string());
+        let detail = obj
+            .get("message")
+            .or_else(|| obj.get("msg"))
+            .or_else(|| obj.get("error"))
+            .and_then(|v| v.as_str());
+        return Some(match detail {
+            Some(d) => format!("body reports success=false: {d}"),
+            None => "body reports success=false".to_string(),
+        });
     }
     if matches!(obj.get("ok").and_then(|s| s.as_bool()), Some(false)) {
-        return Some("body reports ok=false".to_string());
+        let error_code = obj.get("error_code").and_then(|v| v.as_i64());
+        let detail = obj
+            .get("description")
+            .or_else(|| obj.get("error"))
+            .or_else(|| obj.get("msg"))
+            .or_else(|| obj.get("errmsg"))
+            .and_then(|v| v.as_str());
+        return Some(match (error_code, detail) {
+            (Some(code), Some(d)) => format!("ok=false (error_code {code}): {d}"),
+            (Some(code), None) => format!("ok=false (error_code {code})"),
+            (None, Some(d)) => format!("ok=false: {d}"),
+            (None, None) => "body reports ok=false".to_string(),
+        });
     }
     None
 }
@@ -1621,8 +1749,73 @@ mod tests {
     #[test]
     fn detect_error_body_ignores_non_error_bodies() {
         assert_eq!(detect_error_body(""), None);
+        assert_eq!(detect_error_body("ok"), None);
         assert_eq!(detect_error_body("not json"), None);
         assert_eq!(detect_error_body(r#"{"data":{"x":1}}"#), None);
+    }
+
+    #[cfg(any(
+        feature = "webhook",
+        feature = "telegram",
+        feature = "wecom",
+        feature = "dingtalk",
+        feature = "slack",
+        feature = "feishu"
+    ))]
+    #[test]
+    fn detect_error_body_handles_string_codes_telegram_slack_and_html() {
+        assert_eq!(detect_error_body(r#"{"code":"0","msg":"ok"}"#), None);
+        let s = detect_error_body(r#"{"errcode":"40001","errmsg":"invalid credential"}"#).unwrap();
+        assert!(
+            s.contains("40001") && s.contains("invalid credential"),
+            "{s}"
+        );
+
+        let tg = detect_error_body(
+            r#"{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}"#,
+        )
+        .unwrap();
+        assert!(
+            tg.contains("400") && tg.contains("can't parse entities"),
+            "{tg}"
+        );
+
+        let sl = detect_error_body(r#"{"ok":false,"error":"invalid_blocks"}"#).unwrap();
+        assert!(sl.contains("invalid_blocks"), "{sl}");
+
+        assert!(detect_error_body("<html><body>502 Bad Gateway</body></html>").is_some());
+    }
+
+    #[tokio::test]
+    async fn test_filter_cache_and_test_disabled_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let filter = ChannelFilter {
+            source_types: vec!["device".to_string()],
+            min_severity: Some(crate::MessageSeverity::Warning),
+            ..Default::default()
+        };
+
+        {
+            let reg = ChannelRegistry::with_storage(dir.path()).unwrap();
+            let ch = Arc::new(MockChannel::new("cached-ch".to_string()));
+            reg.register_with_config(
+                "cached-ch".to_string(),
+                ch,
+                serde_json::json!({"name": "cached-ch"}),
+            )
+            .await;
+            reg.set_filter("cached-ch", filter.clone()).await.unwrap();
+            assert_eq!(reg.get_filter("cached-ch").await, filter);
+
+            reg.set_enabled("cached-ch", false).await.unwrap();
+            let test_res = reg.test("cached-ch").await.unwrap();
+            assert!(!test_res.success);
+            assert!(test_res.message.contains("disabled"));
+        }
+
+        // Fresh registry over same storage populates filter cache in with_storage.
+        let reg2 = ChannelRegistry::with_storage(dir.path()).unwrap();
+        assert_eq!(reg2.get_filter("cached-ch").await, filter);
     }
 
     /// Mock channel for testing purposes only.

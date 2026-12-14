@@ -20,7 +20,7 @@ anti_triggers:
 
 # connector-management
 
-Connectors describe broker connections; devices and their approved identity bindings are separate resources.
+Connectors are for EXTERNAL/remote MQTT brokers only — NeoMind has an embedded MQTT broker, so onboarding/creating a device does NOT require a connector (load `device-onboarding` and use `neomind system info` + `neomind device create`).
 Inspect existing connectors before creating duplicates. Configure the specified host/port/TLS/auth, enable when requested, and test the connection. A saved connector is not a live session or accepted subscription.
 Keep discovery permissive: shared topics and JSON identity fields are normal. Do not add topic-name restrictions. Subscription rejection/timeout requires a visible retry path.
 Use subscription commands for requested topic changes. Read back configuration and verify actual connection/subscription state; preserve unrelated settings and credentials.
@@ -168,7 +168,7 @@ neomind device create --name 'Line 1 Pump' --device-type smart_pump \
 neomind connector create --name 'Cloud Broker' \
   --host broker.example.com \
   --port 8883 \
-  --tls true \
+  --tls=true \
   --username myuser \
   --password mypass \
   --topics "devices/telemetry,devices/status"

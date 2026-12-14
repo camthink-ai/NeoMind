@@ -857,12 +857,8 @@ impl TimeSeriesStore {
 }
 impl TimeSeriesStore {
     /// All DB handles covering `[start, end]`, ordered `[legacy self.db, overlapping shards oldest..newest]`.
-    pub(super) fn dbs_for_range(
-        &self,
-        start: i64,
-        end: i64,
-    ) -> Vec<Arc<parking_lot::RwLock<Database>>> {
-        let mut dbs = vec![Arc::clone(&self.db)];
+    pub(super) fn dbs_for_range(&self, start: i64, end: i64) -> Vec<shards::DbHandle> {
+        let mut dbs = vec![shards::DbHandle::Legacy(Arc::clone(&self.db))];
         if let Some(ref sm) = self.shards {
             for (_wk, shard_db) in sm.shards_overlapping(start, end) {
                 dbs.push(shard_db);
@@ -872,8 +868,8 @@ impl TimeSeriesStore {
     }
 
     /// All DB handles (`[legacy self.db, all weekly shards oldest..newest]`).
-    pub(super) fn all_dbs(&self) -> Vec<Arc<parking_lot::RwLock<Database>>> {
-        let mut dbs = vec![Arc::clone(&self.db)];
+    pub(super) fn all_dbs(&self) -> Vec<shards::DbHandle> {
+        let mut dbs = vec![shards::DbHandle::Legacy(Arc::clone(&self.db))];
         if let Some(ref sm) = self.shards {
             for (_wk, shard_db) in sm.all_shards() {
                 dbs.push(shard_db);
@@ -965,11 +961,13 @@ impl TimeSeriesStore {
             );
             let mut any_compacted = false;
             for db in dbs {
-                let mut db_guard = db.write();
-                let compacted = db_guard.compact().map_err(|e| {
-                    Error::Storage(format!("Failed to compact telemetry store: {e}"))
-                })?;
-                any_compacted |= compacted;
+                if let Some(compacted) = db.with_write(|db_guard| {
+                    db_guard.compact().map_err(|e| {
+                        Error::Storage(format!("Failed to compact telemetry store: {e}"))
+                    })
+                })? {
+                    any_compacted |= compacted;
+                }
             }
             tracing::info!(
                 category = "storage",

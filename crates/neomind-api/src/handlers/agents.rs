@@ -1527,25 +1527,10 @@ async fn count_active_im_targets(state: &ServerState) -> usize {
     let Some(router) = router else {
         return 0;
     };
-    let Ok(sessions) = router.store().list_sessions() else {
-        return 0;
-    };
-    let mut active = 0usize;
-    for (key, _rec) in sessions {
-        let Some((platform_str, chat_id)) = key.split_once(':') else {
-            continue;
-        };
-        let Some(platform) = neomind_messages::im_bridge::ImPlatform::parse(platform_str) else {
-            continue;
-        };
-        if !router.is_chat_allowed(chat_id).await {
-            continue;
-        }
-        if router.registry.get(&platform).await.is_some() {
-            active += 1;
-        }
-    }
-    active
+    neomind_messages::im_bridge::channel::collect_active_targets(&router)
+        .await
+        .map(|targets| targets.len())
+        .unwrap_or(0)
 }
 
 /// Inspect per-channel delivery readiness AND collect non-fatal configuration warnings

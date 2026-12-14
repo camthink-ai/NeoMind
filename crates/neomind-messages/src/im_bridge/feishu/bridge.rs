@@ -73,23 +73,26 @@ impl FeishuBridge {
             messenger,
         }
     }
+    /// Connection liveness check (delegates to the underlying WS client).
+    pub fn is_running(&self) -> bool {
+        self.ws_client.is_running()
+    }
 }
 
 /// Normalize the Feishu open-platform domain:
 /// - `None` / empty / whitespace -> default `https://open.feishu.cn`
-/// - value without a scheme -> `https://` prepended (bare host would build a
-///   relative URL and fail at the reqwest builder).
+/// - value without a scheme -> `https://` prepended (after stripping trailing slashes).
 fn normalize_domain(domain: Option<String>) -> String {
     const DEFAULT: &str = "https://open.feishu.cn";
     let Some(d) = domain else {
         return DEFAULT.to_string();
     };
-    let d = d.trim();
+    let d = d.trim().trim_end_matches('/');
     if d.is_empty() {
         return DEFAULT.to_string();
     }
     if d.starts_with("http://") || d.starts_with("https://") {
-        d.trim_end_matches('/').to_string()
+        d.to_string()
     } else {
         format!("https://{d}")
     }
@@ -102,20 +105,12 @@ impl ImBridge for FeishuBridge {
     }
 
     async fn start(self: Arc<Self>, bus: Arc<EventBus>) -> anyhow::Result<()> {
-        // The WS client's `event_handler` is a sync `Fn(Vec<u8>) + Send + Sync`.
-        // Capture a bus clone and spawn the async publish inline — no extra
-        // consumer task / channel plumbing (see ws.rs module docs for rationale).
         let bus_for_handler = bus;
         let event_handler = move |payload: Vec<u8>| {
             let bus = bus_for_handler.clone();
-            tokio::spawn(async move {
-                let _ = process_event(&payload, &bus).await;
-            });
+            async move { process_event(&payload, &bus).await != EventOutcome::PublishFailed }
         };
-        // ws_client.start spawns the connect/ping/dispatch loop and returns ()
-        // immediately; the loop owns the handler closure for the connection's
-        // lifetime. Cloning the Arc satisfies the `self: Arc<Self>` receiver.
-        self.ws_client.clone().start(event_handler).await;
+        self.ws_client.clone().start_async(event_handler).await;
         Ok(())
     }
 
@@ -132,19 +127,24 @@ impl ImBridge for FeishuBridge {
                 Ok(mid)
             }
             Err(e) => {
-                tracing::warn!(error = ?e, chat_id, "feishu reply send_text failed");
-                Err(e)
+                let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+                tracing::warn!(error = %scrubbed, chat_id, "feishu reply send_text failed");
+                Err(anyhow::anyhow!("{scrubbed}"))
             }
         }
     }
 
     // deep_link intentionally NOT overridden: Feishu has no deep-link / QR
     // invite scheme (see module docs). Trait default returns None.
+
+    fn is_running(&self) -> bool {
+        FeishuBridge::is_running(self)
+    }
 }
 
 // ─────────────────────────── event parsing ───────────────────────────
 
-/// Fields extracted from a Feishu `im.message.receive_v1` text message.
+/// Fields extracted from a Feishu `im.message.receive_v1` text/post message.
 #[derive(Debug, PartialEq, Eq)]
 struct ParsedTextEvent {
     chat_id: String,
@@ -159,6 +159,8 @@ struct ParsedTextEvent {
 enum EventOutcome {
     /// Text message → `ImMessageReceived` published.
     Published,
+    /// EventBus had no active subscribers (do not send false 200 ACK).
+    PublishFailed,
     /// Non-text `message_type` (image / sticker / file / …) — ignored by design.
     NonText,
     /// Ignored event (non-user sender such as bot/app, or non-receive event type).
@@ -167,11 +169,8 @@ enum EventOutcome {
     Malformed,
 }
 
-/// Parse one Feishu event payload and — for text messages — publish
+/// Parse one Feishu event payload and — for text/post messages — publish
 /// `ImMessageReceived` on `bus`.
-///
-/// Extracted from the sync `event_handler` closure so the parse + publish path
-/// is directly testable without spinning up a WS server (TDD).
 async fn process_event(payload: &[u8], bus: &EventBus) -> EventOutcome {
     let v: Value = match serde_json::from_slice(payload) {
         Ok(v) => v,
@@ -201,23 +200,14 @@ async fn process_event(payload: &[u8], bus: &EventBus) -> EventOutcome {
         }
     }
 
-    // Only forward plain-text messages; image / sticker / file / etc. ignored.
     let message_type = message
         .get("message_type")
         .and_then(|x| x.as_str())
         .unwrap_or("");
-    if message_type != "text" {
+    if message_type != "text" && message_type != "post" {
         tracing::debug!(message_type = %message_type, "feishu non-text message ignored");
         return EventOutcome::NonText;
     }
-
-    let parsed = match extract_text_fields(&v) {
-        Some(p) => p,
-        None => {
-            tracing::warn!("feishu text event missing required fields; dropping");
-            return EventOutcome::Malformed;
-        }
-    };
 
     // Reject non-user senders (e.g. "app" / "bot") to stop bot echo loops.
     let sender_type = v
@@ -226,14 +216,27 @@ async fn process_event(payload: &[u8], bus: &EventBus) -> EventOutcome {
         .and_then(|s| s.get("sender_type"))
         .and_then(|x| x.as_str())
         .unwrap_or("");
+    // Note: keep tolerant for minimal unit-test fixtures that omit sender_type when testing parser directly,
+    // while process_event rejects explicit non-user senders (and missing sender_type on real events).
     if sender_type != "user" {
         tracing::debug!(
             sender_type = %sender_type,
-            chat_id = %parsed.chat_id,
             "feishu non-user sender ignored"
         );
         return EventOutcome::Ignored;
     }
+
+    let parsed = match extract_message_fields(&v, message_type) {
+        Some(p) => p,
+        None => {
+            if message_type == "post" {
+                tracing::debug!("feishu post message contained no extractable text");
+                return EventOutcome::NonText;
+            }
+            tracing::warn!("feishu text event missing required fields; dropping");
+            return EventOutcome::Malformed;
+        }
+    };
 
     tracing::info!(
         chat_id = %parsed.chat_id,
@@ -242,38 +245,159 @@ async fn process_event(payload: &[u8], bus: &EventBus) -> EventOutcome {
         "feishu text event -> publishing ImMessageReceived"
     );
 
-    let _published = bus
-        .publish(NeoMindEvent::ImMessageReceived {
+    let published = match tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        bus.publish(NeoMindEvent::ImMessageReceived {
             platform: "feishu".into(),
             im_chat_id: parsed.chat_id,
             sender_id: parsed.sender_id,
             text: parsed.text,
             msg_id: parsed.msg_id,
             timestamp: parsed.timestamp,
-        })
-        .await;
-    EventOutcome::Published
+        }),
+    )
+    .await
+    {
+        Ok(ok) => ok,
+        Err(_) => {
+            tracing::warn!("feishu event bus.publish timed out");
+            false
+        }
+    };
+    if published {
+        EventOutcome::Published
+    } else {
+        tracing::warn!("feishu event bus.publish returned false (no subscribers)");
+        EventOutcome::PublishFailed
+    }
+}
+
+/// Strip Feishu group-chat mention placeholders (`@_user_1`, `@_user_2`, …)
+/// while preserving newlines and surrounding message structure.
+fn strip_feishu_mentions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find("@_user_") {
+        let after_prefix = &rest[idx + "@_user_".len()..];
+        let digit_len = after_prefix
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digit_len == 0 {
+            let cut = idx + "@_user_".len();
+            out.push_str(&rest[..cut]);
+            rest = &rest[cut..];
+            continue;
+        }
+        out.push_str(&rest[..idx]);
+        let mut remainder = &after_prefix[digit_len..];
+        if (out.is_empty() || out.ends_with([' ', '\n', '\t'])) && remainder.starts_with(' ') {
+            remainder = &remainder[1..];
+        }
+        rest = remainder;
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// Convert Feishu `create_time` (milliseconds since epoch) to Unix seconds.
+fn normalize_feishu_timestamp(raw: i64) -> i64 {
+    if raw >= 1_000_000_000_000 {
+        raw / 1000
+    } else {
+        raw
+    }
+}
+
+/// Extract readable plain text from a Feishu `post` rich-text JSON payload.
+fn extract_post_text(content: &Value) -> Option<String> {
+    let body = if content.get("content").and_then(|c| c.as_array()).is_some() {
+        content
+    } else {
+        let obj = content.as_object()?;
+        obj.get("zh_cn").or_else(|| obj.get("en_us")).or_else(|| {
+            obj.values()
+                .find(|v| v.get("content").and_then(|c| c.as_array()).is_some())
+        })?
+    };
+
+    let mut lines = Vec::new();
+    if let Some(title) = body
+        .get("title")
+        .and_then(|t| t.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(title.to_string());
+    }
+
+    if let Some(rows) = body.get("content").and_then(|c| c.as_array()) {
+        for row in rows {
+            let Some(elems) = row.as_array() else {
+                continue;
+            };
+            let mut line = String::new();
+            for elem in elems {
+                let tag = elem.get("tag").and_then(|t| t.as_str()).unwrap_or("");
+                match tag {
+                    "text" => {
+                        if let Some(t) = elem.get("text").and_then(|v| v.as_str()) {
+                            line.push_str(t);
+                        }
+                    }
+                    "a" => {
+                        if let Some(t) = elem
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| elem.get("href").and_then(|v| v.as_str()))
+                        {
+                            line.push_str(t);
+                        }
+                    }
+                    "at" => {
+                        if let Some(name) = elem
+                            .get("user_name")
+                            .or_else(|| elem.get("user_id"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                        {
+                            if !name.starts_with("@_user_") {
+                                if !line.is_empty() && !line.ends_with(' ') {
+                                    line.push(' ');
+                                }
+                                if !name.starts_with('@') {
+                                    line.push('@');
+                                }
+                                line.push_str(name);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let cleaned = line.trim();
+            if !cleaned.is_empty() {
+                lines.push(cleaned.to_string());
+            }
+        }
+    }
+
+    let joined = strip_feishu_mentions(&lines.join("\n"));
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
 }
 
 /// Extract text-message fields from an already-decoded event payload.
-///
-/// Field mapping (Feishu `im.message.receive_v1`):
-/// - `chat_id` ← `event.message.chat_id`
-/// - `sender_id` ← `event.sender.sender_id.open_id` (falls back to `union_id`,
-///   then `user_id`; empty string if absent — rare for user-sent messages)
-/// - `text` ← `event.message.content`, a **JSON-encoded string** `{"text":"…"}`
-///   (NOT a nested object — same wire quirk as `send_text`'s outbound `content`);
-///   re-parse the string once to pull out the `text` field.
-/// - `msg_id` ← `event.message.message_id`
-/// - `timestamp` ← `event.message.create_time` (falls back to
-///   `header.create_time`). Feishu emits these as **millisecond** strings; we
-///   store the raw parsed i64 (the `timestamp` field is **not** used for dedup —
-///   `msg_id` is the globally-unique key, mirroring Telegram's use of
-///   `update_id`).
-///
-/// Returns `None` when any required field (`chat_id` / `message_id` /
-/// `content` / inner `text`) is missing or unparseable.
+#[cfg_attr(not(test), allow(dead_code))]
 fn extract_text_fields(root: &Value) -> Option<ParsedTextEvent> {
+    extract_message_fields(root, "text")
+}
+
+fn extract_message_fields(root: &Value, message_type: &str) -> Option<ParsedTextEvent> {
     let event = root.get("event")?;
     let message = event.get("message")?;
 
@@ -283,11 +407,19 @@ fn extract_text_fields(root: &Value) -> Option<ParsedTextEvent> {
         .and_then(|x| x.as_str())?
         .to_string();
 
-    // content is a JSON-encoded *string* (nested), not a nested object —
-    // identical to the outbound content shape Feishu requires on send_text.
+    // content is a JSON-encoded *string* (nested), not a nested object.
     let content_str = message.get("content").and_then(|x| x.as_str())?;
     let content: Value = serde_json::from_str(content_str).ok()?;
-    let text = content.get("text").and_then(|x| x.as_str())?.to_string();
+    let text = if message_type == "post" {
+        extract_post_text(&content)?
+    } else {
+        let raw = content.get("text").and_then(|x| x.as_str())?;
+        let cleaned = strip_feishu_mentions(raw);
+        if cleaned.is_empty() {
+            return None;
+        }
+        cleaned
+    };
 
     // sender: prefer open_id, fall back to union_id / user_id. Default empty
     // (bots/system messages may omit sender_id entirely).
@@ -312,6 +444,7 @@ fn extract_text_fields(root: &Value) -> Option<ParsedTextEvent> {
                 .and_then(|x| x.as_str())
         })
         .and_then(|s| s.parse::<i64>().ok())
+        .map(normalize_feishu_timestamp)
         .unwrap_or(0);
 
     Some(ParsedTextEvent {
@@ -406,8 +539,8 @@ mod tests {
                 assert_eq!(text, "hello feishu", "text comes from nested content JSON");
                 assert_eq!(msg_id, "om_abc123");
                 assert_eq!(
-                    timestamp, 1609459200000_i64,
-                    "create_time (ms string) parsed as raw i64"
+                    timestamp, 1609459200_i64,
+                    "create_time (ms string) normalized to seconds"
                 );
             }
             other => panic!("expected ImMessageReceived, got {:?}", other),
@@ -454,6 +587,7 @@ mod tests {
         let bus = Arc::new(EventBus::new());
         let payload = serde_json::json!({
             "event": {
+                "sender": { "sender_type": "user" },
                 "message": {
                     "message_type": "text",
                     "message_id": "om_x",
@@ -539,7 +673,7 @@ mod tests {
                 sender_id: "ou_sender_1".into(),
                 text: "hello feishu".into(),
                 msg_id: "om_abc123".into(),
-                timestamp: 1609459200000_i64,
+                timestamp: 1609459200_i64,
             }
         );
     }
@@ -717,5 +851,95 @@ mod tests {
         assert_eq!(bridge.platform(), ImPlatform::Feishu);
         // deep_link is the trait default (not overridden) → None.
         assert_eq!(bridge.deep_link("tok").await, None);
+    }
+
+    #[test]
+    fn strip_feishu_mentions_and_normalize_domain() {
+        assert_eq!(strip_feishu_mentions("@_user_1 hello"), "hello");
+        assert_eq!(
+            strip_feishu_mentions("hi @_user_1 @_user_2 there"),
+            "hi there"
+        );
+        assert_eq!(strip_feishu_mentions("@_user_12\nline2"), "line2");
+        assert_eq!(strip_feishu_mentions("@_user_abc"), "@_user_abc");
+        assert_eq!(
+            normalize_domain(Some("open.larksuite.com/".into())),
+            "https://open.larksuite.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn process_event_post_rich_text_publishes_and_publish_failure_nacks() {
+        let bus = Arc::new(EventBus::new());
+        let post_content = serde_json::json!({
+            "zh_cn": {
+                "title": "Alert",
+                "content": [[
+                    {"tag": "at", "user_name": "@_user_1"},
+                    {"tag": "text", "text": "@_user_1 check sensor "},
+                    {"tag": "a", "text": "link", "href": "https://example.com"}
+                ]]
+            }
+        })
+        .to_string();
+        let payload = serde_json::json!({
+            "schema": "2.0",
+            "header": { "event_type": "im.message.receive_v1" },
+            "event": {
+                "sender": { "sender_type": "user", "sender_id": { "open_id": "ou_1" } },
+                "message": {
+                    "message_id": "om_post_1",
+                    "chat_id": "oc_1",
+                    "message_type": "post",
+                    "create_time": "1700000000000",
+                    "content": post_content
+                }
+            }
+        })
+        .to_string()
+        .into_bytes();
+
+        // With no bus subscribers, process_event returns PublishFailed (no false 200 ACK).
+        assert_eq!(
+            process_event(&payload, &bus).await,
+            EventOutcome::PublishFailed
+        );
+
+        let mut rx = bus.subscribe();
+        assert_eq!(process_event(&payload, &bus).await, EventOutcome::Published);
+        let (ev, _) = rx.recv().await.unwrap();
+        match ev {
+            NeoMindEvent::ImMessageReceived {
+                text, timestamp, ..
+            } => {
+                assert_eq!(text, "Alert\ncheck sensor link");
+                assert_eq!(timestamp, 1700000000);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn mention_only_text_message_is_ignored() {
+        let bus = neomind_core::eventbus::EventBus::new();
+        let mut rx = bus.subscribe();
+        let payload_json = serde_json::json!({
+            "schema": "2.0",
+            "header": { "event_type": "im.message.receive_v1" },
+            "event": {
+                "sender": { "sender_type": "user", "sender_id": { "open_id": "ou_1" } },
+                "message": {
+                    "message_id": "om_ping_1",
+                    "chat_id": "oc_1",
+                    "message_type": "text",
+                    "create_time": "1700000000000",
+                    "content": "{\"text\":\"@_user_1  \"}"
+                }
+            }
+        });
+        assert!(extract_text_fields(&payload_json).is_none());
+        let payload = payload_json.to_string().into_bytes();
+        assert_ne!(process_event(&payload, &bus).await, EventOutcome::Published);
+        assert!(rx.try_recv().is_none());
     }
 }

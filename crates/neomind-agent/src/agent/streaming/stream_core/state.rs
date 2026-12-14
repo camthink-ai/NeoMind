@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::loop_guards::{ChatLoopProgress, ThrashGuard};
+use super::loop_guards::ChatLoopProgress;
 use super::*;
 
 pub(super) const RECENT_CHUNK_WINDOW: usize = 10;
@@ -14,9 +14,7 @@ pub(super) const THINKING_STALL_ABORT_CHARS: usize = 28_000;
 pub(super) const MAX_TOOL_ITERATIONS: usize = 30;
 pub(super) const CHAT_IDENTICAL_ROUNDS_LIMIT: usize = 3;
 pub(super) const REUSABLE_TOOLS: &[&str] = &["image_edit", "vision"];
-pub(super) const NARRATION_NUDGE_MAX: usize = 1;
 pub(super) const FORESHADOW_CONTINUE_MAX: usize = 3;
-pub(super) const DEVICE_ONBOARDING_REDIRECT_MAX: usize = 1;
 pub(super) const FORCED_CONTINUE_MAX: usize = 4;
 
 pub(super) struct ReactTurnState {
@@ -68,7 +66,6 @@ pub(super) struct ReactTurnState {
     pub(super) recent_failed_tool_calls: usize,
     pub(super) seen_tool_sigs: std::collections::HashSet<String>,
     pub(super) loop_progress: ChatLoopProgress,
-    pub(super) thrash_guard: ThrashGuard,
     pub(super) skill_exploration: super::super::guard::SkillExplorationBudget,
     pub(super) guide_recovery_pending: bool,
     pub(super) guide_recovery_used: bool,
@@ -92,32 +89,16 @@ pub(super) struct ReactTurnState {
     pub(super) truncation_retries: usize,
     pub(super) truncation_retry_pending: Option<String>,
     pub(super) forced_tool_choice_pending: Option<neomind_core::llm::backend::ToolChoice>,
-    pub(super) list_only_dead_end_injected: bool,
-    pub(super) post_dead_end_read_only_rounds: u32,
-    pub(super) explore_recovery_nudged: bool,
     pub(super) status_poll_progress_rounds: usize,
-    pub(super) consecutive_read_only_rounds: u32,
-    pub(super) narration_nudges: usize,
     pub(super) narration_nudge_pending: Option<String>,
     pub(super) foreshadow_continues: usize,
     pub(super) consecutive_foreshadow_stalls: usize,
-    pub(super) agent_conclusion_redirect_sent: bool,
-    pub(super) agent_conclusion_redirect_pending: Option<String>,
-    pub(super) device_onboarding_redirects: usize,
-    pub(super) device_onboarding_redirect_pending: Option<String>,
-    pub(super) nudge_saved_narration: Option<String>,
     pub(super) transient_guard_assistant: Option<String>,
     pub(super) no_execution_requested: bool,
     pub(super) greeting_input: bool,
     pub(super) guards_disabled: bool,
-    pub(super) behavioral_guards: bool,
     pub(super) round_is_nudge: bool,
     pub(super) round_forces_tool_array_guard: bool,
-    pub(super) promised_cmd: Option<String>,
-    pub(super) promise_rounds: usize,
-    pub(super) promise_directive_sent: bool,
-    pub(super) promise_directive_pending: Option<String>,
-    pub(super) skill_action_exit_hint_pending: Option<String>,
     pub(super) turn_system_notes: Vec<String>,
     pub(super) hard_budget_degrade_note_sent: bool,
     pub(super) guard_ledger: super::super::guard::GuardLedger,
@@ -247,7 +228,6 @@ pub(super) async fn init_turn_state(
     let recent_failed_tool_calls: usize = 0;
     let seen_tool_sigs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let loop_progress = ChatLoopProgress::default();
-    let thrash_guard = ThrashGuard::default();
     let skill_exploration = super::super::guard::SkillExplorationBudget::default();
     let guide_recovery_pending = false;
     let guide_recovery_used = false;
@@ -287,20 +267,10 @@ pub(super) async fn init_turn_state(
     let truncation_retries: usize = 0;
     let truncation_retry_pending: Option<String> = None;
     let forced_tool_choice_pending: Option<neomind_core::llm::backend::ToolChoice> = None;
-    let list_only_dead_end_injected = false;
-    let post_dead_end_read_only_rounds: u32 = 0;
-    let explore_recovery_nudged = false;
     let status_poll_progress_rounds: usize = 0;
-    let consecutive_read_only_rounds: u32 = 0;
-    let narration_nudges = 0usize;
     let narration_nudge_pending: Option<String> = None;
     let foreshadow_continues = 0usize;
     let consecutive_foreshadow_stalls = 0usize;
-    let agent_conclusion_redirect_sent = false;
-    let agent_conclusion_redirect_pending: Option<String> = None;
-    let device_onboarding_redirects = 0usize;
-    let device_onboarding_redirect_pending: Option<String> = None;
-    let nudge_saved_narration: Option<String> = None;
     let transient_guard_assistant: Option<String> = None;
     let no_execution_requested = crate::agent::user_requested_no_execution(&user_message)
         || (crate::tool_graph::is_enabled()
@@ -308,14 +278,8 @@ pub(super) async fn init_turn_state(
     let greeting_input = crate::agent::is_simple_greeting(&user_message);
     let guards_disabled =
         super::super::guard::guards_disabled(std::env::var("NEOMIND_GUARD_MODE").ok().as_deref());
-    let behavioral_guards = safeguards.behavioral_guards;
     let round_is_nudge = false;
     let round_forces_tool_array_guard = false;
-    let promised_cmd: Option<String> = None;
-    let promise_rounds: usize = 0;
-    let promise_directive_sent = false;
-    let promise_directive_pending: Option<String> = None;
-    let skill_action_exit_hint_pending: Option<String> = None;
     let mut turn_system_notes: Vec<String> = Vec::new();
     let mut hard_budget_degrade_note_sent = false;
     let mut guard_ledger = super::super::guard::GuardLedger::new();
@@ -333,13 +297,6 @@ pub(super) async fn init_turn_state(
             super::super::guard::GuardOutcome::Suppressed,
             0,
             "guard_mode_off",
-        );
-    } else if !behavioral_guards {
-        guard_ledger.record(
-            super::super::guard::GuardKind::BehavioralGuardsOff,
-            super::super::guard::GuardOutcome::Suppressed,
-            0,
-            "chat_policy",
         );
     }
     match mode {
@@ -418,7 +375,6 @@ pub(super) async fn init_turn_state(
         recent_failed_tool_calls,
         seen_tool_sigs,
         loop_progress,
-        thrash_guard,
         skill_exploration,
         guide_recovery_pending,
         guide_recovery_used,
@@ -439,32 +395,16 @@ pub(super) async fn init_turn_state(
         truncation_retries,
         truncation_retry_pending,
         forced_tool_choice_pending,
-        list_only_dead_end_injected,
-        post_dead_end_read_only_rounds,
-        explore_recovery_nudged,
         status_poll_progress_rounds,
-        consecutive_read_only_rounds,
-        narration_nudges,
         narration_nudge_pending,
         foreshadow_continues,
         consecutive_foreshadow_stalls,
-        agent_conclusion_redirect_sent,
-        agent_conclusion_redirect_pending,
-        device_onboarding_redirects,
-        device_onboarding_redirect_pending,
-        nudge_saved_narration,
         transient_guard_assistant,
         no_execution_requested,
         greeting_input,
         guards_disabled,
-        behavioral_guards,
         round_is_nudge,
         round_forces_tool_array_guard,
-        promised_cmd,
-        promise_rounds,
-        promise_directive_sent,
-        promise_directive_pending,
-        skill_action_exit_hint_pending,
         turn_system_notes,
         hard_budget_degrade_note_sent,
         guard_ledger,

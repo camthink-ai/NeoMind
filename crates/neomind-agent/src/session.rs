@@ -24,7 +24,9 @@ impl ClearingGuard {
     /// each other's checks.
     fn try_arm(
         clearing_sessions: Arc<std::sync::Mutex<HashMap<String, ()>>>,
-        compacting_sessions: &Arc<std::sync::Mutex<HashMap<String, ()>>>,
+        compacting_sessions: &Arc<
+            std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+        >,
         session_id: &str,
     ) -> Option<Self> {
         let compacting = compacting_sessions
@@ -56,13 +58,15 @@ impl Drop for ClearingGuard {
 /// Drop-safe mid-compaction lock: prevents overlapping auto/manual compactions
 /// and concurrent chat/clear requests while a session's summary is updating.
 pub struct CompactingGuard {
-    compacting_sessions: Arc<std::sync::Mutex<HashMap<String, ()>>>,
+    compacting_sessions: Arc<std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     session_id: String,
 }
 
 impl CompactingGuard {
     fn try_arm(
-        compacting_sessions: &Arc<std::sync::Mutex<HashMap<String, ()>>>,
+        compacting_sessions: &Arc<
+            std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+        >,
         clearing_sessions: &Arc<std::sync::Mutex<HashMap<String, ()>>>,
         session_id: &str,
     ) -> Option<Self> {
@@ -77,7 +81,8 @@ impl CompactingGuard {
         if clearing || map.contains_key(session_id) {
             return None;
         }
-        map.insert(session_id.to_string(), ());
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        map.insert(session_id.to_string(), tx);
         Some(Self {
             compacting_sessions: compacting_sessions.clone(),
             session_id: session_id.to_string(),
@@ -87,10 +92,14 @@ impl CompactingGuard {
 
 impl Drop for CompactingGuard {
     fn drop(&mut self) {
-        self.compacting_sessions
+        let tx = self
+            .compacting_sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.session_id);
+        if let Some(tx) = tx {
+            let _ = tx.send(true);
+        }
     }
 }
 
@@ -479,7 +488,7 @@ pub struct SessionManager {
     clearing_sessions: Arc<std::sync::Mutex<HashMap<String, ()>>>,
     /// Sessions mid-compaction: serializes overlapping auto/manual summaries
     /// and blocks concurrent chat/clear mutations until summary persistence completes.
-    compacting_sessions: Arc<std::sync::Mutex<HashMap<String, ()>>>,
+    compacting_sessions: Arc<std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     /// Serializes durable history IO: `persist_history` (generation recheck →
     /// `save_history`) and `clear_history` (generation bump → store clear /
     /// ledger delete). Closes the generation-check → unlock → save race with
@@ -2496,6 +2505,8 @@ Assistant: {ar}\n"
         message: &str,
     ) -> Result<super::agent::AgentResponse> {
         tracing::debug!(session_id = %session_id, message = %message, "SessionManager::process_message");
+        self.wait_for_compaction_if_active(session_id, Self::CHAT_COMPACTION_WAIT_TIMEOUT)
+            .await;
         self.refuse_if_clearing(session_id).await?;
         let agent = self.get_session(session_id).await?;
 
@@ -2527,6 +2538,9 @@ Assistant: {ar}\n"
         message: &str,
         backend_id: Option<&str>,
     ) -> Result<super::agent::AgentResponse> {
+        self.wait_for_compaction_if_active(session_id, Self::CHAT_COMPACTION_WAIT_TIMEOUT)
+            .await;
+        self.refuse_if_clearing(session_id).await?;
         // If a specific backend is requested, configure the agent with it.
         // Propagate the error (mirrors process_message_multimodal_with_backend):
         // if the user explicitly chose a backend and it can't be applied, fail
@@ -2603,6 +2617,8 @@ Assistant: {ar}\n"
         content_nodes: Option<(Vec<serde_json::Value>, u32)>,
         selected_skills: Option<&[String]>,
     ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
+        self.wait_for_compaction_if_active(session_id, Self::CHAT_COMPACTION_WAIT_TIMEOUT)
+            .await;
         self.refuse_if_clearing(session_id).await?;
         let agent = self.get_session(session_id).await?;
 
@@ -2631,6 +2647,14 @@ Assistant: {ar}\n"
             session_id_owned.clone(),
             cancel_token,
         );
+
+        // Close TOCTOU window: re-check after acquiring the session busy slot
+        // in case clear_history or compaction began concurrently.
+        if let Err(e) = self.refuse_if_clearing(session_id).await {
+            Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token).await;
+            guard.mark_cleaned_up();
+            return Err(e);
+        }
 
         // Configure requested backend ONLY after acquiring the session busy lock
         // so rejected concurrent requests cannot mutate the active turn's backend.
@@ -2851,6 +2875,9 @@ Assistant: {ar}\n"
             image_count = images.len(),
             "SessionManager::process_message_multimodal"
         );
+        self.wait_for_compaction_if_active(session_id, Self::CHAT_COMPACTION_WAIT_TIMEOUT)
+            .await;
+        self.refuse_if_clearing(session_id).await?;
         let agent = self.get_session(session_id).await?;
         let response = agent.process_multimodal(message, images).await?;
 
@@ -2877,6 +2904,9 @@ Assistant: {ar}\n"
         images: Vec<String>,
         backend_id: Option<&str>,
     ) -> Result<super::agent::AgentResponse> {
+        self.wait_for_compaction_if_active(session_id, Self::CHAT_COMPACTION_WAIT_TIMEOUT)
+            .await;
+        self.refuse_if_clearing(session_id).await?;
         // If a specific backend is requested, configure the agent with it
         if let Some(backend) = backend_id {
             self.configure_agent_by_backend_id(session_id, backend)
@@ -3038,6 +3068,8 @@ Assistant: {ar}\n"
         authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
         content_nodes: Option<(Vec<serde_json::Value>, u32)>,
     ) -> Result<Pin<Box<dyn Stream<Item = super::agent::AgentEvent> + Send>>> {
+        self.wait_for_compaction_if_active(session_id, Self::CHAT_COMPACTION_WAIT_TIMEOUT)
+            .await;
         self.refuse_if_clearing(session_id).await?;
         let agent = self.get_session(session_id).await?;
 
@@ -3059,6 +3091,14 @@ Assistant: {ar}\n"
             session_id_owned.clone(),
             cancel_token,
         );
+
+        // Close TOCTOU window: re-check after acquiring the session busy slot
+        // in case clear_history or compaction began concurrently.
+        if let Err(e) = self.refuse_if_clearing(session_id).await {
+            Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token).await;
+            guard.mark_cleaned_up();
+            return Err(e);
+        }
 
         if let Some(backend) = backend_id {
             if let Err(e) = self
@@ -3276,6 +3316,63 @@ Assistant: {ar}\n"
             &self.clearing_sessions,
             session_id,
         )
+    }
+
+    /// Maximum time a new incoming chat turn waits for in-flight background compaction.
+    const CHAT_COMPACTION_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(160);
+
+    /// Wait until any in-flight compaction for `session_id` finishes (or `timeout` elapses).
+    ///
+    /// Level-triggered via `watch`: subscribes under the lock and re-checks the
+    /// latest state so a concurrent `CompactingGuard::drop` cannot miss a wakeup.
+    pub async fn wait_for_compaction_if_active(
+        &self,
+        session_id: &str,
+        timeout: std::time::Duration,
+    ) {
+        let deadline = tokio::time::Instant::now().checked_add(timeout);
+        loop {
+            if self.is_clearing(session_id) {
+                return;
+            }
+            let rx_opt = {
+                let map = self
+                    .compacting_sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                map.get(session_id).map(|tx| tx.subscribe())
+            };
+            let Some(mut rx) = rx_opt else {
+                return;
+            };
+            if *rx.borrow_and_update() {
+                continue;
+            }
+            if let Some(dl) = deadline {
+                let remaining = dl.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        timeout_secs = timeout.as_secs(),
+                        "Timed out waiting for session compaction to finish"
+                    );
+                    return;
+                }
+                match tokio::time::timeout(remaining, rx.changed()).await {
+                    Ok(_) => continue,
+                    Err(_) => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            timeout_secs = timeout.as_secs(),
+                            "Timed out waiting for session compaction to finish"
+                        );
+                        return;
+                    }
+                }
+            } else if rx.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     /// Refuse new turns while `clear_history` or compaction is in flight.
@@ -5756,6 +5853,44 @@ mod on_demand_memory_tests {
         assert!(!manager.is_compacting(&session_id));
         assert!(manager.refuse_if_clearing(&session_id).await.is_ok());
         assert!(manager.try_begin_compacting(&session_id).is_some());
+    }
+
+    #[tokio::test]
+    async fn wait_for_compaction_unblocks_when_guard_drops() {
+        let manager = SessionManager::memory();
+        let session_id = manager.create_session().await.unwrap();
+
+        let guard = manager
+            .try_begin_compacting(&session_id)
+            .expect("compacting lock must succeed");
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            drop(guard);
+        });
+
+        manager
+            .wait_for_compaction_if_active(&session_id, std::time::Duration::from_secs(2))
+            .await;
+        assert!(!manager.is_compacting(&session_id));
+        assert!(manager.refuse_if_clearing(&session_id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn wait_for_compaction_times_out_when_guard_held() {
+        let manager = SessionManager::memory();
+        let session_id = manager.create_session().await.unwrap();
+
+        let _guard = manager
+            .try_begin_compacting(&session_id)
+            .expect("compacting lock must succeed");
+        manager
+            .wait_for_compaction_if_active(&session_id, std::time::Duration::from_millis(50))
+            .await;
+        let err = manager.refuse_if_clearing(&session_id).await.unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("compacting"),
+            "unexpected error after wait timeout: {err}"
+        );
     }
 
     #[test]

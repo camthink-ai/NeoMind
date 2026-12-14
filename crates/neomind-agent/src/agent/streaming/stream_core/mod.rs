@@ -76,22 +76,6 @@ pub struct StreamSafeguards {
     /// Optional interrupt signal - when set, stream should stop gracefully
     /// This allows users to interrupt long thinking processes
     pub interrupt_signal: Option<tokio::sync::watch::Receiver<bool>>,
-
-    /// Whether the BEHAVIOURAL guards (narration nudge, list-only coercion,
-    /// explore recovery) may run on this path. Default **false**: interactive
-    /// chat keeps only zero-cost labels (promise backstop, completeness note)
-    /// **plus** NM-250's one foreshadow bounded continue (this round ended
-    /// foreshadow-only) — that recovery is independent of this flag and does
-    /// **not** require that earlier rounds issued no tools.
-    ///
-    /// Evidence (2026-10-21 A/B, 10 cases x 2 rounds, guards on vs off): no
-    /// measurable lift, a weak harm signal (the one coercion-fired case timed
-    /// out in both rounds while the off arm produced a verdict), and false
-    /// labels were the observable cost. Do **not** flip this whole suite on
-    /// for foreshadow stalls; use the narrow foreshadow continue instead.
-    /// The scheduled-agent executor (tool_loop) keeps its own nudge because
-    /// nobody is there to. Re-enable the full suite only with new evidence.
-    pub behavioral_guards: bool,
 }
 
 impl Default for StreamSafeguards {
@@ -123,9 +107,6 @@ impl Default for StreamSafeguards {
 
             // No interrupt signal by default
             interrupt_signal: None,
-
-            // Chat policy: labels only. See the field docs.
-            behavioral_guards: false,
         }
     }
 }
@@ -135,14 +116,6 @@ impl StreamSafeguards {
     /// Returns a sender that can be used to trigger the interrupt
     pub fn with_interrupt_signal(mut self, rx: tokio::sync::watch::Receiver<bool>) -> Self {
         self.interrupt_signal = Some(rx);
-        self
-    }
-
-    /// Opt INTO the behavioural guards (nudge / coercion / explore recovery).
-    /// Chat leaves this off; it exists so the latent path stays testable and
-    /// can be re-enabled with evidence.
-    pub fn with_behavioral_guards(mut self, enabled: bool) -> Self {
-        self.behavioral_guards = enabled;
         self
     }
 }

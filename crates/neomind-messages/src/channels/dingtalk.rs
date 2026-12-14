@@ -97,25 +97,27 @@ impl DingTalkChannel {
             MessageSeverity::Critical => "🔴",
             MessageSeverity::Emergency => "🚨",
         };
+        let display_source = super::format::format_display_source(message);
+        let local_time = super::format::format_local_timestamp(&message.timestamp);
+        let body_md = super::format::markdown_tables_to_list(&message.message);
 
         let text = format!(
             "### {emoji} {title}\n\n\
-             > Severity: **{severity}**\n\n\
-             > Source: {source}\n\n\
-             > Time: {time}\n\n\
+             > **Severity:** {severity} · **Source:** {source} · **Time:** {time}\n\n\
              {body}",
             emoji = severity_emoji,
             title = message.title,
             severity = message.severity.as_str().to_uppercase(),
-            source = message.source,
-            time = message.timestamp.format("%Y-%m-%d %H:%M:%S"),
-            body = message.message,
+            source = display_source,
+            time = local_time,
+            body = body_md,
         );
+        let text = super::format::truncate_utf8_bytes(&text, 18000);
 
         serde_json::json!({
             "msgtype": "markdown",
             "markdown": {
-                "title": format!("{} {}", severity_emoji, message.title),
+                "title": super::format::truncate_chars(&format!("{} {}", severity_emoji, message.title), 120),
                 "text": text
             }
         })
@@ -182,10 +184,11 @@ impl super::ChannelFactory for DingTalkChannelFactory {
         // console URL carries no timestamp/sign — those are generated per
         // request — so the `secret` field stays a separate input.
         let access_token = normalize_access_token(raw).ok_or_else(|| {
-            Error::InvalidConfiguration(format!(
+            Error::InvalidConfiguration(
                 "Invalid access_token: expected the robot's webhook address \
-                 (https://oapi.dingtalk.com/robot/send?access_token=…) or the token itself, got {raw:?}"
-            ))
+                 (https://oapi.dingtalk.com/robot/send?access_token=…) or the token itself"
+                    .to_string(),
+            )
         })?;
 
         let name = config
@@ -315,6 +318,23 @@ mod tests {
         assert!(text.contains("Test Alert"));
         assert!(text.contains("WARNING"));
         assert!(text.contains("sensor_1"));
+
+        // Byte cap <= 18000 bytes and table conversion.
+        let mut long_msg = make_test_message();
+        long_msg.message = format!("| A | B |\n|---|---|\n| 1 | {} |", "中文".repeat(5000));
+        let long_body = channel.format_body(&long_msg);
+        let long_text = long_body["markdown"]["text"].as_str().unwrap();
+        assert!(long_text.len() <= 18000);
+        assert!(long_text.contains("- **A**: 1"));
+
+        // No raw credential echo in factory error.
+        let factory = DingTalkChannelFactory;
+        let err = factory
+            .create(&serde_json::json!({ "access_token": "https://evil.com/secret-dd-token" }))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(!err.contains("secret-dd-token"), "{err}");
     }
 
     #[test]

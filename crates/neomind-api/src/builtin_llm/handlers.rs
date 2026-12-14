@@ -277,13 +277,16 @@ fn resolve_model(model_id: Option<&str>) -> Result<super::catalog::CatalogModel,
     )))
 }
 
-/// Resolve the quant to download for a given model: LFM keeps the existing
-/// quant-override machinery (q4_k_m / q8_0 / qad_q4_0); other models ship a
-/// single canonical quant.
-/// Resolve an explicit quant override for LFM (env `quant_override`). `None`
-/// = no override → the registry def wins (LFM downloads QAD Q4_0, the agreed
-/// default, whose sha is verified — the old implicit Q4_K_M default had a
-/// stale sha and downloads kept failing verification).
+/// Resolve an explicit quant override (`env quant_override`). `None`
+/// = no override -> the catalog / registry entry wins (`resolve_source` uses
+/// `def.hf_repo`, `def.hf_file`, `def.sha256`, `def.file_name` directly).
+///
+/// Legacy multi-quant tables exist only for `lfm25-2.6b` (`q4_k_m` / `q8_0` /
+/// `qad_q4_0`) and `minicpm5-2b` (`q4_k_m` / `q8_0`). Curated single-quant
+/// models (`sparkx2.6-1.7b`, `sparkx2.6-4b`, `lfm3-1.7b`, `qwen3.5-4b`, VLM
+/// companions, and catalog-only imports) accept their own `def.quant` as a
+/// no-op (`Ok(None)`) and reject any other override instead of falling back
+/// to LFM filenames/SHA256s.
 fn resolve_quant(
     cfg: &BuiltinConfig,
     def: &super::catalog::CatalogModel,
@@ -291,12 +294,16 @@ fn resolve_quant(
     let Some(q) = cfg.quant_override.as_deref() else {
         return Ok(None);
     };
-    // Quant override is per-model, not "default-model only": the old
-    // def.id != BUILTIN_MODEL_ID gate silently broke the feature for LFM
-    // the day the default moved to MiniCPM (every override errored), and
-    // accepting QAD for non-LFM models produced a Q4_K_M download verified
-    // against the LFM QAD sha — a guaranteed 1.5 GB dead download per
-    // attempt. The supported set travels with the model.
+    if !matches!(def.id.as_str(), "lfm25-2.6b" | "minicpm5-2b") {
+        let canonical = def.quant.to_ascii_lowercase();
+        if q.eq_ignore_ascii_case(&canonical) {
+            return Ok(None);
+        }
+        return Err(ErrorResponse::bad_request(format!(
+            "unsupported quant '{q}' for {} (supported: {canonical})",
+            def.id
+        )));
+    }
     let supported: &[&str] = if def.id == "lfm25-2.6b" {
         &["q4_k_m", "q8_0", "qad_q4_0"]
     } else {
@@ -5617,6 +5624,28 @@ mod quant_override_tests {
         assert_eq!(
             sha,
             "36587fdf27bdfc69caf2637273679a0870ec155162161bde6fd16e8c70bdb757"
+        );
+    }
+
+    #[test]
+    fn single_quant_curated_model_keeps_own_source_and_rejects_other_quants() {
+        let spark = builtin_to_catalog(model_def("sparkx2.6-1.7b").expect("sparkx2.6-1.7b"));
+        assert!(matches!(
+            resolve_quant(&cfg_with_quant("q4_k_m"), &spark),
+            Ok(None)
+        ));
+        let (url, sha, file) = resolve_source(&cfg_with_quant("q4_k_m"), &spark);
+        assert!(url.contains("XHToken/Spark-X2.6-1.7B-GGUF"), "url: {url}");
+        assert!(url.ends_with("Spark-X2.6-1.7B-Q4_K_M.gguf"), "url: {url}");
+        assert_eq!(sha, spark.sha256);
+        assert_eq!(file, "sparkx2.6-1.7b-q4_k_m.gguf");
+
+        let err = resolve_quant(&cfg_with_quant("q8_0"), &spark).unwrap_err();
+        assert!(
+            err.message
+                .contains("unsupported quant 'q8_0' for sparkx2.6-1.7b"),
+            "got: {}",
+            err.message
         );
     }
 

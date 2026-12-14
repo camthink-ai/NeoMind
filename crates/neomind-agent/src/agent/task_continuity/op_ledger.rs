@@ -826,6 +826,7 @@ impl TaskState {
                     .filter(|o| {
                         o.write_fingerprint.as_deref() == Some(write_fingerprint)
                             && o.status == OperationStatus::Failed
+                            && !o.replay_invalidated
                     })
                     .count() as u32;
                 fails < *max_attempts

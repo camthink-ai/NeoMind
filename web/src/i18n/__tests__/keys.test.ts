@@ -353,4 +353,25 @@ describe('translation keys referenced from source', () => {
       )
     }
   })
+
+  it('every lazy namespace referenced with ns:key is declared by useTranslation', () => {
+    const preloaded = new Set(['common', 'auth'])
+    const missingNs: string[] = []
+    for (const [file, text] of Object.entries(SOURCES)) {
+      if (file.includes('.test.') || file.includes('__tests__')) continue
+      if (!/\buseTranslation\s*\(/.test(text)) continue
+      const declared = new Set(fileNamespaces(text))
+      for (const m of text.matchAll(/\bt\(\s*(['"])([a-z][a-zA-Z0-9-]*):[A-Za-z0-9_.]+/g)) {
+        const rawNs = m[2]
+        const ns = rawNs === 'dashboardComponents' ? 'dashboard-components' : rawNs
+        if (!preloaded.has(ns) && !declared.has(ns) && bundleOf('en', ns)) {
+          missingNs.push(`${file}: ${rawNs}`)
+        }
+      }
+    }
+    expect(
+      [...new Set(missingNs)],
+      `Files use lazy namespace without declaring it in useTranslation(...):\n${missingNs.join('\n')}`,
+    ).toEqual([])
+  })
 })

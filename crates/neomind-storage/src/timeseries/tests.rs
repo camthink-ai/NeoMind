@@ -1852,3 +1852,98 @@ async fn telemetry_storage_stats_reports_legacy_and_shards() {
     assert_eq!(stats.oldest_shard.as_deref(), Some("2026-W10"));
     assert_eq!(stats.newest_shard.as_deref(), Some("2026-W12"));
 }
+
+#[tokio::test]
+async fn sharded_pagination_dedup_aggregate_and_bounded_timestamps() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db_path = dir.path().join("sharded_ops.redb");
+    let store = TimeSeriesStore::open(&db_path).unwrap();
+
+    let now = Utc::now().timestamp();
+    let wk1 = now - 21 * 86_400;
+    let wk2 = now - 7 * 86_400;
+
+    // Out-of-range sentinel timestamps (unset RTC 1970 & far-future) must stay in legacy DB (0 new shards).
+    store
+        .write_batch(
+            "device:d1",
+            "temp",
+            vec![
+                DataPoint::new(100, 1.0),
+                DataPoint::new(now + 90 * 86_400, 2.0),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.storage_stats().shard_count, 0);
+
+    // Write duplicate timestamp into legacy DB directly, then overwrite via sharded write_batch.
+    {
+        let db_guard = store.db.read();
+        let wtxn = db_guard.begin_write().unwrap();
+        {
+            let mut tbl = wtxn.open_table(TIMESERIES_TABLE).unwrap();
+            let enc = encode_datapoint(&DataPoint::new(wk1, 10.0)).unwrap();
+            tbl.insert(("device:d1", "temp", wk1), enc.as_slice())
+                .unwrap();
+        }
+        wtxn.commit().unwrap();
+    }
+    store
+        .write_batch(
+            "device:d1",
+            "temp",
+            vec![
+                DataPoint::new(wk1, 99.0),
+                DataPoint::new(wk1 + 10, 20.0),
+                DataPoint::new(wk2, 30.0),
+                DataPoint::new(wk2 + 10, 40.0),
+            ],
+        )
+        .await
+        .unwrap();
+
+    // Paginated reverse query across legacy + 2 shards deduplicates `wk1` -> total=4 (excluding sentinel range).
+    let page = store
+        .query_range_rev("device:d1", "temp", wk1, wk2 + 10, Some(2), 1)
+        .await
+        .unwrap();
+    assert_eq!(page.total_count, Some(4));
+    assert_eq!(
+        page.points.iter().map(|p| p.timestamp).collect::<Vec<_>>(),
+        vec![wk2, wk1 + 10]
+    );
+
+    // Aggregate over overlapping range must NOT double-count `wk1` and must use shard value 99.0.
+    let agg = store
+        .aggregate_range("device:d1", "temp", wk1, wk2 + 10)
+        .await
+        .unwrap();
+    assert_eq!(agg.count, 4);
+    assert!((agg.sum.unwrap() - (99.0 + 20.0 + 30.0 + 40.0)).abs() < 1e-6);
+    assert_eq!(agg.first_value, Some(serde_json::json!(99.0)));
+    assert_eq!(agg.last_value, Some(serde_json::json!(40.0)));
+
+    // Verify `try_drop_shard_if` refuses drop on TOCTOU re-check and cleans up safely when expired.
+    let sm = store.shards.as_ref().unwrap();
+    let wk1_key = WeekKey::from_timestamp(wk1).unwrap();
+    let live_clone = sm.get_or_create_shard(wk1_key).unwrap();
+    let declined = sm
+        .try_drop_shard_if::<u64, _>(wk1_key, |_| Ok(None))
+        .unwrap();
+    assert!(declined.is_none());
+    assert!(dir
+        .path()
+        .join("sharded_ops_shards")
+        .join(wk1_key.filename())
+        .exists());
+    // When expired, sole Database handle drops before unlink; cloned handle observes None safely.
+    let dropped = sm.try_drop_shard_if(wk1_key, |_| Ok(Some(2u64))).unwrap();
+    assert_eq!(dropped, Some(2));
+    assert!(!dir
+        .path()
+        .join("sharded_ops_shards")
+        .join(wk1_key.filename())
+        .exists());
+    assert!(live_clone.with_read(|_| Ok(())).unwrap().is_none());
+}

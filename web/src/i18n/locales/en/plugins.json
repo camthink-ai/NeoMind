@@ -115,12 +115,12 @@
     "builtinRestarted": "Built-in engine started",
     "builtinDelete": "Delete Model",
     "builtinDeleted": "Built-in model deleted",
-    "builtinConfirmDelete": "Delete the built-in LFM2.5-2.6B model? This removes the downloaded model files (~1.5GB) and stops the server.",
+    "builtinConfirmDelete": "Delete the built-in local model? This removes the downloaded model files and stops the server.",
     "builtinDownloadStarted": "Built-in model download started",
     "builtinDownloadInProgress": "Download already running in the background",
     "builtinDownloadFailed": "The model download failed",
     "builtinActionFailed": "Action failed: {{message}}",
-    "emptyStateDownloadBuiltin": "Download Built-in Model (LFM2.5-2.6B, ~1.5GB)",
+    "emptyStateDownloadBuiltin": "Download Built-in Model (Spark-X2.6-1.7B, ~1.8GB)",
     "emptyStateAddOwnBackend": "Add your own API backend",
     "firstRunBannerTitle": "Get started with the built-in model",
     "firstRunBannerDesc": "No LLM backend configured yet. Install the zero-config local model — no API key needed, fully offline.",
@@ -151,13 +151,25 @@
     "builtinVisionHint": "Ships a vision projector (mmproj) — send images in chat right after install",
     "customModel": "Local import",
     "models": {
+      "sparkx2.6-1.7b": {
+        "name": "Spark-X2.6-1.7B",
+        "notes": "Recommended default edge agent — Apache-2.0, hybrid attention, 64K Pareto ctx (1M max)"
+      },
+      "sparkx2.6-4b": {
+        "name": "Spark-X2.6-4B",
+        "notes": "Larger bilingual reasoning agent — hybrid attention 1M ctx with thinking budget"
+      },
+      "lfm3-1.7b": {
+        "name": "LFM3-1.7B",
+        "notes": "LiquidAI next-gen — compact thinking-first tool-calling model (128K ctx)"
+      },
       "lfm25-2.6b": {
         "name": "LFM2.5-2.6B",
-        "notes": "Small + native 128K context (hybrid KV is cheap) — the default for tight hardware"
+        "notes": "Legacy hybrid-KV 128K model (kept if already installed on disk)"
       },
       "qwen3.5-4b": {
         "name": "Qwen3.5-4B",
-        "notes": "Strongest edge agent in our evals — tool-calling first pick, vision built in"
+        "notes": "Strongest edge agent with native vision (mmproj bundled)"
       },
       "gemma4-e2b": {
         "name": "Gemma4-E2B",
@@ -165,7 +177,11 @@
       },
       "minicpm-v-4.7-1b": {
         "name": "MiniCPM-V-4.7-1B",
-        "notes": "Local vision model — describes images for text-only main models; ~1.8 GB resident"
+        "notes": "Local vision companion — describes images for text-only main models; ~1.6 GB resident"
+      },
+      "lfm3-vl-2b": {
+        "name": "LFM3-VL-2B",
+        "notes": "Thinking-first local vision companion (VLM) with Q8 mmproj"
       }
     },
     "builtinWizardCtxLabel": "Context",

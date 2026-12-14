@@ -123,14 +123,7 @@ impl Tool for FileWriteTool {
                     "identical": true,
                     "message": "Identical content already on disk — no write needed. You already wrote this exact file in a previous step; move on to the NEXT step. / 该文件内容已完全相同，无需重写，请继续下一步。"
                 });
-                if let Some((shell_path, suffix)) =
-                    build_shell_path_hint(self.validator.data_dir(), &resolved)
-                {
-                    payload["shell_path"] = serde_json::Value::String(shell_path);
-                    if let Some(msg) = payload["message"].as_str() {
-                        payload["message"] = serde_json::Value::String(format!("{msg}{suffix}"));
-                    }
-                }
+                apply_shell_path_hint(self.validator.data_dir(), &resolved, &mut payload);
                 return Ok(ToolOutput::success(payload));
             }
         }
@@ -170,27 +163,106 @@ impl Tool for FileWriteTool {
             "created": !existed_before,
             "message": format!("Successfully wrote {} bytes to {}", bytes, resolved.display()),
         });
-        if let Some((shell_path, suffix)) =
-            build_shell_path_hint(self.validator.data_dir(), &resolved)
-        {
-            payload["shell_path"] = serde_json::Value::String(shell_path);
-            if let Some(msg) = payload["message"].as_str() {
-                payload["message"] = serde_json::Value::String(format!("{msg}{suffix}"));
-            }
-        }
+        apply_shell_path_hint(self.validator.data_dir(), &resolved, &mut payload);
         Ok(ToolOutput::success(payload))
     }
 }
 
+fn needs_shell_quoting(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '|' | '&'
+                    | ';'
+                    | '('
+                    | ')'
+                    | '<'
+                    | '>'
+                    | '$'
+                    | '`'
+                    | '\\'
+                    | '"'
+                    | '\''
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+            )
+    })
+}
+
+fn quote_double_shell(s: &str) -> String {
+    let escaped: String = s
+        .chars()
+        .flat_map(|c| match c {
+            '"' | '$' | '`' | '\\' => vec!['\\', c],
+            _ => vec![c],
+        })
+        .collect();
+    format!("\"{escaped}\"")
+}
+
+/// Attach `shell_path` + actionable execution guidance onto a `file_write` /
+/// `file_edit` result payload when paths need quoting or represent runnable scripts.
+pub(super) fn apply_shell_path_hint(
+    data_dir: &std::path::Path,
+    resolved: &std::path::Path,
+    payload: &mut serde_json::Value,
+) {
+    let abs_resolved = if resolved.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(resolved))
+            .unwrap_or_else(|_| resolved.to_path_buf())
+    } else {
+        resolved.to_path_buf()
+    };
+
+    if let Some((shell_path, suffix)) = build_shell_path_hint(data_dir, &abs_resolved) {
+        payload["shell_path"] = serde_json::Value::String(shell_path);
+        if let Some(msg) = payload["message"].as_str() {
+            payload["message"] = serde_json::Value::String(format!("{msg}{suffix}"));
+        }
+        return;
+    }
+
+    let is_script = abs_resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .is_some_and(|ext| {
+            matches!(
+                ext.as_str(),
+                "py" | "sh" | "bash" | "zsh" | "js" | "mjs" | "ts" | "rb" | "ps1"
+            )
+        });
+    if is_script {
+        let abs_str = abs_resolved.display().to_string();
+        let shell_path = if needs_shell_quoting(&abs_str) {
+            quote_double_shell(&abs_str)
+        } else {
+            abs_str
+        };
+        payload["shell_path"] = serde_json::Value::String(shell_path.clone());
+        if let Some(msg) = payload["message"].as_str() {
+            payload["message"] = serde_json::Value::String(format!(
+                "{msg}; when executing via shell, pass exact path `{shell_path}`"
+            ));
+        }
+    }
+}
+
 /// Provide a shell-safe path hint when the resolved file path contains whitespace
-/// (e.g. macOS `/Users/.../Application Support/.../script.sh`), preventing unquoted
-/// shell word-splitting on subsequent `shell` calls.
+/// or shell metacharacters (e.g. macOS `Application Support`), preventing
+/// unquoted shell word-splitting or expansion on subsequent `shell` calls.
 pub(super) fn build_shell_path_hint(
     data_dir: &std::path::Path,
     resolved: &std::path::Path,
 ) -> Option<(String, String)> {
     let resolved_str = resolved.display().to_string();
-    if !resolved_str.chars().any(char::is_whitespace) {
+    if !needs_shell_quoting(&resolved_str) {
         return None;
     }
 
@@ -217,17 +289,25 @@ pub(super) fn build_shell_path_hint(
             .collect();
         if !rel_posix.is_empty() {
             let rel_joined = rel_posix.join("/");
-            let shell_path = format!("\"$NEOMIND_DATA_DIR/{rel_joined}\"");
+            let escaped_rel: String = rel_joined
+                .chars()
+                .flat_map(|c| match c {
+                    '"' | '$' | '`' | '\\' => vec!['\\', c],
+                    _ => vec![c],
+                })
+                .collect();
+            let shell_path = format!("\"$NEOMIND_DATA_DIR/{escaped_rel}\"");
+            let quoted_resolved = quote_double_shell(&resolved_str);
             let suffix = format!(
-                " (path contains spaces — wrap in double quotes in shell commands, e.g. {shell_path} or \"{resolved_str}\")"
+                " (path requires quoting — wrap in double quotes in shell commands, e.g. {shell_path} or {quoted_resolved})"
             );
             return Some((shell_path, suffix));
         }
     }
 
-    let shell_path = format!("\"{resolved_str}\"");
+    let shell_path = quote_double_shell(&resolved_str);
     let suffix =
-        format!(" (path contains spaces — wrap in double quotes in shell commands: {shell_path})");
+        format!(" (path requires quoting — wrap in double quotes in shell commands: {shell_path})");
     Some((shell_path, suffix))
 }
 
@@ -384,7 +464,7 @@ mod tests {
             serde_json::json!("\"$NEOMIND_DATA_DIR/collect_system_resources.py\"")
         );
         let msg = first.data["message"].as_str().unwrap_or("");
-        assert!(msg.contains("path contains spaces"), "{msg}");
+        assert!(msg.contains("path requires quoting"), "{msg}");
         assert!(
             msg.contains("$NEOMIND_DATA_DIR/collect_system_resources.py"),
             "{msg}"
@@ -398,6 +478,41 @@ mod tests {
             serde_json::json!("\"$NEOMIND_DATA_DIR/collect_system_resources.py\"")
         );
         let msg2 = second.data["message"].as_str().unwrap_or("");
-        assert!(msg2.contains("path contains spaces"), "{msg2}");
+        assert!(msg2.contains("path requires quoting"), "{msg2}");
+    }
+
+    #[tokio::test]
+    async fn plain_path_script_emits_exact_shell_path_hint() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let data_dir = root.path().join("neomind_plain");
+        std::fs::create_dir_all(&data_dir).expect("create data_dir");
+        let tool = FileWriteTool::new(data_dir.clone());
+
+        let out = tool
+            .execute(serde_json::json!({
+                "path": "calc_crc.py",
+                "content": "print(1)\n"
+            }))
+            .await
+            .expect("script write");
+        let expected = out.data["path"].as_str().expect("path string").to_string();
+        assert_eq!(out.data["shell_path"], serde_json::json!(expected));
+        let msg = out.data["message"].as_str().unwrap_or("");
+        assert!(msg.contains(&expected), "{msg}");
+
+        // Outside directory error must preserve prefix and explain allowed dir / relative path.
+        let outside = tool
+            .execute(serde_json::json!({
+                "path": "/tmp/forbidden_crc.py",
+                "content": "print(1)\n"
+            }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            outside.contains("is outside allowed directories"),
+            "{outside}"
+        );
+        assert!(outside.contains("relative path"), "{outside}");
     }
 }

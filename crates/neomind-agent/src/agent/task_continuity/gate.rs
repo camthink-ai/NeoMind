@@ -156,7 +156,19 @@ pub fn prepare_mutating_dispatch(
                 );
                 return Ok(id);
             }
-            WriteDispatch::BlockedSucceeded { .. } => {
+            WriteDispatch::BlockedSucceeded { operation_id } => {
+                let latest_failed = state
+                    .latest_op_for_fingerprint(write_fingerprint)
+                    .is_some_and(|o| o.status == OperationStatus::Failed);
+                if latest_failed && !state.write_failure_may_retry(write_fingerprint) {
+                    tracing::warn!(
+                        fingerprint = write_fingerprint,
+                        "new-operation re-run refused: retry policy exhausted for blocked failed write"
+                    );
+                    return Err(WriteDispatch::BlockedSucceeded {
+                        operation_id: operation_id.clone(),
+                    });
+                }
                 let mut clean = arguments.clone();
                 strip_new_operation_flag(&mut clean);
                 let args = serde_json::to_string(&clean).unwrap_or_else(|_| "{}".into());
@@ -331,8 +343,17 @@ pub fn evaluate_mutating_gate(
             // NM-247: PreferKnown means the prior result is reused — not a new
             // execution. Spell that out so models do not invent prepared ids or
             // treat the resume as a fresh attempt.
-            let not_reexecuted = !result.success;
-            let summary = if not_reexecuted {
+            let not_reexecuted = true;
+            let is_cancelled = state
+                .operation(&operation_id)
+                .is_some_and(|o| o.status == OperationStatus::Cancelled);
+            let summary = if is_cancelled {
+                format!(
+                    "Prior cancelled operation reused — not re-executed: {}. \
+                     Pass `{NEW_OPERATION_ARG}: true` only if you intentionally want a new attempt.",
+                    result.summary
+                )
+            } else if !result.success {
                 if state.write_failure_may_retry(write_fingerprint) {
                     format!(
                         "PreferKnown: prior failure reused — not re-executed. \
@@ -351,7 +372,12 @@ pub fn evaluate_mutating_gate(
                     )
                 }
             } else {
-                result.summary.clone()
+                format!(
+                    "Already executed and succeeded earlier (not re-executed): {}. \
+                     Proceed to the next step or answer the user; pass `{NEW_OPERATION_ARG}: true` \
+                     only if you intentionally want a second execution.",
+                    result.summary
+                )
             };
             let mut data = serde_json::json!({
                 "_operation_resume": true,
@@ -393,14 +419,37 @@ pub fn evaluate_mutating_gate(
             message: "Write blocked: the task was cancelled. Do not replay mutations.".into(),
             confirm: None,
         },
-        Err(WriteDispatch::BlockedSucceeded { operation_id }) => MutatingGateOutcome::Block {
-            message: format!(
-                "Write blocked: mutation already succeeded on operation {operation_id}. Do not \
-                 replay it; report status or wait for evidence. Authorized re-run: set \
-                 `{NEW_OPERATION_ARG}=true` (see tool schema)."
-            ),
-            confirm: None,
-        },
+        Err(WriteDispatch::BlockedSucceeded { operation_id }) => {
+            let status = state.operation(&operation_id).map(|o| o.status.clone());
+            let message = match status {
+                Some(OperationStatus::Cancelled) => format!(
+                    "Write blocked: prior operation {operation_id} was cancelled and will not \
+                     auto-replay. Authorized re-run: set `{NEW_OPERATION_ARG}=true` (see tool schema)."
+                ),
+                Some(OperationStatus::Failed) => {
+                    if state.write_failure_may_retry(write_fingerprint) {
+                        format!(
+                            "Write blocked: prior operation {operation_id} failed and will not \
+                             auto-replay. Authorized retry: set `{NEW_OPERATION_ARG}=true` (see tool schema)."
+                        )
+                    } else {
+                        format!(
+                            "Write blocked: prior operation {operation_id} failed and retries are \
+                             exhausted. Fix the command or arguments before retrying."
+                        )
+                    }
+                }
+                _ => format!(
+                    "Write blocked: mutation already succeeded on operation {operation_id}. Do not \
+                     replay it; report status or wait for evidence. Authorized re-run: set \
+                     `{NEW_OPERATION_ARG}=true` (see tool schema)."
+                ),
+            };
+            MutatingGateOutcome::Block {
+                message,
+                confirm: None,
+            }
+        }
         Err(WriteDispatch::Execute { .. }) => MutatingGateOutcome::Block {
             message: "Write blocked: unable to prepare operation.".into(),
             confirm: None,

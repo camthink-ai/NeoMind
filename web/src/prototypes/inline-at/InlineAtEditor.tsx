@@ -44,7 +44,7 @@ export function InlineAtEditor({
   forceMobile,
   onDocChange,
 }: InlineAtEditorProps) {
-  const { t } = useTranslation()
+  const { t } = useTranslation(['chat', 'common'])
   const isMobileHook = useIsMobile()
   const isMobile = forceMobile ?? isMobileHook
 

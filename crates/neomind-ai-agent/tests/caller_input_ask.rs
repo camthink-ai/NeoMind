@@ -218,14 +218,14 @@ async fn scheduled_submit_between_asks_does_not_carry_prior_question() {
 
     assert_eq!(
         ask.execution.unwrap().conclusion.as_deref(),
-        Some("answer-1\nVerdict: criteria not met\n")
+        Some("answer-1")
     );
     assert_eq!(
         scheduled.execution.unwrap().conclusion.as_deref(),
-        Some("answer-2\nVerdict: criteria not met\n")
+        Some("answer-2")
     );
     assert_eq!(
         ask2.execution.unwrap().conclusion.as_deref(),
-        Some("answer-3\nVerdict: criteria not met\n")
+        Some("answer-3")
     );
 }

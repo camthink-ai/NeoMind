@@ -93,9 +93,13 @@ impl SkillRegistry {
                 let _ = std::fs::create_dir_all(parent);
             }
             if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
-                let tmp = path.with_extension("json.tmp");
-                if std::fs::write(&tmp, json).is_ok() {
-                    let _ = std::fs::rename(&tmp, path);
+                static USAGE_TMP_SEQ: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let seq = USAGE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let pid = std::process::id();
+                let tmp = path.with_extension(format!("json.{pid}.{seq}.tmp"));
+                if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
                 }
             }
         }

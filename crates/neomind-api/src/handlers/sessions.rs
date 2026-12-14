@@ -3081,115 +3081,132 @@ async fn handle_ws_socket(
                                             }
                                         };
 
-                                        // [frame-receipt pending snapshot] Born BEFORE the
-                                        // awaited stream creation below (and before the pinned-
-                                        // skills await) — see create_initial_pending_snapshot.
-                                        // MessageReceived:accepted waits until process_* returns
-                                        // Ok (busy/clearing/save already succeeded).
-                                        create_initial_pending_snapshot(&task_state, &task_session_id, &chat_req.message);
+                                        // [non-blocking stream creation] Mirror text WS arm: run
+                                        // pending snapshot + multimodal stream creation in a
+                                        // spawned task so the WS select loop keeps serving
+                                        // ping/pong and `__CANCEL__` frames while companion
+                                        // delegation or initial LLM inference waits.
+                                        {
+                                            let task_tx = stream_tx.clone();
+                                            let task_user_message = chat_req.message.clone();
+                                            let task_skills = chat_req.selected_skills.clone();
+                                            let task_final_message = prepared.model_message;
+                                            let task_resolutions = prepared.resolutions.clone();
+                                            let task_content_nodes = chat_req.content_nodes.clone();
+                                            let task_content_version = chat_req.content_version;
+                                            let task_references = chat_req.references.clone();
+                                            let task_authorize_new_op =
+                                                chat_req.authorize_new_operation.clone();
+                                            let task_client_request_id = client_request_id.clone();
 
-                                        // Set session ID on memory tool for session-scoped operations
-                                        // (now handled inside Agent::process to avoid cross-session races)
+                                            tracing::info!(
+                                                session_id = %task_session_id,
+                                                message_len = task_user_message.chars().count(),
+                                                backend_id = ?backend_id_str,
+                                                pinned_skills = task_skills.as_ref().map_or(0, |s| s.len()),
+                                                selected_skills = ?task_skills,
+                                                "ws chat: dispatch multimodal message"
+                                            );
 
-                                        tracing::info!(
-                                            session_id = %task_session_id,
-                                            message_len = chat_req.message.chars().count(),
-                                            backend_id = ?backend_id_str,
-                                            pinned_skills = chat_req.selected_skills.as_ref().map_or(0, |s| s.len()),
-                                            selected_skills = ?chat_req.selected_skills,
-                                            "ws chat: dispatch multimodal message"
-                                        );
+                                            tokio::spawn(async move {
+                                                // [frame-receipt pending snapshot] Born BEFORE the
+                                                // awaited stream creation below — see
+                                                // create_initial_pending_snapshot.
+                                                // MessageReceived:accepted waits until process_* returns
+                                                // Ok (busy/clearing/save already succeeded).
+                                                create_initial_pending_snapshot(&task_state, &task_session_id, &task_user_message);
 
-                                        let final_message = prepared.model_message;
-
-                                        let content_nodes_arg = super::chat_refs::content_nodes_for_accept(
-                                            &chat_req.message,
-                                            chat_req.content_nodes.as_deref(),
-                                            chat_req.content_version,
-                                            chat_req.references.as_deref(),
-                                        );
-                                        let authorize_submit = super::chat_refs::authorize_new_op_submit(
-                                            chat_req.authorize_new_operation.as_ref(),
-                                        );
-
-                                        // Use streaming for multimodal messages.
-                                        // On stream-setup failure we reject + Error+end —
-                                        // no non-stream fallback (that bypassed refs/auth).
-                                        match task_state.agents.session_manager.process_message_multimodal_with_backend_and_skills_stream_authorize(
-                                            &task_session_id,
-                                            &final_message,
-                                            images,
-                                            backend_id_str.as_deref(),
-                                            chat_req.selected_skills.as_deref(),
-                                            authorize_submit,
-                                            content_nodes_arg,
-                                        ).await {
-                                            Ok(stream) => {
-                                                // User message saved + busy/clearing passed.
-                                                if let Some(ref rid) = client_request_id {
-                                                    let ack = message_received_frame_with_resolutions(
-                                                        rid,
-                                                        "accepted",
-                                                        Some(&session_id),
-                                                        None,
-                                                        Some(prepared.resolutions.as_slice()),
-                                                    );
-                                                    if socket.send(AxumMessage::Text(ack)).await.is_err() {
-                                                        break;
-                                                    }
-                                                }
-                                                // Clone the channel sender and session ID for the spawned task
-                                                let task_tx = stream_tx.clone();
-                                                let task_session_id = session_id.clone();
-                                                let task_state = state.clone();
-
-                                                // Spawn a task to process the LLM stream and send events through the channel
-                                                tokio::spawn(async move {
-                                                    process_stream_to_channel(stream, task_session_id, chat_req.message.clone(), task_tx, task_state).await;
-                                                });
-                                            }
-                                            Err(e) => {
-                                                // Reject ack already implies no tool execution —
-                                                // never fall into non-stream (that path used raw
-                                                // chat_req.message and bypassed refs/authorize).
-                                                debug_assert!(ws_rejected_blocks_nonstream_fallback());
-                                                let reject_reason = receive_ack_reject_reason(&e);
-                                                if let Some(ref rid) = client_request_id {
-                                                    let ack = message_received_frame(
-                                                        rid,
-                                                        "rejected",
-                                                        Some(&task_session_id),
-                                                        Some(reject_reason),
-                                                    );
-                                                    if socket.send(AxumMessage::Text(ack)).await.is_err() {
-                                                        break;
-                                                    }
-                                                }
-                                                let err_str = e.to_string();
-                                                tracing::error!(
-                                                    error = %e,
-                                                    session_id = %task_session_id,
-                                                    backend_id = ?backend_id_str,
-                                                    "Streaming multimodal failed — rejecting without non-stream fallback"
+                                                let content_nodes_arg = super::chat_refs::content_nodes_for_accept(
+                                                    &task_user_message,
+                                                    task_content_nodes.as_deref(),
+                                                    task_content_version,
+                                                    task_references.as_deref(),
                                                 );
-                                                let (err_frame, end_frame) =
-                                                    ws_reject_terminal_frames(&task_session_id, &err_str);
-                                                if socket.send(AxumMessage::Text(err_frame)).await.is_err() {
-                                                    break;
-                                                }
-                                                // Never wipe the live turn's snapshot or emit a synthetic `end`
-                                                // when rejecting a second concurrent message on a busy session.
-                                                if reject_reason != "session_busy" {
-                                                    let _ = task_state
-                                                        .agents
-                                                        .session_manager
-                                                        .session_store()
-                                                        .delete_pending_stream(&task_session_id);
-                                                    if socket.send(AxumMessage::Text(end_frame)).await.is_err() {
-                                                        break;
+                                                let authorize_submit = super::chat_refs::authorize_new_op_submit(
+                                                    task_authorize_new_op.as_ref(),
+                                                );
+
+                                                // Use streaming for multimodal messages.
+                                                // On stream-setup failure we reject + Error+end —
+                                                // no non-stream fallback (that bypassed refs/auth).
+                                                match task_state.agents.session_manager.process_message_multimodal_with_backend_and_skills_stream_authorize(
+                                                    &task_session_id,
+                                                    &task_final_message,
+                                                    images,
+                                                    backend_id_str.as_deref(),
+                                                    task_skills.as_deref(),
+                                                    authorize_submit,
+                                                    content_nodes_arg,
+                                                ).await {
+                                                    Ok(stream) => {
+                                                        // User message saved + busy/clearing passed.
+                                                        if let Some(ref rid) = task_client_request_id {
+                                                            let _ = task_tx
+                                                                .send(StreamEvent {
+                                                                    json: message_received_frame_with_resolutions(
+                                                                        rid,
+                                                                        "accepted",
+                                                                        Some(&task_session_id),
+                                                                        None,
+                                                                        Some(task_resolutions.as_slice()),
+                                                                    ),
+                                                                })
+                                                                .await;
+                                                        }
+                                                        process_stream_to_channel(
+                                                            stream,
+                                                            task_session_id,
+                                                            task_user_message,
+                                                            task_tx,
+                                                            task_state,
+                                                        )
+                                                        .await;
+                                                    }
+                                                    Err(e) => {
+                                                        // Reject ack already implies no tool execution —
+                                                        // never fall into non-stream (that path used raw
+                                                        // chat_req.message and bypassed refs/authorize).
+                                                        debug_assert!(ws_rejected_blocks_nonstream_fallback());
+                                                        let reject_reason = receive_ack_reject_reason(&e);
+                                                        if let Some(ref rid) = task_client_request_id {
+                                                            let _ = task_tx
+                                                                .send(StreamEvent {
+                                                                    json: message_received_frame(
+                                                                        rid,
+                                                                        "rejected",
+                                                                        Some(&task_session_id),
+                                                                        Some(reject_reason),
+                                                                    ),
+                                                                })
+                                                                .await;
+                                                        }
+                                                        let err_str = e.to_string();
+                                                        tracing::error!(
+                                                            error = %e,
+                                                            session_id = %task_session_id,
+                                                            backend_id = ?backend_id_str,
+                                                            "Streaming multimodal failed — rejecting without non-stream fallback"
+                                                        );
+                                                        let (err_frame, end_frame) =
+                                                            ws_reject_terminal_frames(&task_session_id, &err_str);
+                                                        let _ = task_tx
+                                                            .send(StreamEvent { json: err_frame })
+                                                            .await;
+                                                        // Never wipe the live turn's snapshot or emit a synthetic `end`
+                                                        // when rejecting a second concurrent message on a busy session.
+                                                        if reject_reason != "session_busy" {
+                                                            let _ = task_tx
+                                                                .send(StreamEvent { json: end_frame })
+                                                                .await;
+                                                            let _ = task_state
+                                                                .agents
+                                                                .session_manager
+                                                                .session_store()
+                                                                .delete_pending_stream(&task_session_id);
+                                                        }
                                                     }
                                                 }
-                                            }
+                                            });
                                         }
                                     } else {
                                         // Regular text-only message - use streaming

@@ -465,6 +465,12 @@ impl ShellTool {
                 if status.code().is_some_and(|c| c != 0) {
                     if let Some(hint) = subprocess_split_path_hint(command, &stderr) {
                         stderr.push_str(hint);
+                    } else if let Some(hint) = subprocess_missing_path_hint(
+                        command,
+                        &stderr,
+                        &Self::resolve_shell_data_dir(),
+                    ) {
+                        stderr.push_str(&hint);
                     }
                 }
                 // Append the wrapped-neomind hint (if any) so the agent sees
@@ -540,6 +546,9 @@ impl ShellTool {
                     .to_string(),
             );
         }
+        if let Some((_, _, note)) = Self::resolve_skill_or_nested_subcommand(domain) {
+            return Some(note);
+        }
         let combined = format!("{} {}", stdout, stderr).to_lowercase();
 
         let is_not_found = combined.contains("not found")
@@ -581,7 +590,11 @@ impl ShellTool {
         // clap's in-process `usage_hint` on exit_code 2.
         if is_unexpected_arg || missing_positional_id {
             if has_id_flag || missing_positional_id {
-                return Some("ID is a positional argument, not a flag. Use: neomind <domain> <action> <ID> [options]. Example: neomind device get abc123 (not --id abc123).".to_string());
+                let base = "ID is a positional argument, not a flag. Use: neomind <domain> <action> <ID> [options]. Example: neomind device get abc123 (not --id abc123).";
+                return Some(match contract_hint() {
+                    Some(contract) => format!("{base}\n{contract}"),
+                    None => base.to_string(),
+                });
             }
             if domain == "device" && action == "control" {
                 return Some(

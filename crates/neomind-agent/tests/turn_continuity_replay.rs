@@ -794,7 +794,12 @@ async fn matrix_11_native_nudge_omits_text_json_and_restores_on_empty_array() {
         !retry_req.contains("[{\"name\""),
         "native-tools nudge must not inject text JSON-array instructions: {retry_req}"
     );
-    assert!(joined_content(&events).contains("我现在使用 shell 工具为您读取设备详情"));
+    let content = joined_content(&events);
+    assert!(content.contains("我现在使用 shell 工具为您读取设备详情"));
+    assert!(
+        !content.contains("[]"),
+        "degenerate [] from nudge round must not leak live into content stream: {content}"
+    );
 }
 
 /// Fault-injection #1: Real `FileWriteTool` + real `ShellTool` inside a

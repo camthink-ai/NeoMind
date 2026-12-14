@@ -60,6 +60,13 @@ export function WizardModelPicker({
   onUploadFile,
 }: WizardModelPickerProps) {
   const { t } = useTranslation(['plugins', 'common'])
+  const modelLabels = t('plugins:llm.models', { returnObjects: true }) as
+    | Record<string, { name?: string; notes?: string }>
+    | undefined
+  const getModelName = (m: BuiltinModelDef) =>
+    (modelLabels && typeof modelLabels === 'object' ? modelLabels[m.id]?.name : undefined) || m.name
+  const getModelNotes = (m: BuiltinModelDef) =>
+    (modelLabels && typeof modelLabels === 'object' ? modelLabels[m.id]?.notes : undefined) || m.notes
   const hint = detectPlatformHint()
   const vlmEntries = models.filter((m) => m.role === 'vlm')
   const selMainHasVision =
@@ -124,8 +131,8 @@ export function WizardModelPicker({
           .filter((m) => m.role !== 'vlm')
           .map((m) => {
             const selected = selectedModelId === m.id
-            const modelName = t(`plugins:llm.models.${m.id}.name`, { defaultValue: m.name })
-            const modelNotes = t(`plugins:llm.models.${m.id}.notes`, { defaultValue: m.notes })
+            const modelName = getModelName(m)
+            const modelNotes = getModelNotes(m)
             return (
               <button
                 key={m.id}
@@ -226,7 +233,7 @@ export function WizardModelPicker({
             {vlmEntries.map((m) => {
               const isInstalledCompanion = m.installed
               const running = status?.companion?.model_id === m.id && status.companion.running
-              const companionName = t(`plugins:llm.models.${m.id}.name`, { defaultValue: m.name })
+              const companionName = getModelName(m)
               return (
                 <div
                   key={m.id}
@@ -259,7 +266,7 @@ export function WizardModelPicker({
                     <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
                       {m.eligible === false && m.ineligible_reason
                         ? m.ineligible_reason
-                        : t(`plugins:llm.models.${m.id}.notes`, { defaultValue: m.notes })}
+                        : getModelNotes(m)}
                     </p>
                   </div>
                   {isInstalledCompanion ? (

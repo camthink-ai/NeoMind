@@ -2214,6 +2214,58 @@ impl NotifyCounter for HostNotifyPort {
     }
 }
 
+fn extract_agent_name_from_subject(subject: &str) -> String {
+    let trimmed = subject.trim();
+    let without_prefix = trimmed.strip_prefix("Agent ").unwrap_or(trimmed);
+    let without_suffix = [" completed (partial)", " completed", " alert", " failed"]
+        .iter()
+        .find_map(|suffix| without_prefix.strip_suffix(suffix))
+        .unwrap_or(without_prefix)
+        .trim();
+    if without_suffix.is_empty() {
+        "agent".to_string()
+    } else {
+        without_suffix.to_string()
+    }
+}
+
+fn infer_notification_severity(subject: &str, body: &str) -> MessageSeverity {
+    if subject.ends_with(" alert") {
+        return MessageSeverity::Warning;
+    }
+    if subject.ends_with(" failed") {
+        return MessageSeverity::Critical;
+    }
+
+    let mut inferred = MessageSeverity::Info;
+    for raw_line in body.lines() {
+        let line = raw_line
+            .trim()
+            .trim_start_matches(['-', '*', '#', ' '])
+            .trim();
+        let lower = line.to_ascii_lowercase();
+        let rest = if let Some(r) = lower.strip_prefix("severity:") {
+            r
+        } else if let Some(r) = lower.strip_prefix("severity**:") {
+            r
+        } else if let Some(r) = lower.strip_prefix("severity:**") {
+            r
+        } else {
+            continue;
+        };
+        let rest = rest.trim_start_matches('*').trim();
+        if rest.contains("emergency") {
+            return MessageSeverity::Emergency;
+        }
+        if rest.contains("critical") {
+            inferred = MessageSeverity::Critical;
+        } else if rest.contains("warning") && !matches!(inferred, MessageSeverity::Critical) {
+            inferred = MessageSeverity::Warning;
+        }
+    }
+    inferred
+}
+
 #[async_trait]
 impl NotifyPort for HostNotifyPort {
     async fn deliver(
@@ -2223,27 +2275,30 @@ impl NotifyPort for HostNotifyPort {
         body: &str,
         execution_id: &str,
     ) -> AgentResult<()> {
-        let severity = if subject.ends_with(" alert") {
-            MessageSeverity::Warning
+        let severity = infer_notification_severity(subject, body);
+        let agent_name = extract_agent_name_from_subject(subject);
+        let kind = if subject.ends_with(" alert") {
+            "alert"
         } else if subject.ends_with(" failed") {
-            MessageSeverity::Critical
+            "failed"
         } else {
-            MessageSeverity::Info
+            "complete"
         };
+        let dedup_key = format!("agent-exec:{execution_id}:{channel}:{kind}");
         let mut msg = NotifyMessage::new(
             "agent",
             severity,
             subject.to_string(),
             body.to_string(),
-            // Include channel in source so multi-channel fan-out on the same execution
-            // never collides in MessageManager's dedup cache.
-            format!("agent-exec:{execution_id}:{channel}"),
+            agent_name.clone(),
         );
         msg.source_type = "agent".into();
         msg.target_channels = Some(vec![channel.to_string()]);
         msg.metadata = Some(serde_json::json!({
             "execution_id": execution_id,
             "channel": channel,
+            "dedup_key": dedup_key,
+            "agent_name": agent_name,
         }));
         let (_stored, report) = self
             .message_manager
@@ -2281,6 +2336,20 @@ impl NotifyPort for HostNotifyPort {
                     if let Some(err) = report.failures.first() {
                         let reason = format!(
                             "Notification channel '{channel}' delivery failed: {err}. Message saved in-app only."
+                        );
+                        tracing::warn!(channel, execution_id, "{reason}");
+                        return Err(AgentError::Delivery(reason));
+                    }
+                    if !report.attempted && report.failures.is_empty() {
+                        let reason = format!(
+                            "Notification channel '{channel}' delivery suppressed (filtered out or deduplicated). Message saved in-app only."
+                        );
+                        tracing::warn!(channel, execution_id, "{reason}");
+                        return Err(AgentError::Delivery(reason));
+                    }
+                    if !report.delivered_any {
+                        let reason = format!(
+                            "Notification channel '{channel}' delivery did not succeed. Message saved in-app only."
                         );
                         tracing::warn!(channel, execution_id, "{reason}");
                         return Err(AgentError::Delivery(reason));
@@ -2891,5 +2960,145 @@ mod tests {
             serde_json::from_str(&sanitized).expect("pretty-printed JSON must stay parseable");
         assert_eq!(parsed["devices"].as_array().map(Vec::len), Some(6));
         assert_eq!(parsed["alert"], serde_json::json!(true));
+    }
+
+    #[tokio::test]
+    async fn host_notify_port_sets_clean_agent_source_metadata_and_body_severity() {
+        use neomind_messages::{MessageManager, MessageSeverity as MsgSev};
+
+        let manager = Arc::new(MessageManager::new());
+        let port = HostNotifyPort::new(manager.clone());
+
+        port.deliver(
+            "ops",
+            "Agent Cold Room Patrol completed",
+            "## Summary\n**Severity:** WARNING\nTemp drifted above setpoint.",
+            "exec_warn",
+        )
+        .await
+        .expect("deliver warning");
+
+        port.deliver(
+            "ops",
+            "Agent Cold Room Patrol completed (partial)",
+            "- Severity: CRITICAL\nChiller offline.",
+            "exec_crit",
+        )
+        .await
+        .expect("deliver critical");
+
+        port.deliver(
+            "ops",
+            "Agent Cold Room Patrol completed",
+            "Severity: EMERGENCY\nCompressor failure.",
+            "exec_emerg",
+        )
+        .await
+        .expect("deliver emergency");
+
+        port.deliver(
+            "ops",
+            "Agent Cold Room Patrol completed",
+            "All systems normal, no critical issues observed.",
+            "exec_info",
+        )
+        .await
+        .expect("deliver info");
+
+        let msgs = manager.list_messages().await;
+        assert_eq!(msgs.len(), 4);
+
+        let find_by_exec = |eid: &str| {
+            msgs.iter()
+                .find(|m| {
+                    m.metadata
+                        .as_ref()
+                        .and_then(|v| v.get("execution_id"))
+                        .and_then(|v| v.as_str())
+                        == Some(eid)
+                })
+                .cloned()
+                .unwrap()
+        };
+
+        let warn_msg = find_by_exec("exec_warn");
+        assert_eq!(warn_msg.source, "Cold Room Patrol");
+        assert_eq!(warn_msg.source_type, "agent");
+        assert_eq!(warn_msg.severity, MsgSev::Warning);
+        let warn_meta = warn_msg.metadata.as_ref().unwrap();
+        assert_eq!(warn_meta["agent_name"], "Cold Room Patrol");
+        assert_eq!(warn_meta["dedup_key"], "agent-exec:exec_warn:ops:complete");
+
+        // Same execution_id + channel for both on_complete (inferred WARNING)
+        // and on_alert (WARNING) must use distinct dedup keys so the alert is
+        // never suppressed by the completion summary.
+        port.deliver(
+            "ops",
+            "Agent Cold Room Patrol alert",
+            "Threshold crossed",
+            "exec_warn",
+        )
+        .await
+        .expect("alert after inferred-warning complete must deliver");
+        assert_eq!(manager.list_messages().await.len(), 5);
+
+        let crit_msg = find_by_exec("exec_crit");
+        assert_eq!(crit_msg.source, "Cold Room Patrol");
+        assert_eq!(crit_msg.severity, MsgSev::Critical);
+
+        let emerg_msg = find_by_exec("exec_emerg");
+        assert_eq!(emerg_msg.severity, MsgSev::Emergency);
+
+        let info_msg = find_by_exec("exec_info");
+        assert_eq!(info_msg.severity, MsgSev::Info);
+    }
+
+    #[tokio::test]
+    async fn host_notify_port_errors_when_channel_filter_suppresses_delivery() {
+        use neomind_messages::channels::ChannelFilter;
+        use neomind_messages::{Message as MsgRecord, MessageChannel, MessageManager};
+
+        struct OkChannel;
+
+        #[async_trait]
+        impl MessageChannel for OkChannel {
+            fn name(&self) -> &str {
+                "rule-only"
+            }
+            fn channel_type(&self) -> &str {
+                "webhook"
+            }
+            fn is_enabled(&self) -> bool {
+                true
+            }
+            async fn send(&self, _message: &MsgRecord) -> neomind_messages::Result<()> {
+                Ok(())
+            }
+        }
+
+        let manager = Arc::new(MessageManager::new());
+        {
+            let channels = manager.channels().await;
+            let guard = channels.write().await;
+            guard.register(Arc::new(OkChannel)).await;
+            guard
+                .set_filter(
+                    "rule-only",
+                    ChannelFilter {
+                        source_types: vec!["rule".to_string()],
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("set_filter");
+        }
+        let port = HostNotifyPort::new(manager);
+
+        let err = port
+            .deliver("rule-only", "Agent Patrol completed", "All OK", "exec_filt")
+            .await
+            .expect_err("filtered-out delivery must return Delivery error");
+        assert!(err.to_string().contains("suppressed"), "err={err}");
+        assert_eq!(port.deliveries(), 0);
     }
 }

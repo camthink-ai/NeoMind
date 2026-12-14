@@ -69,6 +69,10 @@ pub trait ImBridge: Send + Sync {
     async fn deep_link(&self, _token: &str) -> Option<String> {
         None
     }
+    /// Whether the bridge's background worker loop is currently running.
+    fn is_running(&self) -> bool {
+        true
+    }
 }
 
 /// Factory（沿用 MessageChannel factory 模式）。

@@ -44,7 +44,8 @@ impl TimeSeriesStore {
         let cutoff = if hours == 0 {
             now
         } else {
-            now - (hours as i64 * 3600)
+            let secs = i64::try_from(hours).ok()?.checked_mul(3600)?;
+            now.saturating_sub(secs)
         };
         (hours == 0 || cutoff < now).then_some(cutoff)
     }
@@ -80,6 +81,7 @@ impl TimeSeriesStore {
         let policy = self.retention_policy.read().await.clone();
         let now = Utc::now().timestamp();
         let mut total_removed: u64 = 0;
+        let mut in_place_removed: u64 = 0;
         let mut metrics_cleaned: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut retention_hours_cache: std::collections::HashMap<(String, String), Option<u64>> =
@@ -89,43 +91,34 @@ impl TimeSeriesStore {
         // series present in that shard has fully aged past `shard_end_ts`.
         if let Some(ref sm) = self.shards {
             let current_week = WeekKey::current_utc();
-            let closed: Vec<(WeekKey, i64, Arc<parking_lot::RwLock<Database>>)> = sm
-                .all_shards()
-                .into_iter()
-                .filter_map(|(wk, db)| {
-                    if wk < current_week {
-                        wk.bounds().map(|(_s, end_ts)| (wk, end_ts, db))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let closed_weeks = sm.closed_weeks_before(current_week);
 
             let mut dropped_series: std::collections::HashSet<(String, String)> =
                 std::collections::HashSet::new();
-            for (wk, shard_end_ts, shard_db) in closed {
-                let db_clone = Arc::clone(&shard_db);
-                let (shard_series, point_count): (Vec<(String, String)>, u64) =
-                    tokio::task::spawn_blocking(move || -> Result<_, Error> {
-                        let db_guard = db_clone.read();
-                        ensure_series_catalog_ready(&db_guard)?;
-                        let read_txn = db_guard.begin_read()?;
-                        let mut list = Vec::new();
-                        if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
-                            for res in cat.iter()? {
-                                let (k, _) = res?;
-                                let (sid, met) = k.value();
-                                list.push((sid.to_string(), met.to_string()));
-                            }
-                        }
-                        let len = match read_txn.open_table(TIMESERIES_TABLE) {
-                            Ok(t) => t.len()?,
-                            Err(redb::TableError::TableDoesNotExist(_)) => 0,
-                            Err(e) => {
-                                return Err(Error::Storage(format!("Failed to open table: {e}")))
-                            }
-                        };
-                        Ok((list, len))
+            for wk in closed_weeks {
+                let Some((_start_ts, shard_end_ts)) = wk.bounds() else {
+                    continue;
+                };
+                let Some(shard_handle) = sm.open_known(wk)? else {
+                    continue;
+                };
+                let shard_series: Vec<(String, String)> =
+                    tokio::task::spawn_blocking(move || -> Result<Vec<(String, String)>, Error> {
+                        Ok(shard_handle
+                            .with_read(|db_guard| -> Result<Vec<(String, String)>, Error> {
+                                ensure_series_catalog_ready(db_guard)?;
+                                let read_txn = db_guard.begin_read()?;
+                                let mut list = Vec::new();
+                                if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
+                                    for res in cat.iter()? {
+                                        let (k, _) = res?;
+                                        let (sid, met) = k.value();
+                                        list.push((sid.to_string(), met.to_string()));
+                                    }
+                                }
+                                Ok(list)
+                            })?
+                            .unwrap_or_default())
                     })
                     .await
                     .map_err(|e| Error::Storage(format!("shard retention probe error: {e}")))??;
@@ -155,10 +148,75 @@ impl TimeSeriesStore {
                 }
 
                 if all_expired {
-                    drop(shard_db);
-                    if sm.drop_shard(wk)? {
+                    let sm_clone = Arc::clone(sm);
+                    let cache_snapshot = retention_hours_cache.clone();
+                    let policy_snapshot = policy.clone();
+                    let dropped = tokio::task::spawn_blocking(
+                        move || -> Result<Option<(Vec<(String, String)>, u64)>, Error> {
+                            sm_clone.try_drop_shard_if(wk, |db_guard| {
+                                ensure_series_catalog_ready(db_guard)?;
+                                let read_txn = db_guard.begin_read()?;
+                                let mut live_series = Vec::new();
+                                if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
+                                    for res in cat.iter()? {
+                                        let (k, _) = res?;
+                                        let (sid, met) = k.value();
+                                        live_series.push((sid.to_string(), met.to_string()));
+                                    }
+                                }
+                                let point_count = match read_txn.open_table(TIMESERIES_TABLE) {
+                                    Ok(t) => t.len()?,
+                                    Err(redb::TableError::TableDoesNotExist(_)) => 0,
+                                    Err(e) => {
+                                        return Err(Error::Storage(format!(
+                                            "Failed to open table: {e}"
+                                        )))
+                                    }
+                                };
+                                // Refuse dropping if points exist without catalog entries
+                                if point_count > 0 && live_series.is_empty() {
+                                    return Ok(None);
+                                }
+                                for (src, met) in &live_series {
+                                    let hours_opt =
+                                        match cache_snapshot.get(&(src.clone(), met.clone())) {
+                                            Some(cached) => *cached,
+                                            None => {
+                                                // Newly arrived series during TOCTOU window: only drop
+                                                // if synchronous policy unequivocally expires it.
+                                                if policy_snapshot.image_retention_hours.is_some()
+                                                    && !src.starts_with("system:")
+                                                {
+                                                    return Ok(None);
+                                                }
+                                                if src.starts_with("system:") {
+                                                    policy_snapshot.system_metrics_retention_hours
+                                                } else {
+                                                    policy_snapshot.get_retention_hours("", met)
+                                                }
+                                            }
+                                        };
+                                    let Some(hours) = hours_opt else {
+                                        return Ok(None);
+                                    };
+                                    let Some(cutoff) = Self::cutoff_for_hours(now, hours) else {
+                                        return Ok(None);
+                                    };
+                                    if cutoff <= shard_end_ts {
+                                        return Ok(None);
+                                    }
+                                }
+                                drop(read_txn);
+                                Ok(Some((live_series, point_count)))
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(|e| Error::Storage(format!("shard drop join error: {e}")))??;
+
+                    if let Some((dropped_list, point_count)) = dropped {
                         total_removed += point_count;
-                        for (src, met) in shard_series {
+                        for (src, met) in dropped_list {
                             metrics_cleaned.insert(format!("{}:{}", src, met));
                             self.latest_cache.invalidate(&(src.clone(), met.clone()));
                             dropped_series.insert((src, met));
@@ -187,16 +245,18 @@ impl TimeSeriesStore {
                 let mut pairs: std::collections::BTreeSet<(String, String)> =
                     std::collections::BTreeSet::new();
                 for db in &dbs {
-                    let db_guard = db.read();
-                    ensure_series_catalog_ready(&db_guard)?;
-                    let read_txn = db_guard.begin_read()?;
-                    if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
-                        for result in cat.iter()? {
-                            let (key, _) = result?;
-                            let (source_id, metric) = key.value();
-                            pairs.insert((source_id.to_string(), metric.to_string()));
+                    db.with_read(|db_guard| -> Result<(), Error> {
+                        ensure_series_catalog_ready(db_guard)?;
+                        let read_txn = db_guard.begin_read()?;
+                        if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
+                            for result in cat.iter()? {
+                                let (key, _) = result?;
+                                let (source_id, metric) = key.value();
+                                pairs.insert((source_id.to_string(), metric.to_string()));
+                            }
                         }
-                    }
+                        Ok(())
+                    })?;
                 }
                 Ok(pairs)
             })
@@ -219,7 +279,9 @@ impl TimeSeriesStore {
                         .delete_range(source_id, metric, i64::MIN, cutoff)
                         .await?;
                     if removed > 0 {
-                        total_removed += removed as u64;
+                        let removed_u64 = removed as u64;
+                        total_removed += removed_u64;
+                        in_place_removed += removed_u64;
                         metrics_cleaned.insert(metric_key.clone());
                         if !self.has_any_point(source_id, metric).await {
                             self.metrics_info.remove(&metric_key);
@@ -237,11 +299,11 @@ impl TimeSeriesStore {
         }
 
         const AUTO_COMPACT_MIN_REMOVED: u64 = 10_000;
-        if total_removed >= AUTO_COMPACT_MIN_REMOVED {
+        if in_place_removed >= AUTO_COMPACT_MIN_REMOVED {
             if let Err(e) = self.compact().await {
                 tracing::warn!(
                     category = "storage",
-                    points_removed = total_removed,
+                    points_removed = in_place_removed,
                     error = %e,
                     "Post-retention telemetry compaction failed"
                 );
@@ -293,19 +355,17 @@ impl TimeSeriesStore {
         let (src, met) = (source_id.to_string(), metric.to_string());
         tokio::task::spawn_blocking(move || {
             for db in dbs {
-                let db_guard = db.read();
-                let Ok(read_txn) = db_guard.begin_read() else {
-                    continue;
-                };
-                let Ok(table) = read_txn.open_table(TIMESERIES_TABLE) else {
-                    continue;
-                };
-                let Ok(mut range) = table.range(
-                    (src.as_str(), met.as_str(), i64::MIN)..=(src.as_str(), met.as_str(), i64::MAX),
-                ) else {
-                    continue;
-                };
-                if range.next().is_some() {
+                if let Ok(Some(true)) = db.with_read(|db_guard| -> Result<bool, Error> {
+                    let read_txn = db_guard.begin_read()?;
+                    let Ok(table) = read_txn.open_table(TIMESERIES_TABLE) else {
+                        return Ok(false);
+                    };
+                    let mut range = table.range(
+                        (src.as_str(), met.as_str(), i64::MIN)
+                            ..=(src.as_str(), met.as_str(), i64::MAX),
+                    )?;
+                    Ok(range.next().is_some())
+                }) {
                     return true;
                 }
             }

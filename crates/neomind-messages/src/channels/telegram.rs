@@ -8,6 +8,24 @@ use super::super::{Error, Message, MessageSeverity, Result};
 #[cfg(feature = "telegram")]
 use super::MessageChannel;
 
+/// Normalize a Telegram Bot API token: trim whitespace and strip an optional
+/// leading `"bot"` prefix when followed by `<digits>:<secret>`.
+#[cfg(feature = "telegram")]
+fn normalize_bot_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("bot") {
+        if let Some((id, secret)) = rest.split_once(':') {
+            if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && !secret.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    Some(trimmed.to_string())
+}
+
 /// Telegram channel for sending messages via Bot API.
 #[cfg(feature = "telegram")]
 #[derive(Clone)]
@@ -35,11 +53,13 @@ impl std::fmt::Debug for TelegramChannel {
 impl TelegramChannel {
     pub fn new(name: String, token: String, chat_id: String) -> Self {
         let client = super::channel_http_client();
+        let normalized_token =
+            normalize_bot_token(&token).unwrap_or_else(|| token.trim().to_string());
         Self {
             name,
             enabled: true,
-            token,
-            chat_id,
+            token: normalized_token,
+            chat_id: chat_id.trim().to_string(),
             client,
         }
     }
@@ -49,7 +69,7 @@ impl TelegramChannel {
         self
     }
 
-    fn format_message(&self, message: &Message) -> String {
+    fn format_with_parts(&self, message: &Message, title_raw: &str, body_raw: &str) -> String {
         let severity_emoji = match message.severity {
             MessageSeverity::Info => "ℹ️",
             MessageSeverity::Warning => "⚠️",
@@ -64,6 +84,10 @@ impl TelegramChannel {
             MessageSeverity::Emergency => "EMERGENCY",
         };
 
+        let display_source = super::format::format_display_source(message);
+        let local_time = super::format::format_local_timestamp(&message.timestamp);
+        let body_html = super::format::markdown_to_telegram_html(body_raw);
+
         format!(
             "{emoji} <b>{title}</b>\n\n\
              <b>Severity:</b> {severity_label}\n\
@@ -72,12 +96,54 @@ impl TelegramChannel {
              {body}\n\n\
              <i>Sent by NeoMind Edge AI Platform</i>",
             emoji = severity_emoji,
-            title = html_escape(&message.title),
+            title = html_escape(title_raw),
             severity_label = severity_label,
-            source = html_escape(&message.source),
-            time = message.timestamp.format("%Y-%m-%d %H:%M:%S"),
-            body = html_escape(&message.message),
+            source = html_escape(&display_source),
+            time = html_escape(&local_time),
+            body = body_html,
         )
+    }
+
+    fn format_message(&self, message: &Message) -> String {
+        const TELEGRAM_MAX_CHARS: usize = 4096;
+
+        let total_body_chars = message.message.chars().count();
+        let mut body_limit = total_body_chars.min(TELEGRAM_MAX_CHARS);
+
+        loop {
+            let body_slice = if body_limit < total_body_chars {
+                super::format::truncate_chars(&message.message, body_limit)
+            } else {
+                message.message.clone()
+            };
+            let rendered = self.format_with_parts(message, &message.title, &body_slice);
+            let rendered_chars = rendered.chars().count();
+            if rendered_chars <= TELEGRAM_MAX_CHARS {
+                return rendered;
+            }
+            if body_limit == 0 {
+                break;
+            }
+            let excess = rendered_chars - TELEGRAM_MAX_CHARS;
+            body_limit = body_limit.saturating_sub(excess.max(32));
+        }
+
+        // Fallback when even an empty body exceeds 4096 chars due to a huge title/source.
+        let total_title_chars = message.title.chars().count();
+        let mut title_limit = total_title_chars.min(512);
+        loop {
+            let title_slice = super::format::truncate_chars(&message.title, title_limit);
+            let rendered = self.format_with_parts(message, &title_slice, "");
+            let rendered_chars = rendered.chars().count();
+            if rendered_chars <= TELEGRAM_MAX_CHARS || title_limit == 0 {
+                if rendered_chars <= TELEGRAM_MAX_CHARS {
+                    return rendered;
+                }
+                return super::format::truncate_chars(&rendered, TELEGRAM_MAX_CHARS);
+            }
+            let excess = rendered_chars - TELEGRAM_MAX_CHARS;
+            title_limit = title_limit.saturating_sub(excess.max(16));
+        }
     }
 
     fn api_url(&self) -> String {
@@ -113,21 +179,7 @@ impl MessageChannel for TelegramChannel {
             return Err(Error::ChannelDisabled(self.name.clone()));
         }
 
-        let original = self.format_message(message);
-
-        // Telegram message limit is 4096 characters (Unicode codepoints).
-        // Truncate on a character boundary — the previous byte-index slice
-        // (`&text[..4090]`) panicked whenever a multi-byte character
-        // (Chinese, emoji) straddled the cut, taking down the entire
-        // delivery loop for all subsequent channels.
-        let text_owned: String = if original.chars().count() > 4095 {
-            let mut truncated: String = original.chars().take(4094).collect();
-            truncated.push('…');
-            truncated
-        } else {
-            original
-        };
-        let text: &str = &text_owned;
+        let text = self.format_message(message);
 
         let body = serde_json::json!({
             "chat_id": self.chat_id,
@@ -150,15 +202,22 @@ impl super::ChannelFactory for TelegramChannelFactory {
     }
 
     fn create(&self, config: &serde_json::Value) -> Result<std::sync::Arc<dyn MessageChannel>> {
-        let token = config
+        let raw_token = config
             .get("token")
             .and_then(|v| v.as_str())
             .ok_or_else(|| Error::InvalidConfiguration("Missing token".to_string()))?;
 
+        let token = normalize_bot_token(raw_token).ok_or_else(|| {
+            Error::InvalidConfiguration("Telegram token cannot be empty".to_string())
+        })?;
+
         let chat_id = config
             .get("chat_id")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| Error::InvalidConfiguration("Missing chat_id".to_string()))?;
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::InvalidConfiguration("Missing or empty chat_id".to_string()))?
+            .to_string();
 
         let name = config
             .get("name")
@@ -166,7 +225,7 @@ impl super::ChannelFactory for TelegramChannelFactory {
             .unwrap_or("telegram")
             .to_string();
 
-        let mut channel = TelegramChannel::new(name, token.to_string(), chat_id.to_string());
+        let mut channel = TelegramChannel::new(name, token, chat_id);
 
         if !config
             .get("enabled")
@@ -264,5 +323,43 @@ mod tests {
     fn test_html_escape() {
         assert_eq!(html_escape("<script>"), "&lt;script&gt;");
         assert_eq!(html_escape("a & b"), "a &amp; b");
+    }
+
+    #[test]
+    fn telegram_normalizes_bot_prefix_and_rejects_empty() {
+        let ch = TelegramChannel::new(
+            "tg".into(),
+            "  bot123456:ABC_xyz  ".into(),
+            " -1001 ".into(),
+        );
+        assert_eq!(
+            ch.api_url(),
+            "https://api.telegram.org/bot123456:ABC_xyz/sendMessage"
+        );
+        assert_eq!(ch.chat_id, "-1001");
+
+        let factory = TelegramChannelFactory;
+        assert!(factory
+            .create(&serde_json::json!({"token": "   ", "chat_id": "123"}))
+            .is_err());
+        assert!(factory
+            .create(&serde_json::json!({"token": "123:ABC", "chat_id": "   "}))
+            .is_err());
+    }
+
+    #[test]
+    fn telegram_truncates_before_html_without_breaking_tags() {
+        let ch = TelegramChannel::new("tg".into(), "123:ABC".into(), "-100".into());
+        let mut msg = make_test_message();
+        // Heavy '&' and '<' expansion: 2500 chars expand well past 4096 in HTML.
+        msg.message = "**传感器**: a < b & c > d\n".repeat(300);
+        let html = ch.format_message(&msg);
+        assert!(
+            html.chars().count() <= 4096,
+            "exceeded 4096 chars: {}",
+            html.chars().count()
+        );
+        assert!(html.ends_with("<i>Sent by NeoMind Edge AI Platform</i>"));
+        assert_eq!(html.matches("<b>").count(), html.matches("</b>").count());
     }
 }

@@ -41,11 +41,9 @@ pub(super) fn run_tool_commit<'a>(
                 // decoration; those annotations are not new information.
                 let mut round_progress_results: Vec<(String, String)> = Vec::new();
                 let mut round_has_errors = false;
-                let mut round_had_verified_success = false;
                 let mut round_had_recovery_success = false;
                 let mut round_other_progress = false;
                 let mut round_had_skill = false;
-                let mut round_had_help = false;
                 let mut round_had_successful_mutation = false;
                 let mut this_round_success_sigs: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
@@ -78,17 +76,20 @@ pub(super) fn run_tool_commit<'a>(
                     }
                     yield PhaseItem::Event(AgentEvent::tool_call_start_round(&name, exec_arguments.clone(), rt.tool_iteration_count + 1));
 
+                    let resumed = matches!(
+                        &execution.result,
+                        Ok(out) if out.data.get("_operation_resume").and_then(|v| v.as_bool()) == Some(true)
+                            || out.data.get("_not_reexecuted").and_then(|v| v.as_bool()) == Some(true)
+                    );
+
                     // Mutation-flavored SHELL commands that effectively
-                    // SUCCEEDED this turn, as raw strings — feeds the
+                    // SUCCEEDED this turn (and were actually executed, not
+                    // PreferKnown resumes), as raw strings — feeds the
                     // turn-end completeness note.
-                    if real_name == "shell" {
+                    if !resumed && real_name == "shell" {
                         if let Some(cmd) =
                             exec_arguments.get("command").and_then(|v| v.as_str())
                         {
-                            if super::super::guard::is_shell_help_command(cmd) {
-                                round_had_help = true;
-                                rt.skill_exploration.observe_shell_command(cmd);
-                            }
                             if matches!(
                                 &execution.result,
                                 Ok(out) if crate::toolkit::tool::effective_success("shell", out)
@@ -106,7 +107,8 @@ pub(super) fn run_tool_commit<'a>(
                                 }
                             }
                         }
-                    } else if real_name == "device_command"
+                    } else if !resumed
+                        && real_name == "device_command"
                         && matches!(
                             &execution.result,
                             Ok(out) if crate::toolkit::tool::effective_success("device_command", out)
@@ -124,10 +126,6 @@ pub(super) fn run_tool_commit<'a>(
                     }
                     // Round 2: finalize Operation status + confirm steps.
                     // PreferKnown resume skips finalize (already terminal).
-                    let resumed = matches!(
-                        &execution.result,
-                        Ok(out) if out.data.get("_operation_resume").and_then(|v| v.as_bool()) == Some(true)
-                    );
                     {
                         let mut state = rt.internal_state.write().await;
                         if crate::tool_graph::is_enabled() {
@@ -154,12 +152,14 @@ pub(super) fn run_tool_commit<'a>(
                                 state.persist_op_ledger_terminal_best_effort();
                             }
                         }
-                        if matches!(
-                            &execution.result,
-                            Ok(out) if crate::toolkit::tool::effective_success(
-                                &real_name, out
+                        if !resumed
+                            && matches!(
+                                &execution.result,
+                                Ok(out) if crate::toolkit::tool::effective_success(
+                                    &real_name, out
+                                )
                             )
-                        ) {
+                        {
                             let result_body = match &execution.result {
                                 Ok(out) => out.data.to_string(),
                                 Err(e) => e.to_string(),
@@ -285,9 +285,6 @@ pub(super) fn run_tool_commit<'a>(
                         mut edit_is_reused,
                     ) = (String::new(), false, false, None::<String>, false);
                     if succeeded {
-                        if !matches!(real_name.as_str(), "file_write" | "file_edit") {
-                            round_had_verified_success = true;
-                        }
                         if !is_identical_noop_write
                             && (real_name != "skill" || is_skill_mutation)
                         {
@@ -392,9 +389,11 @@ pub(super) fn run_tool_commit<'a>(
                                 format!("{}|{}", canonical_sig, outcome)
                             };
                             round_other_progress |= rt.seen_non_skill_outcomes.insert(progress_key);
-                            round_had_successful_mutation |= (real_name == "shell" && super::super::intent::is_mutation_command(&command.to_lowercase()))
-                                || matches!(real_name.as_str(), "run_now" | "file_write" | "file_edit" | "image_edit")
-                                || is_skill_mutation;
+                            if !resumed {
+                                round_had_successful_mutation |= (real_name == "shell" && super::super::intent::is_mutation_command(&command.to_lowercase()))
+                                    || matches!(real_name.as_str(), "run_now" | "file_write" | "file_edit" | "image_edit")
+                                    || is_skill_mutation;
+                            }
                         }
                     }
                     round_has_errors |= !succeeded;
@@ -597,15 +596,12 @@ pub(super) fn run_tool_commit<'a>(
                         tracing::debug!("Added '{}' to recently executed tools (now: {:?})", name, rt.recently_executed_tools);
                     }
                 }
-                // Track actual shell commands for list-only dead end detection
                 let shell_ran_this_round = tool_calls_to_execute
                     .iter()
                     .any(|tc| tc.name == "shell");
-                let mut round_shell_cmds: Vec<String> = Vec::new();
                 for tc in &tool_calls_to_execute {
                     if tc.name == "shell" {
                         if let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str()) {
-                            round_shell_cmds.push(cmd.to_string());
                             rt.recently_executed_commands.push_back(cmd.to_string());
                             if rt.recently_executed_commands.len() > 20 {
                                 rt.recently_executed_commands.pop_front();
@@ -646,53 +642,6 @@ pub(super) fn run_tool_commit<'a>(
                                     streak, key, round_has_errors
                                 );
                             }
-                        }
-                    }
-                }
-
-                // === STATED-INTENT MISMATCH (fires once per turn) ===
-                // Rounds 25-37 of the 2026-10-10 tomato-clock session
-                // each SAID "Let me use the neomind dashboard
-                // add-components command" while running file_write /
-                // skill load instead — every other guard passed (tools
-                // were called, they were not all read-only, narration
-                // was not tool-less). Compare this round's narration
-                // against this round's shell commands and queue the
-                // directive when repetition crosses the threshold.
-                {
-                    let narration = remove_tool_calls_from_response(&rt.content_before_tools);
-                    super::super::intent::promise_tracker_step(
-                        &narration,
-                        &round_shell_cmds,
-                        &mut rt.promised_cmd,
-                        &mut rt.promise_rounds,
-                    );
-                    if !rt.guards_disabled
-                        && super::super::guard::should_inject_promise_directive(
-                            rt.promise_rounds,
-                            rt.promise_directive_sent,
-                        )
-                    {
-                        if let Some(cmd) = rt.promised_cmd.clone() {
-                            rt.promise_directive_sent = true;
-                            rt.guard_ledger.record(
-                                super::super::guard::GuardKind::PromiseDirective,
-                                super::super::guard::GuardOutcome::Fired,
-                                rt.tool_iteration_count + 1,
-                                "repeated_promise",
-                            );
-                            tracing::warn!(
-                                promised = %cmd,
-                                rounds = rt.promise_rounds,
-                                "Stated-intent mismatch — same command promised without execution, injecting directive"
-                            );
-                            rt.promise_directive_pending = Some(
-                                super::super::intent::build_unkept_promise_directive(
-                                    &cmd,
-                                    rt.promise_rounds,
-                                    &narration,
-                                ),
-                            );
                         }
                     }
                 }
@@ -800,35 +749,6 @@ pub(super) fn run_tool_commit<'a>(
                     };
                     yield PhaseItem::Event(AgentEvent::progress(progress_msg, "summarizing", 0));
                 }
-                // Read-only streak force-end: the act-now directive was
-                // injected and the model STILL produced another all-
-                // read-only round (production 2026-11-02: 30-round
-                // list/skill cycles — advisory text does not stop a
-                // looping small model). End the turn instead of granting
-                // another round; the forced-summary path below produces
-                // the text reply, with the honesty directive attached.
-                let read_only_loop_terminated = rt.behavioral_guards
-                    && !rt.guards_disabled
-                    && rt.explore_recovery_nudged
-                    && rt.post_dead_end_read_only_rounds >= 3;
-                if read_only_loop_terminated {
-                    rt.guard_ledger.record(
-                        super::super::guard::GuardKind::ReadOnlyStreak,
-                        super::super::guard::GuardOutcome::Fired,
-                        rt.tool_iteration_count + 1,
-                        "directive_ignored_force_end",
-                    );
-                    tracing::warn!(
-                        consecutive_read_only = rt.post_dead_end_read_only_rounds,
-                        "Read-only loop ignored the act-now directive — forcing turn end"
-                    );
-                    yield PhaseItem::Event(AgentEvent::progress(
-                        "No new information after repeated read-only calls — generating final response..."
-                            .to_string(),
-                        "summarizing",
-                        0,
-                    ));
-                }
                 // Sync dynamic `_new_operation` schema exposure after this
                 // round's operations settled in TaskState (only tools with a
                 // terminal Succeeded/Failed/Unknown write expose it).
@@ -845,11 +765,6 @@ pub(super) fn run_tool_commit<'a>(
 
                 // Tools in a batch execute concurrently. Decide progress only
                 // after ALL results, independent of their emission order.
-                rt.skill_exploration.observe_round_end(
-                    round_had_skill,
-                    round_had_help,
-                    round_had_successful_mutation,
-                );
                 if round_had_successful_mutation {
                     rt.skill_exploration = super::super::guard::SkillExplorationBudget::default();
                 }
@@ -878,33 +793,11 @@ pub(super) fn run_tool_commit<'a>(
                         "summarizing", 0,
                     ));
                 }
-                let thrash_loop_terminated = rt.behavioral_guards
-                    && !rt.guards_disabled
-                    && rt.thrash_guard.observe_round(
-                        round_has_errors,
-                        round_had_verified_success,
-                    );
-                if thrash_loop_terminated {
-                    tracing::warn!(
-                        rounds = rt.tool_iteration_count + 1,
-                        consecutive_failed_rounds = rt.thrash_guard.consecutive_failed_rounds,
-                        unverified_failure_streak = rt.thrash_guard.unverified_failure_streak,
-                        "Repeated tool failures without verified progress — forcing turn end"
-                    );
-                    yield PhaseItem::Event(AgentEvent::progress(
-                        "Repeated tool failures without verified progress — generating final response..."
-                            .to_string(),
-                        "summarizing",
-                        0,
-                    ));
-                }
                 let post_obs = super::super::turn_policy::PostToolObservation {
                     wall_clock_exhausted,
                     chat_repeating,
-                    read_only_loop_terminated,
                     try_guide_recovery,
                     skill_exploration_exhausted,
-                    thrash_loop_terminated,
                     iteration_at_cap: rt.tool_iteration_count >= MAX_TOOL_ITERATIONS - 1,
                 };
                 let post_decision = super::super::turn_policy::decide_post_tool(&post_obs);
@@ -912,27 +805,6 @@ pub(super) fn run_tool_commit<'a>(
                     post_decision,
                     super::super::turn_policy::NextAction::FinalizeWithSummary { .. }
                 );
-                let should_continue = !force_summary;
-                // Pre-exhaustion action-exit hint: if the user asked for a
-                // concrete mutation and the matching domain guide is already
-                // in context, emit one lightweight reminder before the
-                // exploration budget exhausts (helps break `skill ↔ --help`
-                // stalls without modifying the system prompt).
-                if should_continue && !try_guide_recovery {
-                    if let Some(hint) = rt.skill_exploration.action_exit_hint(
-                        &rt.user_message,
-                        &rt.successful_mutations,
-                        rt.no_execution_requested,
-                    ) {
-                        rt.guard_ledger.record(
-                            super::super::guard::GuardKind::SkillActionExitHint,
-                            super::super::guard::GuardOutcome::Fired,
-                            rt.tool_iteration_count + 1,
-                            "guide_loaded_exit_to_action",
-                        );
-                        rt.skill_action_exit_hint_pending = Some(hint);
-                    }
-                }
                 // === Save assistant message with tool_calls BEFORE tool results ===
                 let response_to_save = if rt.content_before_tools.is_empty() {
                     String::new()
@@ -981,7 +853,7 @@ pub(super) fn run_tool_commit<'a>(
                 // lost when compact_memory_mid_task modified state.memory).
 
                 // If we should continue the ReAct loop, save round state and loop back
-                if should_continue {
+                if !force_summary {
                     rt.tool_iteration_count += 1;
 
                     // Save per-round thinking and content for persistence

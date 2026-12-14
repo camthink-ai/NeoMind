@@ -92,36 +92,128 @@ impl SlackChannel {
 
     fn format_message(&self, message: &Message) -> serde_json::Value {
         let emoji = Self::format_severity_emoji(&message.severity);
-        let severity_text = format!("{} *{}*", emoji, message.severity);
+        let severity_upper = message.severity.as_str().to_uppercase();
+        let severity_text = format!("{} *{}*", emoji, severity_upper);
+        let header_text =
+            super::format::truncate_chars(&format!("{} {}", emoji, message.title), 150);
+        let display_source = super::format::format_display_source(message)
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let local_time = super::format::format_local_timestamp(&message.timestamp);
+
+        let converted = super::format::markdown_to_slack_mrkdwn(&message.message);
+        let body_mrkdwn = if converted.trim().is_empty() {
+            "(no details)".to_string()
+        } else {
+            converted
+        };
+        let chunks = split_mrkdwn_blocks(&body_mrkdwn, 2900, 8);
+
+        let mut blocks = vec![
+            serde_json::json!({
+                "type": "header",
+                "text": { "type": "plain_text", "text": header_text }
+            }),
+            serde_json::json!({
+                "type": "section",
+                "fields": [
+                    { "type": "mrkdwn", "text": format!("*Severity:* {}", severity_text) },
+                    { "type": "mrkdwn", "text": format!("*Source:* {}", display_source) },
+                    { "type": "mrkdwn", "text": format!("*Time:* {}", local_time) }
+                ]
+            }),
+        ];
+
+        for chunk in chunks {
+            blocks.push(serde_json::json!({
+                "type": "section",
+                "text": { "type": "mrkdwn", "text": chunk }
+            }));
+        }
+
+        blocks.push(serde_json::json!({
+            "type": "context",
+            "elements": [
+                { "type": "mrkdwn", "text": format!("Sent by NeoMind Edge AI Platform · {} · {}", display_source, local_time) }
+            ]
+        }));
 
         serde_json::json!({
-            "text": format!("[{}] {}", message.severity, message.title),
-            "blocks": [
-                {
-                    "type": "header",
-                    "text": { "type": "plain_text", "text": format!("{} {}", emoji, message.title) }
-                },
-                {
-                    "type": "section",
-                    "fields": [
-                        { "type": "mrkdwn", "text": format!("*Severity:* {}", severity_text) },
-                        { "type": "mrkdwn", "text": format!("*Source:* {}", message.source) },
-                        { "type": "mrkdwn", "text": format!("*Time:* {}", message.timestamp.format("%Y-%m-%d %H:%M:%S")) }
-                    ]
-                },
-                {
-                    "type": "section",
-                    "text": { "type": "mrkdwn", "text": message.message.clone() }
-                },
-                {
-                    "type": "context",
-                    "elements": [
-                        { "type": "mrkdwn", "text": "Sent by NeoMind Edge AI Platform" }
-                    ]
-                }
-            ]
+            "text": super::format::truncate_chars(&format!("[{}] {}", severity_upper, message.title), 300),
+            "blocks": blocks
         })
     }
+}
+
+/// Split a `mrkdwn` body into section chunks of at most `max_chars` characters
+/// on line boundaries, capped at `max_blocks` with a truncation notice if exceeded.
+#[cfg(feature = "slack")]
+fn split_mrkdwn_blocks(text: &str, max_chars: usize, max_blocks: usize) -> Vec<String> {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_chars = 0usize;
+
+    for line in text.split('\n') {
+        let line_chars = line.chars().count();
+        if line_chars > max_chars {
+            if !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+                current_chars = 0;
+            }
+            let mut buf = String::new();
+            let mut buf_chars = 0usize;
+            for ch in line.chars() {
+                if buf_chars >= max_chars {
+                    chunks.push(std::mem::take(&mut buf));
+                    buf_chars = 0;
+                }
+                buf.push(ch);
+                buf_chars += 1;
+            }
+            if !buf.is_empty() {
+                current = buf;
+                current_chars = buf_chars;
+            }
+            continue;
+        }
+
+        let added = if current.is_empty() {
+            line_chars
+        } else {
+            line_chars + 1
+        };
+        if current_chars + added > max_chars && !current.is_empty() {
+            chunks.push(std::mem::take(&mut current));
+            current = line.to_string();
+            current_chars = line_chars;
+        } else {
+            if !current.is_empty() {
+                current.push('\n');
+            }
+            current.push_str(line);
+            current_chars += added;
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+
+    if chunks.len() > max_blocks && max_blocks > 0 {
+        let notice = "… _(message truncated due to Slack block limit)_";
+        let notice_chars = notice.chars().count();
+        chunks.truncate(max_blocks);
+        let last_idx = max_blocks - 1;
+        let allowed = max_chars.saturating_sub(notice_chars + 2);
+        let trimmed_last = super::format::truncate_chars(&chunks[last_idx], allowed);
+        chunks[last_idx] = if trimmed_last.is_empty() {
+            super::format::truncate_chars(notice, max_chars)
+        } else {
+            format!("{trimmed_last}\n\n{notice}")
+        };
+    }
+
+    chunks
 }
 
 #[cfg(feature = "slack")]
@@ -148,7 +240,49 @@ impl MessageChannel for SlackChannel {
 
         let body = self.format_message(message);
 
-        super::post_json("Slack", &self.client, &self.webhook_url, &body).await
+        let response = self
+            .client
+            .post(&self.webhook_url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+                Error::SendFailed(format!("Slack request failed: {scrubbed}"))
+            })?;
+
+        let status = response.status();
+        let raw_text = response.text().await.map_err(|e| {
+            let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+            Error::SendFailed(format!("Slack failed to read response body: {scrubbed}"))
+        })?;
+        let trimmed = raw_text.trim();
+
+        if !status.is_success() {
+            let snippet = super::format::truncate_chars(trimmed, 512);
+            return Err(Error::SendFailed(format!(
+                "Slack error {status}: {snippet}"
+            )));
+        }
+
+        if trimmed.eq_ignore_ascii_case("ok") {
+            return Ok(());
+        }
+
+        if let Some(err) = super::detect_error_body(trimmed) {
+            return Err(Error::SendFailed(format!("Slack reported error: {err}")));
+        }
+
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if json.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                return Ok(());
+            }
+        }
+
+        let snippet = super::format::truncate_chars(trimmed, 200);
+        Err(Error::SendFailed(format!(
+            "Slack unexpected response: {snippet}"
+        )))
     }
 }
 
@@ -253,9 +387,87 @@ mod tests {
         let msg = make_test_message();
         let body = channel.format_message(&msg);
 
-        assert!(body["text"].as_str().unwrap().contains("Warning"));
+        assert!(body["text"].as_str().unwrap().contains("WARNING"));
         let blocks = body["blocks"].as_array().unwrap();
         assert!(!blocks.is_empty());
+        assert!(blocks[0]["text"]["text"].as_str().unwrap().chars().count() <= 150);
+    }
+
+    #[test]
+    fn slack_formats_header_limit_blank_body_and_multi_blocks() {
+        let channel = SlackChannel::new(
+            "test".to_string(),
+            "https://hooks.slack.com/services/T/B/X".to_string(),
+        );
+
+        // Blank body becomes "(no details)" and header is truncated <= 150 chars.
+        let mut blank_msg = make_test_message();
+        blank_msg.title = "A".repeat(200);
+        blank_msg.message = "   \n  ".to_string();
+        let body = channel.format_message(&blank_msg);
+        let header = body["blocks"][0]["text"]["text"].as_str().unwrap();
+        assert_eq!(header.chars().count(), 150);
+        assert!(header.ends_with('…'));
+        assert_eq!(body["blocks"][2]["text"]["text"], "(no details)");
+
+        // Huge multi-line body splits into <= 8 section blocks, each <= 2900 chars.
+        let mut huge_msg = make_test_message();
+        huge_msg.message = (0..600)
+            .map(|i| format!("Line {i:04}: telemetry reading nominal across sensor cluster"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let huge_body = channel.format_message(&huge_msg);
+        let blocks = huge_body["blocks"].as_array().unwrap();
+        // header (1) + fields (1) + <=8 sections + context (1) <= 11 blocks
+        assert!(blocks.len() <= 11, "too many blocks: {}", blocks.len());
+        let section_texts: Vec<&str> = blocks
+            .iter()
+            .filter(|b| b["type"] == "section" && b.get("text").is_some())
+            .map(|b| b["text"]["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(section_texts.len(), 8);
+        for t in &section_texts {
+            assert!(t.chars().count() <= 2900);
+        }
+        assert!(section_texts[7].contains("truncated"));
+    }
+
+    #[tokio::test]
+    async fn slack_send_handles_ok_and_error_bodies() {
+        use axum::{http::StatusCode, routing::post, Router};
+
+        let app = Router::new()
+            .route("/ok", post(|| async { (StatusCode::OK, "ok") }))
+            .route(
+                "/bad_text",
+                post(|| async { (StatusCode::OK, "invalid_payload") }),
+            )
+            .route(
+                "/bad_400",
+                post(|| async { (StatusCode::BAD_REQUEST, "invalid_blocks") }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let msg = make_test_message();
+
+        let ok_ch = SlackChannel::new("s1".into(), format!("http://{addr}/ok"));
+        ok_ch.send(&msg).await.expect("plain text 'ok' succeeds");
+
+        let bad_text_ch = SlackChannel::new("s2".into(), format!("http://{addr}/bad_text"));
+        let err = bad_text_ch.send(&msg).await.unwrap_err().to_string();
+        assert!(err.contains("invalid_payload"), "{err}");
+
+        let bad_400_ch = SlackChannel::new("s3".into(), format!("http://{addr}/bad_400"));
+        let err400 = bad_400_ch.send(&msg).await.unwrap_err().to_string();
+        assert!(
+            err400.contains("400") && err400.contains("invalid_blocks"),
+            "{err400}"
+        );
     }
 
     #[test]

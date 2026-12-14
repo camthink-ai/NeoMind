@@ -289,15 +289,19 @@ impl ChatLoopProgress {
 /// it lacks a needed capability or keeps hitting permission/environment errors.
 /// Resets cleanly whenever ANY non-`file_write`/`file_edit` tool succeeds with
 /// zero errors, so legitimate multi-step workflows are never interrupted.
+#[cfg(test)]
 const THRASH_CONSECUTIVE_FAILED_LIMIT: usize = 5;
+#[cfg(test)]
 const THRASH_UNVERIFIED_FAILURE_LIMIT: usize = 6;
 
+#[cfg(test)]
 #[derive(Default, Debug)]
 pub(super) struct ThrashGuard {
     pub(super) consecutive_failed_rounds: usize,
     pub(super) unverified_failure_streak: usize,
 }
 
+#[cfg(test)]
 impl ThrashGuard {
     pub(super) fn observe_round(
         &mut self,

@@ -32,8 +32,13 @@ fn push_error_to_response(e: anyhow::Error) -> ErrorResponse {
     let msg = e.to_string();
     if msg.starts_with("Target not found") {
         ErrorResponse::not_found(msg)
-    } else if msg.starts_with("Unknown target type") || msg.starts_with("Invalid ") {
-        // Unrecognized discriminator or malformed target config is a client mistake (400), not 500.
+    } else if msg.starts_with("Unknown ")
+        || msg.starts_with("Invalid ")
+        || msg.starts_with("Webhook URL")
+        || msg.starts_with("Webhook host")
+        || msg.starts_with("MQTT broker")
+    {
+        // Unrecognized discriminator or malformed/SSRF target config is a client mistake (400), not 500.
         ErrorResponse::bad_request(msg)
     } else {
         ErrorResponse::internal(msg)
@@ -74,9 +79,14 @@ fn webhook_self_loop_error(config: &serde_json::Value) -> Option<String> {
     // Host points back at us: loopback, or our own public/local host. Check
     // loopback first (short-circuit) so the common case never triggers a
     // local-IP detection lookup.
-    let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0");
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    let is_loopback = host_unbracketed.eq_ignore_ascii_case("localhost")
+        || host_unbracketed
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
     let points_at_us = is_loopback
-        || host.eq_ignore_ascii_case(crate::handlers::common::get_server_host().as_str());
+        || host_unbracketed
+            .eq_ignore_ascii_case(crate::handlers::common::get_server_host().as_str());
     if points_at_us {
         return Some(format!(
             "Webhook URL '{}' points back at this server's own ingestion endpoint — \
@@ -135,19 +145,25 @@ fn is_sensitive_header_name(name: &str) -> bool {
         "authorization"
             | "proxy-authorization"
             | "x-api-key"
+            | "x-api_key"
             | "api-key"
             | "apikey"
+            | "x-auth"
             | "x-auth-token"
             | "x-access-token"
             | "x-token"
             | "x-secret"
+            | "x-signature"
+            | "x-key"
             | "cookie"
             | "set-cookie"
     ) || lower.contains("token")
         || lower.contains("secret")
         || lower.contains("password")
         || lower.contains("api-key")
+        || lower.contains("api_key")
         || lower.contains("apikey")
+        || lower.contains("signature")
 }
 
 /// Mask secrets inside a serialized `PushTarget`'s `config` object before
@@ -228,6 +244,52 @@ fn restore_masked_secrets(new_config: &mut serde_json::Value, existing_config: &
                 "url".to_string(),
                 serde_json::Value::String(old_url.clone()),
             );
+        } else if let (Ok(mut np), Ok(op)) =
+            (reqwest::Url::parse(new_url), reqwest::Url::parse(old_url))
+        {
+            if np.scheme() == op.scheme()
+                && np.host_str() == op.host_str()
+                && np.port() == op.port()
+                && np.path() == op.path()
+            {
+                let mut changed = false;
+                if np.username() == "***" && np.password().is_none() && !op.username().is_empty() {
+                    let _ = np.set_username(op.username());
+                    let _ = np.set_password(op.password());
+                    changed = true;
+                }
+                let old_pairs: Vec<(String, String)> = op
+                    .query_pairs()
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+                let new_pairs: Vec<(String, String)> = np
+                    .query_pairs()
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+                if new_pairs.iter().any(|(_, v)| v == "***") {
+                    let mut restored_pairs: Vec<(String, String)> =
+                        Vec::with_capacity(new_pairs.len());
+                    for (nk, nv) in new_pairs {
+                        if nv == "***" {
+                            if let Some((_, ov)) = old_pairs
+                                .iter()
+                                .find(|(ok, ov)| ok.eq_ignore_ascii_case(&nk) && ov != "***")
+                            {
+                                restored_pairs.push((nk, ov.clone()));
+                                changed = true;
+                                continue;
+                            }
+                        }
+                        restored_pairs.push((nk, nv));
+                    }
+                    if changed {
+                        np.query_pairs_mut().clear().extend_pairs(restored_pairs);
+                    }
+                }
+                if changed {
+                    new_obj.insert("url".to_string(), serde_json::Value::String(np.into()));
+                }
+            }
         }
     }
 
@@ -258,7 +320,12 @@ fn restore_masked_secrets(new_config: &mut serde_json::Value, existing_config: &
     {
         for (k, v) in new_headers.iter_mut() {
             if is_sensitive_header_name(k) && v.as_str() == Some(SECRET_MASK) {
-                if let Some(old_val) = old_headers.get(k) {
+                if let Some(old_val) = old_headers.get(k).or_else(|| {
+                    old_headers
+                        .iter()
+                        .find(|(ok, _)| ok.eq_ignore_ascii_case(k))
+                        .map(|(_, ov)| ov)
+                }) {
                     *v = old_val.clone();
                 }
             }

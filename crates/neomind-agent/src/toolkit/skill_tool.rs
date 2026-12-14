@@ -463,7 +463,7 @@ impl Tool for SkillTool {
     fn description(&self) -> &str {
         // PURPOSE CATALOG: one line per skill matching frontmatter `summary`
         // (pinned by `description_catalog_matches_frontmatter_summaries`).
-        r#"Load guides or write skills (action="create"):
+        r#"Load workflow guides, or save Markdown workflow guides (action="create" — text guides only, NOT extensions/devices/rules/agents):
 - device-onboarding (device): Register devices, verify telemetry, send commands.
 - connector-management (connector): Configure and diagnose external broker connections.
 - data-push-management (push): Forward data out via webhook/mqtt (not onboarding).
@@ -730,7 +730,7 @@ impl Tool for SkillTool {
                         let mut compact = serde_json::json!({
                             "id": skill.metadata.id,
                             "already_present": true,
-                            "hint": "Guide already in context — run the next CLI command now."
+                            "hint": "Guide already in context — do not reload it. Proceed with the next command, or ask the user concisely if a required detail is missing."
                         });
                         if let Some(sec) = section {
                             compact["section"] = serde_json::json!(sec);
@@ -1768,7 +1768,7 @@ mod tests {
         assert!(repeat.data.get("guide").is_none());
         assert_eq!(
             repeat.data["hint"],
-            "Guide already in context — run the next CLI command now."
+            "Guide already in context — do not reload it. Proceed with the next command, or ask the user concisely if a required detail is missing."
         );
 
         // 3) Loading a distinct reference section of the SAME skill still returns full chapter.

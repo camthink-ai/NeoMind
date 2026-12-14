@@ -113,8 +113,14 @@ pub(crate) fn tokenize_neomind_command(input: &str) -> std::result::Result<Vec<S
             match c {
                 '\'' if !in_double => in_single = !in_single,
                 '"' if !in_single && prev != '\\' => in_double = !in_double,
-                '|' | '<' | '>' | '`' if !in_single && !in_double => {
+                '|' | '`' if !in_single && !in_double => {
                     return Err("shell construct outside quotes".to_string())
+                }
+                '<' | '>' if !in_single && !in_double => {
+                    return Err(
+                        "shell construct outside quotes (do not pass literal angle-bracket placeholders like `<ID>` — substitute the real ID, or quote if literal)"
+                            .to_string(),
+                    )
                 }
                 '$' if !in_single && !in_double && prev != '\\' => {
                     return Err("shell construct outside quotes".to_string())

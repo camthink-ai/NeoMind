@@ -157,10 +157,26 @@ impl PathValidator {
                 .into_iter()
                 .map(|d| d.display().to_string())
                 .collect();
+            let preferred_dir = allowed_str
+                .first()
+                .map(String::as_str)
+                .unwrap_or("the workspace directory");
+            let hint = if reject_image_writes {
+                format!(
+                    " Pass a relative path (e.g. 'script.py') or write inside '{}' (do not use '/tmp' or '/workspace').",
+                    preferred_dir
+                )
+            } else {
+                format!(
+                    " Pass a relative path inside '{}' or inspect files under allowed directories.",
+                    preferred_dir
+                )
+            };
             return Err(ToolError::PermissionDenied(format!(
-                "Path '{}' is outside allowed directories ({}).",
+                "Path '{}' is outside allowed directories ({}).{}",
                 path_str,
-                allowed_str.join(", ")
+                allowed_str.join(", "),
+                hint
             )));
         }
 

@@ -2420,6 +2420,19 @@ fn prod_user_new_op_reruns_resume_old_does_not_replay() {
                     .and_then(|v| v.as_bool()),
                 Some(true)
             );
+            assert_eq!(
+                output.data.get("_not_reexecuted").and_then(|v| v.as_bool()),
+                Some(true)
+            );
+            let summary = output
+                .data
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            assert!(
+                summary.contains("Already executed and succeeded earlier (not re-executed)"),
+                "succeeded PreferKnown must state objective fact clearly: {summary}"
+            );
         }
         other => panic!("resume must PreferKnown/ResumeKnown, got {other:?}"),
     }

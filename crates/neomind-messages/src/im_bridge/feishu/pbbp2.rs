@@ -357,12 +357,22 @@ impl Frame {
                     let (_, p) = read_varint(bytes, pos)?;
                     pos = p;
                 }
+                (_, 1) => {
+                    pos = pos
+                        .checked_add(8)
+                        .filter(|&end| end <= bytes.len())
+                        .ok_or(DecodeError::Truncated)?;
+                }
                 (_, 2) => {
                     let (_, p) = read_length_delimited(bytes, pos)?;
                     pos = p;
                 }
-                (_, 1) => return Err(DecodeError::UnsupportedWireType(wire)), // 64-bit fixed
-                (_, 5) => return Err(DecodeError::UnsupportedWireType(wire)), // 32-bit fixed
+                (_, 5) => {
+                    pos = pos
+                        .checked_add(4)
+                        .filter(|&end| end <= bytes.len())
+                        .ok_or(DecodeError::Truncated)?;
+                }
                 (_, w) => return Err(DecodeError::UnsupportedWireType(w)),
             }
         }
@@ -409,9 +419,21 @@ fn decode_header(bytes: &[u8]) -> Result<Header, DecodeError> {
                 let (_, p) = read_varint(bytes, pos)?;
                 pos = p;
             }
+            (_, 1) => {
+                pos = pos
+                    .checked_add(8)
+                    .filter(|&end| end <= bytes.len())
+                    .ok_or(DecodeError::Truncated)?;
+            }
             (_, 2) => {
                 let (_, p) = read_length_delimited(bytes, pos)?;
                 pos = p;
+            }
+            (_, 5) => {
+                pos = pos
+                    .checked_add(4)
+                    .filter(|&end| end <= bytes.len())
+                    .ok_or(DecodeError::Truncated)?;
             }
             (_, w) => return Err(DecodeError::UnsupportedWireType(w)),
         }
@@ -450,19 +472,24 @@ fn write_string_field(out: &mut Vec<u8>, tag: u32, data: &[u8]) {
 fn read_varint(bytes: &[u8], mut pos: usize) -> Result<(u64, usize), DecodeError> {
     let mut result: u64 = 0;
     let mut shift = 0;
-    for _ in 0..10 {
+    for i in 0..10 {
         if pos >= bytes.len() {
             return Err(DecodeError::Truncated);
         }
         let b = bytes[pos];
         pos += 1;
+        // 10th byte of a u64 varint can only carry bit 63 (0 or 1); values > 1
+        // overflow u64 or set the continuation bit past 10 bytes.
+        if i == 9 && b > 1 {
+            return Err(DecodeError::VarintOverflow);
+        }
         result |= ((b & 0x7f) as u64) << shift;
         if b & 0x80 == 0 {
             return Ok((result, pos));
         }
         shift += 7;
     }
-    // Still continuation bit set after 10 bytes → malformed.
+    // Unreachable given the `i == 9 && b > 1` check above, kept defensively.
     Err(DecodeError::VarintOverflow)
 }
 
@@ -638,5 +665,27 @@ mod tests {
         let decoded = Frame::decode(&frame.encode()).unwrap();
         assert_eq!(decoded.seq_id, u64::MAX);
         assert_eq!(decoded.log_id, u64::MAX / 2);
+    }
+
+    #[test]
+    fn decode_skips_unknown_fixed64_and_fixed32_fields() {
+        let mut payload = Vec::new();
+        // Unknown field 21, wire type 1 (64-bit fixed): tag = (21 << 3) | 1 = 0xa9 0x01
+        payload.extend_from_slice(&[0xa9, 0x01, 1, 2, 3, 4, 5, 6, 7, 8]);
+        // Unknown field 22, wire type 5 (32-bit fixed): tag = (22 << 3) | 5 = 0xb5 0x01
+        payload.extend_from_slice(&[0xb5, 0x01, 9, 10, 11, 12]);
+        payload.extend_from_slice(&Frame::ping(11, 22, 3).encode());
+
+        let decoded = Frame::decode(&payload).unwrap();
+        assert_eq!(decoded.seq_id, 11);
+        assert_eq!(decoded.log_id, 22);
+        assert_eq!(decoded.service, 3);
+    }
+
+    #[test]
+    fn decode_rejects_invalid_tenth_varint_byte() {
+        let mut bytes = [0x80u8; 10];
+        bytes[9] = 0x02;
+        assert_eq!(read_varint(&bytes, 0), Err(DecodeError::VarintOverflow));
     }
 }

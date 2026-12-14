@@ -975,8 +975,8 @@ fn is_duplicate_virtual(
             ts,
         );
         if ns == "device" {
-            if let Some(seen) = recent.get(&alias_key) {
-                if now.duration_since(*seen) < window {
+            if let Some(seen) = recent.remove(&alias_key) {
+                if now.duration_since(seen) < window {
                     return true;
                 }
             }

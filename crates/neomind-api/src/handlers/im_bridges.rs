@@ -31,7 +31,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::{
@@ -42,7 +41,10 @@ use crate::models::ErrorResponse;
 
 use neomind_core::eventbus::EventBus;
 use neomind_messages::im_bridge::{
-    feishu::FeishuBridge, router::ImRouter, session_store::SessionKey, telegram::TelegramBridge,
+    feishu::FeishuBridge,
+    router::ImRouter,
+    session_store::{SessionKey, DEFAULT_INVITE_TTL_SECS},
+    telegram::TelegramBridge,
     ImBridge, ImPlatform,
 };
 
@@ -182,16 +184,18 @@ pub async fn list_bridges_handler(
     // and simpler test assertions.
     platforms.sort_by_key(|p| p.as_str().to_string());
 
-    let bridges: Vec<serde_json::Value> = platforms
-        .iter()
-        .map(|p| {
-            json!({
-                "id": p.as_str(),
-                "platform": p.as_str(),
-                "status": "running",
-            })
-        })
-        .collect();
+    let mut bridges = Vec::with_capacity(platforms.len());
+    for p in &platforms {
+        let running = match router.registry.get(p).await {
+            Some(b) => b.is_running(),
+            None => false,
+        };
+        bridges.push(json!({
+            "id": p.as_str(),
+            "platform": p.as_str(),
+            "status": if running { "running" } else { "stopped" },
+        }));
+    }
 
     ok(json!({
         "bridges": bridges,
@@ -290,7 +294,7 @@ pub async fn create_invite_handler(
     let platform = validate_platform(&id)?;
     let router = read_router(&state).await?;
 
-    let token = router.store().create_invite()?;
+    let token = router.store().create_invite_for(platform.as_str())?;
     // deep_link is None when no bridge is registered for this platform or the
     // bridge returned None (unidentified bot). Both are legitimate — surface
     // null so the caller knows to hand out the raw token instead.
@@ -322,20 +326,29 @@ pub async fn list_invites_handler(
     State(state): State<ServerState>,
     Path(id): Path<String>,
 ) -> HandlerResult<serde_json::Value> {
-    let _platform = validate_platform(&id)?;
+    let platform = validate_platform(&id)?;
     let router = read_router(&state).await?;
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
 
     let invites: Vec<serde_json::Value> = router
         .store()
-        .list_invites()?
+        .list_invites_for(platform.as_str())?
         .into_iter()
         .map(|(token, rec)| {
+            let expired =
+                !rec.used && now_secs.saturating_sub(rec.created_at) > DEFAULT_INVITE_TTL_SECS;
             json!({
                 "token": token,
                 "created_at": rec.created_at,
                 "used": rec.used,
+                "expired": expired,
                 "bound_chat_id": rec.bound_chat_id,
                 "bound_at": rec.bound_at,
+                "platform": rec.platform,
             })
         })
         .collect();
@@ -394,10 +407,10 @@ pub async fn list_allowlist_handler(
     State(state): State<ServerState>,
     Path(id): Path<String>,
 ) -> HandlerResult<serde_json::Value> {
-    let _platform = validate_platform(&id)?;
+    let platform = validate_platform(&id)?;
     let router = read_router(&state).await?;
 
-    let allowlist = router.store().allow_list()?;
+    let allowlist = router.store().allow_list_for(platform.as_str())?;
     ok(json!({ "allowlist": allowlist }))
 }
 
@@ -428,7 +441,9 @@ pub async fn remove_allowlist_handler(
     let platform = validate_platform(&id)?;
     let router = read_router(&state).await?;
 
-    router.store().allow_remove(&chat_id)?;
+    router
+        .allow_remove_entry(platform.as_str(), &chat_id)
+        .await?;
     // Drop the chat's active session mapping alongside allowlist removal so
     // an uninvited/removed chat does not leave an orphan session entry behind.
     let session_key = SessionKey {
@@ -443,10 +458,6 @@ pub async fn remove_allowlist_handler(
             "failed to reset IM session on allowlist removal"
         );
     }
-    // Rebuild runtime set from the persisted store so the removed chat_id
-    // drops out of enforcement without a restart.
-    let rebuilt: HashSet<String> = router.store().allow_list()?.into_iter().collect();
-    router.set_allowlist(Some(rebuilt)).await;
 
     ok(json!({ "chat_id": chat_id, "removed": true }))
 }
@@ -679,7 +690,10 @@ pub(crate) async fn build_and_register_bridge(
     let bridge: Arc<dyn ImBridge> = match platform {
         ImPlatform::Telegram => {
             let bot_token = require_nonempty(req.bot_token.as_deref(), "bot_token", "telegram")?;
-            Arc::new(TelegramBridge::new(bot_token, req.api_base.clone()))
+            Arc::new(
+                TelegramBridge::new(bot_token, req.api_base.clone())
+                    .with_store(router.store().clone()),
+            )
         }
         ImPlatform::Feishu => {
             let app_id = require_nonempty(req.app_id.as_deref(), "app_id", "feishu")?;
@@ -1684,6 +1698,69 @@ mod tests {
         assert!(
             router.registry.list().await.is_empty(),
             "unknown platform should produce no bridge"
+        );
+    }
+
+    #[tokio::test]
+    async fn invites_and_allowlist_are_platform_scoped_with_expired_flag() {
+        let (state, _) = state_with_router(vec![ImPlatform::Telegram, ImPlatform::Feishu]).await;
+        let store = store_from_state(&state).await;
+
+        let tg_resp = create_invite_handler(State(state.clone()), Path("telegram".into()))
+            .await
+            .unwrap();
+        let tg_tok = tg_resp.0.data.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let fs_resp = create_invite_handler(State(state.clone()), Path("feishu".into()))
+            .await
+            .unwrap();
+        let fs_tok = fs_resp.0.data.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Telegram list_invites returns telegram invite (with expired=false) and excludes feishu invite.
+        let list_tg = list_invites_handler(State(state.clone()), Path("telegram".into()))
+            .await
+            .unwrap();
+        let arr = list_tg.0.data.unwrap()["invites"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(arr
+            .iter()
+            .any(|i| i["token"].as_str() == Some(tg_tok.as_str())
+                && i["expired"].as_bool() == Some(false)));
+        assert!(!arr
+            .iter()
+            .any(|i| i["token"].as_str() == Some(fs_tok.as_str())));
+
+        // Allowlist is platform-scoped.
+        store.allow_add_for("telegram", "tg-only").unwrap();
+        store.allow_add_for("feishu", "fs-only").unwrap();
+        let al_tg = list_allowlist_handler(State(state.clone()), Path("telegram".into()))
+            .await
+            .unwrap();
+        let al_arr = al_tg.0.data.unwrap()["allowlist"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(al_arr, vec![json!("tg-only")]);
+
+        // Removing updates both store and runtime atomically.
+        let _ = remove_allowlist_handler(
+            State(state.clone()),
+            Path(("telegram".into(), "tg-only".into())),
+        )
+        .await
+        .unwrap();
+        assert!(store.allow_list_for("telegram").unwrap().is_empty());
+        assert_eq!(
+            store.allow_list_for("feishu").unwrap(),
+            vec!["fs-only".to_string()]
         );
     }
 }

@@ -20,12 +20,21 @@ anti_triggers:
 
 # extension-development
 
-NOT for creating/writing a user prompt skill (e.g. a weather or device workflow skill) — user skills are Markdown guides created directly via `skill(action="create", content="---\nid: ...\nname: ...\ndescription: ...\n---\n...")`, NOT Rust/Python extensions.
+NOT for user Markdown workflow guides — those use `skill(action="create")`. Extensions are compiled plugin projects scaffolded and built with `neomind extension` CLI commands below.
 
 Use this guide for coding a new extension, not routine installation/configuration. Inspect existing SDK examples and current ABI before writing code.
 Define the extension's commands, parameter schemas, output fields and metric provenance. Use the official SDK and package format; do not invent ABI or platform binary keys.
 Implement, build and test in an isolated directory. Treat external calls and physical actions according to their actual effects.
 Package only validated artifacts; install/publish when requested. Preserve build failures and verification limitations. Load relevant Rust/Python, manifest, packaging and example sections on demand.
+
+## Commands
+| Command | Purpose |
+|---|---|
+| `neomind extension create <NAME> --extension-type <tool\|data-source\|widget\|hybrid> -o ./extensions/<NAME>` | Scaffold a new extension project |
+| `neomind extension build <PATH>` | Compile extension into a `.nep` package |
+| `neomind extension validate <NEP> --verbose` | Validate packaged `.nep` manifest and ABI |
+| `neomind extension install <NEP>` | Install the built `.nep` package onto the platform |
+| `neomind extension status <ID>` / `logs <ID>` | Verify running status and inspect logs |
 
 ## Detailed reference
 Use skill(action="load", id="extension-development", section="<exact returned title>") only for the needed detail. Section titles are returned with this overview.

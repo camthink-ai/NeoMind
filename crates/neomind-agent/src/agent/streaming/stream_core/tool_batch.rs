@@ -36,10 +36,6 @@ pub(super) fn run_tool_batch<'a>(
                         rt.tool_iteration_count + 1,
                         "tool_call_in_nudge_round",
                     );
-                    // Clear restore source once the nudge produced real
-                    // tool calls — a later degenerate round must not
-                    // resurrect the pre-nudge promise as the final reply.
-                    rt.nudge_saved_narration = None;
                 }
                 tracing::debug!("Starting tool execution round {}", rt.tool_iteration_count + 1);
 

@@ -104,7 +104,28 @@ pub fn validate_user_skill(skill: &Skill) -> Vec<SkillLintIssue> {
         });
     }
 
-    if has_raw_secret_leak(&skill.body) {
+    let frontmatter_text = [
+        skill.metadata.id.as_str(),
+        skill.metadata.name.as_str(),
+        skill.metadata.description.as_str(),
+        skill.metadata.summary.as_str(),
+    ]
+    .into_iter()
+    .chain(skill.metadata.aliases.iter().map(String::as_str))
+    .chain(skill.metadata.not_for.iter().map(String::as_str))
+    .chain(skill.metadata.triggers.keywords.iter().map(String::as_str))
+    .chain(
+        skill
+            .metadata
+            .anti_triggers
+            .keywords
+            .iter()
+            .map(String::as_str),
+    )
+    .collect::<Vec<_>>()
+    .join("\n");
+
+    if has_raw_secret_leak(&skill.body) || has_raw_secret_leak(&frontmatter_text) {
         issues.push(SkillLintIssue {
             code: "SECRET_LEAK".to_string(),
             severity: "error".to_string(),

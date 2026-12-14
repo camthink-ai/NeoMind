@@ -167,6 +167,56 @@ fn validate_webhook_url(url_str: &str) -> Result<reqwest::Url> {
     validate_webhook_url_with_policy(url_str, allow_private_webhooks())
 }
 
+#[derive(Debug)]
+struct SafeWebhookDnsResolver;
+
+impl reqwest::dns::Resolve for SafeWebhookDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let allow_loopback = allow_private_webhooks();
+        Box::pin(async move {
+            let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+            let addrs: Vec<std::net::SocketAddr> =
+                match tokio::net::lookup_host((host_unbracketed, 0)).await {
+                    Ok(iter) => iter.collect(),
+                    Err(e) => {
+                        let err: Box<dyn std::error::Error + Send + Sync> =
+                            Box::new(std::io::Error::other(format!(
+                                "Webhook host '{}' DNS resolution failed: {}",
+                                host, e
+                            )));
+                        return Err(err);
+                    }
+                };
+
+            if addrs.is_empty() {
+                let err: Box<dyn std::error::Error + Send + Sync> =
+                    Box::new(std::io::Error::other(format!(
+                        "Webhook host '{}' DNS resolution returned no addresses",
+                        host
+                    )));
+                return Err(err);
+            }
+            for addr in &addrs {
+                if is_blocked_webhook_ip(&addr.ip(), allow_loopback) {
+                    let err: Box<dyn std::error::Error + Send + Sync> =
+                        Box::new(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!(
+                                "Webhook host '{}' resolved to blocked IP {}",
+                                host,
+                                addr.ip()
+                            ),
+                        ));
+                    return Err(err);
+                }
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
 /// Webhook push destination.
 pub struct WebhookTarget {
     client: reqwest::Client,
@@ -181,92 +231,22 @@ impl WebhookTarget {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(wc.timeout_secs))
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(std::sync::Arc::new(SafeWebhookDnsResolver))
             .build()?;
         Ok(Self { client, config: wc })
     }
-}
-
-/// Resolve a webhook URL's hostname fail-closed and verify every returned IP.
-///
-/// Returns `Ok(None)` when the URL already targets a literal IP address
-/// (validated synchronously by [`validate_webhook_url_with_policy`]), or
-/// `Ok(Some((host, addrs)))` for a hostname so the caller can pin `reqwest` to
-/// the validated `SocketAddr` list and prevent DNS-rebinding TOCTOU.
-async fn resolve_and_validate_webhook_host(
-    parsed: &reqwest::Url,
-    allow_loopback: bool,
-) -> std::result::Result<Option<(String, Vec<std::net::SocketAddr>)>, super::DeliveryError> {
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| super::DeliveryError::Other(anyhow!("Webhook URL must include a host")))?;
-    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if host_unbracketed.parse::<std::net::IpAddr>().is_ok() {
-        return Ok(None);
-    }
-
-    let port = parsed.port_or_known_default().ok_or_else(|| {
-        super::DeliveryError::Other(anyhow!("Webhook URL must include a valid port"))
-    })?;
-    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host_unbracketed, port))
-        .await
-        .map_err(|e| {
-            super::DeliveryError::Other(anyhow!(
-                "Webhook host '{}' DNS resolution failed: {}",
-                host,
-                e
-            ))
-        })?
-        .collect();
-
-    if addrs.is_empty() {
-        return Err(super::DeliveryError::Other(anyhow!(
-            "Webhook host '{}' DNS resolution returned no addresses",
-            host
-        )));
-    }
-
-    for addr in &addrs {
-        if is_blocked_webhook_ip(&addr.ip(), allow_loopback) {
-            return Err(super::DeliveryError::Other(anyhow!(
-                "Webhook host '{}' resolved to blocked IP {}",
-                host,
-                addr.ip()
-            )));
-        }
-    }
-
-    Ok(Some((host_unbracketed.to_string(), addrs)))
 }
 
 #[async_trait]
 impl PushDestination for WebhookTarget {
     async fn send(&self, payload: &str) -> std::result::Result<(), super::DeliveryError> {
         let allow_loopback = allow_private_webhooks();
-        let parsed = validate_webhook_url_with_policy(&self.config.url, allow_loopback)
+        validate_webhook_url_with_policy(&self.config.url, allow_loopback)
             .map_err(super::DeliveryError::Other)?;
 
-        let pinned_client = match resolve_and_validate_webhook_host(&parsed, allow_loopback).await?
-        {
-            Some((host_unbracketed, addrs)) => Some(
-                reqwest::Client::builder()
-                    .timeout(Duration::from_secs(self.config.timeout_secs))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .resolve_to_addrs(&host_unbracketed, &addrs)
-                    .build()
-                    .map_err(|e| {
-                        super::DeliveryError::Other(anyhow!(
-                            "Failed to build pinned webhook client: {}",
-                            e
-                        ))
-                    })?,
-            ),
-            None => None,
-        };
-        let client = pinned_client.as_ref().unwrap_or(&self.client);
-
         let mut builder = match self.config.method.to_uppercase().as_str() {
-            "PUT" => client.put(&self.config.url),
-            _ => client.post(&self.config.url),
+            "PUT" => self.client.put(&self.config.url),
+            _ => self.client.post(&self.config.url),
         };
 
         // Apply custom headers
@@ -291,9 +271,16 @@ impl PushDestination for WebhookTarget {
             // or userinfo — the raw error used to reach the delivery log
             // (persisted) and the logs API.
             .map_err(|e| {
+                let mut detail = e.to_string();
+                let mut src = std::error::Error::source(&e);
+                while let Some(s) = src {
+                    detail.push_str(": ");
+                    detail.push_str(&s.to_string());
+                    src = s.source();
+                }
                 super::DeliveryError::Other(anyhow!(
                     "Webhook request failed: {}",
-                    crate::scheduler::scrub_credentials(&e.to_string())
+                    crate::scheduler::scrub_credentials(&detail)
                 ))
             })?;
 

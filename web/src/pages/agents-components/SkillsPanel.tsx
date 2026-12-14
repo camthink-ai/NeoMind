@@ -194,11 +194,17 @@ export const SkillsPanel = forwardRef<SkillsPanelHandle, SkillsPanelProps>(funct
     if (exportingRef.current) return
     exportingRef.current = true
     try {
-      const listRes = await api.listSkills(1, 200)
-      if (listRes.skills.length === 0) return
-      const details = await Promise.all(
-        listRes.skills.map((item) => api.getSkill(item.id)),
-      )
+      const allUserSkills: SkillSummary[] = []
+      let totalPages = 1
+      for (let page = 1; page <= totalPages; page += 1) {
+        const listRes = await api.listSkills(page, 100, "user")
+        if (listRes.skills.length === 0) break
+        allUserSkills.push(...listRes.skills)
+        totalPages = listRes.total_pages || Math.ceil(listRes.total / 100) || 1
+        if (allUserSkills.length >= listRes.total) break
+      }
+      if (allUserSkills.length === 0) return
+      const details = await Promise.all(allUserSkills.map((item) => api.getSkill(item.id)))
       await exportSkillsAsZip(details)
       toast({ title: t("agents:skills.exportDone", { count: details.length }) })
     } catch (e) {
@@ -322,6 +328,7 @@ export const SkillsPanel = forwardRef<SkillsPanelHandle, SkillsPanelProps>(funct
   const tableData: SkillRow[] = skills.map((skill) => ({
     id: skill.id,
     name: skill.name,
+    origin: skill.origin,
     category: skill.category,
     priority: skill.priority,
     keywords: skill.keywords,
@@ -356,6 +363,7 @@ export const SkillsPanel = forwardRef<SkillsPanelHandle, SkillsPanelProps>(funct
                 {
                   label: t("agents:skills.actionEdit"),
                   icon: <Pencil className="h-4 w-4" />,
+                  show: (row) => row.origin !== "builtin",
                   onClick: (row) => handleEdit(row.id),
                 },
                 {
@@ -368,6 +376,7 @@ export const SkillsPanel = forwardRef<SkillsPanelHandle, SkillsPanelProps>(funct
                 {
                   label: t("agents:skills.actionDelete"),
                   icon: <Trash2 className="h-4 w-4" />,
+                  show: (row) => row.origin !== "builtin",
                   onClick: (row) => handleDelete(row.id, row.name),
                 },
               ]
@@ -380,6 +389,7 @@ export const SkillsPanel = forwardRef<SkillsPanelHandle, SkillsPanelProps>(funct
                 {
                   label: t("agents:skills.actionEdit"),
                   icon: <Pencil className="h-4 w-4" />,
+                  show: (row) => row.origin !== "builtin",
                   onClick: (row) => handleEdit(row.id),
                 },
                 {
@@ -392,6 +402,7 @@ export const SkillsPanel = forwardRef<SkillsPanelHandle, SkillsPanelProps>(funct
                 {
                   label: t("agents:skills.actionDelete"),
                   icon: <Trash2 className="h-4 w-4" />,
+                  show: (row) => row.origin !== "builtin",
                   onClick: (row) => handleDelete(row.id, row.name),
                 },
               ]

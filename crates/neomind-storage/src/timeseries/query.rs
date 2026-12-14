@@ -3,7 +3,7 @@
 use super::*;
 
 impl TimeSeriesStore {
-    fn open_ts_table_ro(
+    pub(super) fn open_ts_table_ro(
         read_txn: &redb::ReadTransaction,
     ) -> Result<Option<redb::ReadOnlyTable<(&'static str, &'static str, i64), &'static [u8]>>, Error>
     {
@@ -38,7 +38,7 @@ impl TimeSeriesStore {
 }
 impl TimeSeriesStore {
     fn query_range_multi(
-        dbs: &[Arc<parking_lot::RwLock<Database>>],
+        dbs: &[shards::DbHandle],
         source_id: &str,
         metric: &str,
         start: i64,
@@ -47,8 +47,16 @@ impl TimeSeriesStore {
     ) -> Result<TimeSeriesResult, Error> {
         // Fast path for single DB (memory stores or non-sharded ranges)
         if dbs.len() == 1 {
-            let db_guard = dbs[0].read();
-            return Self::query_range_impl(&db_guard, source_id, metric, start, end, limit);
+            return Ok(dbs[0]
+                .with_read(|db_guard| {
+                    Self::query_range_impl(db_guard, source_id, metric, start, end, limit)
+                })?
+                .unwrap_or_else(|| TimeSeriesResult {
+                    source_id: source_id.to_string(),
+                    metric: metric.to_string(),
+                    points: Vec::new(),
+                    total_count: Some(0),
+                }));
         }
 
         let start_key = (source_id, metric, start);
@@ -59,20 +67,22 @@ impl TimeSeriesStore {
 
         // Ordered [legacy, shard_oldest..shard_newest] so shard entries overwrite identical ts.
         for db in dbs {
-            let db_guard = db.read();
-            let read_txn = db_guard.begin_read()?;
-            let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
-                continue;
-            };
-            for (per_db_collected, result) in table.range(start_key..=end_key)?.enumerate() {
-                let (_key, value) = result?;
-                if limit.is_some_and(|n| per_db_collected >= n) {
-                    seen_extra = true;
-                    break;
+            db.with_read(|db_guard| -> Result<(), Error> {
+                let read_txn = db_guard.begin_read()?;
+                let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
+                    return Ok(());
+                };
+                for (per_db_collected, result) in table.range(start_key..=end_key)?.enumerate() {
+                    let (_key, value) = result?;
+                    if limit.is_some_and(|n| per_db_collected >= n) {
+                        seen_extra = true;
+                        break;
+                    }
+                    let point = decode_datapoint(value.value())?;
+                    merged.insert(point.timestamp, point);
                 }
-                let point = decode_datapoint(value.value())?;
-                merged.insert(point.timestamp, point);
-            }
+                Ok(())
+            })?;
         }
 
         let points: Vec<DataPoint> = match limit {
@@ -178,26 +188,28 @@ impl TimeSeriesStore {
             let mut merged: std::collections::BTreeMap<i64, DataPoint> =
                 std::collections::BTreeMap::new();
             for db in &dbs {
-                let db_guard = db.read();
-                let read_txn = db_guard.begin_read()?;
-                let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
-                    continue;
-                };
-                for (per_db, result) in table
-                    .range(
-                        (src.as_str(), met.as_str(), i64::MIN)
-                            ..=(src.as_str(), met.as_str(), i64::MAX),
-                    )?
-                    .rev()
-                    .enumerate()
-                {
-                    if per_db >= n {
-                        break;
+                db.with_read(|db_guard| -> Result<(), Error> {
+                    let read_txn = db_guard.begin_read()?;
+                    let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
+                        return Ok(());
+                    };
+                    for (per_db, result) in table
+                        .range(
+                            (src.as_str(), met.as_str(), i64::MIN)
+                                ..=(src.as_str(), met.as_str(), i64::MAX),
+                        )?
+                        .rev()
+                        .enumerate()
+                    {
+                        if per_db >= n {
+                            break;
+                        }
+                        let (_key, value) = result?;
+                        let pt = decode_datapoint(value.value())?;
+                        merged.insert(pt.timestamp, pt);
                     }
-                    let (_key, value) = result?;
-                    let pt = decode_datapoint(value.value())?;
-                    merged.insert(pt.timestamp, pt);
-                }
+                    Ok(())
+                })?;
             }
             Ok(merged.into_values().rev().take(n).collect())
         })
@@ -207,7 +219,7 @@ impl TimeSeriesStore {
 }
 impl TimeSeriesStore {
     fn query_range_rev_multi(
-        dbs: &[Arc<parking_lot::RwLock<Database>>],
+        dbs: &[shards::DbHandle],
         source_id: &str,
         metric: &str,
         start: i64,
@@ -216,36 +228,79 @@ impl TimeSeriesStore {
         offset: usize,
     ) -> Result<TimeSeriesResult, Error> {
         if dbs.len() == 1 {
-            let db_guard = dbs[0].read();
-            return Self::query_range_rev_impl(
-                &db_guard, source_id, metric, start, end, limit, offset,
-            );
+            return Ok(dbs[0]
+                .with_read(|db_guard| {
+                    Self::query_range_rev_impl(
+                        db_guard, source_id, metric, start, end, limit, offset,
+                    )
+                })?
+                .unwrap_or_else(|| TimeSeriesResult {
+                    source_id: source_id.to_string(),
+                    metric: metric.to_string(),
+                    points: Vec::new(),
+                    total_count: Some(0),
+                }));
         }
 
         let start_key = (source_id, metric, start);
         let end_key = (source_id, metric, end);
-        // Merge timestamps ascending so shard wins on collision while tracking exact total.
-        let mut merged: std::collections::BTreeMap<i64, DataPoint> =
+        // Pass 1: key-only scan across DBs (no `decode_datapoint`) so pagination
+        // avoids loading/decoding every point in `[start, end]` into RAM.
+        let mut winning_db_by_ts: std::collections::BTreeMap<i64, usize> =
             std::collections::BTreeMap::new();
-        for db in dbs {
-            let db_guard = db.read();
-            let read_txn = db_guard.begin_read()?;
-            let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
-                continue;
-            };
-            for result in table.range(start_key..=end_key)? {
-                let (_key, value) = result?;
-                let pt = decode_datapoint(value.value())?;
-                merged.insert(pt.timestamp, pt);
-            }
+        for (db_idx, db) in dbs.iter().enumerate() {
+            db.with_read(|db_guard| -> Result<(), Error> {
+                let read_txn = db_guard.begin_read()?;
+                let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
+                    return Ok(());
+                };
+                for result in table.range(start_key..=end_key)? {
+                    let (key, _value) = result?;
+                    winning_db_by_ts.insert(key.value().2, db_idx);
+                }
+                Ok(())
+            })?;
         }
 
-        let total_count = merged.len();
-        let iter = merged.into_values().rev().skip(offset);
-        let points: Vec<DataPoint> = match limit {
-            Some(n) => iter.take(n).collect(),
-            None => iter.collect(),
+        let total_count = winning_db_by_ts.len();
+        let page_targets: Vec<(i64, usize)> = match limit {
+            Some(n) => winning_db_by_ts
+                .into_iter()
+                .rev()
+                .skip(offset)
+                .take(n)
+                .collect(),
+            None => winning_db_by_ts.into_iter().rev().skip(offset).collect(),
         };
+
+        // Pass 2: group requested timestamps by DB and decode ONLY the page rows.
+        let mut by_db: std::collections::BTreeMap<usize, Vec<i64>> =
+            std::collections::BTreeMap::new();
+        for (ts, db_idx) in &page_targets {
+            by_db.entry(*db_idx).or_default().push(*ts);
+        }
+
+        let mut decoded_by_key: std::collections::HashMap<(i64, usize), DataPoint> =
+            std::collections::HashMap::with_capacity(page_targets.len());
+        for (db_idx, ts_list) in by_db {
+            dbs[db_idx].with_read(|db_guard| -> Result<(), Error> {
+                let read_txn = db_guard.begin_read()?;
+                let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
+                    return Ok(());
+                };
+                for ts in ts_list {
+                    if let Some(val) = table.get((source_id, metric, ts))? {
+                        decoded_by_key.insert((ts, db_idx), decode_datapoint(val.value())?);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+
+        let points: Vec<DataPoint> = page_targets
+            .into_iter()
+            .filter_map(|(ts, db_idx)| decoded_by_key.remove(&(ts, db_idx)))
+            .collect();
 
         Ok(TimeSeriesResult {
             source_id: source_id.to_string(),
@@ -305,7 +360,7 @@ impl TimeSeriesStore {
 }
 impl TimeSeriesStore {
     async fn query_single_metric(
-        dbs: Vec<Arc<parking_lot::RwLock<Database>>>,
+        dbs: Vec<shards::DbHandle>,
         source_id: &str,
         metric: &str,
         start: i64,
@@ -436,14 +491,15 @@ impl TimeSeriesStore {
 }
 impl TimeSeriesStore {
     fn query_latest_multi(
-        dbs: &[Arc<parking_lot::RwLock<Database>>],
+        dbs: &[shards::DbHandle],
         source_id: &str,
         metric: &str,
     ) -> Result<Option<DataPoint>, Error> {
         let mut best: Option<DataPoint> = None;
         for db in dbs {
-            let db_guard = db.read();
-            if let Some(pt) = Self::query_latest_uncached_impl(&db_guard, source_id, metric)? {
+            if let Some(Some(pt)) = db.with_read(|db_guard| {
+                Self::query_latest_uncached_impl(db_guard, source_id, metric)
+            })? {
                 // `>=` ensures later shard entries overwrite legacy entries at identical timestamps.
                 if best.as_ref().is_none_or(|b| pt.timestamp >= b.timestamp) {
                     best = Some(pt);
@@ -521,33 +577,35 @@ impl TimeSeriesStore {
                     let mut found: std::collections::HashMap<String, DataPoint> =
                         std::collections::HashMap::new();
                     for db in &dbs {
-                        let db_guard = db.read();
-                        let read_txn = db_guard.begin_read()?;
-                        let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
-                            continue;
-                        };
-                        for metric in &miss_list {
-                            let start_key = (&*src, &**metric, i64::MIN);
-                            let end_key = (&*src, &**metric, i64::MAX);
-                            if let Some(latest) = table
-                                .range(start_key..=end_key)?
-                                .next_back()
-                                .map(|result| -> Result<DataPoint, Error> {
-                                    let (_key, value) = result?;
-                                    decode_datapoint(value.value())
-                                })
-                                .transpose()?
-                            {
-                                found
-                                    .entry(metric.clone())
-                                    .and_modify(|cur| {
-                                        if latest.timestamp >= cur.timestamp {
-                                            *cur = latest.clone();
-                                        }
+                        db.with_read(|db_guard| -> Result<(), Error> {
+                            let read_txn = db_guard.begin_read()?;
+                            let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
+                                return Ok(());
+                            };
+                            for metric in &miss_list {
+                                let start_key = (&*src, &**metric, i64::MIN);
+                                let end_key = (&*src, &**metric, i64::MAX);
+                                if let Some(latest) = table
+                                    .range(start_key..=end_key)?
+                                    .next_back()
+                                    .map(|result| -> Result<DataPoint, Error> {
+                                        let (_key, value) = result?;
+                                        decode_datapoint(value.value())
                                     })
-                                    .or_insert(latest);
+                                    .transpose()?
+                                {
+                                    found
+                                        .entry(metric.clone())
+                                        .and_modify(|cur| {
+                                            if latest.timestamp >= cur.timestamp {
+                                                *cur = latest.clone();
+                                            }
+                                        })
+                                        .or_insert(latest);
+                                }
                             }
-                        }
+                            Ok(())
+                        })?;
                     }
                     Ok(found)
                 })
@@ -601,15 +659,14 @@ impl TimeSeriesStore {
             let mut total_count = 0usize;
 
             for db in dbs {
-                loop {
-                    let db_guard = db.read();
+                while let Some(batch_count) = db.with_read(|db_guard| -> Result<usize, Error> {
                     let write_txn = db_guard.begin_write()?;
                     let has_ts = write_txn
                         .list_tables()?
                         .any(|h| redb::TableHandle::name(&h) == "timeseries");
                     if !has_ts {
                         drop(write_txn);
-                        break;
+                        return Ok(0);
                     }
                     let mut batch_count = 0usize;
                     let series_empty_after;
@@ -635,7 +692,7 @@ impl TimeSeriesStore {
                         if keys_batch.is_empty() {
                             drop(table);
                             drop(write_txn);
-                            break;
+                            return Ok(0);
                         }
 
                         for key in &keys_batch {
@@ -662,6 +719,11 @@ impl TimeSeriesStore {
                     }
 
                     write_txn.commit()?;
+                    Ok(batch_count)
+                })? {
+                    if batch_count == 0 {
+                        break;
+                    }
                     total_count += batch_count;
 
                     if batch_count < DELETE_BATCH_SIZE {
@@ -696,16 +758,18 @@ impl TimeSeriesStore {
         tokio::task::spawn_blocking(move || {
             let mut set = std::collections::BTreeSet::new();
             for db in &dbs {
-                let db_guard = db.read();
-                ensure_series_catalog_ready(&db_guard)?;
-                let read_txn = db_guard.begin_read()?;
-                if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
-                    for result in cat.iter()? {
-                        let (key, _) = result?;
-                        let (source_id, metric) = key.value();
-                        set.insert((source_id.to_string(), metric.to_string()));
+                db.with_read(|db_guard| -> Result<(), Error> {
+                    ensure_series_catalog_ready(db_guard)?;
+                    let read_txn = db_guard.begin_read()?;
+                    if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
+                        for result in cat.iter()? {
+                            let (key, _) = result?;
+                            let (source_id, metric) = key.value();
+                            set.insert((source_id.to_string(), metric.to_string()));
+                        }
                     }
-                }
+                    Ok(())
+                })?;
             }
             Ok(set.into_iter().collect())
         })
@@ -731,19 +795,21 @@ impl TimeSeriesStore {
                 move || -> Result<std::collections::HashSet<String>, Error> {
                     let mut found = std::collections::HashSet::new();
                     for db in &dbs {
-                        let db_guard = db.read();
-                        ensure_series_catalog_ready(&db_guard)?;
-                        let read_txn = db_guard.begin_read()?;
-                        if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
-                            for result in cat.range((sid_owned.as_str(), "")..)? {
-                                let (key, _) = result?;
-                                let (sid, metric) = key.value();
-                                if sid != sid_owned {
-                                    break;
+                        db.with_read(|db_guard| -> Result<(), Error> {
+                            ensure_series_catalog_ready(db_guard)?;
+                            let read_txn = db_guard.begin_read()?;
+                            if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
+                                for result in cat.range((sid_owned.as_str(), "")..)? {
+                                    let (key, _) = result?;
+                                    let (sid, metric) = key.value();
+                                    if sid != sid_owned {
+                                        break;
+                                    }
+                                    found.insert(metric.to_string());
                                 }
-                                found.insert(metric.to_string());
                             }
-                        }
+                            Ok(())
+                        })?;
                     }
                     Ok(found)
                 },
@@ -857,24 +923,26 @@ impl TimeSeriesStore {
                 std::collections::HashMap::new();
 
             for db in &dbs {
-                let db_guard = db.read();
-                ensure_series_catalog_ready(&db_guard)?;
-                let read_txn = db_guard.begin_read()?;
-                if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
-                    for result in cat.iter()? {
-                        let (key, val) = result?;
-                        let (sid, metric) = key.value();
-                        let last_ts = val.value();
-                        grouped
-                            .entry(sid.to_string())
-                            .or_default()
-                            .insert(metric.to_string());
-                        metric_last_ts
-                            .entry(format!("{}:{}", sid, metric))
-                            .and_modify(|cur| *cur = (*cur).max(last_ts))
-                            .or_insert(last_ts);
+                db.with_read(|db_guard| -> Result<(), Error> {
+                    ensure_series_catalog_ready(db_guard)?;
+                    let read_txn = db_guard.begin_read()?;
+                    if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
+                        for result in cat.iter()? {
+                            let (key, val) = result?;
+                            let (sid, metric) = key.value();
+                            let last_ts = val.value();
+                            grouped
+                                .entry(sid.to_string())
+                                .or_default()
+                                .insert(metric.to_string());
+                            metric_last_ts
+                                .entry(format!("{}:{}", sid, metric))
+                                .and_modify(|cur| *cur = (*cur).max(last_ts))
+                                .or_insert(last_ts);
+                        }
                     }
-                }
+                    Ok(())
+                })?;
             }
             Ok((grouped, metric_last_ts))
         })
@@ -953,7 +1021,7 @@ impl TimeSeriesStore {
 }
 impl TimeSeriesStore {
     fn query_range_bucketed_multi(
-        dbs: &[Arc<parking_lot::RwLock<Database>>],
+        dbs: &[shards::DbHandle],
         source_id: &str,
         metric: &str,
         start: i64,
@@ -975,15 +1043,17 @@ impl TimeSeriesStore {
 
         let mut total_count = 0usize;
         for db in dbs {
-            let db_guard = db.read();
-            let read_txn = db_guard.begin_read()?;
-            let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
-                continue;
-            };
-            for result in table.range(start_key..=end_key)? {
-                let _ = result?;
-                total_count += 1;
-            }
+            db.with_read(|db_guard| -> Result<(), Error> {
+                let read_txn = db_guard.begin_read()?;
+                let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
+                    return Ok(());
+                };
+                for result in table.range(start_key..=end_key)? {
+                    let _ = result?;
+                    total_count += 1;
+                }
+                Ok(())
+            })?;
         }
 
         if total_count == 0 {
@@ -999,20 +1069,24 @@ impl TimeSeriesStore {
             let mut merged: std::collections::BTreeMap<i64, DataPoint> =
                 std::collections::BTreeMap::new();
             for db in dbs {
-                let db_guard = db.read();
-                let read_txn = db_guard.begin_read()?;
-                let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
-                    continue;
-                };
-                for result in table.range(start_key..=end_key)? {
-                    let (_key, value) = result?;
-                    match decode_datapoint(value.value()) {
-                        Ok(point) => {
-                            merged.insert(point.timestamp, point);
+                db.with_read(|db_guard| -> Result<(), Error> {
+                    let read_txn = db_guard.begin_read()?;
+                    let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
+                        return Ok(());
+                    };
+                    for result in table.range(start_key..=end_key)? {
+                        let (_key, value) = result?;
+                        match decode_datapoint(value.value()) {
+                            Ok(point) => {
+                                merged.insert(point.timestamp, point);
+                            }
+                            Err(e) => {
+                                tracing::warn!("query_range_bucketed: deserialize error: {}", e)
+                            }
                         }
-                        Err(e) => tracing::warn!("query_range_bucketed: deserialize error: {}", e),
                     }
-                }
+                    Ok(())
+                })?;
             }
             let points: Vec<DataPoint> = merged.into_values().collect();
             let exact = points.len();
@@ -1032,33 +1106,37 @@ impl TimeSeriesStore {
         let mut buckets: Vec<Option<DataPoint>> = vec![None; actual_buckets];
 
         for db in dbs {
-            let db_guard = db.read();
-            let read_txn = db_guard.begin_read()?;
-            let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
-                continue;
-            };
-            for result in table.range(start_key..=end_key)? {
-                let (key, value) = result?;
-                let (_, _, ts) = key.value();
-                let offset = ts.saturating_sub(aligned_start);
-                let idx = if bucket_size > 0 {
-                    (offset / bucket_size) as usize
-                } else {
-                    0
+            db.with_read(|db_guard| -> Result<(), Error> {
+                let read_txn = db_guard.begin_read()?;
+                let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
+                    return Ok(());
                 };
-                let idx = idx.min(actual_buckets - 1);
-                match decode_datapoint(value.value()) {
-                    Ok(point) => {
-                        if buckets[idx]
-                            .as_ref()
-                            .is_none_or(|cur| point.timestamp >= cur.timestamp)
-                        {
-                            buckets[idx] = Some(point);
+                for result in table.range(start_key..=end_key)? {
+                    let (key, value) = result?;
+                    let (_, _, ts) = key.value();
+                    let offset = ts.saturating_sub(aligned_start);
+                    let idx = if bucket_size > 0 {
+                        (offset / bucket_size) as usize
+                    } else {
+                        0
+                    };
+                    let idx = idx.min(actual_buckets - 1);
+                    match decode_datapoint(value.value()) {
+                        Ok(point) => {
+                            if buckets[idx]
+                                .as_ref()
+                                .is_none_or(|cur| point.timestamp >= cur.timestamp)
+                            {
+                                buckets[idx] = Some(point);
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!("query_range_bucketed: deserialize error: {}", e)
                         }
                     }
-                    Err(e) => tracing::warn!("query_range_bucketed: deserialize error: {}", e),
                 }
-            }
+                Ok(())
+            })?;
         }
 
         let points: Vec<DataPoint> = buckets.into_iter().flatten().collect();

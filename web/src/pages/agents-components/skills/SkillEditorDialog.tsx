@@ -95,10 +95,15 @@ export function SkillEditorDialog({
   const dialogTitle = mode === "create" ? t("agents:skills.createNewSkill") : skill?.name || ""
   const lineCount = content.split("\n").filter((line) => line.trim()).length
   const saveBlocked = saving || loading || (validation !== null && !validation.valid)
+  const visibleIssues = validation
+    ? validation.issues.filter(
+        (issue) => !(validation.parse_error && issue.code === "PARSE_ERROR"),
+      )
+    : []
   const hasDiagnostics =
     mode !== "view" &&
     validation !== null &&
-    (Boolean(validation.parse_error) || validation.issues.length > 0)
+    (Boolean(validation.parse_error) || visibleIssues.length > 0)
 
   return (
     <FullScreenDialog
@@ -163,7 +168,7 @@ export function SkillEditorDialog({
                   </div>
                 )}
 
-                {validation.issues.map((issue, idx) => {
+                {visibleIssues.map((issue, idx) => {
                   const isError = issue.severity === "error"
                   return (
                     <div
@@ -236,7 +241,7 @@ export function SkillEditorDialog({
               {t("agents:skills.exportSingle")}
             </Button>
 
-            {mode === "view" && (
+            {mode === "view" && skill?.origin !== "builtin" && (
               <Button onClick={onSwitchToEdit}>
                 <Pencil className="mr-1 h-4 w-4" />
                 {t("agents:skills.btnEdit")}

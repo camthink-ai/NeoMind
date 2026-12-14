@@ -281,7 +281,13 @@ fn clean_model_response_inner(text: &str, structured: Option<&Value>) -> String 
         }
     }
 
-    text.to_string()
+    if !without_verdict.is_empty() {
+        without_verdict
+    } else if !without_tags.trim().is_empty() {
+        without_tags.trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn strip_fenced_json_blocks(s: &str) -> String {
@@ -523,5 +529,17 @@ mod tests {
 
         let clean_normal = "Line 1: nominal\nLine 2: nominal";
         assert_eq!(clean_model_response(clean_normal, None), clean_normal);
+    }
+
+    #[test]
+    fn strips_verdict_marker_from_markdown_report() {
+        let md = "## Cold Room Inspection\n\n- **Temp:** 12.4°C (above 8°C threshold)\n- **Status:** Alert\n\nVerdict: criteria met";
+        let cleaned = clean_model_response(md, None);
+        assert!(!cleaned.contains("Verdict: criteria met"));
+        assert!(cleaned.contains("## Cold Room Inspection"));
+        assert!(cleaned.contains("- **Temp:** 12.4°C"));
+
+        let only_verdict = "Verdict: criteria met";
+        assert!(!clean_model_response(only_verdict, None).is_empty());
     }
 }

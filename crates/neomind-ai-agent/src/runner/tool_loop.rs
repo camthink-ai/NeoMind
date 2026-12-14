@@ -123,7 +123,8 @@ impl AgentRunner for ToolLoopRunner {
                 .map(|raw| super::project_output_fields(&raw, &spec.output.fields))
         };
 
-        let clean_text = neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&last_text);
+        let clean_text =
+            crate::runner::structured::clean_model_response(&last_text, structured_result.as_ref());
         Ok(RunOutcome {
             brief_text: Some(clean_text.clone()),
             conclusion: Some(clean_text),
@@ -146,4 +147,100 @@ fn parse_tool_directive(text: &str) -> Option<(String, serde_json::Value)> {
         return Some((name.to_string(), args));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        AgentSpec, InputContract, NotifyPolicy, OutputContract, OutputField, PacingPolicy,
+        ToolPolicy, TriggerSpec,
+    };
+    use crate::ports::{DisabledTools, LlmBackendCapabilities, LlmRequest, LlmResponse};
+
+    struct FixedLlm(&'static str);
+
+    #[async_trait]
+    impl LlmPort for FixedLlm {
+        async fn resolve_backend(
+            &self,
+            _backend_id: Option<&str>,
+        ) -> Result<LlmBackendCapabilities> {
+            Ok(LlmBackendCapabilities {
+                multimodal: false,
+                tools: true,
+                model: "test-model".into(),
+            })
+        }
+
+        async fn complete(
+            &self,
+            _req: LlmRequest,
+            _cancel: CancellationToken,
+        ) -> Result<LlmResponse> {
+            Ok(LlmResponse {
+                text: self.0.to_string(),
+                tool_calls: Vec::new(),
+                alert_criteria_met: false,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_loop_cleans_protocol_wrappers_fenced_json_and_verdict() {
+        let llm = Arc::new(FixedLlm(
+            "Inspection complete: sensor-1 is nominal.\n```json\n{\"status\":\"ok\"}\n```\nVerdict: criteria met",
+        ));
+        let runner = ToolLoopRunner::new(llm, Arc::new(DisabledTools));
+        let spec = AgentSpec {
+            id: "ag-1".into(),
+            name: "Patrol".into(),
+            description: None,
+            user_prompt: "Inspect sensors.".into(),
+            llm_backend_id: None,
+            preset: None,
+            trigger: TriggerSpec::Manual,
+            pacing: PacingPolicy::default(),
+            input: InputContract {
+                requirements: vec![],
+            },
+            tool_policy: ToolPolicy::Unrestricted,
+            output: OutputContract {
+                fields: vec![OutputField {
+                    name: "status".into(),
+                    depends_on: vec![],
+                    description: None,
+                    write_targets: vec![],
+                }],
+                publish: false,
+            },
+            notify: NotifyPolicy::default(),
+            controlled_actions: vec![],
+            config_version: 1,
+            created_at: 1_000,
+            updated_at: 1_000,
+        };
+
+        let outcome = runner
+            .run(
+                &spec,
+                &EvidenceReport::default(),
+                "exec-1",
+                CancellationToken::new(),
+            )
+            .await
+            .expect("tool loop run");
+        let brief = outcome.brief_text.as_deref().unwrap_or("");
+        assert_eq!(outcome.conclusion.as_deref(), Some(brief));
+        assert!(brief.contains("Inspection complete: sensor-1 is nominal."));
+        assert!(!brief.contains("```"));
+        assert!(!brief.contains("Verdict: criteria met"));
+        assert_eq!(
+            outcome
+                .structured_result
+                .as_ref()
+                .and_then(|v| v["status"].as_str()),
+            Some("ok")
+        );
+    }
 }

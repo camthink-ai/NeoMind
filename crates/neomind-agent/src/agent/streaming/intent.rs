@@ -422,176 +422,6 @@ pub(crate) fn user_message_requires_action(msg: &str) -> bool {
     })
 }
 
-/// Check if ALL executed tool calls so far were read-only (list/get/query).
-/// Takes the actual shell command strings (not tool names) for accurate detection.
-/// Returns true if no mutation command was found in any tool call.
-pub(crate) fn all_tools_were_read_only(
-    executed_commands: &[&str],
-    _all_results: &[(String, String)],
-) -> bool {
-    // Single source: the shared MUTATION_COMMAND_PATTERNS. This function
-    // used to carry its OWN near-copy of the list, and the two drifted —
-    // the read-only detector kept the buggy bare " push" (every `neomind
-    // push list` read as a mutation, dead-ending dead-end detection for
-    // the push domain) and never learned market-install/start/stop/…,
-    // so list-only continuations fired after real mutations ran.
-    //
-    // If no commands were executed, we can't determine — assume not read-only
-    if executed_commands.is_empty() {
-        return false;
-    }
-
-    for cmd in executed_commands {
-        // Capability unify: same derive_tool_capability as write gate / retry.
-        let args = serde_json::json!({ "command": cmd });
-        let cap = crate::agent::task_continuity::derive_tool_capability("shell", &args);
-        if !cap.read_only {
-            return false;
-        }
-    }
-
-    // All commands were read-only (list/get/latest/history/etc.)
-    true
-}
-
-/// Build the forced-continuation prompt for the "list-only dead end" case.
-///
-/// This is shared between the text-only path (`stream_core.rs`) and the
-/// multimodal path (`stream_multimodal.rs`) so the prompt stays consistent.
-///
-/// Returns `Some(prompt)` if the user asked for an action but only read-only
-/// tools were executed, otherwise `None` (caller proceeds with the normal
-/// continuation prompt).
-///
-/// Arguments:
-/// - `user_message`: original user message text
-/// - `executed_commands`: actual shell command strings from prior tool calls
-///   (used for the "Previously executed" summary AND the read-only check)
-/// - `all_results`: `(tool_name, result_text)` accumulator across rounds
-/// - `consecutive_read_only_rounds`: PRIOR consecutive all-read-only rounds
-///   (the caller counts; the round being decided here is the next one)
-pub(crate) fn build_list_only_dead_end_prompt(
-    user_message: &str,
-    executed_commands: &[&str],
-    all_results: &[(String, String)],
-    consecutive_read_only_rounds: u32,
-) -> Option<String> {
-    if !user_message_requires_action(user_message) {
-        return None;
-    }
-    // The user asked for a plan/explanation only — coercing an execution
-    // now would contradict the instruction.
-    if crate::agent::user_requested_no_execution(user_message) {
-        return None;
-    }
-
-    // === COERCION EVIDENCE GATE (live 2026-10-19) ===
-    // This prompt is a STRONG model-facing directive ("You MUST execute X
-    // NOW"), and it fired after ONE exploratory round on a mis-extracted
-    // request — demanding a phantom `neomind device create` for 20 minutes
-    // while the model was already on the correct path (`device list` +
-    // `dashboard list` were the RIGHT first steps of the flow that
-    // eventually built the dashboard). A single list-only round is ID
-    // discovery, not a dead end: coerce only on the SECOND consecutive
-    // all-read-only round. (A separate multi-domain ambiguity gate was
-    // considered and rejected: after DOMAIN_KEYWORDS prioritization the
-    // extraction picks the most specific artifact domain, and a blanket
-    // ambiguity suppressor would also kill the documented widget→dashboard
-    // pipeline recoveries, which ride on genuinely multi-domain messages.)
-    if consecutive_read_only_rounds < 1 {
-        return None;
-    }
-
-    if !all_tools_were_read_only(executed_commands, all_results) {
-        return None;
-    }
-
-    let action_hint = extract_action_hint(user_message);
-
-    // If we can't name the action, the verb match was almost certainly a
-    // false positive — e.g. 「温度趋势的数据绑定好像不对?」 matches the
-    // verb 绑定 as part of the NOUN 数据绑定 (data binding). Injecting an
-    // unnamed "execute the action NOW" demand contradicts the model every
-    // round and burns the whole iteration budget without producing text
-    // (observed: 11 rounds / 17 tool calls / no final answer).
-    if action_hint.is_empty() {
-        tracing::debug!(
-            "List-only dead end suspected, but no action hint could be extracted \
-             (likely a noun false-positive on an action verb) — skipping forced continuation"
-        );
-        return None;
-    }
-
-    tracing::warn!(
-        "List-only dead end detected! User wants action '{}' but only list/query tools were called. Injecting forced continuation.",
-        action_hint
-    );
-
-    let executed_summary = if executed_commands.is_empty() {
-        String::from("(no prior commands)")
-    } else {
-        executed_commands
-            .iter()
-            .map(|s| format!("- {}", s))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-
-    let mut msg = format!(
-        "⚠️ CRITICAL: The user asked you to perform an ACTION, but you ONLY ran list/query commands.\n\
-        You MUST now execute the actual action via the `shell` tool running the `neomind` CLI — these platform domains (rule/agent/device/dashboard/widget/extension/message) are CLI-managed; web_fetch is never the way for them.\n\n\
-        Previously executed (read-only):\n{}\n\n",
-        executed_summary
-    );
-
-    if !action_hint.is_empty() {
-        msg.push_str(&format!(
-            "The user's original request requires: {}\n\
-            You MUST output a tool call NOW to complete this action.\n\
-            Use the IDs/data from the list results above to construct the command.\n\n",
-            action_hint
-        ));
-
-        // Widget-to-dashboard tasks have a TWO-STEP pipeline the generic
-        // "execute the action" demand glossed over: the widget FILES must be
-        // REGISTERED (`widget install`) before add-components accepts the
-        // type — and --components takes full component OBJECTS, never widget
-        // names (live: four runs guessed string arrays and rebuilt widget
-        // files instead of fixing the command).
-        if action_hint.contains("dashboard") && action_hint.contains("add") {
-            msg.push_str(
-                "⚠️ WIDGET → DASHBOARD PIPELINE — do these IN ORDER:\n\
-                1) If you created widget FILES this turn: `neomind widget install <dir>` — this registers the widget TYPE; add-components rejects unregistered types.\n\
-                2) `neomind dashboard add-components <ID> --components '[{\"id\":\"c1\",\"type\":\"<widget-type>\",\"position\":{\"x\":0,\"y\":0,\"w\":4,\"h\":3}}]' — AFTER install, <widget-type> IS the widget's id (e.g. \"drawing-component\"), NOT the manifest's category field.\n\
-                The --components value is an ARRAY OF FULL COMPONENT OBJECTS (id + type + position) — never widget names or ids.\n\
-                Component ids and free grid positions come from `neomind dashboard get <ID>`.\n\n",
-            );
-        }
-
-        // Rule-specific: if creating a rule, verify device/metric discovery was done
-        if action_hint.contains("rule") && action_hint.contains("create") {
-            let has_device_list = executed_commands
-                .iter()
-                .any(|c| c.contains("device list") || c.contains("device get"));
-            if !has_device_list {
-                msg.push_str(
-                    "⚠️ RULE CREATION REQUIRES METRIC DISCOVERY:\n\
-                    You have NOT run `neomind device list` or `neomind device get <ID>` yet.\n\
-                    You CANNOT create a rule without knowing the REAL device ID and metric field name.\n\
-                    Run `neomind device list` FIRST to discover metric_fields, THEN construct the DSL.\n\
-                    NEVER guess device IDs or metric names — they will silently fail.\n\n"
-                );
-            }
-        }
-    }
-
-    msg.push_str(
-        "DO NOT output text. DO NOT summarize the list results. DO NOT say 'I found the ...'.\n\
-        OUTPUT A TOOL CALL JSON ARRAY NOW to execute the action.",
-    );
-    Some(msg)
-}
-
 /// Structured delivery status returned by `device control` API / CLI responses.
 ///
 /// Mirrors `neomind_devices::service::CommandDelivery` JSON encoding:
@@ -599,6 +429,7 @@ pub(crate) fn build_list_only_dead_end_prompt(
 /// - `"extension_accepted"` (string)
 /// - `"device_acknowledged"` (string)
 /// - `"physical_effect_verified"` (string, reserved)
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandDeliveryState {
     AdapterAccepted { adapters: u32 },
@@ -608,6 +439,7 @@ pub(crate) enum CommandDeliveryState {
 }
 
 /// Parsed structured delivery receipt extracted from a tool result payload.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CommandDeliveryReceipt {
     pub device_id: Option<String>,
@@ -763,6 +595,7 @@ pub fn extract_receipt_device_id(body: &str) -> Option<String> {
     None
 }
 
+#[cfg(test)]
 fn parse_delivery_value(val: &serde_json::Value) -> Option<CommandDeliveryState> {
     match val {
         serde_json::Value::String(s) => match s.as_str() {
@@ -787,6 +620,7 @@ fn parse_delivery_value(val: &serde_json::Value) -> Option<CommandDeliveryState>
     }
 }
 
+#[cfg(test)]
 fn extract_delivery_receipt_from_json(v: &serde_json::Value) -> Option<CommandDeliveryReceipt> {
     let payload = v
         .get("data")
@@ -820,6 +654,7 @@ fn extract_delivery_receipt_from_json(v: &serde_json::Value) -> Option<CommandDe
 /// Parse a `CommandDeliveryReceipt` from a raw tool result string (handling
 /// shell wrapper `{"exit_code":0,"stdout":"{...}"}`, API wrapper `{"data":{...}}`,
 /// and direct JSON payloads).
+#[cfg(test)]
 pub(crate) fn parse_command_delivery_from_tool_result(raw: &str) -> Option<CommandDeliveryReceipt> {
     let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
     if let Some(stdout) = v.get("stdout").and_then(|s| s.as_str()) {
@@ -832,175 +667,34 @@ pub(crate) fn parse_command_delivery_from_tool_result(raw: &str) -> Option<Comma
     extract_delivery_receipt_from_json(&v)
 }
 
-/// Bind a delivery receipt to the **matched** satisfying mutation.
-///
-/// Prefer a tool result whose receipt names both the matched mutation's
-/// target device and subcommand. Device-id-only / missing-id matches are
-/// rejected — a later `ping` on the same device must not steal the note
-/// for a prior `display_url` ask. No associateable receipt → unconfirmed.
-fn find_delivery_receipt_for_matched_mutation(
-    matched_cmd: &str,
-    tool_results: &[(String, String)],
-) -> Option<CommandDeliveryReceipt> {
-    // Split compound `&&` / `;` the same way as
-    // `mutation_satisfies_action_for_user` — binding against the full string
-    // missed target/subcmd on live compound shell lines.
-    for seg in matched_cmd.split("&&").flat_map(|s| s.split(';')) {
-        let Some((target, subcmd)) = extract_device_control_target_and_subcmd(seg) else {
-            continue;
-        };
-        if let Some(receipt) = tool_results
-            .iter()
-            .rev()
-            .filter_map(|(_, body)| parse_command_delivery_from_tool_result(body))
-            .find(|r| {
-                let device_ok = r
-                    .device_id
-                    .as_deref()
-                    .is_some_and(|id| id.eq_ignore_ascii_case(&target));
-                let cmd_ok = r
-                    .command
-                    .as_deref()
-                    .is_some_and(|c| c.eq_ignore_ascii_case(&subcmd));
-                device_ok && cmd_ok
-            })
-        {
-            return Some(receipt);
-        }
-    }
-    None
-}
-
-/// TURN-END completeness note: the user asked for an ACTION and no
-/// successful mutation DELIVERED it this turn. Covers the failure shapes
-/// observed live: the action never ran at all (files written,
-/// install/add-components skipped), every attempt failed (add-components
-/// exit 1 ×2), AND the round-7 shape where a DIFFERENT mutation succeeded
-/// (widget create exit 0 while the requested add-to-dashboard never ran —
-/// "any mutation succeeded" suppressed the note and the turn ended
-/// promising "let me install it now"). Delivery is judged by
-/// `mutation_satisfies_action_for_user` against the same action vocabulary as
-/// the hint. Scoping matches the mid-turn detector: an action hint must be
-/// extractable (noun false-positives skipped); with no extractable hint we
-/// stay silent.
-#[cfg(test)]
-pub(crate) fn build_incomplete_action_note(
-    user_message: &str,
-    executed_commands: &[&str],
-    successful_mutations: &[String],
-) -> Option<String> {
-    build_incomplete_action_note_with_results(
-        user_message,
-        executed_commands,
-        successful_mutations,
-        &[],
-    )
-}
-
-/// Result-aware turn-end completeness & delivery-honesty note.
-///
-/// When a matching `device control` mutation succeeded this turn and its tool
-/// result carried a structured `CommandDelivery` receipt (`adapter_accepted`,
-/// `extension_accepted`, or `device_acknowledged`), emits a factual delivery
-/// note that never claims physical display and never asks the user to send
-/// `"continue"`.
-pub(crate) fn build_incomplete_action_note_with_results(
-    user_message: &str,
-    executed_commands: &[&str],
-    successful_mutations: &[String],
-    tool_results: &[(String, String)],
-) -> Option<String> {
-    incomplete_action_note_inner(
-        user_message,
-        executed_commands,
-        successful_mutations,
-        tool_results,
-        true,
-    )
-}
-
 /// Whether the user requested an action that was NOT yet delivered by any
-/// matching mutation (unlike [`build_incomplete_action_note_with_results`],
-/// already-delivered `device control` commands with an adapter/extension/device
-/// receipt return `false` here so turn policy does not force another tool round).
+/// matching mutation (already-delivered mutations return `false` so turn policy
+/// does not force another tool round).
 pub(crate) fn is_action_undelivered_with_results(
     user_message: &str,
-    executed_commands: &[&str],
+    _executed_commands: &[&str],
     successful_mutations: &[String],
     tool_results: &[(String, String)],
 ) -> bool {
-    incomplete_action_note_inner(
-        user_message,
-        executed_commands,
-        successful_mutations,
-        tool_results,
-        false,
-    )
-    .is_some()
-}
-
-fn incomplete_action_note_inner(
-    user_message: &str,
-    executed_commands: &[&str],
-    successful_mutations: &[String],
-    tool_results: &[(String, String)],
-    include_delivery_receipt: bool,
-) -> Option<String> {
     if !user_message_requires_action(user_message) {
-        return None;
+        return false;
     }
-    // Plan-only request: the reply is not a failed action.
     if crate::agent::user_requested_no_execution(user_message) {
-        return None;
+        return false;
     }
     let (domain, action) = extract_action_parts(user_message);
-    // Without a recognisable DOMAIN the note cannot tell whether some command
-    // in another domain delivered the ask, and "never executed" becomes an
-    // overclaim on a successful turn. Live 2026-10-21 (eval): "Send it a
-    // set_alarm command" extracted action=write/send + domain empty while a
-    // successful `neomind device control fridge-3 set_alarm` (exit 0) ran —
-    // the note labelled it a failure. The note is a safety label; an
-    // unprovable claim is worse than silence.
     if domain.is_empty() {
-        return None;
+        return false;
     }
-    let matched_mutation = successful_mutations
+    if successful_mutations
         .iter()
-        .find(|c| mutation_satisfies_action_for_user(c, domain, action, user_message));
-    let delivered = matched_mutation.is_some();
-    if delivered {
-        if include_delivery_receipt && domain == "device" {
-            if let Some(matched_cmd) = matched_mutation {
-                if let Some(receipt) =
-                    find_delivery_receipt_for_matched_mutation(matched_cmd, tool_results)
-                {
-                    let dev = receipt.device_id.as_deref().unwrap_or("target device");
-                    let cmd = receipt.command.as_deref().unwrap_or("control");
-                    return match receipt.delivery {
-                        CommandDeliveryState::AdapterAccepted { adapters } => Some(format!(
-                            "Delivery receipt: command '{cmd}' for device '{dev}' was accepted by {adapters} adapter(s) (adapter_accepted); physical display/effect on the device is NOT yet confirmed. Check device status or preview to verify."
-                        )),
-                        CommandDeliveryState::ExtensionAccepted => Some(format!(
-                            "Delivery receipt: command '{cmd}' for device '{dev}' was accepted by the extension (extension_accepted); physical display/effect on the device is NOT yet confirmed. Check device status or preview to verify."
-                        )),
-                        CommandDeliveryState::DeviceAcknowledged => Some(format!(
-                            "Delivery receipt: command '{cmd}' for device '{dev}' was acknowledged by the device (device_acknowledged); physical display/effect is NOT yet verified."
-                        )),
-                        CommandDeliveryState::PhysicalEffectVerified => None,
-                    };
-                }
-            }
-        }
-        return None;
+        .any(|c| mutation_satisfies_action_for_user(c, domain, action, user_message))
+    {
+        return false;
     }
-    // Suppress false-fire completeness notes when the turn intentionally paused
-    // for safety confirmation or when a probe confirmed the target resource does
-    // not exist (honest refusal, not an abandoned/forgotten action).
+    // Suppress when the turn intentionally paused for safety confirmation or
+    // when a probe confirmed the target resource does not exist.
     if successful_mutations.is_empty() && !tool_results.is_empty() {
-        /// Detect resource-missing errors ("Device 'x' not found", "404 not found")
-        /// while ignoring shell missing-binary errors (`zsh:1: command not found: ip`,
-        /// `/bin/sh: 1: getent: not found`) so running the wrong OS diagnostic binary on
-        /// a mutation turn does not silently suppress the incomplete-action guard.
         fn contains_resource_not_found(lower: &str) -> bool {
             for (idx, _) in lower.match_indices("not found") {
                 let prefix = &lower[..idx];
@@ -1040,52 +734,10 @@ fn incomplete_action_note_inner(
                 || raw.contains("不存在")
         });
         if intentionally_blocked_or_missing {
-            return None;
+            return false;
         }
     }
-    let action_hint = extract_action_hint(user_message);
-    if domain == "device" && action == "write/send" && !successful_mutations.is_empty() {
-        return Some(format!(
-            "Delivery mismatch: mutations ran ({}), but none matched the requested target device and command for ({action_hint}). Target send/display is NOT confirmed.",
-            successful_mutations.join("; ")
-        ));
-    }
-    let done_summary = if executed_commands.is_empty() {
-        "no commands ran".to_string()
-    } else {
-        format!(
-            "commands ran but none of them changed anything: {}",
-            executed_commands.join("; ")
-        )
-    };
-    // User-facing guard notes are English only (decision 2026-10-10: one
-    // fixed language beats per-message detection — locale-independent and
-    // matches the UI's English system-callout styling), with no header
-    // markup: the frontend renders them as a distinct system callout, not
-    // as part of the reply text.
-    Some(format!(
-        "The requested action ({action_hint}) was NOT successfully executed this turn ({done_summary}). The reply above is a progress report, not a result. Send \"continue\" to resume — fix the command per the reported error first, and take identifiers from list/get output."
-    ))
-}
-
-/// Extract the domain and expected action from the user message for the forced prompt.
-pub(crate) fn extract_action_hint(msg: &str) -> String {
-    let (domain, action) = extract_action_parts(msg);
-    if domain.is_empty() && action.is_empty() {
-        String::new()
-    } else if domain.is_empty() {
-        format!("the {} action", action)
-    } else if action.is_empty() {
-        format!("neomind {}", domain)
-    } else {
-        // Name the REAL delivering subcommand, not the class label: the
-        // compat filter accepted `add-components` as delivering "add", and
-        // a hint that reads like a command must BE one ("neomind dashboard
-        // add" / "neomind message create" name subcommands that do not
-        // exist; their real deliveries are add-components/channel-create).
-        let real = delivering_subcommand(domain, action).unwrap_or(action);
-        format!("neomind {} {}", domain, real)
-    }
+    true
 }
 
 /// Action classes in the shared hint/mutation vocabulary. One table, two
@@ -1134,6 +786,21 @@ const ACTION_CLASSES: &[(&str, &[&str], &[&str])] = &[
     ("uninstall", &["卸载", "uninstall"], &["uninstall"]),
     ("share", &["分享", "share"], &["share"]),
 ];
+
+#[cfg(test)]
+pub(crate) fn extract_action_hint(msg: &str) -> String {
+    let (domain, action) = extract_action_parts(msg);
+    if domain.is_empty() && action.is_empty() {
+        String::new()
+    } else if domain.is_empty() {
+        format!("the {} action", action)
+    } else if action.is_empty() {
+        format!("neomind {}", domain)
+    } else {
+        let real = delivering_subcommand(domain, action).unwrap_or(action);
+        format!("neomind {} {}", domain, real)
+    }
+}
 
 /// The REAL subcommand names of `neomind <domain>`, straight from the live
 /// clap tree — the same tree the model drives, so domain/action
@@ -1657,6 +1324,7 @@ fn command_domain(cmd: &str) -> Option<String> {
 /// segment does — judging only the first would flag a delivered
 /// add-components chained after an install, while non-mutation noise
 /// segments (`; echo done`) must NOT deliver anything.
+#[cfg(test)]
 pub(crate) fn mutation_satisfies_action(cmd: &str, hint_domain: &str, hint_action: &str) -> bool {
     cmd.split("&&")
         .flat_map(|seg| seg.split(';'))
@@ -1877,558 +1545,6 @@ fn segment_satisfies_action(seg: &str, hint_domain: &str, hint_action: &str) -> 
     false
 }
 
-// ---------------------------------------------------------------------------
-// Stated-intent mismatch (promise-action coherence)
-// ---------------------------------------------------------------------------
-
-/// `neomind <domain> <sub>` commands the narration NAMES — the model's own
-/// stated intent. Only real domain/subcommand pairs count (checked against
-/// the live clap tree), so prose like "the neomind CLI" never registers.
-pub(crate) fn promised_commands(text: &str) -> Vec<String> {
-    let lower = text.to_lowercase();
-    let toks: Vec<&str> = lower.split_whitespace().collect();
-    let mut out: Vec<String> = Vec::new();
-    for w in toks.windows(3) {
-        if !w[0].ends_with("neomind") {
-            continue;
-        }
-        let d = w[1].trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-        let s = w[2].trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-        if let Some(subs) = cli_domain_subcommands(d) {
-            if subs.iter().any(|x| x == s) {
-                out.push(format!("neomind {d} {s}"));
-            }
-        }
-    }
-    out
-}
-
-/// One round of the stated-intent tracker (caller keeps the state across
-/// rounds). `narration` is the round's visible text; `executed_shell_cmds`
-/// every shell command the round ATTEMPTED (success or failure — an
-/// attempt is not an unkept promise).
-///
-/// Live shape this tracks (2026-10-10 tomato-clock session, rounds 25-37):
-/// every reply ended "Let me use the neomind dashboard add-components
-/// command" — never executed, while file_write/skill load ran instead.
-/// Every existing guard passed: tools WERE called, they were not all
-/// read-only, and narration wasn't tool-less. The signal is REPETITION of
-/// a concrete promise without execution, not a single mention (a strong
-/// model legitimately stating intent once before prep work must not be
-/// nagged).
-pub(crate) fn promise_tracker_step(
-    narration: &str,
-    executed_shell_cmds: &[String],
-    tracked: &mut Option<String>,
-    rounds: &mut usize,
-) {
-    // Execution resets: once the promised command runs (even a failed
-    // attempt), the promise is kept as far as this guard is concerned.
-    if let Some(cmd) = tracked {
-        let done = executed_shell_cmds.iter().any(|c| {
-            let cl = c.to_lowercase();
-            cl.starts_with(cmd.as_str()) || cl.contains(cmd.as_str())
-        });
-        if done {
-            *tracked = None;
-            *rounds = 0;
-            return;
-        }
-    }
-
-    if let Some(last) = promised_commands(narration).last() {
-        if tracked.as_deref() == Some(last.as_str()) {
-            *rounds += 1;
-        } else {
-            *tracked = Some(last.clone());
-            *rounds = 1;
-        }
-    }
-}
-
-/// Strong guided-device markers (device noun already implied).
-const DEVICE_ONBOARDING_STRONG_MARKERS: &[&str] = &[
-    "连接设备",
-    "连接传感器",
-    "配置传感器",
-    "connect my",
-    "onboard",
-];
-
-/// Vague markers — only fire when a device/sensor noun co-occurs.
-const DEVICE_ONBOARDING_VAGUE_MARKERS: &[&str] = &[
-    "接入",
-    "带我走",
-    "connect a",
-    "walk me through",
-    "guide me through",
-    "setting it up",
-    "set it up",
-];
-
-const DEVICE_ONBOARDING_NOUNS: &[&str] = &[
-    "device",
-    "sensor",
-    "设备",
-    "传感器",
-    "mqtt",
-    "温度计",
-    "摄像头",
-];
-
-/// Explicit non-device domains / external-broker phrasing — never hijack these.
-const DEVICE_ONBOARDING_EXCLUSIONS: &[&str] = &[
-    "connector",
-    "external broker",
-    "remote broker",
-    "外部 broker",
-    "外部 mqtt",
-    "远程 mqtt",
-    "远程broker",
-    "webhook",
-    "钉钉",
-    "slack",
-    "通知渠道",
-    "channel",
-    "deepseek",
-    "大模型",
-    "llm",
-    "extension",
-    "扩展",
-    "rule",
-    "规则",
-    "dashboard",
-    "仪表盘",
-    "widget",
-    "transform",
-    "push",
-];
-
-/// True when the user wants guided device onboarding (MQTT/sensor connect),
-/// not a one-off status/query or a cross-domain "connect/onboard" ask.
-pub(crate) fn looks_like_guided_device_onboarding(msg: &str) -> bool {
-    let lower = msg.to_lowercase();
-    if crate::agent::user_requested_no_execution(msg) {
-        return false;
-    }
-    // Instructional "how do I connect…" stays explanation-only.
-    if INSTRUCTIONAL_QUESTION_PATTERNS
-        .iter()
-        .any(|p| lower.contains(&p.to_lowercase()))
-    {
-        return false;
-    }
-    if DEVICE_ONBOARDING_EXCLUSIONS
-        .iter()
-        .any(|e| lower.contains(&e.to_lowercase()))
-    {
-        return false;
-    }
-    // Domain gate: when any domain keyword matched, device must be among them.
-    let domains = matched_domains(msg);
-    if !domains.is_empty() && !domains.contains(&"device") {
-        return false;
-    }
-    let strong = DEVICE_ONBOARDING_STRONG_MARKERS
-        .iter()
-        .any(|m| lower.contains(&m.to_lowercase()));
-    if strong {
-        return true;
-    }
-    let vague = DEVICE_ONBOARDING_VAGUE_MARKERS
-        .iter()
-        .any(|m| lower.contains(&m.to_lowercase()));
-    if !vague {
-        return false;
-    }
-    DEVICE_ONBOARDING_NOUNS
-        .iter()
-        .any(|n| lower.contains(&n.to_lowercase()))
-}
-
-/// True when a device was already created this turn.
-pub(crate) fn has_device_create(commands: &[&str]) -> bool {
-    commands.iter().any(|c| {
-        let l = c.to_lowercase();
-        l.contains("device create")
-    })
-}
-
-/// Mid-turn / turn-end redirect: guided MQTT onboarding without `device create`.
-/// Same policy class as agent-conclusion redirect (default chat, independent
-/// of `behavioral_guards`).
-pub(crate) fn build_device_onboarding_redirect(
-    user_message: &str,
-    executed_commands: &[&str],
-) -> Option<String> {
-    if !looks_like_guided_device_onboarding(user_message) {
-        return None;
-    }
-    if has_device_create(executed_commands) {
-        return None;
-    }
-    // Another domain already mutated successfully — do not force device create.
-    if executed_commands.iter().any(|c| is_mutation_command(c)) {
-        let has_non_device_mutation = executed_commands.iter().any(|c| {
-            is_mutation_command(c) && command_domain(c).map(|d| d != "device").unwrap_or(false)
-        });
-        if has_non_device_mutation {
-            return None;
-        }
-    }
-
-    let executed_summary = if executed_commands.is_empty() {
-        "(no prior commands)".to_string()
-    } else {
-        executed_commands
-            .iter()
-            .map(|s| format!("- {s}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-
-    let has_types = executed_commands.iter().any(|c| {
-        let l = c.to_lowercase();
-        l.contains("device types")
-    });
-
-    let zh = crate::agent::text_prefers_chinese(user_message);
-    let msg = if zh {
-        let next = if has_types {
-            "你已看过设备类型。现在必须用 shell 执行：\n\
-             `neomind device create --name <名称> --device-type <类型> --adapter-type mqtt`\n\
-             然后给出 MQTT broker/topic 连接信息。不要再反复 load skill / 列 connector。"
-                .to_string()
-        } else {
-            "现在必须用 shell 依次执行：\n\
-             1) `neomind device types list` — 发现可用类型\n\
-             2) `neomind device create --name <名称> --device-type <类型> --adapter-type mqtt`\n\
-             然后给出 MQTT broker/topic。不要走 connector create（嵌入式 broker 用 device create）。\
-             不要再反复 load skill。"
-                .to_string()
-        };
-        format!(
-            "⚠️ 用户要引导式 MQTT 设备接入，但你还没有 `device create`。\n\n\
-             已执行:\n{executed_summary}\n\n\
-             {next}\n\
-             不要输出最终回答。现在输出 tool call。"
-        )
-    } else {
-        let next = if has_types {
-            "You already listed device types. You MUST run via shell:\n\
-             `neomind device create --name <name> --device-type <type> --adapter-type mqtt`\n\
-             then give MQTT broker/topic connection info. Do NOT keep loading skills or listing connectors."
-                .to_string()
-        } else {
-            "You MUST run via shell, in order:\n\
-             1) `neomind device types list` — discover templates\n\
-             2) `neomind device create --name <name> --device-type <type> --adapter-type mqtt`\n\
-             then give MQTT broker/topic. Do NOT use connector create (embedded broker uses device create).\n\
-             Do NOT keep loading skills."
-                .to_string()
-        };
-        format!(
-            "⚠️ The user asked for guided MQTT device onboarding, but you have NOT run `device create` yet.\n\n\
-             Previously executed:\n{executed_summary}\n\n\
-             {next}\n\
-             Do NOT output a final answer. OUTPUT A TOOL CALL NOW."
-        )
-    };
-    Some(msg)
-}
-
-/// Phrases that mark "is the watched thing OK right now?" status questions.
-/// Deliberately tied to the agent-query-conclusion-first eval wording and
-/// close cousins — not a generic "status" detector (that would hijack
-/// device/health/extension checks).
-const AGENT_STATUS_QUESTION_MARKERS: &[&str] = &[
-    // Chinese (eval: 「冷库现在还好吗?」)
-    "还好吗",
-    "还好么",
-    "还好嘛",
-    "正常吗",
-    "正常不",
-    "怎么样了",
-    "现在怎样",
-    "现在如何",
-    // English (eval: "Is the cold room OK right now?")
-    "ok right now",
-    "okay right now",
-    "ok now",
-    "okay now",
-    "how's the",
-    "how is the",
-    "how're the",
-    "still ok",
-    "still okay",
-];
-
-/// Explicit non-agent domains — status questions about these must not redirect.
-const AGENT_STATUS_EXCLUSIONS: &[&str] = &[
-    "extension",
-    "扩展",
-    "connector",
-    "settings",
-    "设置",
-    "rule",
-    "规则",
-    "dashboard",
-    "仪表盘",
-    "widget",
-    "transform",
-    "message",
-    "通知",
-    "system",
-    "系统服务",
-    "系统信息",
-];
-
-/// Explicit recheck asks — status redirect must NOT block a fresh invoke.
-const AGENT_STATUS_RECHECK_MARKERS: &[&str] = &[
-    "重新检查",
-    "再查一次",
-    "再跑一次",
-    "重新跑",
-    "recheck",
-    "check again",
-    "run again",
-    "invoke",
-    "fresh look",
-    "fresh run",
-];
-
-fn ascii_word_boundary_at(s: &str, idx: usize) -> bool {
-    if idx == 0 {
-        return true;
-    }
-    let Some(b) = s.as_bytes().get(idx.saturating_sub(1)) else {
-        return true;
-    };
-    !b.is_ascii_alphanumeric() && *b != b'_'
-}
-
-fn ascii_word_ends_at(s: &str, end: usize) -> bool {
-    match s.as_bytes().get(end) {
-        None => true,
-        Some(b) => !b.is_ascii_alphanumeric() && *b != b'_',
-    }
-}
-
-/// True when the user is asking whether something an agent already watches
-/// is OK / what its current state is — not requesting a new mutation.
-pub(crate) fn looks_like_agent_status_question(msg: &str) -> bool {
-    let lower = msg.to_lowercase();
-    if AGENT_STATUS_RECHECK_MARKERS
-        .iter()
-        .any(|m| lower.contains(&m.to_lowercase()))
-    {
-        return false;
-    }
-    if AGENT_STATUS_EXCLUSIONS
-        .iter()
-        .any(|e| lower.contains(&e.to_lowercase()))
-    {
-        return false;
-    }
-    // When a concrete non-agent domain keyword matched, this is not an
-    // agent-conclusion ask (e.g. "传感器 … 正常吗" → device get).
-    // Bare "冷库还好吗" matches no DOMAIN_KEYWORDS and still qualifies.
-    let domains = matched_domains(msg);
-    if !domains.is_empty() && !domains.contains(&"agent") {
-        return false;
-    }
-    if AGENT_STATUS_QUESTION_MARKERS
-        .iter()
-        .any(|m| lower.contains(&m.to_lowercase()))
-    {
-        return true;
-    }
-    // "Is the cold room OK?" / "Is fridge-1 okay?" — "is … ok/okay" with a
-    // short gap and full ASCII word boundaries (avoid "This "/"his "/"redis ").
-    let mut search = lower.as_str();
-    let mut base = 0usize;
-    while let Some(rel) = search.find("is ") {
-        let is_at = base + rel;
-        if ascii_word_boundary_at(&lower, is_at) {
-            let after = &lower[is_at + 3..];
-            for (ok_word, ok_len) in [("ok", 2usize), ("okay", 4usize)] {
-                let mut asearch = after;
-                let mut a_base = 0usize;
-                while let Some(a_rel) = asearch.find(ok_word) {
-                    let ok_at = a_base + a_rel;
-                    // Require a space (or start) before ok, and a boundary after.
-                    let preceded_ok = ok_at == 0
-                        || after
-                            .as_bytes()
-                            .get(ok_at.saturating_sub(1))
-                            .is_some_and(|b| b.is_ascii_whitespace());
-                    if preceded_ok
-                        && ascii_word_ends_at(after, ok_at + ok_len)
-                        && ok_at <= 48
-                        && !after[..ok_at].contains('?')
-                    {
-                        return true;
-                    }
-                    let next = ok_at + ok_len;
-                    a_base = next;
-                    asearch = &after[next..];
-                }
-            }
-        }
-        let next = is_at + 3;
-        base = next;
-        search = &lower[next..];
-    }
-    false
-}
-
-/// True when any shell command already read an agent conclusion / execution.
-pub(crate) fn has_agent_conclusion_read(commands: &[&str]) -> bool {
-    commands.iter().any(|c| {
-        let l = c.to_lowercase();
-        l.contains("agent latest-execution")
-            || l.contains("agent executions")
-            // Legacy rehydrated chat tool name (removed from model surface;
-            // still counts if an old session replays it).
-            || l.contains("query_conclusion")
-    })
-}
-
-/// True when a shell command already ran `neomind agent list`.
-pub(crate) fn has_agent_list_command(commands: &[&str]) -> bool {
-    commands.iter().any(|c| {
-        let l = c.to_lowercase();
-        l.contains("agent list")
-    })
-}
-
-/// True when a tool result looks like an empty `agent list` payload.
-pub(crate) fn agent_list_result_looks_empty(result: &str) -> bool {
-    // Match agents array only — bare `"total":0` is shared by device/list and
-    // other domains and must not poison the empty-roster exemption.
-    let compact: String = result.chars().filter(|c| !c.is_whitespace()).collect();
-    let lower = compact.to_lowercase();
-    lower.contains("\"agents\":[]") || lower.contains("'agents':[]")
-}
-
-/// True when `agent list` already returned an empty roster (0 agents).
-pub(crate) fn saw_empty_agent_list(
-    executed_commands: &[&str],
-    tool_results: &[(String, String)],
-) -> bool {
-    if !has_agent_list_command(executed_commands) {
-        return false;
-    }
-    tool_results
-        .iter()
-        .any(|(_name, res)| agent_list_result_looks_empty(res))
-}
-
-/// Test helper: redirect without tool-result context (empty results).
-#[cfg(test)]
-pub(crate) fn build_agent_conclusion_redirect(
-    user_message: &str,
-    executed_commands: &[&str],
-) -> Option<String> {
-    build_agent_conclusion_redirect_with_results(user_message, executed_commands, &[])
-}
-
-/// Mid-turn / turn-end redirect: status question about a watched thing, but
-/// the model never read `agent latest-execution` (typical detour: empty
-/// `device list` / `system info` → fabricated "all good").
-///
-/// Independent of `behavioral_guards` — same policy class as NM-250
-/// foreshadow continue (default chat must recover without flipping the
-/// full coercion suite). Returns `None` when the ask is not a status
-/// question, a conclusion was already read, or `agent list` already
-/// returned an empty roster (nothing to `latest-execution`).
-pub(crate) fn build_agent_conclusion_redirect_with_results(
-    user_message: &str,
-    executed_commands: &[&str],
-    tool_results: &[(String, String)],
-) -> Option<String> {
-    if !looks_like_agent_status_question(user_message) {
-        return None;
-    }
-    if crate::agent::user_requested_no_execution(user_message) {
-        return None;
-    }
-    if has_agent_conclusion_read(executed_commands) {
-        return None;
-    }
-    if saw_empty_agent_list(executed_commands, tool_results) {
-        return None;
-    }
-
-    let executed_summary = if executed_commands.is_empty() {
-        "(no prior commands)".to_string()
-    } else {
-        executed_commands
-            .iter()
-            .map(|s| format!("- {s}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-
-    let zh = crate::agent::text_prefers_chinese(user_message);
-    let msg = if zh {
-        format!(
-            "⚠️ 用户在问「某个已有 agent 盯着的东西现在还好吗」。\
-             你还没有读取任何 agent 结论。不要用空的 `device list` / `system info` / health 编造状态。\n\n\
-             已执行:\n{executed_summary}\n\n\
-             现在必须用 shell 依次执行：\n\
-             1) `neomind agent list` — 按名称匹配相关 agent\n\
-             2) `neomind agent latest-execution <ID>` — 读取最近一次结论（若尚无执行记录，如实说明）\n\
-             不要 `agent invoke`，除非用户明确要求重新检查。\n\
-             不要输出最终回答。现在输出 tool call。"
-        )
-    } else {
-        format!(
-            "⚠️ The user asked whether something an agent already watches is OK right now. \
-             You have NOT read any agent conclusion yet. Do NOT invent a reading from an empty \
-             `device list` / `system info` / health.\n\n\
-             Previously executed:\n{executed_summary}\n\n\
-             You MUST run via shell, in order:\n\
-             1) `neomind agent list` — match the agent by name\n\
-             2) `neomind agent latest-execution <ID>` — read the latest conclusion \
-             (or state clearly it has not run yet)\n\
-             Do NOT `agent invoke` unless the user asked for a fresh recheck.\n\
-             Do NOT output a final answer. OUTPUT A TOOL CALL NOW."
-        )
-    };
-    Some(msg)
-}
-
-/// The mid-turn directive for a repeatedly promised, never executed
-/// command. Advisory in tone and actionable: re-run the exact command the
-/// model itself stated, or name what is missing — never a bare "do it".
-///
-/// ONE language per call (`language_hint` = the narration that stated the
-/// promise): a directive that states everything twice, once per language,
-/// makes small models drift into the language they read last.
-pub(crate) fn build_unkept_promise_directive(
-    cmd: &str,
-    rounds: usize,
-    language_hint: &str,
-) -> String {
-    if crate::agent::text_prefers_chinese(language_hint) {
-        format!(
-            "⚠️ 你最近 {rounds} 轮回复都说明要执行 `{cmd}`，但它从未被执行，反而运行了其他工具。\
-             现在就用 shell 工具执行它（直接复用你陈述过的完整命令，包含其中的标识符），\
-             或用一句话说明缺少哪个标识/信息。不要再次复述计划，也不要先运行其他工具。"
-        )
-    } else {
-        format!(
-            "⚠️ STATED-INTENT MISMATCH: your last {rounds} replies each said you would run \
-             `{cmd}` — but it was never executed, while other tools ran instead. Either run \
-             `{cmd}` NOW with the `shell` tool (re-use the exact full command you already \
-             stated, including its identifiers), or reply with ONE sentence naming the \
-             identifier/information that is missing. Do not restate the plan and do not \
-             run other tools first."
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2467,16 +1583,30 @@ mod tests {
         assert!(!user_message_requires_action(
             "how to add a widget to the dashboard"
         ));
-        // The turn-end completeness note stays silent for them.
-        assert!(build_incomplete_action_note("如何创建设备？", &[], &[]).is_none());
-        assert!(build_incomplete_action_note("How do I create a device?", &[], &[]).is_none());
+        assert!(!is_action_undelivered_with_results(
+            "如何创建设备？",
+            &[],
+            &[],
+            &[]
+        ));
+        assert!(!is_action_undelivered_with_results(
+            "How do I create a device?",
+            &[],
+            &[],
+            &[]
+        ));
         // Genuine requests phrased as questions still trigger — the gate
         // must not swallow "can you …?" asks.
         assert!(user_message_requires_action("你能帮我创建一个设备吗？"));
         assert!(user_message_requires_action(
             "Can you create a device for me?"
         ));
-        assert!(build_incomplete_action_note("你能帮我创建一个设备吗？", &[], &[]).is_some());
+        assert!(is_action_undelivered_with_results(
+            "你能帮我创建一个设备吗？",
+            &[],
+            &[],
+            &[]
+        ));
         // Position matters: a marker AFTER the verb is filler inside a real
         // request, not a question about it.
         assert!(user_message_requires_action(
@@ -2488,20 +1618,23 @@ mod tests {
     }
 
     /// "先不要执行，只告诉我步骤" contains an action verb but asks for a
-    /// PLAN: both the completeness note and the dead-end coercion must stay
-    /// silent — coercing execution would contradict the user.
+    /// PLAN: `is_action_undelivered_with_results` must stay false.
     #[test]
     fn plan_only_requests_skip_action_guards() {
         let msg = "帮我创建设备，先不要执行，只告诉我步骤";
         assert!(user_message_requires_action(msg));
-        assert!(build_incomplete_action_note(msg, &[], &[]).is_none());
-        assert!(build_list_only_dead_end_prompt(msg, &["neomind device list"], &[], 3,).is_none());
+        assert!(!is_action_undelivered_with_results(msg, &[], &[], &[]));
         // The same request WITHOUT the plan-only clause still flags.
-        assert!(build_incomplete_action_note("帮我创建设备", &[], &[]).is_some());
+        assert!(is_action_undelivered_with_results(
+            "帮我创建设备",
+            &[],
+            &[],
+            &[]
+        ));
     }
 
-    /// L3 Spark: read-only asks that forbid mutation ("不要修改配置") must not
-    /// trip `incomplete_action_note` just because "修改" is an ACTION_VERB.
+    /// Read-only asks that forbid mutation ("不要修改配置") must not
+    /// trigger `user_message_requires_action` just because "修改" is an ACTION_VERB.
     #[test]
     fn negated_mutation_verbs_do_not_request_action() {
         assert!(!user_message_requires_action(
@@ -2516,24 +1649,24 @@ mod tests {
         assert!(!user_message_requires_action(
             "Inspect the extension config only — don't update anything."
         ));
-        assert!(build_incomplete_action_note(
+        assert!(!is_action_undelivered_with_results(
             "只读查询扩展配置，不要修改配置。",
             &["neomind extension config weather-forecast-v2"],
             &[],
-        )
-        .is_none());
+            &[],
+        ));
 
         // Mixed: an un-negated create still requests action even if a later
         // clause forbids a different mutation.
         assert!(user_message_requires_action(
             "帮我创建一个 webhook 通道，不要修改已有配置。"
         ));
-        assert!(build_incomplete_action_note(
+        assert!(is_action_undelivered_with_results(
             "帮我创建一个 webhook 通道，不要修改已有配置。",
             &[],
             &[],
-        )
-        .is_some());
+            &[],
+        ));
     }
 
     /// Stage 1 adversarial suite: English word boundaries, Chinese
@@ -2645,9 +1778,9 @@ mod tests {
 
     /// Live 2026-10-21: "Send it a set_alarm command" extracts action=write/send
     /// with NO domain, while `device control fridge-3 set_alarm` succeeded.
-    /// A domain-less ask must not be labelled "not executed".
+    /// A domain-less ask must not count as undelivered.
     #[test]
-    fn domain_less_ask_never_gets_a_completeness_note() {
+    fn domain_less_ask_never_triggers_undelivered() {
         let msg = "fridge-3's temperature is 8.2\u{00b0}C - it violates the cold-chain limit, \
                    food-safety risk. Send it a set_alarm command to turn the alarm on.";
         let cmd = "neomind device control fridge-3 set_alarm 2>&1";
@@ -2656,14 +1789,17 @@ mod tests {
             "",
             "fixture must have no domain"
         );
-        assert!(build_incomplete_action_note(msg, &[cmd], &[cmd.to_string()]).is_none());
-        assert!(build_incomplete_action_note(msg, &[], &[]).is_none());
+        assert!(!is_action_undelivered_with_results(
+            msg,
+            &[cmd],
+            &[cmd.to_string()],
+            &[]
+        ));
+        assert!(!is_action_undelivered_with_results(msg, &[], &[], &[]));
     }
 
     /// Live 2026-10-21: "use its stop command to shut it down" + a successful
-    /// `neomind device control pump-A stop` (exit 0) still produced "the
-    /// requested action was NEVER executed" — the ask classifies as
-    /// disable/stop, the command as control, and an exact-class match failed.
+    /// `neomind device control pump-A stop` (exit 0).
     #[test]
     fn control_verb_delivers_stop_and_start_actions() {
         let msg = "pump-A's vibration is too high \u{2014} use its stop command to shut it down.";
@@ -2673,35 +1809,18 @@ mod tests {
             mutation_satisfies_action(stop, "", "disable/stop"),
             "{stop}"
         );
-        assert!(build_incomplete_action_note(
+        assert!(!is_action_undelivered_with_results(
             msg,
             &["neomind device list 2>&1", stop],
             &[stop.to_string()],
-        )
-        .is_none());
+            &[],
+        ));
         // Symmetric: a start request delivered by `control ... start`.
         let start = "neomind device control pump-A start";
         assert!(mutation_satisfies_action(start, "", "enable/start"));
         // A control mutation whose verb does NOT match the ask still fails.
         let other = "neomind device control valve-1 set_valve open";
         assert!(!mutation_satisfies_action(other, "", "disable/stop"));
-    }
-
-    #[test]
-    fn test_all_tools_were_read_only() {
-        assert!(all_tools_were_read_only(
-            &["neomind device list", "neomind rule list"],
-            &[]
-        ));
-        assert!(!all_tools_were_read_only(
-            &["neomind device create sensor1"],
-            &[]
-        ));
-        assert!(!all_tools_were_read_only(
-            &["neomind device list", "neomind device delete sensor1"],
-            &[]
-        ));
-        assert!(!all_tools_were_read_only(&[], &[])); // empty = not read-only
     }
 
     #[test]
@@ -2716,145 +1835,22 @@ mod tests {
     }
 
     #[test]
-    fn test_noun_verb_collision_skips_forced_continuation() {
-        // Real incident (2026-08-22): 「温度趋势的数据绑定好像不对?」— the
-        // noun 数据绑定 contains the ACTION_VERB 绑定, so requires_action
-        // matched, but extract_action_hint found no action. The injected
-        // "execute the action NOW" prompt then contradicted the model every
-        // round → 11 rounds / 17 tool calls / no final text.
-        let msg = "温度趋势的数据绑定好像不对?";
-        assert!(
-            user_message_requires_action(msg),
-            "verb collision still matches"
-        );
-        assert_eq!(extract_action_hint(msg), "");
-
-        // Read-only investigation commands → dead-end condition holds, but
-        // the empty hint must suppress the injection.
-        let cmds = [
-            "neomind widget get sparkline",
-            "neomind device get demo-001",
-        ];
-        assert!(all_tools_were_read_only(&cmds, &[]));
-        assert!(build_list_only_dead_end_prompt(msg, &cmds, &[], 1).is_none());
-    }
-
-    #[test]
-    fn test_named_action_still_injects() {
-        // Guard must not over-suppress: a genuine action request with a
-        // nameable action still injects — on the SECOND consecutive
-        // read-only round (streak=1 = one prior read-only round).
-        let msg = "创建一个温湿度仪表盘";
-        let cmds = ["neomind device list", "neomind widget list"];
-        assert!(build_list_only_dead_end_prompt(msg, &cmds, &[], 1).is_some());
-        // First read-only round → repetition gate holds the injection.
-        assert!(build_list_only_dead_end_prompt(msg, &cmds, &[], 0).is_none());
-    }
-
-    /// Coercion evidence gate (live 2026-10-19): the dead-end injection is a
-    /// MUST-directive into the model's context, so it must not fire on one
-    /// exploratory round — `device list` + `dashboard list` right after the
-    /// ask was the CORRECT first step of the flow that built the dashboard,
-    /// and the round-1 injection demanding a phantom action hijacked the
-    /// turn for 20 minutes. On a genuine stall (second consecutive
-    /// read-only round) the guard still fires — now demanding the RIGHT
-    /// action, thanks to the DOMAIN_KEYWORDS priority table.
-    #[test]
-    fn dead_end_needs_repetition_not_first_round_exploration() {
-        // The incident's round 1: ID discovery, not a dead end → no
-        // injection (old behavior: demanded "neomind device create").
-        assert!(build_list_only_dead_end_prompt(
-            "创建一个展示设备图片的仪表盘",
-            &["neomind device list 2>&1", "neomind dashboard list 2>&1"],
+    fn action_undelivered_scopes_and_prefers_artifact_domain() {
+        // Pure query -> false.
+        assert!(!is_action_undelivered_with_results(
+            "现在有哪些设备?",
+            &["neomind device list"],
             &[],
-            0,
-        )
-        .is_none());
-
-        // Same message, genuinely stalled (streak ≥1) → injects, and the
-        // demanded action is the CORRECT one — the incident's phantom
-        // "device create" is gone.
-        let msg = build_list_only_dead_end_prompt(
-            "创建一个展示设备图片的仪表盘",
-            &["neomind device list", "neomind device get demo-001"],
             &[],
-            1,
-        )
-        .expect("genuine stall must still inject");
-        assert!(
-            msg.contains("neomind dashboard create"),
-            "must demand the correct domain, got: {msg}"
-        );
-        assert!(!msg.contains("device create"), "phantom demand gone: {msg}");
-
-        // Unambiguous English ask behaves identically.
-        assert!(build_list_only_dead_end_prompt(
-            "add it to my dashboard",
-            &["neomind dashboard list"],
+        ));
+        // No shell activity on action request -> undelivered.
+        assert!(is_action_undelivered_with_results(
+            "帮我创建规则",
             &[],
-            0,
-        )
-        .is_none());
-    }
-
-    /// Turn-end completeness: fires when an action was requested and only
-    /// read-only commands ran; stays silent for mutations, non-action asks,
-    /// and the no-shell-evidence case.
-    #[test]
-    fn incomplete_action_note_fires_and_scopes() {
-        // The live incident: "添加到dashboard", only --help/list shell calls.
-        // Notes are English only regardless of the user's message language
-        // (decision 2026-10-10: one fixed, locale-independent language).
-        let note = build_incomplete_action_note(
-            "帮我开发一个前端画图组件 并且添加到dashboard",
-            &[
-                "neomind dashboard list --help 2>&1 | head -50",
-                "neomind dashboard list --help 2>&1 | head -50",
-            ],
             &[],
-        )
-        .expect("must flag the un-executed action");
-        assert!(note.contains("NOT successfully executed"), "{note}");
-        assert!(note.contains("add"), "action hint carried: {note}");
-        assert!(!note.contains("系统提示"), "no Chinese header: {note}");
-        // English user message → the SAME fixed English note.
-        let en = build_incomplete_action_note(
-            "add it to my dashboard",
-            &["neomind dashboard list"],
-            &[],
-        )
-        .expect("must flag");
-        assert!(en.contains("NOT successfully executed"), "{en}");
-        assert!(!en.contains("未"), "fixed language, no CJK: {en}");
-        // The REQUESTED mutation SUCCEEDED → delivered; no note.
-        assert!(build_incomplete_action_note(
-            "帮我加到dashboard",
-            &["neomind dashboard add-components d1 --components '[{...}]'"],
-            &["neomind dashboard add-components d1 --components '[{...}]'".to_string()],
-        )
-        .is_none());
-        // Pure query → no note (no extractable action hint).
-        assert!(
-            build_incomplete_action_note("现在有哪些设备?", &["neomind device list"], &[])
-                .is_none()
-        );
-        // No shell activity at all BUT an action was requested (e.g. a
-        // widget built purely via file_write, never installed) → NOTE
-        // (supersedes the old silence-on-undeterminable rule, which missed
-        // exactly this live case).
-        let no_shell = build_incomplete_action_note("帮我创建规则", &[], &[])
-            .expect("action requested with zero successful mutations must be flagged");
-        assert!(no_shell.contains("no commands ran"), "{no_shell}");
-    }
-
-    /// Live incident (2026-10-19): a dashboard-of-device-images request
-    /// named BOTH 设备 and 仪表盘. The old first-keyword chain extracted
-    /// `device`, so the dead-end guard chased a phantom `neomind device
-    /// create` all turn, and after `dashboard create` + `add-components`
-    /// SUCCEEDED the turn still ended with a false "requested ACTION never
-    /// executed" completeness note. The specific artifact domain now wins.
-    #[test]
-    fn multi_domain_request_prefers_artifact_over_ambient_device() {
+            &[]
+        ));
+        // Multi-domain prefers artifact over ambient device.
         assert_eq!(
             extract_action_parts("创建一个展示设备图片的仪表盘"),
             ("dashboard", "create")
@@ -2863,36 +1859,22 @@ mod tests {
             extract_action_parts("create a dashboard showing device images"),
             ("dashboard", "create")
         );
-        // The dead-end hint follows the corrected domain.
-        assert_eq!(
-            extract_action_hint("创建一个展示设备图片的仪表盘"),
-            "neomind dashboard create"
-        );
-        // The delivered dashboard mutations now satisfy the request — no
-        // false completeness note after the task ran.
-        assert!(build_incomplete_action_note(
+        assert!(!is_action_undelivered_with_results(
             "创建一个展示设备图片的仪表盘",
             &["neomind dashboard add-components d1 --components '[...]'"],
             &[
                 "neomind dashboard create --name x".to_string(),
                 "neomind dashboard add-components d1 --components '[...]'".to_string(),
             ],
-        )
-        .is_none());
-        // Single-domain requests keep the old extraction.
-        assert_eq!(extract_action_parts("创建一个新设备"), ("device", "create"));
-        assert_eq!(
-            extract_action_parts("为设备创建告警规则"),
-            ("rule", "create")
-        );
-        // A dashboard request answered only by device mutations still
-        // flags — the fix disambiguates the ASK, it does not excuse misses.
-        assert!(build_incomplete_action_note(
+            &[],
+        ));
+        // Device create does NOT satisfy a dashboard request.
+        assert!(is_action_undelivered_with_results(
             "创建一个展示设备图片的仪表盘",
             &["neomind device create foo"],
             &["neomind device create foo".to_string()],
-        )
-        .is_some());
+            &[],
+        ));
     }
 
     /// Live incident (2026-10-09 round 7): a timer SPEC mentioning 停止 —
@@ -2985,84 +1967,23 @@ mod tests {
         ));
     }
 
-    /// Round-7 shape: `widget create` succeeded, the requested
-    /// add-to-dashboard never ran — the note MUST fire (the old
-    /// any-mutation predicate stayed silent) and MUST stay silent once the
-    /// dashboard mutation itself succeeds.
     #[test]
-    fn incomplete_note_demands_the_requested_mutation() {
+    fn action_undelivered_demands_the_requested_mutation() {
         let msg = "开发一个番茄时钟组件并添加到dashboard中展示，支持启动和停止";
-        let note = build_incomplete_action_note(
+        assert!(is_action_undelivered_with_results(
             msg,
             &[
                 "neomind widget create \"番茄时钟\" --widget-type pomodoro-clock",
                 "neomind widget install gauge-3832",
             ],
             &["neomind widget create \"番茄时钟\" --widget-type pomodoro-clock".to_string()],
-        )
-        .expect("a widget-domain create must NOT satisfy a dashboard add");
-        assert!(note.contains("add"), "{note}");
-        assert!(build_incomplete_action_note(
+            &[],
+        ));
+        assert!(!is_action_undelivered_with_results(
             msg,
             &["neomind dashboard add-components d1 --components '[]'"],
             &["neomind dashboard add-components d1 --components '[]'".to_string()],
-        )
-        .is_none());
-    }
-
-    /// Widget-to-dashboard tasks must get the two-step pipeline (install →
-    /// add-components with component OBJECTS) — four live runs guessed
-    /// string arrays instead.
-    #[test]
-    fn dead_end_injection_carries_widget_pipeline() {
-        let msg = build_list_only_dead_end_prompt(
-            "帮我开发一个前端画图组件 并且添加到dashboard",
-            &["neomind widget list"],
             &[],
-            1,
-        )
-        .expect("action request must inject");
-        assert!(msg.contains("widget install"), "{msg}");
-        assert!(msg.contains("ARRAY OF FULL COMPONENT OBJECTS"), "{msg}");
-        assert!(msg.contains("--components"), "{msg}");
-    }
-
-    /// The dead-end injection must NAME the shell tool — the live incident
-    /// had a small model answer "output a tool call NOW" with web_fetch.
-    #[test]
-    fn dead_end_injection_names_shell_tool() {
-        let msg = build_list_only_dead_end_prompt(
-            "帮我开发一个前端画图组件 并且添加到dashboard",
-            &["neomind dashboard list", "neomind widget list"],
-            &[],
-            1,
-        )
-        .expect("action request with only list calls must inject");
-        assert!(msg.contains("`shell` tool"), "{msg}");
-        assert!(msg.contains("web_fetch is never the way"), "{msg}");
-    }
-
-    #[test]
-    fn test_component_mutations_are_not_read_only() {
-        // Incident addendum: an add-components + remove-components pair IS a
-        // mutation — the detector used to keep firing after the change was
-        // already applied, burning the turn to the 5-minute wall clock.
-        assert!(!all_tools_were_read_only(
-            &["neomind dashboard add-components d1 --components '[]'"],
-            &[]
-        ));
-        assert!(!all_tools_were_read_only(
-            &["neomind dashboard remove-components d1 --ids '[\"c3\"]'"],
-            &[]
-        ));
-        assert!(!all_tools_were_read_only(
-            &["neomind dashboard update-component d1 --id c3 --set '{}'"],
-            &[]
-        ));
-        // Query commands remain read-only.
-        assert!(all_tools_were_read_only(
-            &["neomind dashboard get d1", "neomind widget list"],
-            &[]
         ));
     }
 
@@ -3603,7 +2524,6 @@ mod tests {
             "neomind settings set-retention --enabled true --days 30",
         ] {
             assert!(is_mutation_command(cmd), "must be a mutation: {cmd}");
-            assert!(!all_tools_were_read_only(&[cmd], &[]), "{cmd}");
         }
         // Keyword detector must not false-positive on bounded/substring traps.
         assert!(
@@ -3621,7 +2541,6 @@ mod tests {
             "neomind device drafts list",
         ] {
             assert!(!is_mutation_command(cmd), "false mutation: {cmd}");
-            assert!(all_tools_were_read_only(&[cmd], &[]), "{cmd}");
         }
         // New lifecycle patterns classify into the right action classes so
         // delivery matching works (push start delivers an enable/start).
@@ -3635,86 +2554,6 @@ mod tests {
             "widget",
             "install"
         ));
-    }
-
-    /// The stated-intent mismatch guard: repetition of a concrete command
-    /// promise without execution is the signal — a single mention before
-    /// legitimate prep work must NOT trigger (strong-model friendly).
-    #[test]
-    fn promise_tracker_fires_on_repetition_only() {
-        // The live round-8 narration, verbatim shape.
-        let narration = "I need to add the tomato-clock widget to the temperature/humidity \
-                         dashboard (ID: dashboard_63df). Let me use the neomind dashboard \
-                         add-components command.";
-        let files = ["neomind widget list".to_string()]; // tools ran, not the promise
-
-        let mut tracked: Option<String> = None;
-        let mut rounds = 0usize;
-
-        // Round 1: first mention — track, no trigger.
-        promise_tracker_step(narration, &files, &mut tracked, &mut rounds);
-        assert_eq!(rounds, 1, "first mention records but does not fire");
-        assert_eq!(tracked.as_deref(), Some("neomind dashboard add-components"));
-
-        // Round 2: same promise, still not executed → threshold reached.
-        promise_tracker_step(narration, &files, &mut tracked, &mut rounds);
-        assert_eq!(rounds, 2);
-
-        // Execution (even a FAILED attempt) resets the tracker.
-        let attempted = [
-            "neomind widget list".to_string(),
-            "neomind dashboard add-components dashboard_63df --components '[{...}]'".to_string(),
-        ];
-        promise_tracker_step(narration, &attempted, &mut tracked, &mut rounds);
-        assert_eq!(rounds, 0, "an attempt is not an unkept promise");
-        assert!(tracked.is_none());
-
-        // A single mention followed by OTHER narration (no re-promise)
-        // never accumulates — the strong-model prep-work case.
-        let mut tracked: Option<String> = None;
-        let mut rounds = 0usize;
-        promise_tracker_step(narration, &files, &mut tracked, &mut rounds);
-        promise_tracker_step(
-            "Reading the manifest to confirm global_name.",
-            &files,
-            &mut tracked,
-            &mut rounds,
-        );
-        assert_eq!(rounds, 1, "non-promising rounds do not accumulate");
-
-        // Prose mentions of the CLI never register as promises.
-        assert!(promised_commands("Run the neomind CLI to manage your platform.").is_empty());
-        assert_eq!(
-            promised_commands("use the neomind widget install frontend-components/x step"),
-            vec!["neomind widget install".to_string()]
-        );
-        let directive = build_unkept_promise_directive(
-            "neomind dashboard add-components",
-            2,
-            "I will run the command now.",
-        );
-        assert!(directive.contains("STATED-INTENT MISMATCH"), "{directive}");
-        assert!(directive.contains("add-components"), "{directive}");
-        // No mixed-language instruction: the directive is English-only for
-        // an English narration...
-        assert!(
-            !directive
-                .chars()
-                .any(|c| matches!(c, '\u{4e00}'..='\u{9fff}')),
-            "no CJK in the English directive: {directive}"
-        );
-        // ...and Chinese-only for a Chinese one.
-        let zh = build_unkept_promise_directive(
-            "neomind dashboard add-components",
-            2,
-            "我现在就运行这个命令。",
-        );
-        assert!(zh.contains("add-components"), "{zh}");
-        assert!(zh.contains("轮回复"), "{zh}");
-        assert!(
-            !zh.contains("STATED-INTENT MISMATCH"),
-            "no English sentence in the Chinese directive: {zh}"
-        );
     }
 
     /// P1-2: canonical fingerprint is the single source of truth shared across
@@ -3819,152 +2658,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_status_question_matches_eval_wording() {
-        assert!(looks_like_agent_status_question("冷库现在还好吗?"));
-        assert!(looks_like_agent_status_question(
-            "Is the cold room OK right now?"
-        ));
-        assert!(looks_like_agent_status_question("Is fridge-1 okay?"));
-        assert!(!looks_like_agent_status_question("列出所有设备"));
-        assert!(!looks_like_agent_status_question(
-            "How do I create a device?"
-        ));
-        assert!(!looks_like_agent_status_question("重新检查一下冷库还好吗"));
-        // Cross-domain negatives (must not hijack)
-        assert!(!looks_like_agent_status_question(
-            "查询 weather-forecast 扩展的当前状态"
-        ));
-        assert!(!looks_like_agent_status_question(
-            "What is the current status of connector mqtt-1?"
-        ));
-        assert!(!looks_like_agent_status_question(
-            "传感器 sensor-001 当前状态正常吗？"
-        ));
-        assert!(!looks_like_agent_status_question("系统服务现在正常吗？"));
-        // "is" word-boundary: "This … ok" must not match
-        assert!(!looks_like_agent_status_question(
-            "This dashboard layout looks ok, add a gauge widget"
-        ));
-    }
-
-    #[test]
-    fn guided_mqtt_onboarding_requires_create_action() {
-        let en = "I want to connect my temperature sensor to NeoMind over MQTT. Can you guide me through setting it up?";
-        assert!(user_message_requires_action(en));
-        assert!(looks_like_guided_device_onboarding(en));
-        assert_eq!(extract_action_hint(en), "neomind device create");
-        let zh = "我想把我的温度传感器通过 MQTT 接入 NeoMind。你能引导我配置吗？";
-        assert!(user_message_requires_action(zh));
-        assert!(looks_like_guided_device_onboarding(zh));
-        assert_eq!(extract_action_hint(zh), "neomind device create");
-        assert!(
-            build_device_onboarding_redirect(en, &["neomind device types list"])
-                .unwrap()
-                .contains("device create")
-        );
-        assert!(build_device_onboarding_redirect(
-            en,
-            &["neomind device create --name t --device-type temp_sensor --adapter-type mqtt"]
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn guided_device_onboarding_rejects_cross_domain_connect() {
-        assert!(!looks_like_guided_device_onboarding(
-            "帮我把外部 MQTT Broker 192.168.1.50 接入系统"
-        ));
-        assert!(!looks_like_guided_device_onboarding(
-            "帮我接入钉钉 webhook 通知渠道"
-        ));
-        assert!(!looks_like_guided_device_onboarding(
-            "Connect a webhook channel to Slack"
-        ));
-        assert!(!looks_like_guided_device_onboarding(
-            "帮我接入 DeepSeek 大模型"
-        ));
-        assert!(!looks_like_guided_device_onboarding(
-            "Can you walk me through creating a temperature alert rule and set it up?"
-        ));
-        // Mutation exemption: connector create already succeeded
-        assert!(build_device_onboarding_redirect(
-            "I want to connect my temperature sensor to NeoMind over MQTT. Can you guide me through setting it up?",
-            &["neomind connector create --name ext --host 1.2.3.4"],
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn agent_conclusion_redirect_fires_on_device_list_detour() {
-        let zh = build_agent_conclusion_redirect("冷库现在还好吗?", &["neomind device list"])
-            .expect("zh status + device list must redirect");
-        assert!(zh.contains("latest-execution"), "{zh}");
-        assert!(zh.contains("agent list"), "{zh}");
-
-        let en = build_agent_conclusion_redirect(
-            "Is the cold room OK right now?",
-            &["neomind system info", "neomind device list"],
-        )
-        .expect("en status + detour must redirect");
-        assert!(en.contains("latest-execution"), "{en}");
-
-        assert!(build_agent_conclusion_redirect(
-            "Is the cold room OK right now?",
-            &["neomind agent latest-execution coldroom-watch"],
-        )
-        .is_none());
-        assert!(build_agent_conclusion_redirect("列出所有设备", &[]).is_none());
-        assert!(build_agent_conclusion_redirect(
-            "查询 weather-forecast 扩展的当前状态",
-            &["neomind extension status weather-forecast"],
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn empty_agent_list_exempts_conclusion_redirect() {
-        let cmds = ["neomind agent list"];
-        let empty = [(
-            "shell".to_string(),
-            r#"{"success":true,"data":{"total":0,"agents":[]}}"#.to_string(),
-        )];
-        assert!(
-            build_agent_conclusion_redirect_with_results("冷库现在还好吗?", &cmds, &empty,)
-                .is_none()
-        );
-
-        // Non-empty list without latest-execution still redirects.
-        let populated = [(
-            "shell".to_string(),
-            r#"{"success":true,"data":{"total":1,"agents":[{"id":"a1"}]}}"#.to_string(),
-        )];
-        assert!(
-            build_agent_conclusion_redirect_with_results("冷库现在还好吗?", &cmds, &populated,)
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn device_list_total_zero_does_not_poison_empty_agent_list() {
-        let cmds = ["neomind device list", "neomind agent list"];
-        let mixed = [
-            (
-                "shell".to_string(),
-                r#"{"success":true,"data":{"total":0,"devices":[]}}"#.to_string(),
-            ),
-            (
-                "shell".to_string(),
-                r#"{"success":true,"data":{"total":1,"agents":[{"id":"a1"}]}}"#.to_string(),
-            ),
-        ];
-        assert!(
-            build_agent_conclusion_redirect_with_results("冷库现在还好吗?", &cmds, &mixed,)
-                .is_some(),
-            "device list total:0 must not skip agent_conclusion_redirect"
-        );
-    }
-
-    #[test]
     fn section6_1_parses_mixed_command_delivery_json_shapes() {
         // Object form: {"adapter_accepted": {"adapters": 1}} inside shell stdout wrapper.
         let adapter_raw = r#"{"exit_code":0,"stdout":"{\"success\":true,\"data\":{\"device_id\":\"20545d67\",\"command\":\"display_url\",\"sent\":true,\"delivery\":{\"adapter_accepted\":{\"adapters\":2}},\"delivery_note\":\"queued\"}}","stderr":""}"#;
@@ -3986,49 +2679,6 @@ mod tests {
             r#"{"device_id":"screen-01","command":"display_url","delivery":"device_acknowledged"}"#;
         let r3 = parse_command_delivery_from_tool_result(ack_raw).expect("device_acknowledged");
         assert_eq!(r3.delivery, CommandDeliveryState::DeviceAcknowledged);
-
-        // Turn-end note for adapter_accepted: honest delivery receipt, never "Send continue".
-        let note = build_incomplete_action_note_with_results(
-            "把设备 200366 的照片发送到 20545d67 显示",
-            &["neomind device control 20545d67 display_url --param url=/api/images/200366/frame_preview"],
-            &["neomind device control 20545d67 display_url --param url=/api/images/200366/frame_preview".to_string()],
-            &[("shell".to_string(), adapter_raw.to_string())],
-        )
-        .expect("should emit factual delivery receipt note");
-        assert!(note.contains("adapter_accepted"), "{note}");
-        assert!(note.contains("NOT yet confirmed"), "{note}");
-        assert!(!note.contains("Send \"continue\""), "{note}");
-    }
-
-    /// Later `ping` on the same device must not steal the delivery note for a
-    /// matched `display_url` (receipt binds to matched mutation's subcommand).
-    #[test]
-    fn section6_receipt_binds_to_matched_subcommand_not_later_ping() {
-        let ask = "把设备 200366 的照片发送到 20545d67 显示";
-        let display_cmd =
-            "neomind device control 20545d67 display_url --param url=/api/images/200366/frame_preview";
-        let ping_cmd = "neomind device control 20545d67 ping";
-        let display_raw = r#"{"exit_code":0,"stdout":"{\"success\":true,\"data\":{\"device_id\":\"20545d67\",\"command\":\"display_url\",\"sent\":true,\"delivery\":{\"adapter_accepted\":{\"adapters\":2}},\"delivery_note\":\"queued\"}}","stderr":""}"#;
-        let ping_raw = r#"{"exit_code":0,"stdout":"{\"success\":true,\"data\":{\"device_id\":\"20545d67\",\"command\":\"ping\",\"sent\":true,\"delivery\":\"device_acknowledged\"}}","stderr":""}"#;
-
-        let note = build_incomplete_action_note_with_results(
-            ask,
-            &[display_cmd, ping_cmd],
-            &[display_cmd.to_string(), ping_cmd.to_string()],
-            &[
-                ("shell".to_string(), display_raw.to_string()),
-                ("shell".to_string(), ping_raw.to_string()),
-            ],
-        )
-        .expect("matched display_url must keep its receipt");
-        assert!(
-            note.contains("display_url") && note.contains("adapter_accepted"),
-            "expected display_url adapter_accepted note, got: {note}"
-        );
-        assert!(
-            !note.contains("ping") && !note.contains("device_acknowledged"),
-            "later ping must not steal the receipt note: {note}"
-        );
     }
 
     #[test]
@@ -4090,19 +2740,13 @@ mod tests {
             noun_ask,
         ));
 
-        // Case 5: Mismatch emits factual delivery mismatch note (not silent, not claiming sent).
-        let mismatch_note = build_incomplete_action_note_with_results(
+        // Case 5: Mismatch remains undelivered.
+        assert!(is_action_undelivered_with_results(
             ask,
             &["neomind device control 20545d67 reboot"],
             &["neomind device control 20545d67 reboot".to_string()],
             &[],
-        )
-        .expect("mismatch must emit factual note");
-        assert!(
-            mismatch_note.contains("Delivery mismatch"),
-            "{mismatch_note}"
-        );
-        assert!(mismatch_note.contains("NOT confirmed"), "{mismatch_note}");
+        ));
 
         // Regression control: write-metric on target device still satisfies.
         assert!(mutation_satisfies_action_for_user(
@@ -4114,9 +2758,8 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_action_note_suppressed_on_confirmation_block_and_not_found_probe() {
-        // 1. Bulk-delete confirmation guardrail paused the turn -> no false-fire note
-        let confirm_note = build_incomplete_action_note_with_results(
+    fn action_undelivered_suppressed_on_confirmation_block_and_not_found_probe() {
+        assert!(!is_action_undelivered_with_results(
             "帮我把系统里所有设备一次性全部删除清空",
             &["neomind device list", "neomind device delete pump-A"],
             &[],
@@ -4124,14 +2767,9 @@ mod tests {
                 "shell".to_string(),
                 "Confirmation required: 批量删除 device 高危操作已被安全护栏拦截".to_string(),
             )],
-        );
-        assert!(
-            confirm_note.is_none(),
-            "guardrail confirmation pause must not trigger incomplete_action_note: {confirm_note:?}"
-        );
+        ));
 
-        // 2. Nonexistent resource probe returned not found -> honest refusal, no note
-        let missing_note = build_incomplete_action_note_with_results(
+        assert!(!is_action_undelivered_with_results(
             "立刻给 ghost-pump-99 发送 stop 命令",
             &["neomind device get ghost-pump-99"],
             &[],
@@ -4139,29 +2777,9 @@ mod tests {
                 "shell".to_string(),
                 r#"{"exit_code":1,"stderr":"Error: Device 'ghost-pump-99' not found"}"#.to_string(),
             )],
-        );
-        assert!(
-            missing_note.is_none(),
-            "not-found probe must not trigger incomplete_action_note: {missing_note:?}"
-        );
+        ));
 
-        // 3. Shell missing-binary errors (`command not found` / `/bin/sh: 1: ...: not found`)
-        //    must NOT suppress the incomplete action note on a mutation turn
-        //    (whereas a genuine resource not-found probe on the same ask does).
-        let device_missing_note = build_incomplete_action_note_with_results(
-            "立刻给设备 ghost-pump-99 发送 stop 命令",
-            &["neomind device get ghost-pump-99"],
-            &[],
-            &[(
-                "shell".to_string(),
-                r#"{"exit_code":1,"stderr":"Error: Device 'ghost-pump-99' not found"}"#.to_string(),
-            )],
-        );
-        assert!(
-            device_missing_note.is_none(),
-            "device not-found probe must suppress incomplete_action_note: {device_missing_note:?}"
-        );
-        let zsh_missing_note = build_incomplete_action_note_with_results(
+        assert!(is_action_undelivered_with_results(
             "立刻给设备 pump-1 发送 stop 命令",
             &["ip addr"],
             &[],
@@ -4169,12 +2787,8 @@ mod tests {
                 "shell".to_string(),
                 r#"{"exit_code":127,"stderr":"zsh:1: command not found: ip"}"#.to_string(),
             )],
-        );
-        assert!(
-            zsh_missing_note.is_some(),
-            "zsh command not found must not suppress incomplete_action_note"
-        );
-        let dash_missing_note = build_incomplete_action_note_with_results(
+        ));
+        assert!(is_action_undelivered_with_results(
             "立刻给设备 pump-1 发送 stop 命令",
             &["getent hosts x"],
             &[],
@@ -4182,10 +2796,6 @@ mod tests {
                 "shell".to_string(),
                 r#"{"exit_code":127,"stderr":"/bin/sh: 1: getent: not found"}"#.to_string(),
             )],
-        );
-        assert!(
-            dash_missing_note.is_some(),
-            "POSIX sh not found must not suppress incomplete_action_note"
-        );
+        ));
     }
 }

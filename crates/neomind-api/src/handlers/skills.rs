@@ -278,7 +278,7 @@ pub struct ValidateSkillResponse {
     params(
         ("page" = Option<u32>, Query, description = "1-indexed page"),
         ("page_size" = Option<u32>, Query, description = "Items per page"),
-        ("origin" = Option<String>, Query, description = "Filter by origin (builtin | custom)"),
+        ("origin" = Option<String>, Query, description = "Filter by origin (builtin | user)"),
     ),
     responses(
         (status = 200, description = "Installed skills"),

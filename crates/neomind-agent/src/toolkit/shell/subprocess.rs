@@ -649,6 +649,145 @@ pub(super) fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<
     None
 }
 
+fn contains_workspace_root_token(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let needle = b"/workspace";
+    let mut start = 0;
+    while let Some(rel) = s[start..].find("/workspace") {
+        let idx = start + rel;
+        let before_ok = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | b'\'' | b'"' | b'=' | b':' | b';'
+            );
+        let after_idx = idx + needle.len();
+        let after_ok = after_idx == bytes.len()
+            || matches!(
+                bytes[after_idx],
+                b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\'' | b'"' | b';' | b':' | b','
+            );
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + needle.len();
+    }
+    false
+}
+
+fn is_safe_relative_data_file(tok: &str) -> bool {
+    let p = std::path::Path::new(tok);
+    if p.is_absolute()
+        || tok.starts_with('/')
+        || tok.starts_with('\\')
+        || tok.starts_with('$')
+        || tok.starts_with('%')
+        || tok.starts_with('-')
+        || (tok.len() >= 2 && tok.as_bytes()[1] == b':')
+    {
+        return false;
+    }
+    let mut comps = Vec::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.starts_with('.') {
+                    return false;
+                }
+                comps.push(s.to_string());
+            }
+            _ => return false,
+        }
+    }
+    if comps.is_empty() || comps[0] == "memory" {
+        return false;
+    }
+    if comps
+        .last()
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".redb"))
+    {
+        return false;
+    }
+    true
+}
+
+/// Detect when a subprocess command failed with a missing file/directory error
+/// due to guessing `/workspace` or running a relative script name written via
+/// `file_write` into `data_dir` (`$NEOMIND_DATA_DIR`).
+pub(super) fn subprocess_missing_path_hint(
+    command: &str,
+    stderr: &str,
+    data_dir: &std::path::Path,
+) -> Option<String> {
+    let lower_err = stderr.to_lowercase();
+    let is_missing_path = [
+        "no such file or directory",
+        "can't open file",
+        "cannot open",
+        "cannot access",
+        "the system cannot find the file specified",
+        "the system cannot find the path specified",
+    ]
+    .iter()
+    .any(|needle| lower_err.contains(needle));
+    if !is_missing_path {
+        return None;
+    }
+
+    let env_ref = if cfg!(windows) {
+        "%NEOMIND_DATA_DIR%"
+    } else {
+        "$NEOMIND_DATA_DIR"
+    };
+
+    if contains_workspace_root_token(command) || contains_workspace_root_token(stderr) {
+        return Some(format!(
+            "\n[Hint: `/workspace` does not exist here. Your NeoMind data/file_write root is `\"{}\"` (`{env_ref}`). Use paths returned by `file_write` or relative to `{env_ref}`.]",
+            data_dir.display()
+        ));
+    }
+
+    let Ok(canon_data) = std::fs::canonicalize(data_dir) else {
+        return None;
+    };
+
+    // Scan arguments in `command`; skip bare token 0 (the binary name) unless it
+    // looks like a script/path, and require `stderr` to cite the token/basename.
+    for (idx, raw_tok) in command.split_whitespace().enumerate() {
+        let tok = raw_tok.trim_matches(|c| matches!(c, '\'' | '"' | ';' | ','));
+        if tok.is_empty() || (idx == 0 && !tok.contains('/') && !tok.contains('.')) {
+            continue;
+        }
+        if !is_safe_relative_data_file(tok) {
+            continue;
+        }
+        let base = std::path::Path::new(tok)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(tok);
+        if !stderr.contains(tok) && !stderr.contains(base) {
+            continue;
+        }
+        let candidate = canon_data.join(tok);
+        if let Ok(canon_cand) = std::fs::canonicalize(&candidate) {
+            if canon_cand.starts_with(&canon_data) && canon_cand.is_file() {
+                let sample = if cfg!(windows) {
+                    format!("\"%NEOMIND_DATA_DIR%\\{tok}\"")
+                } else {
+                    format!("\"$NEOMIND_DATA_DIR/{tok}\"")
+                };
+                return Some(format!(
+                    "\n[Hint: `{tok}` exists under `{env_ref}` (`\"{}\"`). Run with {sample} or the exact absolute `path` returned by `file_write`.]",
+                    data_dir.display()
+                ));
+            }
+        }
+    }
+
+    None
+}
+
 /// Truncate stdout + stderr to fit within max_total bytes, preserving head + tail
 /// when budget allows so trailing anomalies/exit diagnostics are not lost.
 pub(super) fn truncate_output(stdout: &str, stderr: &str, max_total: usize) -> (String, String) {

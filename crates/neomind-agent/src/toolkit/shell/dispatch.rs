@@ -3,6 +3,46 @@ use super::extension_bind::*;
 use super::subprocess::*;
 use super::*;
 
+struct CliCommandIndex {
+    top_domains: std::collections::HashSet<String>,
+    nested_unique: std::collections::HashMap<String, (String, String)>,
+    domain_list_str: String,
+}
+
+/// Detect a standalone `neomind ...` invocation containing an unquoted
+/// angle-bracket placeholder like `<ID>` or `<dashboard_id>` (not shell pipes/chains).
+fn looks_like_bare_neomind_placeholder(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if !trimmed.starts_with("neomind ") {
+        return false;
+    }
+    if trimmed.contains("&&")
+        || trimmed.contains("||")
+        || trimmed.contains(';')
+        || trimmed.contains('|')
+    {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'<' {
+            let rest = &trimmed[i + 1..];
+            if let Some(close) = rest.find('>') {
+                let inner = &rest[..close];
+                if !inner.is_empty()
+                    && inner.len() <= 40
+                    && inner
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 impl ShellTool {
     /// Render compact in-process `--help` directly from clap's
     /// `Args::command()` tree (zero subprocess spawn, no `current_exe()`
@@ -132,6 +172,117 @@ impl ShellTool {
             .take(max_lines)
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn cli_command_index() -> &'static CliCommandIndex {
+        static INDEX: std::sync::OnceLock<CliCommandIndex> = std::sync::OnceLock::new();
+        INDEX.get_or_init(|| {
+            use clap::CommandFactory;
+            let mut root = neomind_cli_ops::dispatch::commands::Args::command();
+            root.build();
+            let mut top_domains = std::collections::HashSet::new();
+            let mut top_domain_list = Vec::new();
+            let mut candidates: std::collections::HashMap<String, Vec<(String, String)>> =
+                std::collections::HashMap::new();
+
+            for d in root.get_subcommands() {
+                let parent = d.get_name();
+                if parent == "help" {
+                    continue;
+                }
+                top_domains.insert(parent.to_string());
+                top_domain_list.push(parent.to_string());
+                for alias in d.get_all_aliases() {
+                    top_domains.insert(alias.to_string());
+                }
+                for sub in d.get_subcommands() {
+                    let sub_name = sub.get_name();
+                    if sub_name == "help" {
+                        continue;
+                    }
+                    candidates
+                        .entry(sub_name.to_string())
+                        .or_default()
+                        .push((parent.to_string(), sub_name.to_string()));
+                    for alias in sub.get_all_aliases() {
+                        candidates
+                            .entry(alias.to_string())
+                            .or_default()
+                            .push((parent.to_string(), sub_name.to_string()));
+                    }
+                }
+            }
+            top_domain_list.sort();
+            let mut nested_unique = std::collections::HashMap::new();
+            for (sub_or_alias, owners) in candidates {
+                let mut deduped = owners;
+                deduped.sort();
+                deduped.dedup();
+                if deduped.len() == 1 {
+                    nested_unique.insert(sub_or_alias, deduped.into_iter().next().unwrap());
+                }
+            }
+            CliCommandIndex {
+                top_domains,
+                nested_unique,
+                domain_list_str: top_domain_list.join(", "),
+            }
+        })
+    }
+
+    /// Resolve a mistakenly used skill ID (e.g. `rule-management`) or nested
+    /// child subcommand placed in the top-level domain slot (e.g. `channel-list`)
+    /// to `(real_domain, optional_subcommand, corrective_note)`.
+    pub(super) fn resolve_skill_or_nested_subcommand(
+        domain: &str,
+    ) -> Option<(String, Option<String>, String)> {
+        if domain.is_empty() || domain.starts_with('-') {
+            return None;
+        }
+        let skill_target = match domain {
+            "device-onboarding" | "device-management" | "onboarding" => Some(("device", None)),
+            "rule-management" | "rules" => Some(("rule", None)),
+            "dashboard-management" | "dashboards" => Some(("dashboard", None)),
+            "extension-development" | "extension-dev" | "extension-management" | "extensions" => {
+                Some(("extension", None))
+            }
+            "connector-management" | "broker" => Some(("connector", None)),
+            "agent-management" | "automation-management" | "agents" => Some(("agent", None)),
+            "transform-management" | "transforms" => Some(("transform", None)),
+            "widget-management" | "widget-development" | "widget-dev" => Some(("widget", None)),
+            "message-management" | "notification-management" | "notification" | "notify" => {
+                Some(("message", None))
+            }
+            "data-push-management" | "data-push" => Some(("push", None)),
+            "llm-management" | "model" => Some(("llm", None)),
+            "settings-management" => Some(("settings", None)),
+            "system-management" => Some(("system", None)),
+            "system-info" => Some(("system", Some("info"))),
+            _ => None,
+        };
+        if let Some((real_domain, forced_sub)) = skill_target {
+            let cmd_preview = match forced_sub {
+                Some(sub) => format!("neomind {real_domain} {sub} ..."),
+                None => format!("neomind {real_domain} ..."),
+            };
+            return Some((
+                real_domain.to_string(),
+                forced_sub.map(str::to_string),
+                format!("`{domain}` is a skill ID, not a CLI domain. Run `{cmd_preview}`."),
+            ));
+        }
+
+        let idx = Self::cli_command_index();
+        if idx.top_domains.contains(domain) {
+            return None;
+        }
+        if let Some((parent, sub)) = idx.nested_unique.get(domain) {
+            let note = format!(
+                "`{domain}` is a subcommand under `neomind {parent}`. Run `neomind {parent} {sub} ...`."
+            );
+            return Some((parent.clone(), Some(sub.clone()), note));
+        }
+        None
     }
 
     /// Build `domain sub <ID> --flag <NAME>` from clap required positionals
@@ -475,6 +626,11 @@ impl ShellTool {
         let argv = match tokenize_neomind_command(trimmed) {
             Ok(v) => v,
             Err(e) => {
+                if e.contains("angle-bracket placeholders")
+                    && looks_like_bare_neomind_placeholder(trimmed)
+                {
+                    return Some(CommandOutput::plain(Some(2), String::new(), e, false));
+                }
                 tracing::debug!(
                     target: "neomind::agent::shell",
                     in_process = false,
@@ -588,55 +744,59 @@ impl ShellTool {
                 // concatenated onto `stdout` or `stderr`). Preserve exit_code 2
                 // so Phase 1's pre-submission rejection classifier matches.
                 let usage_hint = {
-                    // Prefer domain_action_from_argv so globals between
-                    // domain/action (`neomind extension --json config …`) still
-                    // resolve the real subcommand for clap help + contract.
-                    if let Some((domain, action)) =
+                    let (domain_opt, subcommand) = if let Some((domain, action)) =
                         neomind_cli_ops::json_arg::domain_action_from_argv(&argv)
                     {
-                        Self::in_process_domain_help(
-                            domain,
-                            Some(action),
-                            "retry with the exact one",
-                        )
-                        .or_else(|| {
-                            neomind_cli_ops::json_arg::find_domain_command_contract(domain, action)
-                                .map(|c| c.format_hint())
-                        })
+                        (Some(domain), Some(action))
                     } else {
                         let domain_idx =
                             neomind_cli_ops::json_arg::domain_token_index(&argv).unwrap_or(1);
-                        argv.get(domain_idx).and_then(|domain| {
-                            let subcommand = argv
-                                .get(domain_idx + 1)
-                                .map(String::as_str)
-                                .filter(|s| !s.starts_with('-'));
-                            Self::in_process_domain_help(
-                                domain.as_str(),
-                                subcommand,
-                                "retry with the exact one",
-                            )
+                        let dom = argv.get(domain_idx).map(String::as_str);
+                        let sub = argv
+                            .iter()
+                            .skip(domain_idx + 1)
+                            .find(|s| !s.starts_with('-'))
+                            .map(String::as_str);
+                        (dom, sub)
+                    };
+
+                    domain_opt.and_then(|domain| {
+                        Self::in_process_domain_help(domain, subcommand, "retry with the exact one")
+                            .or_else(|| {
+                                Self::resolve_skill_or_nested_subcommand(domain).map(
+                                    |(real_domain, forced_sub, note)| {
+                                        let target_sub = forced_sub.as_deref().or(subcommand);
+                                        match Self::in_process_domain_help(
+                                            &real_domain,
+                                            target_sub,
+                                            "retry with the exact one",
+                                        ) {
+                                            Some(help) => format!("{note}\n{help}"),
+                                            None => note,
+                                        }
+                                    },
+                                )
+                            })
                             .or_else(|| {
                                 subcommand.and_then(|action| {
                                     neomind_cli_ops::json_arg::find_domain_command_contract(
-                                        domain.as_str(),
-                                        action,
+                                        domain, action,
                                     )
                                     .map(|c| c.format_hint())
                                 })
                             })
                             .or_else(|| {
-                                if domain_index.is_none() {
+                                if !domain.starts_with('-') {
                                     Some(format!(
-                                        "Unknown domain `{}`. Valid domains: device, agent, rule, dashboard, connector, extension, transform, widget, message, push, llm, settings, system, api-key.",
-                                        domain
+                                        "Unknown domain `{}`. Valid domains: {}.",
+                                        domain,
+                                        Self::cli_command_index().domain_list_str
                                     ))
                                 } else {
                                     None
                                 }
                             })
-                        })
-                    }
+                    })
                 };
                 Some(CommandOutput {
                     exit_code: Some(2),

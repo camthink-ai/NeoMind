@@ -203,11 +203,20 @@ impl RuleValidator {
                     }
                     neomind_core::datasource::DataSourceType::Extension => {
                         if context.get_extension(&source.source_id).is_none() {
+                            let available = if context.extensions.is_empty() {
+                                String::new()
+                            } else {
+                                let mut ids: Vec<String> =
+                                    context.extensions.keys().cloned().collect();
+                                ids.sort();
+                                let shown: Vec<String> = ids.into_iter().take(15).collect();
+                                format!(". Available extensions: {}", shown.join(", "))
+                            };
                             issues.push(ValidationIssue {
                                 code: "EXTENSION_NOT_FOUND".to_string(),
                                 message: format!(
-                                    "Extension '{}' is not registered",
-                                    source.source_id
+                                    "Extension '{}' is not registered{}",
+                                    source.source_id, available
                                 ),
                                 field: Some("condition.comparison.source".to_string()),
                                 severity: ValidationSeverity::Warning,
@@ -556,23 +565,9 @@ impl RuleValidator {
                     }
                 }
                 Err(e) => {
-                    let message = match &e {
-                        ValidationError::MetricNotSupported { metric, .. }
-                            if matches!(
-                                metric.to_ascii_lowercase().as_str(),
-                                "online" | "offline" | "status" | "connected" | "connectivity"
-                            ) =>
-                        {
-                            format!(
-                                "{e}. Use virtual metric '__online' (equal 1 for online, 0 for offline) \
-                                 or '__last_seen_age_secs' (> seconds for offline duration)"
-                            )
-                        }
-                        _ => e.to_string(),
-                    };
                     errors.push(ValidationIssue {
                         code: e.code().to_string(),
-                        message,
+                        message: Self::format_validation_error(&e, context),
                         field: Some("condition".to_string()),
                         severity: ValidationSeverity::Error,
                     });
@@ -580,6 +575,7 @@ impl RuleValidator {
             }
         }
 
+        let mut listed_devices_in_actions = false;
         for action in actions {
             match Self::validate_action(action, context) {
                 Ok(issues) => {
@@ -592,9 +588,19 @@ impl RuleValidator {
                     }
                 }
                 Err(e) => {
+                    let message = if matches!(e, ValidationError::DeviceNotFound { .. })
+                        && listed_devices_in_actions
+                    {
+                        e.to_string()
+                    } else {
+                        if matches!(e, ValidationError::DeviceNotFound { .. }) {
+                            listed_devices_in_actions = true;
+                        }
+                        Self::format_validation_error(&e, context)
+                    };
                     errors.push(ValidationIssue {
                         code: e.code().to_string(),
-                        message: e.to_string(),
+                        message,
                         field: Some("actions".to_string()),
                         severity: ValidationSeverity::Error,
                     });
@@ -606,6 +612,101 @@ impl RuleValidator {
             is_valid: errors.is_empty(),
             errors,
             warnings,
+        }
+    }
+
+    /// Format a [`ValidationError`] with actionable available device IDs,
+    /// metrics, or commands from [`ValidationContext`] so small models can
+    /// self-correct without an extra lookup guess.
+    fn format_validation_error(err: &ValidationError, context: &ValidationContext) -> String {
+        const MAX_LISTED: usize = 15;
+        fn join_capped(mut items: Vec<String>) -> String {
+            items.sort();
+            items.dedup();
+            let total = items.len();
+            if total > MAX_LISTED {
+                let shown: Vec<String> = items.into_iter().take(MAX_LISTED).collect();
+                format!("{} (+{} more)", shown.join(", "), total - MAX_LISTED)
+            } else {
+                items.join(", ")
+            }
+        }
+
+        match err {
+            ValidationError::MetricNotSupported { device_id, metric }
+                if matches!(
+                    metric.to_ascii_lowercase().as_str(),
+                    "online" | "offline" | "status" | "connected" | "connectivity"
+                ) =>
+            {
+                let mut msg = format!(
+                    "{err}. Use virtual metric '__online' (equal 1 for online, 0 for offline), \
+                     '__transport_connected', or '__last_seen_age_secs' (> seconds for offline duration)"
+                );
+                if let Some(dev) = context.devices.get(device_id) {
+                    if !dev.metrics.is_empty() {
+                        let names =
+                            join_capped(dev.metrics.iter().map(|m| m.name.clone()).collect());
+                        msg.push_str(&format!(
+                            ". Available metrics on device '{device_id}': {names}"
+                        ));
+                    }
+                }
+                msg
+            }
+            ValidationError::MetricNotSupported { device_id, .. } => {
+                if let Some(dev) = context.devices.get(device_id) {
+                    if dev.metrics.is_empty() {
+                        format!(
+                            "{err}. Device '{device_id}' declares no telemetry metrics \
+                             (virtual metrics '__online', '__transport_connected', and '__last_seen_age_secs' are always supported)"
+                        )
+                    } else {
+                        let names =
+                            join_capped(dev.metrics.iter().map(|m| m.name.clone()).collect());
+                        format!(
+                            "{err}. Available metrics on device '{device_id}': {names} \
+                             (or virtual '__online', '__transport_connected', '__last_seen_age_secs')"
+                        )
+                    }
+                } else {
+                    err.to_string()
+                }
+            }
+            ValidationError::CommandNotSupported { device_id, .. } => {
+                if let Some(dev) = context.devices.get(device_id) {
+                    if dev.commands.is_empty() {
+                        format!("{err}. Device '{device_id}' declares no commands")
+                    } else {
+                        let names =
+                            join_capped(dev.commands.iter().map(|c| c.name.clone()).collect());
+                        format!("{err}. Available commands on device '{device_id}': {names}")
+                    }
+                } else {
+                    err.to_string()
+                }
+            }
+            ValidationError::DeviceNotFound { .. } => {
+                if context.devices.is_empty() {
+                    format!("{err}. No devices are registered")
+                } else {
+                    let ids = join_capped(
+                        context
+                            .devices
+                            .iter()
+                            .map(|(id, dev)| {
+                                if dev.name.is_empty() || dev.name == *id {
+                                    id.clone()
+                                } else {
+                                    format!("{id} ({})", dev.name)
+                                }
+                            })
+                            .collect(),
+                    );
+                    format!("{err}. Available device IDs: {ids}")
+                }
+            }
+            _ => err.to_string(),
         }
     }
 
@@ -1144,5 +1245,65 @@ mod tests {
             .expect("bad op on extension __online should warn");
         assert_eq!(warn_issues.len(), 1);
         assert_eq!(warn_issues[0].code, "VIRTUAL_METRIC_BAD_OPERATOR");
+    }
+
+    #[test]
+    fn test_validation_errors_surface_available_metrics_commands_and_device_ids() {
+        let context = make_ctx_with_temp_device();
+
+        let bad_metric = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("sensor1", "humidity"),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 50.0,
+            threshold_value: None,
+        });
+        let metric_res = RuleValidator::validate_rule(&bad_metric, &[], &context);
+        assert!(!metric_res.is_valid);
+        assert!(
+            metric_res.errors[0].message.contains("temperature"),
+            "{}",
+            metric_res.errors[0].message
+        );
+
+        let mut cmd_ctx = ValidationContext::new();
+        cmd_ctx.add_device(DeviceInfo {
+            id: "sensor1".to_string(),
+            name: "Sensor 1".to_string(),
+            device_type: "switch".to_string(),
+            metrics: vec![],
+            commands: vec![CommandInfo {
+                name: "turn_on".to_string(),
+                description: String::new(),
+                parameters: vec![],
+            }],
+            online: true,
+        });
+        let bad_cmd = vec![RuleAction::Execute {
+            target: "sensor1".to_string(),
+            target_type: ExecuteTarget::Device,
+            command: "unknown_cmd".to_string(),
+            params: serde_json::json!({}),
+        }];
+        let cmd_res = RuleValidator::validate_rule(&None, &bad_cmd, &cmd_ctx);
+        assert!(!cmd_res.is_valid);
+        assert!(
+            cmd_res.errors[0].message.contains("turn_on"),
+            "{}",
+            cmd_res.errors[0].message
+        );
+
+        let bad_device = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("missing-dev", "temperature"),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 25.0,
+            threshold_value: None,
+        });
+        let dev_res = RuleValidator::validate_rule(&bad_device, &[], &context);
+        assert!(!dev_res.is_valid);
+        assert!(
+            dev_res.errors[0].message.contains("sensor1"),
+            "{}",
+            dev_res.errors[0].message
+        );
     }
 }

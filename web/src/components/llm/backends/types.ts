@@ -41,9 +41,14 @@ export const NEUTRAL_PROVIDER_ICON_BG =
 export const BUILTIN_CTX_PRESETS = [16384, 32768, 65536, 131072]
 
 export const BUILTIN_MODEL_NAMES: Record<string, string> = {
+  'sparkx2.6-1.7b': 'Spark-X2.6-1.7B',
+  'sparkx2.6-4b': 'Spark-X2.6-4B',
+  'lfm3-1.7b': 'LFM3-1.7B',
+  'qwen3.5-4b': 'Qwen3.5-4B',
+  'minicpm-v-4.7-1b': 'MiniCPM-V-4.7-1B',
+  'lfm3-vl-2b': 'LFM3-VL-2B',
   'minicpm5-2b': 'MiniCPM5-2B',
   'lfm25-2.6b': 'LFM2.5-2.6B',
-  'qwen3.5-4b': 'Qwen3.5-4B',
   'gemma4-e2b': 'Gemma4-E2B',
 }
 

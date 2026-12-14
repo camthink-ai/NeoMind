@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::im_bridge::session_store::{ImSessionStore, SessionKey};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Bounded msg_id dedup set with FIFO eviction (replaces HashSet+clear-at-
 /// cap, whose full reset re-processed every recent id after a redelivery
@@ -85,6 +85,10 @@ pub struct InboundMessage {
 const SEEN_CAP: usize = 10_000;
 /// Upper bound for the per-chat lock table before pruning idle entries.
 const CHAT_LOCKS_CAP: usize = 1_000;
+/// Rate limit for `/start` attempts per `(platform, sender_id)`.
+const START_RATE_LIMIT_MAX: usize = 5;
+const START_RATE_LIMIT_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const START_RATE_LIMIT_MAP_CAP: usize = 1_000;
 
 pub struct ImRouter {
     pub registry: ImBridgeRegistry,
@@ -93,17 +97,34 @@ pub struct ImRouter {
     default_agent: DefaultAgentResolver,
     /// `None` = 允许所有（生产环境必须配置为 `Some`）。
     allowlist: Mutex<Option<HashSet<String>>>,
-    /// msg_id 去重。带容量上限：每条入站消息的 id 曾永久驻留（进程生命
-    /// 周期内无界内存）；到上限时整表重建只保留现有条目并记一条 warn
-    /// （去重窗口本来就该短——Telegram 重投发生在秒级，不是天级）。
+    /// msg_id 去重。带容量上限。
     seen: Mutex<SeenSet>,
     /// per-chat 串行锁。
     chat_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Optional global concurrency cap acquired INSIDE `chat_lock` (never
+    /// before it, so one chat queuing bursts cannot starve other chats).
+    inbound_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    /// Per-`(platform, sender_id)` timestamps of recent `/start` attempts.
+    start_attempts: Mutex<HashMap<String, VecDeque<tokio::time::Instant>>>,
     /// How long a run may stay silent before the user is told it is still
     /// working. A reply that arrives in two seconds should not be preceded by
     /// "working on it", so the notice is a timeout, not an acknowledgement.
     interim_after: std::time::Duration,
 }
+
+/// Unified user-facing messages.
+const MSG_INVITE_REQUIRED: &str = "需要邀请码，请联系管理员获取";
+const MSG_BIND_SUCCESS: &str = "✅ 绑定成功，现在可以与我对话了";
+const MSG_BIND_FAILED: &str = "绑定保存失败，请稍后重试";
+const MSG_INVITE_INVALID: &str = "邀请无效或已使用";
+const MSG_RESET_OK: &str = "会话已重置 ✅";
+const MSG_HELP: &str =
+    "NeoMind IM Bridge\n/reset — 重置会话上下文\n/help — 显示此帮助\n直接发消息即可对话";
+const MSG_NO_ACTIVE_AGENT: &str = "No active agent yet — ask the operator to create one";
+const MSG_RUN_TIMEOUT: &str =
+    "Request timed out after 10 minutes. Please try again or simplify your request.";
+const MSG_PROCESS_FAILED: &str = "Failed to process your request. Please try again later.";
+const MSG_EMPTY_REPLY: &str = "Completed with no text output.";
 
 /// Sent once if a run is still going. Silence for minutes reads as broken;
 /// silence for seconds does not.
@@ -130,6 +151,8 @@ impl ImRouter {
             allowlist: Mutex::new(allowlist),
             seen: Mutex::new(SeenSet::default()),
             chat_locks: Mutex::new(HashMap::new()),
+            inbound_semaphore: None,
+            start_attempts: Mutex::new(HashMap::new()),
             interim_after: INTERIM_AFTER_DEFAULT,
         }
     }
@@ -141,105 +164,198 @@ impl ImRouter {
         self
     }
 
-    pub async fn handle_inbound(&self, m: InboundMessage) {
-        // 0) `/start` invite-bind：必须在白名单检查之前拦截——发起 /start 的用户
-        //    尚未绑定，白名单 guard 会把这条消息丢掉。consume_invite 原子性兜底
-        //    重试：已用 token 再次 /start 只会得到「邀请无效」回复。
-        let trimmed = m.text.trim();
-        if trimmed == "/start" || trimmed.starts_with("/start@") || trimmed.starts_with("/start ") {
-            let token = trimmed.split_whitespace().nth(1);
-            match token {
-                None => {
-                    if let Some(b) = self.registry.get(&m.platform).await {
-                        let _ = b.reply(&m.chat_id, "需要邀请码，请联系管理员获取").await;
+    /// Attach a global inbound concurrency semaphore, acquired inside
+    /// `handle_inbound` AFTER acquiring the per-chat lock.
+    pub fn with_inbound_semaphore(mut self, semaphore: Arc<tokio::sync::Semaphore>) -> Self {
+        self.inbound_semaphore = Some(semaphore);
+        self
+    }
+
+    fn parse_start_command(trimmed: &str) -> Option<Option<&str>> {
+        let mut parts = trimmed.split_whitespace();
+        let cmd = parts.next()?;
+        if cmd == "/start" || cmd.starts_with("/start@") {
+            Some(parts.next())
+        } else {
+            None
+        }
+    }
+
+    fn is_single_command(trimmed: &str, name: &str, at_prefix: &str) -> bool {
+        let mut parts = trimmed.split_whitespace();
+        match parts.next() {
+            Some(cmd) if cmd == name || cmd.starts_with(at_prefix) => parts.next().is_none(),
+            _ => false,
+        }
+    }
+
+    fn allowlist_contains(allow: &Option<HashSet<String>>, platform: &str, chat_id: &str) -> bool {
+        match allow.as_ref() {
+            None => true,
+            Some(set) => {
+                let scoped = format!("{platform}:{chat_id}");
+                set.contains(&scoped) || set.contains(chat_id)
+            }
+        }
+    }
+
+    async fn check_and_record_start_rate_limit(&self, platform: &str, sender_id: &str) -> bool {
+        let now = tokio::time::Instant::now();
+        let key = format!("{platform}:{sender_id}");
+        let mut map = self.start_attempts.lock().await;
+        if map.len() >= START_RATE_LIMIT_MAP_CAP && !map.contains_key(&key) {
+            map.retain(|_, q| {
+                while let Some(&front) = q.front() {
+                    if now.saturating_duration_since(front) > START_RATE_LIMIT_WINDOW {
+                        q.pop_front();
+                    } else {
+                        break;
                     }
                 }
-                Some(tok) => match self.store.consume_invite(tok, &m.chat_id) {
-                    Ok(true) => {
-                        // 持久化 + 同步运行时 allowlist。持久化失败只 warn，不阻塞
-                        // 绑定（运行时 set 已更新，用户本次能对话；下次重启从磁盘加载
-                        // 会缺失，但 invite 已 used 防止双绑）。
-                        if let Err(e) = self.store.allow_add(&m.chat_id) {
-                            tracing::warn!(error=%e, "im allow_add failed during /start bind");
-                        }
-                        {
-                            let mut g = self.allowlist.lock().await;
-                            if let Some(set) = g.as_mut() {
-                                set.insert(m.chat_id.clone());
-                            }
-                        }
-                        if let Some(b) = self.registry.get(&m.platform).await {
-                            let _ = b.reply(&m.chat_id, "✅ 绑定成功，现在可以与我对话了").await;
-                        }
-                    }
-                    Ok(false) | Err(_) => {
-                        if let Some(b) = self.registry.get(&m.platform).await {
-                            let _ = b.reply(&m.chat_id, "邀请无效或已使用").await;
-                        }
-                    }
-                },
+                !q.is_empty()
+            });
+        }
+        let queue = map.entry(key).or_default();
+        while let Some(&front) = queue.front() {
+            if now.saturating_duration_since(front) > START_RATE_LIMIT_WINDOW {
+                queue.pop_front();
+            } else {
+                break;
             }
+        }
+        if queue.len() >= START_RATE_LIMIT_MAX {
+            return false;
+        }
+        queue.push_back(now);
+        true
+    }
+
+    pub async fn handle_inbound(&self, m: InboundMessage) {
+        let trimmed = m.text.trim();
+        let start_cmd = Self::parse_start_command(trimmed);
+
+        // 0) Allowlist gate for non-/start messages BEFORE dedup so unauthorized
+        //    traffic cannot pollute or evict the bounded SeenSet.
+        //    Note: NEVER check `sender_id` here — only scoped `platform:chat_id`
+        //    or legacy bare `chat_id` (DM chat_id == sender_id; uninvited groups
+        //    have a distinct chat_id).
+        if start_cmd.is_none()
+            && !self
+                .is_chat_allowed_for(m.platform.as_str(), &m.chat_id)
+                .await
+        {
             return;
         }
 
-        // 1) 白名单：`None` 允许所有；`Some` 则 sender_id 或 chat_id 命中其一即放行。
-        {
-            let guard = self.allowlist.lock().await;
-            if let Some(allow) = guard.as_ref() {
-                if !allow.contains(&m.sender_id) && !allow.contains(&m.chat_id) {
-                    return;
-                }
-            }
-        }
-
-        // 2) msg_id 去重（同一 msg_id 只处理一次）。锁在 await 前显式释放。
+        // 1) msg_id 去重（放在 `/start` 处理之前，避免重复投递在绑定成功后误报「邀请无效」）。
         {
             let mut seen = self.seen.lock().await;
-            // Bounded with FIFO eviction: the old clear()-on-overflow reset
-            // the WHOLE set at the cap — a redelivery burst right after a
-            // full window re-processed every recently-seen id (double
-            // agent runs, double replies). Evicting only the OLDEST quarter
-            // keeps recent protection while staying bounded.
-            if seen.insert(m.msg_id.clone()) {
-                // newly inserted — dedup MISS, continue processing below
-            } else {
+            if !seen.insert(m.msg_id.clone()) {
                 return;
             }
         }
 
-        // 3) 平台无关命令（文本前缀识别）——在 agent 执行前拦截，直接回命令文本。
-        //    `/reset@<botname>` 形式兼容 Telegram 群组 @ 提及。
-        //    （`trimmed` 已在 step 0 计算，复用同一份。）
+        // 2) `/start` invite-bind（已通过 msg_id 去重，对同一 `(platform, sender_id)` 限流）。
+        if let Some(token) = start_cmd {
+            if !self
+                .check_and_record_start_rate_limit(m.platform.as_str(), &m.sender_id)
+                .await
+            {
+                tracing::warn!(
+                    platform = %m.platform.as_str(),
+                    sender_id = %m.sender_id,
+                    chat_id = %m.chat_id,
+                    "IM /start rate limit exceeded"
+                );
+                return;
+            }
+            match token {
+                None => {
+                    if let Some(b) = self.registry.get(&m.platform).await {
+                        let _ = b.reply(&m.chat_id, MSG_INVITE_REQUIRED).await;
+                    }
+                }
+                Some(tok) => {
+                    match self
+                        .store
+                        .consume_invite_for(m.platform.as_str(), tok, &m.chat_id)
+                    {
+                        Ok(true) => {
+                            if let Err(e) =
+                                self.allow_add_entry(m.platform.as_str(), &m.chat_id).await
+                            {
+                                tracing::error!(
+                                    error = %e,
+                                    platform = %m.platform.as_str(),
+                                    chat_id = %m.chat_id,
+                                    "im allow_add_for failed during /start bind"
+                                );
+                                if let Some(b) = self.registry.get(&m.platform).await {
+                                    let _ = b.reply(&m.chat_id, MSG_BIND_FAILED).await;
+                                }
+                            } else if let Some(b) = self.registry.get(&m.platform).await {
+                                let _ = b.reply(&m.chat_id, MSG_BIND_SUCCESS).await;
+                            }
+                        }
+                        Ok(false) => {
+                            if let Some(b) = self.registry.get(&m.platform).await {
+                                let _ = b.reply(&m.chat_id, MSG_INVITE_INVALID).await;
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!(error = %e, "consume_invite_for failed");
+                            if let Some(b) = self.registry.get(&m.platform).await {
+                                let _ = b.reply(&m.chat_id, MSG_INVITE_INVALID).await;
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // 3) per-chat 串行：`/reset` 与正常对话同在 chat_lock 内序列化，避免竞态；
+        //    全局并发许可也在 chat_lock 之后获取，防止单聊队列耗尽全部并发槽位。
+        let lock = self.chat_lock_for(&m.platform, &m.chat_id).await;
+        let _g = lock.lock().await;
+
+        // Re-check allowlist inside chat_lock in case the chat was removed while queued.
+        if !self
+            .is_chat_allowed_for(m.platform.as_str(), &m.chat_id)
+            .await
+        {
+            return;
+        }
+
         let key = SessionKey {
             platform: m.platform.as_str().into(),
             chat_id: m.chat_id.clone(),
         };
-        if trimmed == "/reset" || trimmed.starts_with("/reset@") {
+        if Self::is_single_command(trimmed, "/reset", "/reset@") {
             if let Err(e) = self.store.reset(&key) {
                 tracing::error!(error=%e, "im_session reset failed");
             }
             if let Some(b) = self.registry.get(&m.platform).await {
-                let _ = b.reply(&m.chat_id, "会话已重置 ✅").await;
+                let _ = b.reply(&m.chat_id, MSG_RESET_OK).await;
             }
             return;
         }
-        if trimmed == "/help" || trimmed.starts_with("/help@") {
+        if Self::is_single_command(trimmed, "/help", "/help@") {
             if let Some(b) = self.registry.get(&m.platform).await {
-                let _ = b
-                    .reply(
-                        &m.chat_id,
-                        "NeoMind IM Bridge\n/reset — 重置会话上下文\n/help — 显示此帮助\n直接发消息即可对话",
-                    )
-                    .await;
+                let _ = b.reply(&m.chat_id, MSG_HELP).await;
             }
             return;
         }
 
-        // 4) per-chat 串行：同一 chat_id 的消息顺序处理，避免 session 竞态。
-        let lock = self.chat_lock_for(&m.platform, &m.chat_id).await;
-        let _g = lock.lock().await;
+        let _permit = match &self.inbound_semaphore {
+            Some(sem) => match sem.acquire().await {
+                Ok(p) => Some(p),
+                Err(_) => return,
+            },
+            None => None,
+        };
 
-        // 5) 会话映射：首次向 runner 要真 session_id 并存映射；后续复用。
+        // 4) 会话映射：首次向 runner 要真 session_id 并存映射；后续复用。
         let rec = match self.store.get(&key) {
             Ok(Some(r)) => r,
             Ok(None) => {
@@ -255,12 +371,7 @@ impl ImRouter {
                             "IM inbound dropped: no Active agent to bind as default — create or activate an agent first"
                         );
                         if let Some(b) = self.registry.get(&m.platform).await {
-                            let _ = b
-                                .reply(
-                                    &m.chat_id,
-                                    "No active agent yet — ask the operator to create one",
-                                )
-                                .await;
+                            let _ = b.reply(&m.chat_id, MSG_NO_ACTIVE_AGENT).await;
                         }
                         // Redelivery must be able to reach us once an agent
                         // exists — forget this msg_id.
@@ -292,14 +403,7 @@ impl ImRouter {
             }
         };
 
-        // 6) Run the agent. Three things can end the wait:
-        //    - the answer, which is sent as-is;
-        //    - the interim notice, sent ONCE if the run is still going after a
-        //      while. It is a timeout rather than an acknowledgement on purpose:
-        //      a question answered in two seconds must not be preceded by
-        //      "working on it", and a question that takes three minutes must not
-        //      be met with silence;
-        //    - the hard timeout, which reports itself rather than hanging.
+        // 5) Run the agent.
         let active_session_id = std::sync::Mutex::new(rec.neo_session_id.clone());
         let run = async {
             match self.runner.run(&rec.neo_session_id, &m.text).await {
@@ -339,8 +443,26 @@ impl ImRouter {
             tokio::select! {
                 result = &mut run => {
                     break match result {
+                        Ok(t) if t.trim().is_empty() => {
+                            tracing::warn!(
+                                platform = %m.platform.as_str(),
+                                chat_id = %m.chat_id,
+                                session_id = %rec.neo_session_id,
+                                "IM agent returned empty reply"
+                            );
+                            MSG_EMPTY_REPLY.to_string()
+                        }
                         Ok(t) => t,
-                        Err(e) => format!("Failed to process: {e}"),
+                        Err(e) => {
+                            tracing::error!(
+                                error = %e,
+                                platform = %m.platform.as_str(),
+                                chat_id = %m.chat_id,
+                                session_id = %rec.neo_session_id,
+                                "IM agent run failed"
+                            );
+                            MSG_PROCESS_FAILED.to_string()
+                        }
                     };
                 }
                 _ = &mut interim, if !announced => {
@@ -350,10 +472,6 @@ impl ImRouter {
                     }
                 }
                 _ = &mut deadline => {
-                    // The run future is abandoned here; its own per-round
-                    // persist never executes. Snapshot once from outside so
-                    // the user's message (already in agent memory) survives a
-                    // restart instead of vanishing with the dropped future.
                     let sid = active_session_id
                         .lock()
                         .map(|g| g.clone())
@@ -361,8 +479,7 @@ impl ImRouter {
                     if let Err(e) = self.runner.persist(&sid).await {
                         tracing::warn!(error=%e, session_id=%sid, "post-timeout persist failed");
                     }
-                    break "Request timed out after 10 minutes. Please try again or simplify your request."
-                        .to_string();
+                    break MSG_RUN_TIMEOUT.to_string();
                 }
             }
         };
@@ -370,7 +487,7 @@ impl ImRouter {
             tracing::warn!(error=%e, "im_session touch failed");
         }
 
-        // 7) 出站：直接回复最终结果（无中间 ack）。
+        // 6) 出站：直接回复最终结果。
         if let Some(bridge) = self.registry.get(&m.platform).await {
             let _ = bridge.reply(&m.chat_id, &reply_text).await;
         }
@@ -406,20 +523,54 @@ impl ImRouter {
         }
     }
 
+    /// Check whether `(platform, chat_id)` is permitted by the runtime allowlist,
+    /// matching either `"{platform}:{chat_id}"` or legacy bare `chat_id`.
+    pub async fn is_chat_allowed_for(&self, platform: &str, chat_id: &str) -> bool {
+        let guard = self.allowlist.lock().await;
+        Self::allowlist_contains(&guard, platform, chat_id)
+    }
+
     /// 替换整个运行时 allowlist（`None` = 允许所有）。供 API（DELETE allowlist）
     /// 从持久化存储重建内存集合使用。
     pub async fn set_allowlist(&self, list: Option<HashSet<String>>) {
         *self.allowlist.lock().await = list;
     }
 
-    /// 在运行时允许一个 chat_id **并**持久化（供 `/start` bind 及 API add 使用）。
-    /// 仅当当前 allowlist 为 `Some(set)` 时才插入运行时集合；`None`（允许所有）
-    /// 无需修改。持久化始终发生。
+    /// 在运行时允许一个 chat_id **并**持久化（供 legacy 测试及兼容路径使用）。
     pub async fn add_allowed(&self, chat_id: String) -> Result<(), anyhow::Error> {
         self.store.allow_add(&chat_id)?;
         let mut g = self.allowlist.lock().await;
         if let Some(set) = g.as_mut() {
             set.insert(chat_id);
+        }
+        Ok(())
+    }
+
+    /// 原子地把 `(platform, chat_id)` 加入持久化存储和运行时白名单（先写 store 成功后再更新内存）。
+    pub async fn allow_add_entry(
+        &self,
+        platform: &str,
+        chat_id: &str,
+    ) -> Result<(), anyhow::Error> {
+        let mut g = self.allowlist.lock().await;
+        self.store.allow_add_for(platform, chat_id)?;
+        if let Some(set) = g.as_mut() {
+            set.insert(format!("{platform}:{chat_id}"));
+        }
+        Ok(())
+    }
+
+    /// 原子地把 `(platform, chat_id)`（及历史裸 key）从持久化存储和运行时白名单移除。
+    pub async fn allow_remove_entry(
+        &self,
+        platform: &str,
+        chat_id: &str,
+    ) -> Result<(), anyhow::Error> {
+        let mut g = self.allowlist.lock().await;
+        self.store.allow_remove_for(platform, chat_id)?;
+        if let Some(set) = g.as_mut() {
+            set.remove(&format!("{platform}:{chat_id}"));
+            set.remove(chat_id);
         }
         Ok(())
     }
@@ -856,11 +1007,11 @@ mod tests {
             replies[0].1
         );
 
-        // 关键断言 2：chat_id 已持久化到 allowlist。
-        let allow = store.allow_list().unwrap();
+        // 关键断言 2：chat_id 已持久化到 allowlist（平台作用域）。
+        let allow = store.allow_list_for("telegram").unwrap();
         assert!(
             allow.iter().any(|c| c == "chat-bound"),
-            "allow_list should contain bound chat_id, got: {allow:?}"
+            "allow_list_for should contain bound chat_id, got: {allow:?}"
         );
 
         // 关键断言 3：invite 已标记 used + bound_chat_id。
@@ -923,7 +1074,7 @@ mod tests {
             replies[1].1
         );
         // 只有 chat-A 进了 allowlist。
-        let allow = store.allow_list().unwrap();
+        let allow = store.allow_list_for("telegram").unwrap();
         assert!(
             allow.iter().any(|c| c == "chat-A"),
             "chat-A should be allowed"
@@ -1071,6 +1222,254 @@ mod tests {
             invites.iter().any(|(t, _)| t == &tok),
             "store() returns the same backing Arc"
         );
+    }
+
+    #[tokio::test]
+    async fn group_chat_cannot_bypass_allowlist_via_dm_sender_id() {
+        let bridge = MockBridge::new(ImPlatform::Telegram);
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+        let mut allow = HashSet::new();
+        allow.insert("telegram:user-1".to_string());
+        let router = ImRouter::new(
+            store,
+            Arc::new(EchoRunner::new()),
+            resolver("agent-1"),
+            Some(allow),
+        );
+        router.registry.register(bridge.clone()).await;
+
+        // Same sender_id in an uninvited group chat must be rejected.
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "-100999".into(),
+                sender_id: "user-1".into(),
+                text: "hi".into(),
+                msg_id: "m-group".into(),
+                timestamp: 1,
+            })
+            .await;
+        assert!(bridge.replies_snapshot().is_empty());
+
+        // Cross-platform with same chat_id must also be rejected.
+        let feishu_bridge = MockBridge::new(ImPlatform::Feishu);
+        router.registry.register(feishu_bridge.clone()).await;
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Feishu,
+                chat_id: "user-1".into(),
+                sender_id: "user-1".into(),
+                text: "hi".into(),
+                msg_id: "m-feishu".into(),
+                timestamp: 2,
+            })
+            .await;
+        assert!(feishu_bridge.replies_snapshot().is_empty());
+
+        // DM on telegram (chat_id == "user-1") succeeds.
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "user-1".into(),
+                sender_id: "user-1".into(),
+                text: "hi".into(),
+                msg_id: "m-dm".into(),
+                timestamp: 3,
+            })
+            .await;
+        assert_eq!(bridge.replies_snapshot().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn start_dedup_and_whitespace_normalization() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+        let tok = store.create_invite_for("telegram").unwrap();
+        let (router, bridge) = make_strict_router(store);
+        router.registry.register(bridge.clone()).await;
+
+        // Tab-separated /start + duplicate msg_id retry must only produce 1 success reply.
+        for _ in 0..2 {
+            router
+                .handle_inbound(InboundMessage {
+                    platform: ImPlatform::Telegram,
+                    chat_id: "chat-tab".into(),
+                    sender_id: "u-tab".into(),
+                    text: format!("/start\t{tok}"),
+                    msg_id: "m-start-dup".into(),
+                    timestamp: 1,
+                })
+                .await;
+        }
+        let replies = bridge.replies_snapshot();
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].1.contains("绑定成功"));
+    }
+
+    #[tokio::test]
+    async fn start_rate_limit_blocks_excessive_attempts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+        let (router, bridge) = make_strict_router(store);
+        router.registry.register(bridge.clone()).await;
+
+        for i in 0..7 {
+            router
+                .handle_inbound(InboundMessage {
+                    platform: ImPlatform::Telegram,
+                    chat_id: "chat-rl".into(),
+                    sender_id: "attacker".into(),
+                    text: format!("/start\nbad-{i}"),
+                    msg_id: format!("rl-{i}"),
+                    timestamp: i,
+                })
+                .await;
+        }
+        // Only the first START_RATE_LIMIT_MAX (5) attempts get replies; 6th & 7th are dropped.
+        assert_eq!(bridge.replies_snapshot().len(), START_RATE_LIMIT_MAX);
+    }
+
+    #[tokio::test]
+    async fn agent_error_hides_internal_details_and_empty_reply_uses_fallback() {
+        struct SecretErrAndEmptyRunner;
+        #[async_trait]
+        impl AgentRunner for SecretErrAndEmptyRunner {
+            async fn create_session(&self) -> anyhow::Result<String> {
+                Ok("s1".into())
+            }
+            async fn run(&self, _sid: &str, text: &str) -> anyhow::Result<String> {
+                if text == "err" {
+                    Err(anyhow::anyhow!("internal secret db path /var/private.db"))
+                } else {
+                    Ok("   \n ".into())
+                }
+            }
+        }
+        let bridge = MockBridge::new(ImPlatform::Telegram);
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+        let router = ImRouter::new(
+            store,
+            Arc::new(SecretErrAndEmptyRunner),
+            resolver("agent-1"),
+            None,
+        );
+        router.registry.register(bridge.clone()).await;
+
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "c1".into(),
+                sender_id: "c1".into(),
+                text: "err".into(),
+                msg_id: "m1".into(),
+                timestamp: 1,
+            })
+            .await;
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "c1".into(),
+                sender_id: "c1".into(),
+                text: "empty".into(),
+                msg_id: "m2".into(),
+                timestamp: 2,
+            })
+            .await;
+
+        let replies = bridge.replies_snapshot();
+        assert_eq!(replies.len(), 2);
+        assert!(replies[0].1.contains("Failed to process"));
+        assert!(!replies[0].1.contains("/var/private.db"));
+        assert_eq!(replies[1].1, MSG_EMPTY_REPLY);
+    }
+
+    #[tokio::test]
+    async fn inbound_semaphore_acquired_after_chat_lock_prevents_starvation() {
+        struct SlowFirstChatRunner {
+            started_slow: Arc<tokio::sync::Notify>,
+            release_slow: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait]
+        impl AgentRunner for SlowFirstChatRunner {
+            async fn create_session(&self) -> anyhow::Result<String> {
+                Ok(uuid::Uuid::new_v4().to_string())
+            }
+            async fn run(&self, _sid: &str, text: &str) -> anyhow::Result<String> {
+                if text == "slow" {
+                    self.started_slow.notify_waiters();
+                    self.release_slow.notified().await;
+                }
+                Ok(format!("ok:{text}"))
+            }
+        }
+        let started_slow = Arc::new(tokio::sync::Notify::new());
+        let release_slow = Arc::new(tokio::sync::Notify::new());
+        let runner = Arc::new(SlowFirstChatRunner {
+            started_slow: started_slow.clone(),
+            release_slow: release_slow.clone(),
+        });
+        let bridge = MockBridge::new(ImPlatform::Telegram);
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+        let sem = Arc::new(tokio::sync::Semaphore::new(2));
+        let router = Arc::new(
+            ImRouter::new(store, runner, resolver("agent-1"), None).with_inbound_semaphore(sem),
+        );
+        router.registry.register(bridge.clone()).await;
+
+        // Chat 1 sends 1 slow message (holds 1 permit) + 4 queued messages (waiting on chat_lock, NOT holding permits!).
+        let r1 = router.clone();
+        tokio::spawn(async move {
+            r1.handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "busy-chat".into(),
+                sender_id: "u1".into(),
+                text: "slow".into(),
+                msg_id: "b0".into(),
+                timestamp: 1,
+            })
+            .await;
+        });
+        started_slow.notified().await;
+
+        for i in 1..=4 {
+            let r = router.clone();
+            tokio::spawn(async move {
+                r.handle_inbound(InboundMessage {
+                    platform: ImPlatform::Telegram,
+                    chat_id: "busy-chat".into(),
+                    sender_id: "u1".into(),
+                    text: format!("queued-{i}"),
+                    msg_id: format!("b{i}"),
+                    timestamp: i + 1,
+                })
+                .await;
+            });
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        // Chat 2 must still acquire the remaining permit immediately without being starved!
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            router.handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "other-chat".into(),
+                sender_id: "u2".into(),
+                text: "fast".into(),
+                msg_id: "f1".into(),
+                timestamp: 10,
+            }),
+        )
+        .await;
+        assert!(res.is_ok(), "other-chat must not be starved by busy-chat");
+        assert!(bridge
+            .replies_snapshot()
+            .iter()
+            .any(|(c, t)| c == "other-chat" && t == "ok:fast"));
+
+        release_slow.notify_waiters();
     }
 }
 
@@ -1343,10 +1742,10 @@ mod e2e_tests {
         );
 
         // Persistent allow_list now contains the bound chat_id.
-        let allow = store.allow_list().unwrap();
+        let allow = store.allow_list_for("telegram").unwrap();
         assert!(
             allow.iter().any(|c| c == chat_id),
-            "allow_list should contain bound chat_id, got: {allow:?}"
+            "allow_list_for should contain bound chat_id, got: {allow:?}"
         );
 
         // Invite marked used + bound_chat_id recorded.

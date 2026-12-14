@@ -1688,46 +1688,7 @@ fn detect_model_context(model_name: &str) -> usize {
 
 /// Detect maximum context window size for an Ollama model
 fn detect_ollama_model_context(model_name: &str) -> usize {
-    let name_lower = model_name.to_lowercase();
-
-    // Qwen family (qwen, qwen2, qwen2.5, qwen3, qwen3-vl)
-    if name_lower.starts_with("qwen") {
-        // Qwen3 and Qwen3-VL support 32k context
-        // Qwen2.5 supports 128k for some variants
-        if name_lower.contains("qwen2") && name_lower.contains("128") {
-            return 128000;
-        } else {
-            return 32000;
-        }
-    }
-
-    // Llama 3.x family
-    if name_lower.contains("llama3") || name_lower.contains("llama-3") {
-        return 8000;
-    }
-
-    // DeepSeek R1
-    if name_lower.contains("deepseek-r1") || name_lower.contains("deepseek-r ") {
-        return 64000;
-    }
-
-    // Mistral family
-    if name_lower.contains("mistral") {
-        return 32000;
-    }
-
-    // Gemma family
-    if name_lower.contains("gemma") {
-        return 8000;
-    }
-
-    // Phi family
-    if name_lower.contains("phi-3") {
-        return 32000;
-    }
-
-    // Default fallback
-    128000
+    neomind_agent::llm_backends::backends::ollama::detect_model_context(model_name)
 }
 
 /// Get default capabilities for a backend type
@@ -2263,5 +2224,23 @@ mod cloud_context_tests {
         assert_eq!(detect_model_context("qwen-max-custom"), 131_072);
         // Legacy GPT-4 still stays 8192 when unmatched
         assert_eq!(detect_model_context("gpt-4-0613-custom"), 8_192);
+    }
+
+    #[test]
+    fn detect_model_context_modern_local_models_avoid_legacy_8k_floor() {
+        assert_eq!(detect_model_context("gemma-4-e4b-it"), 131_072);
+        assert_eq!(detect_model_context("gemma-4-31b-it"), 262_144);
+        assert_eq!(detect_model_context("gemma3:1b"), 32_768);
+        assert_eq!(detect_model_context("gemma-3-4b"), 131_072);
+        assert_eq!(detect_model_context("gemma3:4b"), 131_072);
+        assert_eq!(detect_model_context("gemma2:9b"), 9_216);
+        assert_eq!(detect_model_context("llama-3.2-3b"), 128_000);
+        assert_eq!(detect_model_context("llama3:70b"), 8_192);
+        assert_eq!(detect_model_context("llama3.1:8b"), 128_000);
+        assert_eq!(detect_model_context("qwen3.5:4b"), 262_144);
+        assert_eq!(detect_model_context("qwen3:8b"), 131_072);
+        assert_eq!(detect_model_context("phi2"), 2_048);
+        assert_eq!(detect_model_context("codellama"), 16_384);
+        assert_eq!(detect_model_context("mistral-large"), 128_000);
     }
 }

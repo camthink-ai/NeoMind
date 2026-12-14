@@ -591,10 +591,11 @@ impl RuleEngine {
             triggered_at: now,
             rule_name: rule.name.clone(),
         };
-        for action in &rule.actions {
+        for (action_idx, action) in rule.actions.iter().enumerate() {
             match self
                 .execute_action(
                     action,
+                    action_idx,
                     &execution,
                     trigger_value.as_deref(),
                     trigger_source.as_deref(),
@@ -781,10 +782,11 @@ impl RuleEngine {
         };
         let mut actions_executed = Vec::new();
         let mut first_error = None;
-        for action in &rule.actions {
+        for (action_idx, action) in rule.actions.iter().enumerate() {
             match self
                 .execute_action(
                     action,
+                    action_idx,
                     &execution,
                     trigger_value_display.as_deref(),
                     trigger_source.as_deref(),
@@ -1018,6 +1020,7 @@ impl RuleEngine {
     async fn execute_action(
         &self,
         action: &RuleAction,
+        action_index: usize,
         execution: &RuleExecutionRef,
         trigger_value_display: Option<&str>,
         trigger_source: Option<&str>,
@@ -1036,11 +1039,23 @@ impl RuleEngine {
 
                 let manager = self.message_manager.read().await.clone();
                 if let Some(manager) = manager {
-                    let mut msg = neomind_messages::Message::alert(
+                    let rule_name = execution.rule_name.trim();
+                    let title = if rule_name.is_empty() {
+                        "Rule Triggered".to_string()
+                    } else {
+                        format!("Rule: {}", execution.rule_name)
+                    };
+                    let source = trigger_source
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| (!rule_name.is_empty()).then_some(rule_name))
+                        .unwrap_or("rule_engine")
+                        .to_string();
+                    let mut msg = neomind_messages::Message::rule(
                         msg_sev,
-                        "Rule Triggered".to_string(),
+                        title,
                         formatted.clone(),
-                        "rule_engine".to_string(),
+                        source.clone(),
                     );
                     // M2-5: an alert has to be able to say which execution
                     // produced it, and on what evidence. The identity is the
@@ -1052,6 +1067,8 @@ impl RuleEngine {
                         (crate::chain::RULE_EXECUTION_MS_KEY): execution.triggered_at.timestamp_millis(),
                         (crate::chain::TRIGGER_SOURCE_KEY): trigger_source,
                         (crate::chain::TRIGGER_VALUE_KEY): trigger_value_display,
+                        "action_index": action_index,
+                        "display_source": source,
                     }));
                     // [decoupled] Delivery runs through channel senders that
                     // can block for their own timeout (SMTP, webhooks, IM
@@ -1686,6 +1703,7 @@ mod tests {
                 &RuleAction::RunOperator {
                     agent_id: "cam01-view".to_string(),
                 },
+                0,
                 &RuleExecutionRef {
                     rule_id: RuleId::new(),
                     triggered_at: Utc::now(),
@@ -2293,5 +2311,70 @@ mod tests {
         assert_eq!(stored.len(), 1);
         assert!(!stored[0].success);
         assert_eq!(stored[0].actions_executed.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rule_notify_sets_rule_source_type_title_and_distinct_action_index() {
+        let provider = Arc::new(InMemoryValueProvider::new());
+        let engine = RuleEngine::new(provider.clone());
+        let msg_mgr = Arc::new(neomind_messages::MessageManager::new());
+        engine.set_message_manager(msg_mgr.clone()).await;
+
+        let mut rule = CompiledRule::new("High Temp Guard");
+        rule.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("sensor1", "temperature"),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 50.0,
+            threshold_value: None,
+        });
+        rule.trigger = RuleTrigger::from_condition(&rule.condition);
+        rule.actions = vec![
+            RuleAction::Notify {
+                message: "First alert: {value}".into(),
+                severity: NotifySeverity::Warning,
+            },
+            RuleAction::Notify {
+                message: "Second alert: {value}".into(),
+                severity: NotifySeverity::Warning,
+            },
+        ];
+        rule.finalize();
+        let rule_id = rule.id.clone();
+        engine.add_rule(rule).await.unwrap();
+
+        provider.set_value("device:sensor1:temperature", 75.0);
+        engine
+            .on_data_update(
+                &DataSourceId::device("sensor1", "temperature"),
+                RuleValue::Number(75.0),
+            )
+            .await;
+
+        // Wait for both spawned notify tasks to persist messages.
+        let mut msgs = Vec::new();
+        for _ in 0..40 {
+            msgs = msg_mgr.list_messages().await;
+            if msgs.len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(msgs.len(), 2, "expected 2 messages persisted: {msgs:?}");
+        msgs.sort_by_key(|m| {
+            m.metadata
+                .as_ref()
+                .and_then(|v| v.get("action_index"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(u64::MAX)
+        });
+        for (expected_idx, msg) in msgs.iter().enumerate() {
+            assert_eq!(msg.source_type, "rule");
+            assert_eq!(msg.title, "Rule: High Temp Guard");
+            assert_eq!(msg.source, "device:sensor1:temperature");
+            let meta = msg.metadata.as_ref().expect("metadata must be set");
+            assert_eq!(meta["rule_id"], rule_id.to_string());
+            assert_eq!(meta["action_index"], expected_idx as u64);
+            assert_eq!(meta["display_source"], "device:sensor1:temperature");
+        }
     }
 }

@@ -1637,134 +1637,121 @@ fn detect_model_capabilities(model_name: &str) -> ModelCapability {
 
 /// Detect maximum context window size for a model.
 ///
-/// Returns the maximum context window in tokens.
-/// Falls back to 4096 for unknown models (safe default).
-pub fn detect_model_context(model_name: &str) -> usize {
-    let name_lower = model_name.to_lowercase();
+fn has_token(norm: &str, token: &str) -> bool {
+    norm.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part == token)
+}
 
-    // Qwen family (qwen, qwen2, qwen2.5, qwen3, qwen3-vl)
-    if name_lower.starts_with("qwen") {
-        // Qwen3 and Qwen3-VL support 32k context
-        if name_lower.starts_with("qwen3") {
-            return 32_768;
+/// Detect model context window size from local model name heuristics.
+///
+/// Shared by Ollama and llamacpp/API capability lookups so both surfaces agree.
+/// Returns the maximum context window in tokens (falls back to 128k for unknown
+/// modern models).
+pub fn detect_model_context(model_name: &str) -> usize {
+    let norm = model_name.to_lowercase().replace('_', "-");
+
+    // Qwen family (qwen3.5/3.6 256k, qwen3/qwen2.5 128k, qwen2-128 128k, legacy 32k)
+    if norm.contains("qwen") {
+        if norm.contains("qwen3.5")
+            || norm.contains("qwen3-5")
+            || norm.contains("qwen3.6")
+            || norm.contains("qwen3-6")
+        {
+            return 262_144;
         }
-        // Qwen2.5 typically supports 32k
-        if name_lower.starts_with("qwen2.5") || name_lower.contains("qwen2_5") {
-            return 32_768;
+        if norm.contains("qwen3")
+            || norm.contains("qwen2.5")
+            || norm.contains("qwen2-5")
+            || (norm.contains("qwen2") && norm.contains("128"))
+        {
+            return 131_072;
         }
-        // Qwen2 typically supports 32k
-        if name_lower.starts_with("qwen2") {
-            return 32_768;
-        }
-        // Other Qwen models - default to 32k
         return 32_768;
     }
 
-    // Llama 3.x family
-    if name_lower.starts_with("llama3") || name_lower.contains("llama-3") {
-        // Llama 3.x 8b models typically support 8k context
-        if name_lower.contains("8b") {
-            return 8_192;
-        }
-        // Llama 3.x 70b+ models may support larger context
-        if name_lower.contains("70b") || name_lower.contains("405b") {
-            return 128_000;
-        }
-        // Default for llama3
+    // Llama 3.1+/4 family (extended context — MUST precede generic llama3/llama-3)
+    if norm.contains("llama4")
+        || norm.contains("llama-4")
+        || norm.contains("llama3.1")
+        || norm.contains("llama-3.1")
+        || norm.contains("llama3.2")
+        || norm.contains("llama-3.2")
+        || norm.contains("llama3.3")
+        || norm.contains("llama-3.3")
+        || norm.contains("llama3.4")
+        || norm.contains("llama-3.4")
+    {
+        return 128_000;
+    }
+
+    // Legacy Llama 3.0 family (all 8b/70b/405b are 8k native context)
+    if norm.contains("llama3") || norm.contains("llama-3") {
         return 8_192;
     }
 
-    // Llama 3.1/3.2/3.3 family (extended context)
-    if name_lower.contains("llama3.1")
-        || name_lower.contains("llama3_1")
-        || name_lower.contains("llama3.2")
-        || name_lower.contains("llama3_2")
-        || name_lower.contains("llama3.3")
-        || name_lower.contains("llama3_3")
-    {
-        return 128_000;
-    }
-
-    // Llama 3.4 and beyond
-    if name_lower.contains("llama3.4") || name_lower.contains("llama3_4") {
-        return 128_000;
-    }
-
     // DeepSeek family
-    if name_lower.starts_with("deepseek") {
-        // DeepSeek R1 supports 64k context
-        if name_lower.contains("deepseek-r1") || name_lower.contains("deepseek_r1") {
-            return 64_000;
-        }
-        // DeepSeek V3 supports 64k context
-        if name_lower.contains("deepseek-v3") || name_lower.contains("deepseek_v3") {
-            return 64_000;
-        }
-        // Default DeepSeek models
+    if norm.contains("deepseek") {
         return 64_000;
     }
 
-    // Mistral family (including ministral/Mistral Small)
-    if name_lower.starts_with("mistral")
-        || name_lower.starts_with("ministral")
-        || name_lower.contains("mixtral")
-    {
-        // Ministral (Mistral Small) supports 128k context
-        if name_lower.starts_with("ministral") {
+    // Mistral family (including ministral/Mistral Small/Mixtral/Large)
+    if norm.contains("mistral") || norm.contains("ministral") || norm.contains("mixtral") {
+        if norm.contains("ministral") {
             return 128_000;
         }
-        // Mixtral models typically support 32k
-        if name_lower.contains("mixtral") {
+        if norm.contains("mixtral") {
             return 32_768;
         }
-        // Mistral Large supports 128k
-        if name_lower.contains("large") {
+        if norm.contains("large") {
             return 128_000;
         }
-        // Mistral 7B / Nemo supports 32k
         return 32_768;
     }
 
-    // Gemma family
-    if name_lower.starts_with("gemma") {
-        // Gemma 2 typically supports 8k-9k depending on variant
-        if name_lower.contains("gemma2") || name_lower.contains("gemma-2") {
+    // Gemma family (Gemma 4 / Gemma 3 MUST precede legacy Gemma 1/2)
+    if norm.contains("gemma4") || norm.contains("gemma-4") {
+        if has_token(&norm, "26b") || has_token(&norm, "31b") {
+            return 262_144;
+        }
+        return 131_072;
+    }
+    if norm.contains("gemma3") || norm.contains("gemma-3") {
+        if has_token(&norm, "1b") {
+            return 32_768;
+        }
+        return 131_072;
+    }
+    if norm.contains("gemma") {
+        if norm.contains("gemma2") || norm.contains("gemma-2") {
             return 9_216;
         }
-        // Gemma 1 typically supports 8k
         return 8_192;
     }
 
     // Phi family
-    if name_lower.starts_with("phi") {
-        // Phi-3 supports 32k context
-        if name_lower.contains("phi-3") || name_lower.contains("phi3") {
+    if norm.starts_with("phi")
+        || norm.contains("/phi")
+        || norm.contains(":phi")
+        || norm.contains("-phi")
+    {
+        if norm.contains("phi-3") || norm.contains("phi3") {
             return 32_768;
         }
-        // Phi-2 supports 2k context
-        if name_lower.contains("phi-2") || name_lower.contains("phi2") {
+        if norm.contains("phi-2") || norm.contains("phi2") {
             return 2_048;
         }
-        // Default Phi
-        return 32_768;
-    }
-
-    // Qwen family (another check for alternative naming)
-    if name_lower.contains("qwen") {
         return 32_768;
     }
 
     // Code models
-    if name_lower.contains("codellama") || name_lower.contains("code-llama") {
+    if norm.contains("codellama") || norm.contains("code-llama") {
         return 16_384;
     }
-
-    if name_lower.contains("codestral") {
+    if norm.contains("codestral") {
         return 32_768;
     }
 
-    // Safe default for unknown models
-    // Using 128k as modern models generally support this
+    // Safe default for unknown modern models
     128_000
 }
 
@@ -2040,5 +2027,28 @@ mod tests {
         let caps = request_capabilities(None, "qwen3:32b", "qwen3:32b");
         // No override → name heuristics: qwen3 detects as thinking-capable.
         assert!(caps.supports_thinking);
+    }
+
+    #[test]
+    fn detect_model_context_handles_modern_gemma_llama_qwen() {
+        assert_eq!(detect_model_context("gemma-4-e4b-it"), 131_072);
+        assert_eq!(detect_model_context("gemma-4-31b-it"), 262_144);
+        assert_eq!(detect_model_context("gemma3:1b"), 32_768);
+        assert_eq!(detect_model_context("gemma-3-1b"), 32_768);
+        assert_eq!(detect_model_context("gemma3:4b"), 131_072);
+        assert_eq!(detect_model_context("gemma-3-4b"), 131_072);
+        assert_eq!(detect_model_context("gemma2:9b"), 9_216);
+        assert_eq!(detect_model_context("llama-3.2-3b"), 128_000);
+        assert_eq!(detect_model_context("llama3.1:8b"), 128_000);
+        assert_eq!(detect_model_context("llama3:8b"), 8_192);
+        assert_eq!(detect_model_context("llama3:70b"), 8_192);
+        assert_eq!(detect_model_context("qwen3.5:4b"), 262_144);
+        assert_eq!(detect_model_context("qwen3_5-4b"), 262_144);
+        assert_eq!(detect_model_context("qwen3:8b"), 131_072);
+        assert_eq!(detect_model_context("phi2"), 2_048);
+        assert_eq!(detect_model_context("phi-3:mini"), 32_768);
+        assert_eq!(detect_model_context("codellama:7b"), 16_384);
+        assert_eq!(detect_model_context("mistral-large"), 128_000);
+        assert_eq!(detect_model_context("deepseek-r1:7b"), 64_000);
     }
 }

@@ -50,9 +50,14 @@ function noteServerSyncFailure(): void {
   const now = Date.now()
   if (now - lastSyncFailureNotifiedAt > 60_000) {
     lastSyncFailureNotifiedAt = now
-    notifyError(
-      i18n.t('dashboard:syncFailureNotify', 'Changes are saved locally but could not reach the server.'),
-    )
+    void i18n
+      .loadNamespaces('dashboard')
+      .catch(() => undefined)
+      .then(() => {
+        notifyError(
+          i18n.t('dashboard:syncFailureNotify', 'Changes are saved locally but could not reach the server.'),
+        )
+      })
   }
 }
 

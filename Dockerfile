@@ -230,9 +230,13 @@ RUN set -eu; \
         d=/app/data/models/qwen3.5-4b; mkdir -p "$d"; \
         f="$d/qwen3.5-4b-q4_k_m.gguf"; \
         sha="00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"; \
+        mm_f="$d/qwen3.5-4b-mmproj-f16.gguf"; \
+        mm_sha="cd88edcf8d031894960bb0c9c5b9b7e1fea6abee02b9f7ce925a00d12891f864"; \
         curl -fsSL -o "$f" https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf; \
         echo "$sha  $f" | sha256sum -c -; \
-        printf '{"id":"qwen3.5-4b","version":"1.0","file_name":"qwen3.5-4b-q4_k_m.gguf","sha256":"%s","quant":"q4_k_m"}' "$sha" > "$d/manifest.json";; \
+        curl -fsSL -o "$mm_f" https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/mmproj-F16.gguf; \
+        echo "$mm_sha  $mm_f" | sha256sum -c -; \
+        printf '{"id":"qwen3.5-4b","version":"1.0","file_name":"qwen3.5-4b-q4_k_m.gguf","sha256":"%s","quant":"q4_k_m","mmproj":{"file_name":"qwen3.5-4b-mmproj-f16.gguf","sha256":"%s"}}' "$sha" "$mm_sha" > "$d/manifest.json";; \
       *) echo "Unknown NEOMIND_BUNDLE_MODEL: $id" >&2; exit 1;; \
     esac; \
     chown neomind:neomind /app && chown -R neomind:neomind /app/data

@@ -51,36 +51,63 @@ impl SideEffectBoundary {
             return Ok(exec);
         }
 
+        let send_complete = should_notify_complete(&spec.notify, &exec);
+        let send_alert = should_notify_alert(&spec.notify, &exec);
+        let complete_body = exec
+            .brief_text
+            .clone()
+            .or_else(|| exec.conclusion.clone())
+            .unwrap_or_default();
+        let alert_body = exec.conclusion.clone().unwrap_or_else(|| "alert".into());
+        // Avoid sending identical notification content twice when both
+        // on_complete and on_alert are enabled on the same execution; keep
+        // on_alert since it carries alert severity and alert_depends_on.
+        let dedup_complete_into_alert = send_complete && send_alert && complete_body == alert_body;
+
         // on_complete
-        if should_notify_complete(&spec.notify, &exec) {
-            let body = exec
-                .brief_text
-                .clone()
-                .or_else(|| exec.conclusion.clone())
-                .unwrap_or_default();
+        if send_complete && !dedup_complete_into_alert {
             let fp = format!("on_complete:{}", exec.id);
-            let subject = format!("Agent {} completed", spec.name);
-            for ch in &spec.notify.channels {
-                if cancel.is_cancelled() || self.store.get_spec(&spec.id).is_err() {
-                    return Ok(exec);
-                }
-                self.settle_notify(&mut exec, ch, &fp, &subject, &body, vec![], true)
-                    .await?;
+            let subject = if exec.status == ExecutionStatus::Partial {
+                format!("Agent {} completed (partial)", spec.name)
+            } else {
+                format!("Agent {} completed", spec.name)
+            };
+            if self
+                .settle_notify_channels(
+                    spec,
+                    &mut exec,
+                    cancel,
+                    &fp,
+                    &subject,
+                    &complete_body,
+                    vec![],
+                    true,
+                )
+                .await?
+            {
+                return Ok(exec);
             }
         }
 
         // on_alert
-        if should_notify_alert(&spec.notify, &exec) {
-            let body = exec.conclusion.clone().unwrap_or_else(|| "alert".into());
+        if send_alert {
             let fp = format!("on_alert:{}", exec.id);
             let subject = format!("Agent {} alert", spec.name);
             let deps = spec.notify.alert_depends_on.clone();
-            for ch in &spec.notify.channels {
-                if cancel.is_cancelled() || self.store.get_spec(&spec.id).is_err() {
-                    return Ok(exec);
-                }
-                self.settle_notify(&mut exec, ch, &fp, &subject, &body, deps.clone(), true)
-                    .await?;
+            if self
+                .settle_notify_channels(
+                    spec,
+                    &mut exec,
+                    cancel,
+                    &fp,
+                    &subject,
+                    &alert_body,
+                    deps,
+                    true,
+                )
+                .await?
+            {
+                return Ok(exec);
             }
         }
 
@@ -92,12 +119,11 @@ impl SideEffectBoundary {
                 .unwrap_or_else(|| "execution failed".into());
             let fp = format!("on_failure:{}", exec.id);
             let subject = format!("Agent {} failed", spec.name);
-            for ch in &spec.notify.channels {
-                if cancel.is_cancelled() || self.store.get_spec(&spec.id).is_err() {
-                    return Ok(exec);
-                }
-                self.settle_notify(&mut exec, ch, &fp, &subject, &body, vec![], true)
-                    .await?;
+            if self
+                .settle_notify_channels(spec, &mut exec, cancel, &fp, &subject, &body, vec![], true)
+                .await?
+            {
+                return Ok(exec);
             }
         }
 
@@ -240,58 +266,80 @@ impl SideEffectBoundary {
         Ok(exec)
     }
 
+    /// Claim intent records for all target channels, deliver concurrently, and
+    /// persist outcomes deterministically. Returns `Ok(true)` if cancelled or
+    /// the spec was deleted before dispatch.
     #[allow(clippy::too_many_arguments)]
-    async fn settle_notify(
+    async fn settle_notify_channels(
         &self,
+        spec: &AgentSpec,
         exec: &mut AgentExecutionRecord,
-        channel: &str,
+        cancel: &tokio_util::sync::CancellationToken,
         fingerprint: &str,
         subject: &str,
         body: &str,
         depends_on: Vec<String>,
         idempotent: bool,
-    ) -> Result<()> {
-        let claimed = self.store.try_claim_delivery(ActionDeliveryRecord {
-            execution_id: exec.id.clone(),
-            destination: channel.into(),
-            action_fingerprint: fingerprint.into(),
-            depends_on: depends_on.clone(),
-            idempotent,
-            state: DeliveryState::IntentPending,
-        })?;
-        if !claimed {
-            return Ok(());
+    ) -> Result<bool> {
+        if cancel.is_cancelled() || self.store.get_spec(&spec.id).is_err() {
+            return Ok(true);
         }
-        // Durable intent before the external notify call.
-        exec.deliveries.push(ActionDeliveryRecord {
-            execution_id: exec.id.clone(),
-            destination: channel.into(),
-            action_fingerprint: fingerprint.into(),
-            depends_on: depends_on.clone(),
-            idempotent,
-            state: DeliveryState::IntentPending,
-        });
 
-        let state = match self
-            .notifier
-            .deliver(channel, subject, body, &exec.id)
-            .await
-        {
-            Ok(()) => DeliveryState::Accepted,
-            Err(e) => DeliveryState::Rejected {
-                reason: e.to_string(),
-            },
-        };
-        self.store
-            .update_delivery_state(&exec.id, channel, fingerprint, state.clone())?;
-        if let Some(rec) = exec
-            .deliveries
-            .iter_mut()
-            .find(|d| d.action_fingerprint == fingerprint && d.destination == channel)
-        {
-            rec.state = state;
+        let mut claimed_channels: Vec<&str> = Vec::with_capacity(spec.notify.channels.len());
+        for ch in &spec.notify.channels {
+            let claimed = self.store.try_claim_delivery(ActionDeliveryRecord {
+                execution_id: exec.id.clone(),
+                destination: ch.clone(),
+                action_fingerprint: fingerprint.into(),
+                depends_on: depends_on.clone(),
+                idempotent,
+                state: DeliveryState::IntentPending,
+            })?;
+            if !claimed {
+                continue;
+            }
+            // Durable intent before the external notify call.
+            exec.deliveries.push(ActionDeliveryRecord {
+                execution_id: exec.id.clone(),
+                destination: ch.clone(),
+                action_fingerprint: fingerprint.into(),
+                depends_on: depends_on.clone(),
+                idempotent,
+                state: DeliveryState::IntentPending,
+            });
+            claimed_channels.push(ch.as_str());
         }
-        Ok(())
+
+        if claimed_channels.is_empty() {
+            return Ok(false);
+        }
+
+        let exec_id = exec.id.clone();
+        let results = futures::future::join_all(
+            claimed_channels
+                .iter()
+                .map(|ch| self.notifier.deliver(ch, subject, body, &exec_id)),
+        )
+        .await;
+
+        for (ch, res) in claimed_channels.into_iter().zip(results) {
+            let state = match res {
+                Ok(()) => DeliveryState::Accepted,
+                Err(e) => DeliveryState::Rejected {
+                    reason: e.to_string(),
+                },
+            };
+            self.store
+                .update_delivery_state(&exec.id, ch, fingerprint, state.clone())?;
+            if let Some(rec) = exec
+                .deliveries
+                .iter_mut()
+                .find(|d| d.action_fingerprint == fingerprint && d.destination == ch)
+            {
+                rec.state = state;
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -397,5 +445,177 @@ impl SideEffectPort for FakeSideEffectPort {
         } else {
             Ok(SideEffectReceipt::Accepted)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        daily_brief_draft, AgentExecutionRecord, AgentSpec, EvidenceItem, ExecutionStatus,
+    };
+    use crate::ports::FixedClock;
+
+    fn make_spec_and_store(
+        channels: Vec<&str>,
+        on_complete: bool,
+        on_alert: bool,
+    ) -> (InMemoryAgentStore, AgentSpec) {
+        let store = InMemoryAgentStore::new();
+        let draft = daily_brief_draft("weather_cn", "tariff_tou", "ch-1");
+        let spec = AgentSpec {
+            id: "ag-test-side-effects".into(),
+            name: "Cold Room Patrol".into(),
+            description: draft.description,
+            user_prompt: draft.user_prompt,
+            llm_backend_id: draft.llm_backend_id,
+            preset: draft.preset,
+            trigger: draft.trigger,
+            pacing: draft.pacing,
+            input: draft.input,
+            tool_policy: draft.tool_policy,
+            output: draft.output,
+            notify: NotifyPolicy {
+                channels: channels.into_iter().map(str::to_string).collect(),
+                on_complete,
+                on_alert,
+                alert_depends_on: vec![],
+                on_failure: false,
+                pending_confirmation: false,
+            },
+            controlled_actions: vec![],
+            config_version: 1,
+            created_at: 1_000,
+            updated_at: 1_000,
+        };
+        let saved = store.save_spec(spec, 1_000).unwrap();
+        (store, saved)
+    }
+
+    fn make_exec(
+        spec: &AgentSpec,
+        id: &str,
+        status: ExecutionStatus,
+        brief_text: Option<&str>,
+        conclusion: Option<&str>,
+        alert_verdict: Option<AlertVerdict>,
+    ) -> AgentExecutionRecord {
+        AgentExecutionRecord {
+            id: id.into(),
+            agent_id: spec.id.clone(),
+            config_version: spec.config_version,
+            status,
+            started_at: 1_000,
+            finished_at: 2_000,
+            is_probe: false,
+            dry_run: false,
+            trigger_source: Some("manual".into()),
+            trigger_device_id: None,
+            stale_config: None,
+            evidence: EvidenceReport {
+                items: vec![EvidenceItem {
+                    key: "temp".into(),
+                    source_id: "device:1".into(),
+                    result_type: crate::model::InputModality::StructuredJson,
+                    observed_at: Some(1_500),
+                    valid_window: None,
+                    fetched_at: 1_500,
+                    quality: EvidenceQuality::Fresh,
+                    binding_proof: "device:1".into(),
+                    detail: None,
+                }],
+                missing_keys: vec![],
+                skip_reason: None,
+            },
+            deliveries: vec![],
+            tool_calls: vec![],
+            brief_text: brief_text.map(str::to_string),
+            conclusion: conclusion.map(str::to_string),
+            structured_result: None,
+            error: None,
+            alert_verdict,
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_on_complete_uses_partial_subject_and_multi_channel_delivers_all() {
+        let (store, spec) = make_spec_and_store(vec!["ch-a", "ch-b"], true, false);
+        let fake_notify = Arc::new(FakeNotifyPort::new());
+        let boundary = SideEffectBoundary {
+            store: store.clone(),
+            notifier: Notifier::new(fake_notify.clone()),
+            side_effects: Arc::new(FakeSideEffectPort::new()),
+            clock: Arc::new(FixedClock::new(2_000)),
+        };
+
+        let exec = make_exec(
+            &spec,
+            "exec_partial",
+            ExecutionStatus::Partial,
+            Some("Partial brief"),
+            Some("Partial brief"),
+            Some(AlertVerdict::CriteriaNotMet),
+        );
+        let settled = boundary.settle(&spec, exec, false).await.unwrap();
+
+        let calls = fake_notify.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].channel, "ch-a");
+        assert_eq!(calls[1].channel, "ch-b");
+        assert_eq!(
+            calls[0].subject,
+            "Agent Cold Room Patrol completed (partial)"
+        );
+        assert_eq!(settled.deliveries.len(), 2);
+        assert!(settled
+            .deliveries
+            .iter()
+            .all(|d| matches!(d.state, DeliveryState::Accepted)));
+    }
+
+    #[tokio::test]
+    async fn deduplicates_identical_on_complete_and_on_alert_into_single_alert() {
+        let (store, spec) = make_spec_and_store(vec!["ch-a", "ch-b"], true, true);
+        let fake_notify = Arc::new(FakeNotifyPort::new());
+        let boundary = SideEffectBoundary {
+            store: store.clone(),
+            notifier: Notifier::new(fake_notify.clone()),
+            side_effects: Arc::new(FakeSideEffectPort::new()),
+            clock: Arc::new(FixedClock::new(2_000)),
+        };
+
+        // Identical brief_text & conclusion: should emit only on_alert once per channel.
+        let exec = make_exec(
+            &spec,
+            "exec_dedup",
+            ExecutionStatus::Completed,
+            Some("Overheat detected"),
+            Some("Overheat detected"),
+            Some(AlertVerdict::CriteriaMet),
+        );
+        let settled = boundary.settle(&spec, exec, false).await.unwrap();
+        let calls = fake_notify.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls
+            .iter()
+            .all(|c| c.subject == "Agent Cold Room Patrol alert"));
+        assert!(settled
+            .deliveries
+            .iter()
+            .all(|d| d.action_fingerprint == "on_alert:exec_dedup"));
+
+        // Different brief_text & conclusion: both policies send distinct messages.
+        fake_notify.reset();
+        let exec_distinct = make_exec(
+            &spec,
+            "exec_distinct",
+            ExecutionStatus::Completed,
+            Some("Brief summary"),
+            Some("Alert details"),
+            Some(AlertVerdict::CriteriaMet),
+        );
+        let settled2 = boundary.settle(&spec, exec_distinct, false).await.unwrap();
+        assert_eq!(fake_notify.calls().len(), 4);
+        assert_eq!(settled2.deliveries.len(), 4);
     }
 }

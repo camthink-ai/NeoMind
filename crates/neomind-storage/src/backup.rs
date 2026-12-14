@@ -177,7 +177,7 @@ pub fn create_backup_with_options(
             .collect();
         db_files.sort();
 
-        let mut closed_shards: Vec<(String, PathBuf)> = Vec::new();
+        let mut telemetry_shards: Vec<(String, PathBuf, bool)> = Vec::new();
         if options.include_telemetry {
             let shards_dir = data_dir.join("telemetry_shards");
             if shards_dir.is_dir() {
@@ -192,22 +192,14 @@ pub fn create_backup_with_options(
                         continue;
                     };
                     if let Some(wk) = crate::timeseries::WeekKey::parse_filename(fname) {
-                        if wk < current_week {
-                            closed_shards.push((fname.to_string(), path));
-                        } else {
-                            tracing::info!(
-                                category = "backup",
-                                shard = %fname,
-                                "Skipping active weekly telemetry shard during live backup"
-                            );
-                        }
+                        telemetry_shards.push((fname.to_string(), path, wk >= current_week));
                     }
                 }
-                closed_shards.sort_by(|a, b| a.0.cmp(&b.0));
+                telemetry_shards.sort_by(|a, b| a.0.cmp(&b.0));
             }
         }
 
-        if db_files.is_empty() && closed_shards.is_empty() {
+        if db_files.is_empty() && telemetry_shards.is_empty() {
             return Err(BackupError::NothingToBackup(data_dir.to_path_buf()));
         }
 
@@ -271,18 +263,65 @@ pub fn create_backup_with_options(
             });
         }
 
-        if !closed_shards.is_empty() {
+        if !telemetry_shards.is_empty() {
             let tmp_shards_dir = tmp_dir.join("telemetry_shards");
             std::fs::create_dir_all(&tmp_shards_dir)?;
-            for (shard_name, from) in &closed_shards {
+            for (shard_name, from, is_active) in &telemetry_shards {
                 let to = tmp_shards_dir.join(shard_name);
                 let rel_name = format!("telemetry_shards/{shard_name}");
-                let bytes = copy_file(from, &to, false)?;
-                if let Err(reason) = verify_redb_copy(&to) {
-                    return Err(BackupError::VerificationFailed {
-                        file: rel_name,
-                        reason,
-                    });
+                let mut bytes = 0u64;
+                let mut last_err: Option<String> = None;
+                for attempt in 1..=MAX_COPY_ATTEMPTS {
+                    if !from.exists() {
+                        last_err = Some("shard removed concurrently during retention".to_string());
+                        break;
+                    }
+                    match copy_file(from, &to, false) {
+                        Ok(copied) => {
+                            bytes = copied;
+                            match verify_redb_copy(&to) {
+                                Ok(()) => {
+                                    last_err = None;
+                                    break;
+                                }
+                                Err(reason) => {
+                                    if attempt < MAX_COPY_ATTEMPTS {
+                                        tracing::warn!(
+                                            category = "backup",
+                                            file = %rel_name,
+                                            attempt,
+                                            reason = %reason,
+                                            "Telemetry shard copy failed integrity check, retrying"
+                                        );
+                                        std::thread::sleep(std::time::Duration::from_millis(100));
+                                    }
+                                    last_err = Some(reason);
+                                }
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            last_err =
+                                Some("shard unlinked concurrently during backup".to_string());
+                            break;
+                        }
+                        Err(e) => {
+                            if attempt < MAX_COPY_ATTEMPTS {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            }
+                            last_err = Some(e.to_string());
+                        }
+                    }
+                }
+                if let Some(reason) = last_err {
+                    let _ = std::fs::remove_file(&to);
+                    tracing::warn!(
+                        category = "backup",
+                        file = %rel_name,
+                        is_active = *is_active,
+                        reason = %reason,
+                        "Skipping telemetry shard that changed concurrently during backup"
+                    );
+                    continue;
                 }
                 db_count += 1;
                 total_bytes += bytes;
@@ -634,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_includes_closed_weekly_telemetry_shards_and_skips_active() {
+    fn backup_includes_closed_and_active_weekly_telemetry_shards() {
         let dir = data_dir();
         make_db(&dir.path().join("settings.redb"));
         let shards_dir = dir.path().join("telemetry_shards");
@@ -655,7 +694,7 @@ mod tests {
             .collect();
         assert_eq!(default_names, vec!["settings.redb"]);
 
-        // With include_telemetry=true, closed historical shard is verified & included, active is skipped.
+        // With include_telemetry=true, both closed and active clean shards are verified & included.
         let full_manifest = create_backup_with_options(
             dir.path(),
             "test",
@@ -672,7 +711,7 @@ mod tests {
         assert!(full_names.contains(&"settings.redb"));
         assert!(full_names.contains(&"telemetry_shards/2020-W01.redb"));
         let active_rel = format!("telemetry_shards/{active_name}");
-        assert!(!full_names.contains(&active_rel.as_str()));
+        assert!(full_names.contains(&active_rel.as_str()));
 
         let copied_shard = dir
             .path()

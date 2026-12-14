@@ -2513,7 +2513,7 @@ async fn summary_for_task_preserves_tools_and_thinking_with_tool_choice_none_on_
     .await;
     drain(
         iface
-            .chat_stream_summary_for_task("检查设备 9999", "Summarize concisely.", &[])
+            .chat_stream_summary_for_task("检查设备 9999", "Summarize concisely.", &[], false)
             .await
             .unwrap(),
     )
@@ -2533,6 +2533,23 @@ async fn summary_for_task_preserves_tools_and_thinking_with_tool_choice_none_on_
     assert_eq!(captured[1]["tool_choice"], "None");
     assert_eq!(captured[1]["thinking"], true);
     assert_eq!(captured[1]["reasoning_budget"], 0);
+    drop(captured);
+
+    // When `force_disable_thinking = true` (empty/degenerate final-output rescue),
+    // `llamacpp` must force `thinking_enabled = Some(false)` even though
+    // `supports_kv_preserving_summary()` is true.
+    drain(
+        iface
+            .chat_stream_summary_for_task("检查设备 9999", "Summarize concisely.", &[], true)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 3);
+    assert_eq!(captured[2]["thinking"], false);
+    assert_eq!(captured[2]["reasoning_budget"], 0);
+    assert_eq!(captured[2]["tool_choice"], "None");
 }
 
 #[tokio::test]
@@ -2602,7 +2619,7 @@ async fn summary_for_task_disables_thinking_on_cloud_and_ollama_backends() {
 
         drain(
             iface
-                .chat_stream_summary_for_task("分析图片", "Summarize concisely.", &[])
+                .chat_stream_summary_for_task("分析图片", "Summarize concisely.", &[], false)
                 .await
                 .unwrap(),
         )

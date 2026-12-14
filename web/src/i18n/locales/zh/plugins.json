@@ -115,12 +115,12 @@
     "builtinRestarted": "内置引擎已启动",
     "builtinDelete": "删除模型",
     "builtinDeleted": "内置模型已删除",
-    "builtinConfirmDelete": "删除内置模型 LFM2.5-2.6B？将移除已下载的模型文件（约 1.5GB）并停止服务。",
+    "builtinConfirmDelete": "删除已下载的内置本地模型？将移除本地模型文件并停止服务。",
     "builtinDownloadStarted": "开始下载内置模型",
     "builtinDownloadInProgress": "下载已在后台进行",
     "builtinDownloadFailed": "模型下载失败",
     "builtinActionFailed": "操作失败：{{message}}",
-    "emptyStateDownloadBuiltin": "下载内置模型(LFM2.5-2.6B,~1.5GB)",
+    "emptyStateDownloadBuiltin": "下载内置模型（Spark-X2.6-1.7B，约 1.8GB）",
     "emptyStateAddOwnBackend": "添加自己的 API 后端",
     "firstRunBannerTitle": "从内置模型开始",
     "firstRunBannerDesc": "尚未配置任何 LLM 后端。安装零配置的本地模型——无需 API Key，完全离线运行。",
@@ -151,21 +151,37 @@
     "builtinVisionHint": "自带视觉投影器(mmproj),安装后可直接在聊天中发送图片",
     "customModel": "本地导入",
     "models": {
+      "sparkx2.6-1.7b": {
+        "name": "Spark-X2.6-1.7B",
+        "notes": "默认推荐端侧 Agent —— Apache-2.0，混合注意力，64K 默认上下文（最高 1M）"
+      },
+      "sparkx2.6-4b": {
+        "name": "Spark-X2.6-4B",
+        "notes": "大尺寸双语推理 Agent —— 混合注意力 1M 上下文，支持思考预算"
+      },
+      "lfm3-1.7b": {
+        "name": "LFM3-1.7B",
+        "notes": "LiquidAI 新一代 —— 紧凑思考优先工具调用模型（128K 上下文）"
+      },
       "lfm25-2.6b": {
         "name": "LFM2.5-2.6B",
-        "notes": "小体积 + 原生 128K 上下文(hybrid KV 很省)——资源紧张设备的默认选择"
+        "notes": "旧版混合 KV 128K 模型（仅磁盘已安装时保留使用）"
       },
       "qwen3.5-4b": {
         "name": "Qwen3.5-4B",
-        "notes": "端侧最强 agent 之一——工具调用首选,自带视觉(可发图)"
+        "notes": "端侧最强 agent 之一 —— 工具调用首选，自带视觉（含 mmproj）"
       },
       "gemma4-e2b": {
         "name": "Gemma4-E2B",
-        "notes": "Google 官方 QAT 量化——自带视觉(可发图)"
+        "notes": "Google 官方 QAT 量化 —— 自带视觉（可发图）"
       },
       "minicpm-v-4.7-1b": {
         "name": "MiniCPM-V-4.7-1B",
-        "notes": "本地视觉模型 — 主模型纯文本时自动代看图片;常驻约 1.8 GB"
+        "notes": "本地视觉伴侣 — 主模型纯文本时自动代看图片；常驻约 1.6 GB"
+      },
+      "lfm3-vl-2b": {
+        "name": "LFM3-VL-2B",
+        "notes": "思考优先本地视觉伴侣（VLM），配套 Q8 mmproj"
       }
     },
     "builtinWizardCtxLabel": "上下文",

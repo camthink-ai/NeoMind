@@ -90,7 +90,7 @@ Most "AI + IoT" stacks glue together cloud LLM APIs, an external broker, a separ
 
 | Pillar | What It Means in Practice |
 |---|---|
-| **One Binary, Zero Infrastructure** | Built-in **MQTT broker (mTLS)**, embedded **`redb`** state &amp; weekly sharded time-series storage (`telemetry_shards/`), zero-CDN offline Web UI, and self-bootstrapping local LLM/VLM runtimes (`llama.cpp b12977` + clean-room **Rockchip RKNN3 / RK1828 NPU** `v0.5.2`). No Postgres, no Mosquitto, no Docker required. |
+| **One Binary, Zero Infrastructure** | Built-in **MQTT broker (mTLS)**, embedded **`redb`** state &amp; weekly sharded time-series storage (`telemetry_shards/`), zero-CDN offline Web UI, and self-bootstrapping local LLM/VLM runtimes (`llama.cpp b12977` + clean-room **Rockchip RKNN3 / RK1828 NPU** `v0.5.4`). No Postgres, no Mosquitto, no Docker required. |
 | **Self-Evolving Agents** | **Static-prefix KV-cache architecture** hits **90.3%** cache reuse; supports `@` entity mentions, `/` slash skills with **post-session skill distillation &amp; live static linter**, text-only → **VLM companion** `vision`, and automatic compaction recovery. |
 | **Honest by Design — No Fake Greens** | Device control shows an **evidence ladder** (`adapter → extension → device ACK → physical effect`); rule debugging provides a read-only **Why Not Triggered** explainer; JS transforms distinguish failure / no-output / partial / unverified states. |
 | **Crash-Proof Native Modularity** | Extensions run as isolated OS processes (`neomind-extension-runner`, Rust `cdylib` ABI v3) with capability-scoped permissions — a misbehaving camera/protocol driver never brings down your core server. |
@@ -203,7 +203,7 @@ Pick a model in **Settings → LLM Backends** (or during onboarding) — NeoMind
 |---|---|---|---|
 | **macOS / Linux / Windows (CPU / Metal / Vulkan)** | `llama.cpp` | `b12977` (v1.1.1) | Apple Silicon Metal, ggml v1.2.0, shared SWA cell reuse, Qwen/Spark/MiniCPM5 |
 | **NVIDIA CUDA (x86_64)** &amp; **Jetson Orin (`sm_87`)** | Self-hosted CUDA builds | `b12977` (`runtime-b12977`) | Verified on Orin (`234.7 tok/s` LFM2.5-230M) &amp; Tesla T4 CUDA 12.4 |
-| **Rockchip RK3572 / RK1828 NPU** | Clean-room **`neomind-rkllm-server`** | **`v0.5.2`** (`rknn3-v0.5.2`) | Up to **102.7 tok/s** device sampling, forced `<tool_call>` prefill, long-period `rep_guard`, native `/dev/rknpu3` VLM companion (`MiniCPM-V-4.7-1B`), zero proprietary `.so` bundled |
+| **Rockchip RK3572 / RK1828 NPU** | Clean-room **`neomind-rkllm-server`** | **`v0.5.4`** (`rknn3-v0.5.4`) | Up to **102.7 tok/s** device sampling, forced `<tool_call>` prefill, long-period `rep_guard`, native `/dev/rknpu3` VLM companion (`MiniCPM-V-4.7-1B`), zero proprietary `.so` bundled |
 
 <details>
 <summary><b>Multi-Model Edge Leaderboard &amp; Sampler Notes (138 Bilingual Cases)</b></summary>
@@ -237,7 +237,7 @@ NeoMind is organized into five clean, interoperable repositories:
 | **[NeoMind-Extensions](https://github.com/camthink-ai/NeoMind-Extensions)** | Extension marketplace | 27 official native Rust `.nep` extensions: Vision (YOLO / Face / OCR / VLM), Voice (SenseVoice ASR / CosyVoice / Edge TTS), Bridges (Home Assistant, Modbus, BACnet, ONVIF, OPC UA, LoRaWAN) &amp; Weather |
 | **[NeoMind-DeviceTypes](https://github.com/camthink-ai/NeoMind-DeviceTypes)** | Hardware schemas | 130 JSON device definitions (metrics, commands, uplink samples) — add hardware with zero Rust code |
 | **[NeoMind-Dashboard-Components](https://github.com/camthink-ai/NeoMind-Dashboard-Components)** | Widget marketplace | 6 community React UMD dashboard widgets (charts, gauges, 3D viewer, camera &amp; weather panels) |
-| **[NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes)** | Runtimes &amp; model catalog | Verified `llama.cpp` builds (`b12977`), clean-room Rockchip **RKNN3** runtime (`v0.5.2`), and model download manifest |
+| **[NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes)** | Runtimes &amp; model catalog | Verified `llama.cpp` builds (`b12977`), clean-room Rockchip **RKNN3** runtime (`v0.5.4`), and model download manifest |
 
 ### Supported Hardware
 

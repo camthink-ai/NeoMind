@@ -23,7 +23,7 @@ fn allow_private_webhooks() -> bool {
 }
 
 #[cfg(feature = "webhook")]
-fn is_blocked_webhook_ip(ip: &std::net::IpAddr, allow_loopback: bool) -> bool {
+fn is_blocked_webhook_ip(ip: &std::net::IpAddr, allow_private: bool) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
             let o = v4.octets();
@@ -35,7 +35,13 @@ fn is_blocked_webhook_ip(ip: &std::net::IpAddr, allow_loopback: bool) -> bool {
             {
                 return true;
             }
-            if o[0] == 127 && !allow_loopback {
+            if !allow_private
+                && (o[0] == 127
+                    || o[0] == 10
+                    || (o[0] == 172 && (16..=31).contains(&o[1]))
+                    || (o[0] == 192 && o[1] == 168)
+                    || (o[0] == 100 && (64..=127).contains(&o[1])))
+            {
                 return true;
             }
             false
@@ -48,11 +54,11 @@ fn is_blocked_webhook_ip(ip: &std::net::IpAddr, allow_loopback: bool) -> bool {
             if (seg[0] & 0xffc0) == 0xfe80 {
                 return true;
             }
-            if v6.is_loopback() {
-                return !allow_loopback;
+            if !allow_private && (v6.is_loopback() || (seg[0] & 0xfe00) == 0xfc00) {
+                return true;
             }
             if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_blocked_webhook_ip(&std::net::IpAddr::V4(v4), allow_loopback);
+                return is_blocked_webhook_ip(&std::net::IpAddr::V4(v4), allow_private);
             }
             false
         }
@@ -108,6 +114,57 @@ fn validate_webhook_url(url: &str) -> Result<reqwest::Url> {
     validate_webhook_url_with_policy(url, allow_private_webhooks())
 }
 
+#[cfg(feature = "webhook")]
+#[derive(Debug)]
+struct SafeWebhookDnsResolver;
+
+#[cfg(feature = "webhook")]
+impl reqwest::dns::Resolve for SafeWebhookDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let allow_loopback = allow_private_webhooks();
+        Box::pin(async move {
+            let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+            let addrs: Vec<std::net::SocketAddr> =
+                match tokio::net::lookup_host((unbracketed, 0)).await {
+                    Ok(iter) => iter.collect(),
+                    Err(e) => {
+                        let err: Box<dyn std::error::Error + Send + Sync> =
+                            Box::new(std::io::Error::other(format!(
+                                "Webhook host '{}' DNS resolution failed: {}",
+                                host, e
+                            )));
+                        return Err(err);
+                    }
+                };
+            if addrs.is_empty() {
+                let err: Box<dyn std::error::Error + Send + Sync> =
+                    Box::new(std::io::Error::other(format!(
+                        "Webhook host '{}' DNS resolution returned no addresses",
+                        host
+                    )));
+                return Err(err);
+            }
+            for addr in &addrs {
+                if is_blocked_webhook_ip(&addr.ip(), allow_loopback) {
+                    let err: Box<dyn std::error::Error + Send + Sync> =
+                        Box::new(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!(
+                                "Webhook host '{}' resolved to blocked IP {}",
+                                host,
+                                addr.ip()
+                            ),
+                        ));
+                    return Err(err);
+                }
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
 /// Webhook channel for sending messages via HTTP POST.
 #[cfg(feature = "webhook")]
 #[derive(Clone)]
@@ -139,19 +196,30 @@ impl WebhookChannel {
     }
 
     pub fn with_timeout(name: String, url: String, timeout_secs: u64) -> Self {
+        Self::try_with_timeout(name, url, timeout_secs)
+            .expect("failed to build webhook HTTP client")
+    }
+
+    /// Build a webhook channel, clamping `timeout_secs` to `1..=300` and
+    /// propagating HTTP client builder errors.
+    pub fn try_with_timeout(name: String, url: String, timeout_secs: u64) -> Result<Self> {
+        let clamped_timeout = timeout_secs.clamp(1, 300);
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(timeout_secs))
+            .timeout(std::time::Duration::from_secs(clamped_timeout))
             .connect_timeout(std::time::Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(std::sync::Arc::new(SafeWebhookDnsResolver))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        Self {
+            .map_err(|e| {
+                Error::InvalidConfiguration(format!("Failed to build webhook HTTP client: {e}"))
+            })?;
+        Ok(Self {
             name,
             enabled: true,
             url,
             headers: HashMap::new(),
             client,
-        }
+        })
     }
 
     pub fn with_header(mut self, key: String, value: String) -> Self {
@@ -199,27 +267,7 @@ impl MessageChannel for WebhookChannel {
         }
 
         let allow_loopback = allow_private_webhooks();
-        let parsed = validate_webhook_url_with_policy(&self.url, allow_loopback)?;
-
-        // Check resolved DNS IPs to block DNS rebinding to metadata/loopback.
-        if let Some(host) = parsed.host_str() {
-            let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-            if host_unbracketed.parse::<std::net::IpAddr>().is_err() {
-                if let Some(port) = parsed.port_or_known_default() {
-                    if let Ok(addrs) = tokio::net::lookup_host((host_unbracketed, port)).await {
-                        for addr in addrs {
-                            if is_blocked_webhook_ip(&addr.ip(), allow_loopback) {
-                                return Err(Error::SendFailed(format!(
-                                    "Webhook host '{}' resolved to blocked IP {}",
-                                    host,
-                                    addr.ip()
-                                )));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let _parsed = validate_webhook_url_with_policy(&self.url, allow_loopback)?;
 
         let mut request = self.client.post(&self.url);
 
@@ -228,23 +276,40 @@ impl MessageChannel for WebhookChannel {
         }
 
         let response = request.json(message).send().await.map_err(|e| {
+            let mut detail = e.to_string();
+            let mut src = std::error::Error::source(&e);
+            while let Some(s) = src {
+                detail.push_str(": ");
+                detail.push_str(&s.to_string());
+                src = s.source();
+            }
             Error::SendFailed(format!(
                 "Webhook request failed: {}",
-                crate::manager::scrub_credentials(&e.to_string())
+                crate::manager::scrub_credentials(&detail)
             ))
         })?;
 
         if !response.status().is_success() {
+            let status = response.status();
+            let raw_body = response.text().await.map_err(|e| {
+                let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+                Error::SendFailed(format!(
+                    "Webhook returned error {status} (failed to read response body: {scrubbed})"
+                ))
+            })?;
+            let snippet = super::format::truncate_chars(&raw_body, 512);
             return Err(Error::SendFailed(format!(
-                "Webhook returned error: {}",
-                response.status()
+                "Webhook returned error {status}: {snippet}"
             )));
         }
 
         // HTTP 200 can still be a semantic error ({"code":N,"msg":...} or
         // {"success":false}). Validate the body so channel-test doesn't report a
         // false success when the target silently rejects the payload.
-        let text = response.text().await.unwrap_or_default();
+        let text = response.text().await.map_err(|e| {
+            let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+            Error::SendFailed(format!("Webhook failed to read response body: {scrubbed}"))
+        })?;
         if let Some(err) = super::detect_error_body(&text) {
             return Err(Error::SendFailed(format!(
                 "Webhook target reported error: {err}"
@@ -282,9 +347,10 @@ impl super::ChannelFactory for WebhookChannelFactory {
         let timeout_secs = config
             .get("timeout_secs")
             .and_then(|v| v.as_u64())
-            .unwrap_or(DEFAULT_WEBHOOK_TIMEOUT_SECS);
+            .unwrap_or(DEFAULT_WEBHOOK_TIMEOUT_SECS)
+            .clamp(1, 300);
 
-        let mut channel = WebhookChannel::with_timeout(name, url.to_string(), timeout_secs);
+        let mut channel = WebhookChannel::try_with_timeout(name, url.to_string(), timeout_secs)?;
 
         if let Some(headers) = config.get("headers") {
             if let Some(obj) = headers.as_object() {
@@ -326,6 +392,59 @@ mod tests {
         assert!(
             validate_webhook_url_with_policy("https://hooks.example.com/notify", false).is_ok()
         );
+    }
+
+    #[test]
+    fn webhook_blocks_rfc1918_cgnat_and_ula_when_private_disallowed() {
+        for url in [
+            "http://10.0.0.1/hook",
+            "http://172.16.0.1/hook",
+            "http://172.31.255.254/hook",
+            "http://192.168.1.10/hook",
+            "http://100.64.0.1/hook",
+            "http://100.127.255.1/hook",
+            "http://[fd00::1]/hook",
+            "http://[fc00::1]/hook",
+            "http://[::ffff:10.0.0.1]/hook",
+        ] {
+            assert!(
+                validate_webhook_url_with_policy(url, false).is_err(),
+                "{url} must be blocked when allow_private=false"
+            );
+            assert!(
+                validate_webhook_url_with_policy(url, true).is_ok(),
+                "{url} should be allowed when allow_private=true"
+            );
+        }
+        // 172.32.0.1 and 100.128.0.1 are public IPv4 ranges
+        assert!(validate_webhook_url_with_policy("https://172.32.0.1/hook", false).is_ok());
+        assert!(validate_webhook_url_with_policy("https://100.128.0.1/hook", false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn webhook_non_2xx_includes_truncated_body() {
+        use axum::{http::StatusCode, routing::post, Router};
+
+        let long_err = "E".repeat(700);
+        let app = Router::new().route(
+            "/fail",
+            post(move || {
+                let body = long_err.clone();
+                async move { (StatusCode::BAD_GATEWAY, body) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let ch = WebhookChannel::with_timeout("wh".into(), format!("http://{addr}/fail"), 0);
+        let msg = Message::system("t".into(), "b".into());
+        let err = ch.send(&msg).await.unwrap_err().to_string();
+        assert!(err.contains("502"), "{err}");
+        assert!(err.contains("…"), "expected truncated snippet: {err}");
+        assert!(err.len() < 600, "error too long: {}", err.len());
     }
 
     #[test]

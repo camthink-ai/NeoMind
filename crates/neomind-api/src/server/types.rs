@@ -3628,18 +3628,18 @@ impl ServerState {
             .into_iter()
             .collect();
 
-        let router = Arc::new(neomind_messages::im_bridge::router::ImRouter::new(
-            store,
-            runner,
-            default_agent_resolver,
-            Some(initial_allowlist),
-        ));
+        let inbound_semaphore = Arc::new(tokio::sync::Semaphore::new(32));
+        let router = Arc::new(
+            neomind_messages::im_bridge::router::ImRouter::new(
+                store,
+                runner,
+                default_agent_resolver,
+                Some(initial_allowlist),
+            )
+            .with_inbound_semaphore(inbound_semaphore),
+        );
 
         // Subscribe to ImMessageReceived events and forward each to the router.
-        // The task is intentionally detached: it lives for the process lifetime
-        // (same pattern as init_agent_events at types.rs:2999). Holding the
-        // `FilteredReceiver` in `rx` keeps the broadcast subscription alive;
-        // dropping it on bus close terminates the `while let` cleanly.
         if let Some(bus) = self.core.event_bus.clone() {
             let r = router.clone();
             let shutdown_token = self.shutdown_token.clone();
@@ -3648,9 +3648,6 @@ impl ServerState {
             });
             tokio::spawn(async move {
                 tracing::info!(category = "im", "IM router event listener started");
-                // Bound concurrent inbound IM handling while never blocking
-                // `rx.recv()` inline (which previously caused EventBus Lagged drops).
-                let inbound_semaphore = Arc::new(tokio::sync::Semaphore::new(32));
                 loop {
                     let ev = tokio::select! {
                         _ = shutdown_token.cancelled() => {
@@ -3677,11 +3674,14 @@ impl ServerState {
                         timestamp,
                     } = ev
                     {
-                        // Unknown platform strings fall back to Telegram so a
-                        // typo in a bridge's published event doesn't blackhole
-                        // the message; this mirrors the bridge's own inbound
-                        // publish path.
-                        let p = ImPlatform::parse(&platform).unwrap_or(ImPlatform::Telegram);
+                        let Some(p) = ImPlatform::parse(&platform) else {
+                            tracing::warn!(
+                                category = "im",
+                                platform = %platform,
+                                "Ignoring ImMessageReceived for unknown platform"
+                            );
+                            continue;
+                        };
                         let msg = InboundMessage {
                             platform: p,
                             chat_id: im_chat_id,
@@ -3691,11 +3691,7 @@ impl ServerState {
                             timestamp,
                         };
                         let r = r.clone();
-                        let sem = inbound_semaphore.clone();
                         tokio::spawn(async move {
-                            let Ok(_permit) = sem.acquire_owned().await else {
-                                return;
-                            };
                             r.handle_inbound(msg).await;
                         });
                     }
@@ -3748,23 +3744,22 @@ impl ServerState {
         *self.im_router.write().await = Some(router);
         tracing::info!(category = "im", "IM router started");
 
-        // Periodic IM session expiry cleanup — mirrors the agent-execution
-        // cleanup pattern above (line ~1132). TTL = 7 days: a chat inactive
-        // this long is unlikely to recall its prior NeoMind session, and
-        // re-prompting from a clean slate (new session via get_or_create) is
-        // cheaper than carrying stale context indefinitely. First tick is
-        // immediate (`tokio::time::interval` semantics) — consumed so the
-        // server doesn't do a full-table scan during startup, matching the
-        // agent-execution cleanup's rationale.
+        // Periodic IM session & invite expiry cleanup.
         {
+            let shutdown_token = self.shutdown_token.clone();
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
-                // Skip the immediate first tick to avoid contending with
-                // startup I/O (same rationale as the agent-execution cleanup).
+                // Skip the immediate first tick to avoid contending with startup I/O.
                 interval.tick().await;
                 let ttl_secs: i64 = 7 * 86400;
                 loop {
-                    interval.tick().await;
+                    tokio::select! {
+                        _ = shutdown_token.cancelled() => {
+                            tracing::info!(category = "im", "IM expiry cleanup task shutting down");
+                            break;
+                        }
+                        _ = interval.tick() => {}
+                    }
                     let now_secs = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs() as i64)
@@ -3784,6 +3779,25 @@ impl ServerState {
                                 category = "im",
                                 error = %e,
                                 "IM session expiry cleanup failed — stale sessions may accumulate"
+                            );
+                        }
+                    }
+                    match store_for_cleanup.prune_expired_invites(
+                        neomind_messages::im_bridge::session_store::DEFAULT_INVITE_TTL_SECS,
+                    ) {
+                        Ok(n) if n > 0 => {
+                            tracing::info!(
+                                category = "im",
+                                removed = n,
+                                "IM invite expiry cleanup removed expired tokens"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!(
+                                category = "im",
+                                error = %e,
+                                "IM invite expiry cleanup failed"
                             );
                         }
                     }

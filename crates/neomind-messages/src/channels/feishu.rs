@@ -48,6 +48,7 @@ pub struct FeishuChannel {
     enabled: bool,
     hook_id: String,
     secret: Option<String>,
+    use_lark: bool,
     client: reqwest::Client,
 }
 
@@ -72,8 +73,14 @@ impl FeishuChannel {
             enabled: true,
             hook_id,
             secret,
+            use_lark: false,
             client,
         }
+    }
+
+    pub fn with_lark(mut self, use_lark: bool) -> Self {
+        self.use_lark = use_lark;
+        self
     }
 
     pub fn disabled(mut self) -> Self {
@@ -82,38 +89,78 @@ impl FeishuChannel {
     }
 
     fn webhook_url(&self) -> String {
-        format!(
-            "https://open.feishu.cn/open-apis/bot/v2/hook/{}",
-            self.hook_id
-        )
+        let host = if self.use_lark {
+            "open.larksuite.com"
+        } else {
+            "open.feishu.cn"
+        };
+        format!("https://{}/open-apis/bot/v2/hook/{}", host, self.hook_id)
     }
 
     fn format_body(&self, message: &Message) -> serde_json::Value {
-        let severity_emoji = match message.severity {
-            MessageSeverity::Info => "ℹ️",
-            MessageSeverity::Warning => "⚠️",
-            MessageSeverity::Critical => "🔴",
-            MessageSeverity::Emergency => "🚨",
+        let (severity_emoji, header_template) = match message.severity {
+            MessageSeverity::Info => ("ℹ️", "blue"),
+            MessageSeverity::Warning => ("⚠️", "orange"),
+            MessageSeverity::Critical => ("🔴", "red"),
+            MessageSeverity::Emergency => ("🚨", "red"),
         };
 
-        let text = format!(
-            "{emoji} {title}\n\n\
-             Severity: {severity}\n\
-             Source: {source}\n\
-             Time: {time}\n\n\
-             {body}",
-            emoji = severity_emoji,
-            title = message.title,
-            severity = message.severity.as_str().to_uppercase(),
-            source = message.source,
-            time = message.timestamp.format("%Y-%m-%d %H:%M:%S"),
-            body = message.message,
+        let header_title =
+            super::format::truncate_chars(&format!("{severity_emoji} {}", message.title), 120);
+        let raw_sections = super::format::markdown_to_feishu_card_sections(&message.message);
+        let mut elements: Vec<serde_json::Value> = Vec::new();
+        let mut remaining_bytes: usize = 16_000;
+        for section in raw_sections {
+            if remaining_bytes == 0 {
+                break;
+            }
+            let content = if section.len() <= remaining_bytes {
+                remaining_bytes -= section.len();
+                section
+            } else {
+                let truncated = super::format::truncate_utf8_bytes(&section, remaining_bytes);
+                remaining_bytes = 0;
+                truncated
+            };
+            if !elements.is_empty() {
+                elements.push(serde_json::json!({ "tag": "hr" }));
+            }
+            elements.push(serde_json::json!({
+                "tag": "markdown",
+                "content": content
+            }));
+        }
+        let note_text = format!(
+            "{} · {} · {}",
+            message.severity.as_str().to_uppercase(),
+            super::format::format_display_source(message),
+            super::format::format_local_timestamp(&message.timestamp),
         );
+        elements.push(serde_json::json!({ "tag": "hr" }));
+        elements.push(serde_json::json!({
+            "tag": "note",
+            "elements": [
+                {
+                    "tag": "plain_text",
+                    "content": note_text
+                }
+            ]
+        }));
 
         let mut body = serde_json::json!({
-            "msg_type": "text",
-            "content": {
-                "text": text
+            "msg_type": "interactive",
+            "card": {
+                "config": {
+                    "wide_screen_mode": true
+                },
+                "header": {
+                    "template": header_template,
+                    "title": {
+                        "tag": "plain_text",
+                        "content": header_title
+                    }
+                },
+                "elements": elements
             }
         });
 
@@ -174,11 +221,18 @@ impl super::ChannelFactory for FeishuChannelFactory {
         // The Feishu console shows the bot's webhook ADDRESS and nothing named
         // "hook id", so accept either: the whole address, or its trailing id.
         let hook_id = normalize_hook_id(raw).ok_or_else(|| {
-            Error::InvalidConfiguration(format!(
+            Error::InvalidConfiguration(
                 "Invalid hook_id: expected the bot's webhook address \
-                 (https://open.feishu.cn/open-apis/bot/v2/hook/…) or its trailing id, got {raw:?}"
-            ))
+                 (https://open.feishu.cn/open-apis/bot/v2/hook/…) or its trailing id"
+                    .to_string(),
+            )
         })?;
+
+        let use_lark = raw.to_ascii_lowercase().contains("larksuite.com")
+            || config
+                .get("use_lark")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
 
         let name = config
             .get("name")
@@ -193,7 +247,7 @@ impl super::ChannelFactory for FeishuChannelFactory {
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
 
-        let mut channel = FeishuChannel::new(name, hook_id, secret);
+        let mut channel = FeishuChannel::new(name, hook_id, secret).with_lark(use_lark);
 
         if !config
             .get("enabled")
@@ -344,11 +398,76 @@ mod feishu_tests {
         let msg = make_test_message();
         let body = channel.format_body(&msg);
 
-        assert_eq!(body["msg_type"], "text");
-        let text = body["content"]["text"].as_str().unwrap();
-        assert!(text.contains("Test Alert"));
-        assert!(text.contains("WARNING"));
+        assert_eq!(body["msg_type"], "interactive");
+        assert_eq!(body["card"]["config"]["wide_screen_mode"], true);
+        assert_eq!(body["card"]["header"]["template"], "orange");
+        let title = body["card"]["header"]["title"]["content"].as_str().unwrap();
+        assert!(title.contains("Test Alert"));
+        let elements = body["card"]["elements"].as_array().unwrap();
+        assert_eq!(elements[0]["tag"], "markdown");
+        assert!(elements[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Temperature exceeded 80°C"));
+        assert_eq!(elements[1]["tag"], "hr");
+        assert_eq!(elements[2]["tag"], "note");
+        let note = elements[2]["elements"][0]["content"].as_str().unwrap();
+        assert!(note.contains("WARNING"));
+        assert!(note.contains("sensor_1"));
         assert!(body.get("sign").is_some());
         assert!(body.get("timestamp").is_some());
+    }
+
+    #[test]
+    fn lark_url_and_no_secret_echo_on_error() {
+        let lark_url = "https://open.larksuite.com/open-apis/bot/v2/hook/lark-hook-123";
+        let factory = FeishuChannelFactory;
+        assert!(factory
+            .create(&serde_json::json!({ "hook_id": lark_url }))
+            .is_ok());
+
+        let parsed = normalize_hook_id(lark_url).unwrap();
+        let lark_ch = FeishuChannel::new("lark".to_string(), parsed, None).with_lark(true);
+        assert_eq!(
+            lark_ch.webhook_url(),
+            "https://open.larksuite.com/open-apis/bot/v2/hook/lark-hook-123"
+        );
+
+        let bad = "https://evil.example.com/secret-token-xyz";
+        let err = factory
+            .create(&serde_json::json!({ "hook_id": bad }))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            !err.contains("secret-token-xyz"),
+            "URL leaked in error: {err}"
+        );
+    }
+
+    #[test]
+    fn feishu_card_strips_raw_headings_hr_and_backticks() {
+        let channel = FeishuChannel::new("feishu".to_string(), "hook-id".to_string(), None);
+        let msg = Message::new(
+            "agent",
+            MessageSeverity::Info,
+            "Agent 新闻收集 completed".to_string(),
+            "## 行业报告\n### 一、动态\n内容\n---\n报告文件：`/tmp/report.md`".to_string(),
+            "新闻收集".to_string(),
+        );
+        let body = channel.format_body(&msg);
+        let elements = body["card"]["elements"].as_array().unwrap();
+        // section 1 markdown, hr, section 2 markdown, hr, note
+        assert_eq!(elements.len(), 5, "elements={elements:?}");
+        assert_eq!(elements[0]["tag"], "markdown");
+        let s0 = elements[0]["content"].as_str().unwrap();
+        assert!(!s0.contains("##") && !s0.contains("###"), "s0={s0}");
+        assert!(s0.contains("**行业报告**") && s0.contains("**一、动态**"));
+        assert_eq!(elements[1]["tag"], "hr");
+        assert_eq!(elements[2]["tag"], "markdown");
+        let s2 = elements[2]["content"].as_str().unwrap();
+        assert!(!s2.contains('`') && s2.contains("报告文件：/tmp/report.md"));
+        assert_eq!(elements[3]["tag"], "hr");
+        assert_eq!(elements[4]["tag"], "note");
     }
 }

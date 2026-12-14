@@ -1013,7 +1013,9 @@ install_builtin_model() {
         qwen3.5-4b)
             repo="unsloth/Qwen3.5-4B-GGUF"; file="Qwen3.5-4B-Q4_K_M.gguf"
             local="qwen3.5-4b-q4_k_m.gguf"
-            sha="00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"; quant="q4_k_m" ;;
+            sha="00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"; quant="q4_k_m"
+            mmproj_file="mmproj-F16.gguf"; mmproj_local="qwen3.5-4b-mmproj-f16.gguf"
+            mmproj_sha="cd88edcf8d031894960bb0c9c5b9b7e1fea6abee02b9f7ce925a00d12891f864" ;;
         *) error "Unknown BUILTIN_MODEL: ${id} (sparkx2.6-1.7b | sparkx2.6-4b | lfm3-1.7b | qwen3.5-4b | none)" ;;
     esac
     dir="${DATA_DIR}/data/models/${id}"
@@ -1049,7 +1051,36 @@ install_builtin_model() {
         fi
         success "SHA-256 verified for ${id}"
     fi
-    $model_sudo sh -c "printf '{\"id\":\"%s\",\"version\":\"1.0\",\"file_name\":\"%s\",\"sha256\":\"%s\",\"quant\":\"%s\"}' \"$id\" \"$local\" \"$sha\" \"$quant\" > \"$dir/manifest.json\""
+    if [ -n "${mmproj_file:-}" ]; then
+        status "Downloading vision projector (mmproj) for ${id}..."
+        if [ "$HTTP_CLIENT" = "curl" ]; then
+            $model_sudo curl -fsSL -o "$dir/$mmproj_local" "https://huggingface.co/$repo/resolve/main/$mmproj_file" || {
+                error "Failed to download mmproj for ${id} from HuggingFace"
+            }
+        else
+            $model_sudo wget -q -O "$dir/$mmproj_local" "https://huggingface.co/$repo/resolve/main/$mmproj_file" || {
+                error "Failed to download mmproj for ${id} from HuggingFace"
+            }
+        fi
+        status "Verifying mmproj SHA-256 checksum for ${id}..."
+        actual_mm_sha=""
+        if available sha256sum; then
+            actual_mm_sha=$(sha256sum "$dir/$mmproj_local" | awk '{print $1}')
+        elif available shasum; then
+            actual_mm_sha=$(shasum -a 256 "$dir/$mmproj_local" | awk '{print $1}')
+        else
+            $model_sudo rm -f "$dir/$mmproj_local"
+            error "Neither sha256sum nor shasum is installed; cannot verify ${id} mmproj"
+        fi
+        if [ "$actual_mm_sha" != "$mmproj_sha" ]; then
+            $model_sudo rm -f "$dir/$mmproj_local"
+            error "SHA-256 mismatch for ${id} mmproj: expected ${mmproj_sha}, got ${actual_mm_sha}"
+        fi
+        success "mmproj SHA-256 verified for ${id}"
+        $model_sudo sh -c "printf '{\"id\":\"%s\",\"version\":\"1.0\",\"file_name\":\"%s\",\"sha256\":\"%s\",\"quant\":\"%s\",\"mmproj\":{\"file_name\":\"%s\",\"sha256\":\"%s\"}}' \"$id\" \"$local\" \"$sha\" \"$quant\" \"$mmproj_local\" \"$mmproj_sha\" > \"$dir/manifest.json\""
+    else
+        $model_sudo sh -c "printf '{\"id\":\"%s\",\"version\":\"1.0\",\"file_name\":\"%s\",\"sha256\":\"%s\",\"quant\":\"%s\"}' \"$id\" \"$local\" \"$sha\" \"$quant\" > \"$dir/manifest.json\""
+    fi
     if [ "$OS" != "darwin" ]; then
         $SUDO chown -R neomind:neomind "${DATA_DIR}/data" 2>/dev/null || true
     fi

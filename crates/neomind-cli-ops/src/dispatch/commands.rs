@@ -901,8 +901,8 @@ pub enum DeviceCommand {
         time_range: Option<String>,
         /// AI compression mode: lossless adaptive series (kept/fluctuated).
         /// Allows up to 90 days. Designed for AI consumption, not frontend charts.
-        /// Use --compress=true to enable or --compress=false to disable.
-        #[arg(long)]
+        /// Accepts bare `--compress` (defaults to `true`) or `--compress=true|false`.
+        #[arg(long, default_missing_value = "true", num_args = 0..=1, require_equals = true)]
         compress: Option<bool>,
         /// Max data points per metric (API range 1-5000, default 100). Caps
         /// payload size when you only need recent points.
@@ -1383,8 +1383,8 @@ pub enum DashboardCommand {
         /// Dashboard ID.
         #[arg(required = true)]
         id: String,
-        /// Make interactive (use --public=true or --public=false). Defaults to false.
-        #[arg(short, long)]
+        /// Make interactive (accepts bare `--public` or `--public=true|false`). Defaults to false.
+        #[arg(short, long, default_missing_value = "true", num_args = 0..=1, require_equals = true)]
         public: Option<bool>,
         /// Expiration duration: hours (e.g. 24, 24h), days (7d), minutes (30m), or never.
         #[arg(short, long)]
@@ -3025,8 +3025,8 @@ pub enum ConnectorCommand {
         /// Connector port (default: 1883).
         #[arg(long, default_value_t = 1883)]
         port: u16,
-        /// Enable/disable TLS (use --tls=true or --tls=false). Defaults to false.
-        #[arg(long)]
+        /// Enable/disable TLS (accepts bare `--tls` or `--tls=true|false`). Defaults to false.
+        #[arg(long, default_missing_value = "true", num_args = 0..=1, require_equals = true)]
         tls: Option<bool>,
         /// Username for authentication.
         #[arg(long)]
@@ -3055,8 +3055,8 @@ pub enum ConnectorCommand {
         /// Connector port.
         #[arg(long)]
         port: Option<u16>,
-        /// Enable/disable TLS (use --tls=true or --tls=false).
-        #[arg(long)]
+        /// Enable/disable TLS (accepts bare `--tls` or `--tls=true|false`).
+        #[arg(long, default_missing_value = "true", num_args = 0..=1, require_equals = true)]
         tls: Option<bool>,
         /// Username for authentication.
         #[arg(long)]
@@ -3924,6 +3924,57 @@ mod unify_enable_disable_tests {
                 assert_eq!(compress, Some(false));
             }
             other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        // bare device history --compress defaults to Some(true)
+        let cmd = parse("device history dev-001 --compress");
+        let Command::Device { device_cmd } = cmd else {
+            panic!("expected Device, got {cmd:?}");
+        };
+        match device_cmd {
+            super::DeviceCommand::History { compress, id, .. } => {
+                assert_eq!(id, "dev-001");
+                assert_eq!(compress, Some(true));
+            }
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        // require_equals = true keeps positional <ID> after bare --compress intact
+        let cmd = parse("device history --compress dev-001");
+        let Command::Device { device_cmd } = cmd else {
+            panic!("expected Device, got {cmd:?}");
+        };
+        match device_cmd {
+            super::DeviceCommand::History { compress, id, .. } => {
+                assert_eq!(id, "dev-001");
+                assert_eq!(compress, Some(true));
+            }
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        let cmd = parse("device history --compress=false dev-001");
+        let Command::Device { device_cmd } = cmd else {
+            panic!("expected Device, got {cmd:?}");
+        };
+        match device_cmd {
+            super::DeviceCommand::History { compress, id, .. } => {
+                assert_eq!(id, "dev-001");
+                assert_eq!(compress, Some(false));
+            }
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        // bare dashboard share --public <ID> works without swallowing positional ID
+        let cmd = parse("dashboard share --public dash-001");
+        let Command::Dashboard { dashboard_cmd } = cmd else {
+            panic!("expected Dashboard, got {cmd:?}");
+        };
+        match dashboard_cmd {
+            super::DashboardCommand::Share { public, id, .. } => {
+                assert_eq!(id, "dash-001");
+                assert_eq!(public, Some(true));
+            }
+            other => panic!("expected Dashboard::Share, got {other:?}"),
         }
     }
 

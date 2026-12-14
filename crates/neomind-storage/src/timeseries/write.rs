@@ -210,52 +210,62 @@ impl TimeSeriesStore {
     }
 }
 fn write_encoded_groups_to_db(
-    db: &parking_lot::RwLock<Database>,
+    db: &shards::DbHandle,
     groups: &[(&str, &str, Vec<(i64, Vec<u8>)>)],
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     if groups.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
-    let db_guard = db.read();
-    let write_txn = db_guard.begin_write()?;
-    {
-        let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
-        for (source_id, metric, encoded) in groups {
-            for (ts, value) in encoded {
-                table.insert((*source_id, *metric, *ts), value.as_slice())?;
+    let Some(()) = db.with_read(|db_guard| -> Result<(), Error> {
+        let write_txn = db_guard.begin_write()?;
+        {
+            let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
+            for (source_id, metric, encoded) in groups {
+                for (ts, value) in encoded {
+                    table.insert((*source_id, *metric, *ts), value.as_slice())?;
+                }
             }
         }
-    }
-    {
-        let mut catalog = write_txn.open_table(SERIES_CATALOG_TABLE)?;
-        for (source_id, metric, encoded) in groups {
-            if let Some(batch_max_ts) = encoded.iter().map(|(ts, _)| *ts).max() {
-                let merged = match catalog.get((*source_id, *metric))? {
-                    Some(prev) => prev.value().max(batch_max_ts),
-                    None => batch_max_ts,
-                };
-                catalog.insert((*source_id, *metric), merged)?;
+        {
+            let mut catalog = write_txn.open_table(SERIES_CATALOG_TABLE)?;
+            for (source_id, metric, encoded) in groups {
+                if let Some(batch_max_ts) = encoded.iter().map(|(ts, _)| *ts).max() {
+                    let merged = match catalog.get((*source_id, *metric))? {
+                        Some(prev) => prev.value().max(batch_max_ts),
+                        None => batch_max_ts,
+                    };
+                    catalog.insert((*source_id, *metric), merged)?;
+                }
             }
         }
+        write_txn.commit()?;
+        Ok(())
+    })?
+    else {
+        return Ok(false);
+    };
+    Ok(true)
+}
+
+fn resolve_target_db_parts(
+    legacy_db: &Arc<parking_lot::RwLock<Database>>,
+    shards: Option<&shards::ShardManager>,
+    wk: Option<WeekKey>,
+) -> Result<shards::DbHandle, Error> {
+    match (wk, shards) {
+        (Some(week), Some(sm)) => sm.get_or_create_shard(week),
+        _ => Ok(shards::DbHandle::Legacy(Arc::clone(legacy_db))),
     }
-    write_txn.commit()?;
-    Ok(())
 }
 
 impl TimeSeriesStore {
-    fn resolve_target_db(
-        &self,
-        wk: Option<WeekKey>,
-    ) -> Result<Arc<parking_lot::RwLock<Database>>, Error> {
-        match (wk, &self.shards) {
-            (Some(week), Some(sm)) => sm.get_or_create_shard(week),
-            _ => Ok(Arc::clone(&self.db)),
-        }
+    fn resolve_target_db(&self, wk: Option<WeekKey>) -> Result<shards::DbHandle, Error> {
+        resolve_target_db_parts(&self.db, self.shards.as_deref(), wk)
     }
 
     fn week_for_timestamp(&self, ts: i64) -> Option<WeekKey> {
         if self.shards.is_some() {
-            WeekKey::from_timestamp(ts)
+            WeekKey::from_bounded_timestamp(ts, Utc::now().timestamp())
         } else {
             None
         }
@@ -295,8 +305,12 @@ impl TimeSeriesStore {
         }
 
         for (wk, db_groups) in &by_week {
-            let db = self.resolve_target_db(*wk)?;
-            write_encoded_groups_to_db(&db, db_groups)?;
+            loop {
+                let db = self.resolve_target_db(*wk)?;
+                if write_encoded_groups_to_db(&db, db_groups)? {
+                    break;
+                }
+            }
         }
 
         // Update metrics info for every group (mirrors write_batch_sync).
@@ -340,8 +354,12 @@ impl TimeSeriesStore {
         }
 
         for (wk, encoded) in by_week {
-            let db = self.resolve_target_db(wk)?;
-            write_encoded_groups_to_db(&db, &[(source_id, metric, encoded)])?;
+            loop {
+                let db = self.resolve_target_db(wk)?;
+                if write_encoded_groups_to_db(&db, &[(source_id, metric, encoded.clone())])? {
+                    break;
+                }
+            }
         }
 
         // Update metrics info
@@ -426,15 +444,16 @@ impl TimeSeriesStore {
                 .push((point.timestamp, encoded));
         }
 
-        let mut dbs_and_points: Vec<(Arc<parking_lot::RwLock<Database>>, Vec<(i64, Vec<u8>)>)> =
-            Vec::with_capacity(week_buckets.len());
-        for (wk, encoded) in week_buckets {
-            dbs_and_points.push((self.resolve_target_db(wk)?, encoded));
-        }
-
+        let legacy_db = Arc::clone(&self.db);
+        let shards = self.shards.clone();
         tokio::task::spawn_blocking(move || -> Result<(), Error> {
-            for (db, encoded) in dbs_and_points {
-                write_encoded_groups_to_db(&db, &[(&src, &met, encoded)])?;
+            for (wk, encoded) in week_buckets {
+                loop {
+                    let db = resolve_target_db_parts(&legacy_db, shards.as_deref(), wk)?;
+                    if write_encoded_groups_to_db(&db, &[(&src, &met, encoded.clone())])? {
+                        break;
+                    }
+                }
             }
             Ok(())
         })
@@ -447,7 +466,7 @@ impl TimeSeriesStore {
         self.metrics_info
             .entry(metric_key)
             .and_modify(|entry| {
-                entry.last_update = last_ts;
+                entry.last_update = entry.last_update.max(last_ts);
                 entry.point_count += count as u64;
             })
             .or_insert_with(|| MetricInfo {

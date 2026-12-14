@@ -8,10 +8,7 @@
 
 use neomind_core::llm::backend::ToolChoice;
 
-use super::guard::{
-    should_foreshadow_continue, should_label_narration, should_nudge_narration,
-    should_redirect_agent_conclusion, should_redirect_device_onboarding, GuardKind, GuardOutcome,
-};
+use super::guard::{should_foreshadow_continue, should_label_narration, GuardKind, GuardOutcome};
 
 /// Bounded turn budget snapshot passed to [`decide`].
 #[derive(Debug, Clone)]
@@ -21,14 +18,9 @@ pub(crate) struct TurnBudget {
     pub wall_clock_exhausted: bool,
     pub truncation_retries: usize,
     pub max_truncation_retries: usize,
-    pub narration_nudges: usize,
-    pub max_narration_nudges: usize,
     pub foreshadow_continues: usize,
     pub max_foreshadow_continues: usize,
     pub consecutive_foreshadow_stalls: usize,
-    pub device_onboarding_redirects: usize,
-    pub max_device_onboarding_redirects: usize,
-    pub agent_conclusion_redirect_sent: bool,
     pub forced_continue_max: usize,
 }
 
@@ -39,9 +31,6 @@ impl TurnBudget {
 
     pub(crate) fn turn_end_forced_used(&self) -> usize {
         self.foreshadow_continues
-            + self.narration_nudges
-            + self.device_onboarding_redirects
-            + usize::from(self.agent_conclusion_redirect_sent)
     }
 
     pub(crate) fn shared_continue_budget_left(&self) -> bool {
@@ -51,19 +40,16 @@ impl TurnBudget {
 
 /// Pure view of `TaskState` relevant to continuation vs termination.
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code)]
 pub(crate) struct TaskStateView {
     pub has_active_unfinished_op: bool,
     pub has_successful_mutations: bool,
     pub any_failed_tool_call: bool,
     pub failed_tool_calls: usize,
-    pub has_unknown_current_op: bool,
 }
 
 /// Behavioral and backend policy configuration for the current turn.
 #[derive(Debug, Clone)]
 pub(crate) struct GuardPolicy {
-    pub behavioral_guards: bool,
     pub guards_disabled: bool,
     pub no_execution_requested: bool,
     pub greeting_input: bool,
@@ -83,11 +69,7 @@ pub(crate) struct NoToolObservation {
     pub is_degenerate_output: bool,
     pub is_repetitive_loop: bool,
     pub round_is_nudge: bool,
-    pub has_saved_nudge_narration: bool,
-    pub has_shell_tool: bool,
     pub reply_chars: usize,
-    pub conclusion_redirect_prompt: Option<String>,
-    pub onboarding_redirect_prompt: Option<String>,
     pub search_breaker_tripped: bool,
 }
 
@@ -97,25 +79,19 @@ pub(crate) struct NoToolObservation {
 pub(crate) struct PostToolObservation {
     pub wall_clock_exhausted: bool,
     pub chat_repeating: bool,
-    pub read_only_loop_terminated: bool,
     pub try_guide_recovery: bool,
     pub skill_exploration_exhausted: bool,
-    pub thrash_loop_terminated: bool,
     pub iteration_at_cap: bool,
 }
 
 /// Reason why a turn transitions to finalization/summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum FinalizeReason {
     BackendUnavailable,
     BudgetExhausted,
     RepeatedNoProgress,
-    ThrashStopped,
     SkillExplorationExhausted,
-    ReadOnlyLoopStopped,
     PostMutationSummary,
-    DirectComplete,
 }
 
 /// Canonical next-step decision returned by `TurnPolicy`.
@@ -129,12 +105,9 @@ pub(crate) enum NextAction {
         tool_choice: Option<ToolChoice>,
         directive: String,
         reason: &'static str,
-        save_as_nudge_source: bool,
     },
     /// Retry once after a `finish_reason = length` truncation without valid tool calls.
     RecoverTruncated { directive: &'static str },
-    /// Deterministic restore of pre-nudge text when nudge round emitted degenerate `[]`/`{}`.
-    RestoreDegenerateNudge,
     /// Terminate the loop and produce a tool-free summary / fallback explanation.
     FinalizeWithSummary { reason: FinalizeReason },
     /// Normal completion without further rounds.
@@ -187,16 +160,6 @@ pub(crate) fn decide_post_tool(obs: &PostToolObservation) -> NextAction {
             reason: FinalizeReason::RepeatedNoProgress,
         };
     }
-    if obs.read_only_loop_terminated {
-        return NextAction::FinalizeWithSummary {
-            reason: FinalizeReason::ReadOnlyLoopStopped,
-        };
-    }
-    if obs.thrash_loop_terminated {
-        return NextAction::FinalizeWithSummary {
-            reason: FinalizeReason::ThrashStopped,
-        };
-    }
     if obs.wall_clock_exhausted || obs.iteration_at_cap {
         return NextAction::FinalizeWithSummary {
             reason: FinalizeReason::BudgetExhausted,
@@ -230,90 +193,12 @@ pub(crate) fn decide_no_tool(
     let wall_clock_left = !budget.wall_clock_exhausted;
     let shared_continue_budget_left = budget.shared_continue_budget_left();
 
-    // 1. Agent status conclusion redirect (read `agent latest-execution`)
-    if !policy.guards_disabled && shared_continue_budget_left {
-        if let Some(ref redirect) = obs.conclusion_redirect_prompt {
-            if should_redirect_agent_conclusion(
-                budget.agent_conclusion_redirect_sent,
-                policy.no_execution_requested,
-                iteration_budget_left,
-                wall_clock_left,
-                true,
-            ) {
-                ledger_events.push((
-                    GuardKind::AgentConclusionRedirect,
-                    GuardOutcome::Fired,
-                    "status_answer_without_conclusion",
-                ));
-                let tool_choice = if obs.has_shell_tool {
-                    Some(ToolChoice::Named("shell".to_string()))
-                } else {
-                    Some(ToolChoice::Required)
-                };
-                return PolicyDecision {
-                    action: NextAction::ForceToolRound {
-                        kind: GuardKind::AgentConclusionRedirect,
-                        tool_choice,
-                        directive: redirect.clone(),
-                        reason: "status_answer_without_conclusion",
-                        save_as_nudge_source: false,
-                    },
-                    ledger_events,
-                };
-            }
-        }
-
-        // 2. Device onboarding redirect (finish `device create`)
-        if let Some(ref redirect) = obs.onboarding_redirect_prompt {
-            if should_redirect_device_onboarding(
-                budget.device_onboarding_redirects >= budget.max_device_onboarding_redirects,
-                policy.no_execution_requested,
-                iteration_budget_left,
-                wall_clock_left,
-                true,
-            ) {
-                ledger_events.push((
-                    GuardKind::DeviceOnboardingRedirect,
-                    GuardOutcome::Fired,
-                    "onboarding_answer_without_create",
-                ));
-                let tool_choice = if obs.has_shell_tool {
-                    Some(ToolChoice::Named("shell".to_string()))
-                } else {
-                    Some(ToolChoice::Required)
-                };
-                return PolicyDecision {
-                    action: NextAction::ForceToolRound {
-                        kind: GuardKind::DeviceOnboardingRedirect,
-                        tool_choice,
-                        directive: redirect.clone(),
-                        reason: "onboarding_answer_without_create",
-                        save_as_nudge_source: false,
-                    },
-                    ledger_events,
-                };
-            }
-        }
-    }
-
-    // 3. Narration-collapse / Foreshadow-continue / TaskState unfinished-op recovery
+    // Foreshadow-continue / TaskState unfinished-op recovery
     let unfinished_signal = policy.task_state_primary_signal
         && task.has_active_unfinished_op
         && !obs.round_is_nudge
         && !obs.is_degenerate_output;
     let needs_action_retry = obs.is_narration_reply || unfinished_signal;
-
-    let behavioral_nudge_allowed = policy.behavioral_guards
-        && !policy.guards_disabled
-        && !obs.search_breaker_tripped
-        && should_nudge_narration(
-            needs_action_retry,
-            budget.narration_nudges,
-            budget.max_narration_nudges,
-            policy.no_execution_requested,
-            iteration_budget_left,
-            wall_clock_left,
-        );
 
     let has_tool_failure =
         task.any_failed_tool_call || task.failed_tool_calls > 0 || obs.search_breaker_tripped;
@@ -328,8 +213,7 @@ pub(crate) fn decide_no_tool(
     } else {
         budget.consecutive_foreshadow_stalls == 0
     };
-    let foreshadow_continue_allowed = !policy.behavioral_guards
-        && !policy.guards_disabled
+    let foreshadow_continue_allowed = !policy.guards_disabled
         && !obs.search_breaker_tripped
         && shared_continue_budget_left
         && !repeated_failure_substantive_reply
@@ -342,23 +226,13 @@ pub(crate) fn decide_no_tool(
             iteration_budget_left,
             wall_clock_left,
         );
-    let nudge_allowed =
-        shared_continue_budget_left && (behavioral_nudge_allowed || foreshadow_continue_allowed);
 
-    if !nudge_allowed && obs.is_narration_reply {
-        let (kind, outcome, reason) = if policy.guards_disabled {
-            (
-                GuardKind::NarrationNudge,
-                GuardOutcome::Suppressed,
-                "guard_mode_off",
-            )
+    if !foreshadow_continue_allowed && obs.is_narration_reply {
+        let (outcome, reason) = if policy.guards_disabled {
+            (GuardOutcome::Suppressed, "guard_mode_off")
         } else if policy.no_execution_requested {
-            (
-                GuardKind::NarrationNudge,
-                GuardOutcome::Suppressed,
-                "plan_only",
-            )
-        } else if !policy.behavioral_guards {
+            (GuardOutcome::Suppressed, "plan_only")
+        } else {
             let reason = if obs.search_breaker_tripped {
                 "search_breaker_tripped"
             } else if repeated_failure_substantive_reply {
@@ -378,52 +252,18 @@ pub(crate) fn decide_no_tool(
             } else {
                 "wall_clock"
             };
-            (GuardKind::ForeshadowContinue, GuardOutcome::Skipped, reason)
-        } else if obs.search_breaker_tripped {
-            (
-                GuardKind::NarrationNudge,
-                GuardOutcome::Skipped,
-                "search_breaker_tripped",
-            )
-        } else if budget.narration_nudges >= budget.max_narration_nudges {
-            (
-                GuardKind::NarrationNudge,
-                GuardOutcome::Skipped,
-                "budget_exhausted",
-            )
-        } else if !iteration_budget_left {
-            (
-                GuardKind::NarrationNudge,
-                GuardOutcome::Skipped,
-                "iteration_cap",
-            )
-        } else {
-            (
-                GuardKind::NarrationNudge,
-                GuardOutcome::Skipped,
-                "wall_clock",
-            )
+            (GuardOutcome::Skipped, reason)
         };
-        ledger_events.push((kind, outcome, reason));
+        ledger_events.push((GuardKind::ForeshadowContinue, outcome, reason));
     }
 
-    if nudge_allowed {
-        let (kind, reason) = if foreshadow_continue_allowed {
-            let reason = if obs.is_narration_reply {
-                "foreshadow_without_tool"
-            } else {
-                "active_task_unfinished_op"
-            };
-            (GuardKind::ForeshadowContinue, reason)
+    if foreshadow_continue_allowed {
+        let reason = if obs.is_narration_reply {
+            "foreshadow_without_tool"
         } else {
-            let reason = if obs.is_narration_reply {
-                "promise_without_action"
-            } else {
-                "active_task_unfinished_op"
-            };
-            (GuardKind::NarrationNudge, reason)
+            "active_task_unfinished_op"
         };
-        ledger_events.push((kind, GuardOutcome::Fired, reason));
+        ledger_events.push((GuardKind::ForeshadowContinue, GuardOutcome::Fired, reason));
         let lang_hint = if policy.prefers_chinese {
             user_lang_hint
         } else {
@@ -432,8 +272,7 @@ pub(crate) fn decide_no_tool(
         let directive =
             crate::agent::narration_nudge_prompt_for_mode(lang_hint, policy.native_tools)
                 .to_string();
-        let deescalate_after_failure =
-            foreshadow_continue_allowed && has_tool_failure && !unfinished_signal;
+        let deescalate_after_failure = has_tool_failure && !unfinished_signal;
         let tool_choice = if !policy.no_execution_requested
             && !policy.greeting_input
             && !policy.guards_disabled
@@ -446,32 +285,22 @@ pub(crate) fn decide_no_tool(
         };
         return PolicyDecision {
             action: NextAction::ForceToolRound {
-                kind,
+                kind: GuardKind::ForeshadowContinue,
                 tool_choice,
                 directive,
                 reason,
-                save_as_nudge_source: true,
             },
             ledger_events,
         };
     }
 
-    // 4. Degenerate nudge restore (`[]` / `{}`)
-    if obs.round_is_nudge && obs.is_degenerate_output && obs.has_saved_nudge_narration {
-        ledger_events.push((
-            GuardKind::DegenerateRestore,
-            GuardOutcome::Fired,
-            "nudge_round_degenerate",
-        ));
-        return PolicyDecision {
-            action: NextAction::RestoreDegenerateNudge,
-            ledger_events,
-        };
-    }
-
-    // 5. Turn-end narration label / post-mutation grounded summary
+    // Turn-end narration label / post-mutation grounded summary:
+    // Tighten NarrationLabel so bare first-round replies (before any continue or
+    // successful mutation) are never mislabeled.
+    let continue_or_mutation = budget.foreshadow_continues > 0 || task.has_successful_mutations;
     let label_allowed = !policy.guards_disabled
         && !repeated_failure_substantive_reply
+        && continue_or_mutation
         && should_label_narration(
             obs.is_narration_reply,
             policy.no_execution_requested,
@@ -493,8 +322,10 @@ pub(crate) fn decide_no_tool(
                 "repeated_tool_failures"
             } else if policy.no_execution_requested {
                 "plan_only"
-            } else {
+            } else if policy.greeting_input {
                 "greeting_input"
+            } else {
+                "no_continue_attempted"
             },
         ));
     }
@@ -525,21 +356,15 @@ mod tests {
             wall_clock_exhausted: false,
             truncation_retries: 0,
             max_truncation_retries: 1,
-            narration_nudges: 0,
-            max_narration_nudges: 1,
             foreshadow_continues: 0,
             max_foreshadow_continues: 2,
             consecutive_foreshadow_stalls: 0,
-            device_onboarding_redirects: 0,
-            max_device_onboarding_redirects: 1,
-            agent_conclusion_redirect_sent: false,
             forced_continue_max: 2,
         }
     }
 
     fn default_policy() -> GuardPolicy {
         GuardPolicy {
-            behavioral_guards: false,
             guards_disabled: false,
             no_execution_requested: false,
             greeting_input: false,
@@ -555,11 +380,7 @@ mod tests {
             is_degenerate_output: false,
             is_repetitive_loop: false,
             round_is_nudge: false,
-            has_saved_nudge_narration: false,
-            has_shell_tool: true,
             reply_chars: 0,
-            conclusion_redirect_prompt: None,
-            onboarding_redirect_prompt: None,
             search_breaker_tripped: false,
         }
     }
@@ -569,10 +390,8 @@ mod tests {
         let base = PostToolObservation {
             wall_clock_exhausted: false,
             chat_repeating: false,
-            read_only_loop_terminated: false,
             try_guide_recovery: false,
             skill_exploration_exhausted: false,
-            thrash_loop_terminated: false,
             iteration_at_cap: false,
         };
         assert_eq!(decide_post_tool(&base), NextAction::ContinueLoop);
@@ -592,24 +411,6 @@ mod tests {
             decide_post_tool(&rep),
             NextAction::FinalizeWithSummary {
                 reason: FinalizeReason::RepeatedNoProgress
-            }
-        );
-
-        let mut ro = base.clone();
-        ro.read_only_loop_terminated = true;
-        assert_eq!(
-            decide_post_tool(&ro),
-            NextAction::FinalizeWithSummary {
-                reason: FinalizeReason::ReadOnlyLoopStopped
-            }
-        );
-
-        let mut thrash = base.clone();
-        thrash.thrash_loop_terminated = true;
-        assert_eq!(
-            decide_post_tool(&thrash),
-            NextAction::FinalizeWithSummary {
-                reason: FinalizeReason::ThrashStopped
             }
         );
 
@@ -845,7 +646,6 @@ mod tests {
     #[test]
     fn repetitive_loop_abort_is_not_treated_as_repeated_failure_substantive_reply() {
         let pol = GuardPolicy {
-            behavioral_guards: false,
             guards_disabled: false,
             no_execution_requested: false,
             greeting_input: false,
@@ -858,7 +658,6 @@ mod tests {
             has_successful_mutations: true,
             any_failed_tool_call: true,
             failed_tool_calls: 4,
-            has_unknown_current_op: false,
         };
 
         // 1) Long aborted loop (`is_repetitive_loop = true`) must trigger ForeshadowContinue
@@ -926,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn search_breaker_tripped_deescalates_foreshadow_continue() {
+    fn search_breaker_tripped_deescalates_foreshadow_continue_and_suppresses_first_round_label() {
         let mut obs = no_tool_obs();
         obs.is_narration_reply = true;
         obs.search_breaker_tripped = true;
@@ -944,23 +743,32 @@ mod tests {
                 && *o == GuardOutcome::Skipped
                 && *r == "search_breaker_tripped"
         }));
+        assert!(decision.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::NarrationLabel
+                && *o == GuardOutcome::Suppressed
+                && *r == "no_continue_attempted"
+        }));
+    }
 
-        // Same de-escalation when opt-in behavioral_guards is active.
-        let mut behavioral_policy = default_policy();
-        behavioral_policy.behavioral_guards = true;
-        let decision_bg = decide_no_tool(
+    #[test]
+    fn narration_label_does_not_fire_without_continue_or_mutation() {
+        let mut obs = no_tool_obs();
+        obs.is_narration_reply = true;
+        let mut zero_budget = default_budget();
+        zero_budget.max_foreshadow_continues = 0;
+        let decision = decide_no_tool(
             &obs,
-            &default_budget(),
+            &zero_budget,
             &TaskStateView::default(),
-            &behavioral_policy,
-            "帮我查下今天的最新新闻",
+            &default_policy(),
+            "请明确你要创建的温度阈值",
             "",
         );
-        assert_eq!(decision_bg.action, NextAction::Complete);
-        assert!(decision_bg.ledger_events.iter().any(|(k, o, r)| {
-            *k == GuardKind::NarrationNudge
-                && *o == GuardOutcome::Skipped
-                && *r == "search_breaker_tripped"
+        assert_eq!(decision.action, NextAction::Complete);
+        assert!(decision.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::NarrationLabel
+                && *o == GuardOutcome::Suppressed
+                && *r == "no_continue_attempted"
         }));
     }
 }

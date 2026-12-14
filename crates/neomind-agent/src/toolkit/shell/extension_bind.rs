@@ -247,7 +247,7 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
             }
         }
         return Err(format!(
-            "conflict: pass JSON via shell `params` OR `{flag}` in command — not both"
+            "conflict: pass JSON via shell `params` OR `{flag}` in command — not both. Preferred: omit `{flag}` from `command` and pass the JSON payload in shell `params` only."
         ));
     }
     Ok(())

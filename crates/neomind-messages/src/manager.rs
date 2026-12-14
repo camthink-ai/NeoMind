@@ -150,17 +150,15 @@ impl MessageManager {
                 obj.insert("name".to_string(), serde_json::json!(stored.name));
             }
 
-            // Add recipients to config for email channels
+            // Sync authoritative recipients from recipients table for email channels
+            // (including empty `[]` after all recipients are removed).
             if stored.channel_type == "email" {
                 let registry = self.channels.read().await;
-                let channel_recipients = registry.get_recipients(&stored.name).await;
+                let channel_recipients = registry.get_persisted_recipients(&stored.name).await;
                 drop(registry);
-                if !channel_recipients.is_empty() {
+                if let Some(recips) = channel_recipients {
                     if let Some(obj) = config.as_object_mut() {
-                        obj.insert(
-                            "recipients".to_string(),
-                            serde_json::json!(channel_recipients),
-                        );
+                        obj.insert("recipients".to_string(), serde_json::json!(recips));
                     }
                 }
             }
@@ -347,13 +345,30 @@ impl MessageManager {
         // collapsed into a single key and the second one's push was silently
         // dropped. When the message carries the triggering rule's identity,
         // that identity — not the boilerplate title — is what gets deduped.
+        let targets_suffix = match &message.target_channels {
+            Some(targets) if !targets.is_empty() => {
+                let mut sorted = targets.clone();
+                sorted.sort();
+                sorted.dedup();
+                format!("|targets:{}", sorted.join(","))
+            }
+            _ => String::new(),
+        };
         let dedup_key = match alert_identity(&message) {
-            Some(identity) => format!("{}|{}", identity, message.severity.as_str()),
+            Some(identity) => {
+                format!(
+                    "{}|{}{}",
+                    identity,
+                    message.severity.as_str(),
+                    targets_suffix
+                )
+            }
             None => format!(
-                "{}|{}|{}",
+                "{}|{}|{}{}",
                 message.title,
                 message.source,
-                message.severity.as_str()
+                message.severity.as_str(),
+                targets_suffix
             ),
         };
         let is_duplicate = {
@@ -479,18 +494,19 @@ impl MessageManager {
                         match channel.send(&msg).await {
                             Ok(()) => return Ok(()),
                             Err(e) => {
+                                let retryable = is_retryable_error(&e);
                                 tracing::warn!(
                                     attempt,
+                                    retryable,
                                     error = %crate::manager::scrub_credentials(&e.to_string()),
                                     "channel send attempt failed"
                                 );
                                 last_err = Some(e);
-                                if attempt < 3 {
-                                    tokio::time::sleep(std::time::Duration::from_secs(
-                                        attempt as u64,
-                                    ))
-                                    .await;
+                                if !retryable || attempt >= 3 {
+                                    break;
                                 }
+                                tokio::time::sleep(std::time::Duration::from_secs(attempt as u64))
+                                    .await;
                             }
                         }
                     }
@@ -559,8 +575,12 @@ impl MessageManager {
                 .collect(),
         };
 
-        // Log if all channels failed (but message was still created successfully)
-        if !report.delivered_any && report.attempted {
+        // Release the dedup key when nothing was attempted (e.g. no enabled
+        // channel matched) or when every attempted channel failed.
+        if !report.attempted {
+            let mut cache = self.dedup_cache.write().await;
+            cache.remove(&dedup_key);
+        } else if !report.delivered_any {
             // Release the dedup key: it was marked BEFORE the fan-out to
             // close the concurrent-duplicate window, but with EVERY channel
             // dead the mark now only suppresses the NEXT legitimate alert
@@ -602,12 +622,11 @@ impl MessageManager {
             tracing::debug!("Published MessageCreated event for message {}", id);
         }
 
-        // Update dedup cache: do NOT re-insert the key when every attempted
-        // channel failed (we intentionally released it above so the next
-        // occurrence can retry during an outage).
+        // Update dedup cache: ONLY insert when at least one channel delivered
+        // (never suppress future alerts when !report.attempted or all failed).
         {
             let mut cache = self.dedup_cache.write().await;
-            if report.delivered_any || !report.attempted {
+            if report.delivered_any {
                 cache.insert(dedup_key, chrono::Utc::now());
             }
             // Prune old entries (keep only last 5 minutes)
@@ -1102,14 +1121,60 @@ where
 /// the source that satisfied its condition, so one rule flapping across ten
 /// devices still reports each device while a single device's repeats are
 /// suppressed.
+/// Determine whether a channel delivery failure is transient and worth retrying.
+fn is_retryable_error(err: &Error) -> bool {
+    match err {
+        Error::ChannelDisabled(_)
+        | Error::InvalidConfiguration(_)
+        | Error::Validation(_)
+        | Error::NotFound(_) => false,
+        _ => {
+            let msg = err.to_string().to_ascii_lowercase();
+            ![
+                "error 400",
+                "error 401",
+                "error 403",
+                "error 404",
+                "error 422",
+                "invalid_blocks",
+                "invalid_payload",
+                "channel_not_found",
+                "can't parse entities",
+                "invalid token",
+                "invalid signature",
+                "invalid sign",
+            ]
+            .iter()
+            .any(|pattern| msg.contains(pattern))
+        }
+    }
+}
+
 fn alert_identity(message: &Message) -> Option<String> {
     let metadata = message.metadata.as_ref()?;
+    if let Some(custom) = metadata
+        .get("dedup_key")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("custom:{custom}"));
+    }
     let rule_id = metadata.get("rule_id")?.as_str()?;
     let trigger_source = metadata
         .get("trigger_source")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    Some(format!("rule:{rule_id}|{trigger_source}"))
+    let action_suffix = metadata
+        .get("action_index")
+        .and_then(|v| {
+            v.as_u64()
+                .map(|n| n.to_string())
+                .or_else(|| v.as_str().map(str::to_string))
+        })
+        .map(|idx| format!("|act:{idx}"))
+        .unwrap_or_default();
+    Some(format!("rule:{rule_id}|{trigger_source}{action_suffix}"))
 }
 
 /// Scrub credential-looking substrings from a channel error text before it
@@ -1123,28 +1188,26 @@ pub(crate) fn scrub_credentials(text: &str) -> String {
     let mut out = text.to_string();
 
     // PATH-embedded tokens first: Telegram puts the bot credential in the
-    // URL path (`.../bot<id>:<secret>/...`), which the query-parameter pass
-    // below never sees — caught by the test-endpoint impact test, where the
-    // working token survived the scrub and crossed the API boundary intact.
+    // URL path (`.../bot<id>:<secret>/...` or `/bot<token>`), scrubbing
+    // tokens with or without `:` up to `/`, `?`, whitespace, or quotes.
     {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static SCAN: AtomicUsize = AtomicUsize::new(0);
         let mut cursor = 0usize;
-        while let Some(rel) = out[cursor..].find("/bot") {
+        while cursor < out.len() {
+            let Some(rel) = out[cursor..].find("/bot") else {
+                break;
+            };
             let start = cursor + rel + "/bot".len();
             let end = out[start..]
-                .find('/')
+                .find(|c: char| {
+                    c == '/' || c == '?' || c == ')' || c == '\'' || c == '"' || c.is_whitespace()
+                })
                 .map(|e| start + e)
                 .unwrap_or(out.len());
-            if end > start && out[start..end].contains(':') {
+            if start < end && &out[start..end] != "***" {
                 out.replace_range(start..end, "***");
-                SCAN.fetch_add(1, Ordering::Relaxed);
                 cursor = start + 3;
             } else {
                 cursor = start;
-            }
-            if cursor >= out.len() {
-                break;
             }
         }
     }
@@ -1198,52 +1261,71 @@ pub(crate) fn scrub_credentials(text: &str) -> String {
             cursor = start + 3;
         }
     }
-    // URL basic-auth userinfo: scheme://user:pass@host → scheme://***:***@host
-    if let Some(scheme_end) = out.find("://") {
-        let rest_start = scheme_end + 3;
-        if let Some(at) = out[rest_start..].find('@') {
-            let userinfo = &out[rest_start..rest_start + at];
-            if userinfo.contains(':') && !userinfo.contains('/') {
-                out.replace_range(rest_start..rest_start + at, "***:***");
+    // URL basic-auth userinfo: scheme://user:pass@host → scheme://***:***@host (ALL occurrences)
+    {
+        let mut cursor = 0usize;
+        while cursor < out.len() {
+            let Some(rel) = out[cursor..].find("://") else {
+                break;
+            };
+            let rest_start = cursor + rel + 3;
+            let authority_end = out[rest_start..]
+                .find(|c: char| {
+                    c == '/' || c == '?' || c == ')' || c.is_whitespace() || c == '\'' || c == '"'
+                })
+                .map(|e| rest_start + e)
+                .unwrap_or(out.len());
+            if let Some(at_rel) = out[rest_start..authority_end].find('@') {
+                let userinfo = &out[rest_start..rest_start + at_rel];
+                if userinfo.contains(':') && userinfo != "***:***" {
+                    out.replace_range(rest_start..rest_start + at_rel, "***:***");
+                    cursor = rest_start + "***:***@".len();
+                    continue;
+                }
+            }
+            cursor = rest_start;
+        }
+    }
+    // Feishu webhook: the secret is the path segment after /hook/ (ALL occurrences).
+    {
+        let mut cursor = 0usize;
+        while cursor < out.len() {
+            let Some(rel) = out[cursor..].find("/hook/") else {
+                break;
+            };
+            let start = cursor + rel + "/hook/".len();
+            let end = out[start..]
+                .find(|c: char| {
+                    c == '/' || c == '?' || c == ')' || c.is_whitespace() || c == '\'' || c == '"'
+                })
+                .map(|e| start + e)
+                .unwrap_or(out.len());
+            if start < end && &out[start..end] != "***" {
+                out.replace_range(start..end, "***");
+                cursor = start + 3;
+            } else {
+                cursor = start;
             }
         }
     }
-    // Feishu webhook: the secret is the LAST path segment after /hook/.
-    if let Some(pos) = out.find("/hook/") {
-        let start = pos + "/hook/".len();
-        let end = out[start..]
-            .find(|c: char| c == '/' || c == ')' || c.is_whitespace() || c == '\'' || c == '"')
-            .map(|e| start + e)
-            .unwrap_or(out.len());
-        if start < end {
-            out.replace_range(start..end, "***");
-        }
-    }
-    // Slack webhook: hooks.slack.com/services/T/B/X — the whole tail is the
-    // secret (three path segments).
-    if let Some(pos) = out.find("hooks.slack.com/services/") {
-        let start = pos + "hooks.slack.com/services/".len();
-        let end = out[start..]
-            .find(|c: char| c == ')' || c.is_whitespace() || c == '\'' || c == '"')
-            .map(|e| start + e)
-            .unwrap_or(out.len());
-        if start < end {
-            out.replace_range(start..end, "***");
-        }
-    }
-    // Telegram bot-token path form: /bot<digits>:<hash>
-    if let Some(pos) = out.find("/bot") {
-        let rest = &out[pos + 4..];
-        let hash_start = rest.find(':');
-        let digits_end = rest.find(|c: char| !c.is_ascii_digit());
-        if let (Some(colon), Some(nondigit)) = (hash_start, digits_end) {
-            if colon > 0 && Some(colon) == Some(nondigit) {
-                let end = pos + 4 + colon;
-                let tail = &out[end + 1..];
-                let hash_len = tail
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-                    .unwrap_or(tail.len());
-                out.replace_range(pos + 4..end + 1 + hash_len, "***");
+    // Slack webhook: hooks.slack.com/services/T/B/X (ALL occurrences).
+    {
+        const SLACK_MARKER: &str = "hooks.slack.com/services/";
+        let mut cursor = 0usize;
+        while cursor < out.len() {
+            let Some(rel) = out[cursor..].find(SLACK_MARKER) else {
+                break;
+            };
+            let start = cursor + rel + SLACK_MARKER.len();
+            let end = out[start..]
+                .find(|c: char| c == '?' || c == ')' || c.is_whitespace() || c == '\'' || c == '"')
+                .map(|e| start + e)
+                .unwrap_or(out.len());
+            if start < end && &out[start..end] != "***" {
+                out.replace_range(start..end, "***");
+                cursor = start + 3;
+            } else {
+                cursor = start;
             }
         }
     }
@@ -2662,5 +2744,213 @@ mod credential_scrub_path_tests {
             scrub_credentials("(https://oapi.dingtalk.com/robot/send?access_token=abc123) refused");
         assert!(!out.contains("abc123"));
         assert!(out.contains("access_token=***)"), "paren eaten: {out}");
+    }
+
+    #[test]
+    fn scrubs_multiple_occurrences_and_bot_without_colon() {
+        let out = scrub_credentials(
+            "first https://u1:p1@a.com/hook/h1 and second https://u2:p2@b.com/hook/h2?x=1 \
+             slack1 hooks.slack.com/services/T1/B1/S1 slack2 hooks.slack.com/services/T2/B2/S2 \
+             tg1 https://api.telegram.org/bot111:AAA/send tg2 https://api.telegram.org/botNO_COLON?ok=1",
+        );
+        for leaked in ["p1", "p2", "h1", "h2", "S1", "S2", "AAA", "NO_COLON"] {
+            assert!(!out.contains(leaked), "{leaked} leaked in: {out}");
+        }
+        assert!(out.contains("?x=1") && !out.contains("h2"));
+        assert!(out.contains("?ok=1"), "query param after /bot eaten: {out}");
+    }
+}
+
+#[cfg(test)]
+mod retry_and_dedup_regression_tests {
+    use super::*;
+    use crate::channels::MessageChannel;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct PermanentErrorChannel {
+        sends: Arc<AtomicUsize>,
+        err_kind: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl MessageChannel for PermanentErrorChannel {
+        fn name(&self) -> &str {
+            "perm"
+        }
+        fn channel_type(&self) -> &str {
+            "perm"
+        }
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn send(&self, _message: &Message) -> Result<()> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            match self.err_kind {
+                "config" => Err(Error::InvalidConfiguration("bad config".into())),
+                "400" => Err(Error::SendFailed(
+                    "Slack error 400 Bad Request: invalid_blocks".into(),
+                )),
+                "entities" => Err(Error::SendFailed(
+                    "Telegram reported error: Bad Request: can't parse entities".into(),
+                )),
+                _ => Err(Error::SendFailed(
+                    "error 401 Unauthorized: invalid token".into(),
+                )),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn permanent_errors_do_not_retry() {
+        for err_kind in ["config", "400", "entities", "401"] {
+            let manager = MessageManager::new();
+            let sends = Arc::new(AtomicUsize::new(0));
+            manager
+                .channels
+                .read()
+                .await
+                .register(Arc::new(PermanentErrorChannel {
+                    sends: sends.clone(),
+                    err_kind,
+                }))
+                .await;
+
+            let (_, report) = manager
+                .try_create_message(Message::alert(
+                    MessageSeverity::Warning,
+                    format!("Perm {err_kind}"),
+                    "body".into(),
+                    "test".into(),
+                ))
+                .await
+                .unwrap();
+
+            assert!(report.attempted);
+            assert!(!report.delivered_any);
+            assert_eq!(
+                sends.load(Ordering::SeqCst),
+                1,
+                "permanent error {err_kind} must not be retried"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dedup_honors_custom_key_action_index_targets_and_unattempted() {
+        struct NamedChannel(String, Arc<AtomicUsize>);
+
+        #[async_trait::async_trait]
+        impl MessageChannel for NamedChannel {
+            fn name(&self) -> &str {
+                &self.0
+            }
+            fn channel_type(&self) -> &str {
+                "named"
+            }
+            fn is_enabled(&self) -> bool {
+                true
+            }
+            async fn send(&self, _message: &Message) -> Result<()> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let manager = MessageManager::new();
+        let sends = Arc::new(AtomicUsize::new(0));
+
+        // 1. When NO channels exist (!report.attempted), dedup_cache must NOT suppress future sends.
+        let base_msg = Message::alert(
+            MessageSeverity::Warning,
+            "Late Channel".into(),
+            "body".into(),
+            "sensor_1".into(),
+        );
+        let (_, r0) = manager.try_create_message(base_msg.clone()).await.unwrap();
+        assert!(!r0.attempted);
+
+        {
+            let reg = manager.channels.read().await;
+            reg.register(Arc::new(NamedChannel("ch_a".into(), sends.clone())))
+                .await;
+            reg.register(Arc::new(NamedChannel("ch_b".into(), sends.clone())))
+                .await;
+        }
+
+        let (_, r1) = manager.try_create_message(base_msg).await.unwrap();
+        assert!(r1.attempted && r1.delivered_any);
+        assert_eq!(sends.load(Ordering::SeqCst), 2);
+
+        // 2. action_index separates two Notify actions on the same rule.
+        for idx in [0u64, 1u64] {
+            let mut m = Message::alert(
+                MessageSeverity::Warning,
+                "Rule Triggered".into(),
+                "body".into(),
+                "rule_engine".into(),
+            );
+            m.metadata = Some(serde_json::json!({
+                "rule_id": "rule-1",
+                "trigger_source": "dev-1",
+                "action_index": idx,
+            }));
+            let (_, r) = manager.try_create_message(m).await.unwrap();
+            assert!(r.attempted);
+        }
+        assert_eq!(sends.load(Ordering::SeqCst), 6);
+
+        // 3. custom dedup_key takes precedence and dedups across different titles.
+        let mut c1 = Message::alert(
+            MessageSeverity::Info,
+            "Title A".into(),
+            "b".into(),
+            "s1".into(),
+        );
+        c1.metadata = Some(serde_json::json!({ "dedup_key": "custom-123" }));
+        let mut c2 = Message::alert(
+            MessageSeverity::Info,
+            "Title B".into(),
+            "b".into(),
+            "s2".into(),
+        );
+        c2.metadata = Some(serde_json::json!({ "dedup_key": "custom-123" }));
+        assert!(manager.try_create_message(c1).await.unwrap().1.attempted);
+        assert!(!manager.try_create_message(c2).await.unwrap().1.attempted);
+
+        // 4. target_channels sorted in fallback dedup_key: ["ch_a"] vs ["ch_b"] do not collide,
+        // while ["ch_b", "ch_a"] collides with ["ch_a", "ch_b"].
+        let mut t_a = Message::alert(
+            MessageSeverity::Info,
+            "Targeted".into(),
+            "b".into(),
+            "src".into(),
+        );
+        t_a.target_channels = Some(vec!["ch_a".into()]);
+        let mut t_b = Message::alert(
+            MessageSeverity::Info,
+            "Targeted".into(),
+            "b".into(),
+            "src".into(),
+        );
+        t_b.target_channels = Some(vec!["ch_b".into()]);
+        assert!(manager.try_create_message(t_a).await.unwrap().1.attempted);
+        assert!(manager.try_create_message(t_b).await.unwrap().1.attempted);
+
+        let mut t_ab = Message::alert(
+            MessageSeverity::Info,
+            "Targeted".into(),
+            "b".into(),
+            "src".into(),
+        );
+        t_ab.target_channels = Some(vec!["ch_a".into(), "ch_b".into()]);
+        let mut t_ba = Message::alert(
+            MessageSeverity::Info,
+            "Targeted".into(),
+            "b".into(),
+            "src".into(),
+        );
+        t_ba.target_channels = Some(vec!["ch_b".into(), "ch_a".into()]);
+        assert!(manager.try_create_message(t_ab).await.unwrap().1.attempted);
+        assert!(!manager.try_create_message(t_ba).await.unwrap().1.attempted);
     }
 }

@@ -198,6 +198,8 @@ pub struct RuleFastPathArgs<'a> {
 /// is the failure mode worth catching).
 const OPERATORS: &[(&str, &str)] = &[
     ("greater_than", "greater_than"),
+    ("greater", "greater_than"),
+    ("more", "greater_than"),
     (">", "greater_than"),
     ("gt", "greater_than"),
     ("above", "greater_than"),
@@ -206,6 +208,8 @@ const OPERATORS: &[(&str, &str)] = &[
     ("exceeds", "greater_than"),
     ("more_than", "greater_than"),
     ("less_than", "less_than"),
+    ("less", "less_than"),
+    ("smaller", "less_than"),
     ("<", "less_than"),
     ("lt", "less_than"),
     ("below", "less_than"),
@@ -1346,9 +1350,13 @@ mod tests {
     fn operator_aliases_cover_natural_language_spellings() {
         for (input_op, expected) in [
             ("below", "less_than"),
+            ("less", "less_than"),
+            ("smaller", "less_than"),
             ("low", "less_than"),
             ("under", "less_than"),
             ("above", "greater_than"),
+            ("greater", "greater_than"),
+            ("more", "greater_than"),
             ("high", "greater_than"),
             ("over", "greater_than"),
             ("exceeds", "greater_than"),

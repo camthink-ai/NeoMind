@@ -48,7 +48,7 @@ function mockSearch(query: string): Promise<MentionOption[]> {
 }
 
 export function InlineAtPrototypePage() {
-  const { t } = useTranslation()
+  const { t } = useTranslation(['chat', 'common'])
   const [doc, setDoc] = useState<InlineDoc | null>(null)
   const [viewport, setViewport] = useState<"auto" | "desktop" | "mobile">("auto")
   const search = useCallback((q: string) => mockSearch(q), [])

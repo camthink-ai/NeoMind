@@ -5,6 +5,7 @@ import type { SkillDetail } from "@/types/skill"
 export interface SkillRow {
   id: string
   name: string
+  origin: string
   category: string
   priority: number
   keywords: string[]
@@ -57,26 +58,43 @@ const yamlSafeArr = (items: string[]): string =>
 
 export function reconstructSkillContent(detail: SkillDetail): string {
   const toolTargetsBlock = detail.tool_targets
-    .map((target) => `    tool: ${target.tool}\n    actions: ${yamlSafeArr(target.actions)}`)
+    .map((target) => `    - tool: ${target.tool}\n      actions: ${yamlSafeArr(target.actions)}`)
     .join("\n")
 
-  const frontmatter = [
+  const frontmatter: string[] = [
     "---",
     `id: ${detail.id}`,
     `name: ${yamlSafeStr(detail.name)}`,
+  ]
+  if (detail.description?.trim()) {
+    frontmatter.push(`description: ${yamlSafeStr(detail.description.trim())}`)
+  }
+  if (detail.summary?.trim()) {
+    frontmatter.push(`summary: ${yamlSafeStr(detail.summary.trim())}`)
+  }
+  if (detail.aliases && detail.aliases.length > 0) {
+    frontmatter.push(`aliases: ${yamlSafeArr(detail.aliases)}`)
+  }
+  frontmatter.push(
     `category: ${detail.category}`,
     `priority: ${detail.priority}`,
     `token_budget: ${detail.token_budget}`,
     "triggers:",
     `  keywords: ${yamlSafeArr(detail.keywords)}`,
-    "  tool_target:",
-    toolTargetsBlock,
+  )
+  if (detail.tool_targets.length > 0) {
+    frontmatter.push("  tool_target:", toolTargetsBlock)
+  }
+  if (detail.not_for && detail.not_for.length > 0) {
+    frontmatter.push(`not_for: ${yamlSafeArr(detail.not_for)}`)
+  }
+  frontmatter.push(
     "anti_triggers:",
     `  keywords: ${yamlSafeArr(detail.anti_trigger_keywords)}`,
     "---",
-  ].join("\n")
+  )
 
-  return `${frontmatter}\n\n${detail.body}`
+  return `${frontmatter.join("\n")}\n\n${detail.body}`
 }
 
 export function triggerBlobDownload(filename: string, blob: Blob): void {

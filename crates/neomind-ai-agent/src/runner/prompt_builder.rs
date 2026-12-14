@@ -33,6 +33,7 @@ pub fn build_evidence_prompt_with_media(
 
     let sanitized_user_prompt =
         sanitize_text_for_prompt(user_prompt, "prompt", &mut images, &mut seen_images);
+    let has_user_prompt = !sanitized_user_prompt.trim().is_empty();
     let mut parts = vec![sanitized_user_prompt];
     if !evidence.items.is_empty() {
         parts.push(String::new());
@@ -40,6 +41,12 @@ pub fn build_evidence_prompt_with_media(
         for item in &evidence.items {
             parts.push(format_item(item, &mut images, &mut seen_images));
         }
+    }
+    if has_user_prompt {
+        parts.push(String::new());
+        parts.push(
+            "## Output Rules\nWrite the final report or conclusion directly without meta-narration (do not say \"Let me compile the report...\", \"I will now...\", or \"This report has been sent to...\").".into(),
+        );
     }
     let missing_section = if !evidence.missing_keys.is_empty() {
         format!(
@@ -841,5 +848,16 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert!(prompt.contains("## Missing"));
         assert!(prompt.contains("sensor_offline"));
+    }
+
+    #[test]
+    fn non_empty_prompt_includes_direct_output_rule_and_empty_prompt_omits_it() {
+        let prompt =
+            build_evidence_prompt("Summarize cold room telemetry.", &EvidenceReport::default());
+        assert!(prompt.contains("## Output Rules"));
+        assert!(prompt.contains("without meta-narration"));
+
+        let sanitized_only = build_evidence_prompt("", &EvidenceReport::default());
+        assert!(!sanitized_only.contains("## Output Rules"));
     }
 }

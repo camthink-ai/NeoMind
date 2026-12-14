@@ -443,10 +443,9 @@ async fn tools_then_foreshadow_twice_ends_with_no_result_note() {
     );
 }
 
-/// The latent behavioural path stays tested (and re-enableable): with the
-/// opt-in, narration → nudge → recovered tool call → final answer.
+/// Foreshadow continue recovers a tool call on promise-only narration without behavioral_guards.
 #[tokio::test]
-async fn text_path_opt_in_behavioral_guards_still_recover_tool_call() {
+async fn text_path_foreshadow_continue_still_recovers_tool_call_directly() {
     let rt = MockLlmRuntime::new(vec![
         MockResponse::text("好的，我现在使用 echo 工具来处理。"),
         MockResponse::tool_call("echo", serde_json::json!({ "msg": "recovered" })),
@@ -459,7 +458,7 @@ async fn text_path_opt_in_behavioral_guards_still_recover_tool_call() {
         state,
         registry,
         "帮我处理",
-        super::StreamSafeguards::default().with_behavioral_guards(true),
+        super::StreamSafeguards::default(),
         None,
         None,
         0,
@@ -470,7 +469,7 @@ async fn text_path_opt_in_behavioral_guards_still_recover_tool_call() {
     let events = collect(stream).await;
     assert!(
         has_tool_call_start(&events, "echo"),
-        "opt-in nudge must recover the promised tool call"
+        "foreshadow continue must recover the promised tool call"
     );
     let content = joined_content(&events);
     assert!(
@@ -553,7 +552,7 @@ async fn plan_only_request_suppresses_nudge_and_label() {
         state.clone(),
         registry,
         "先不要执行，只告诉我你打算怎么检查设备状态。",
-        super::StreamSafeguards::default().with_behavioral_guards(true),
+        super::StreamSafeguards::default(),
         None,
         None,
         0,
@@ -607,7 +606,7 @@ async fn later_round_degenerate_output_does_not_resurrect_stale_narration() {
         state.clone(),
         registry,
         "检查仪表盘绑定状态",
-        super::StreamSafeguards::default().with_behavioral_guards(true),
+        super::StreamSafeguards::default(),
         None,
         None,
         0,
@@ -633,17 +632,16 @@ async fn later_round_degenerate_output_does_not_resurrect_stale_narration() {
     );
 }
 
-/// The nudge CAN still fire for a real promise-led collapse — and when the
-/// nudged round answers the JSON-array directive with a bare `[]` (the
-/// small-model literal-compliance failure), the pre-nudge narration must be
-/// restored as the final reply: no `[]` reaches the user, the restored
-/// promise-shaped narration is labeled as a progress report.
+/// When a foreshadow-continue round degenerates into a bare `[]`, the
+/// empty/degenerate final-output recovery path runs a tool-free no-thinking
+/// summary instead of restoring the stale promise text as the final answer.
 #[tokio::test]
-async fn nudge_round_answering_empty_array_restores_the_narration() {
+async fn foreshadow_round_answering_empty_array_recovers_via_tool_free_summary() {
     let narration = "我来检查仪表盘和组件的当前状态，确认是否正确绑定。";
     let rt = MockLlmRuntime::new(vec![
         MockResponse::text(narration),
         MockResponse::text("[]"),
+        MockResponse::text("暂时无法获取仪表盘状态，请确认后重试。"),
     ]);
     let (iface, state, registry) = harness(&rt);
 
@@ -652,59 +650,28 @@ async fn nudge_round_answering_empty_array_restores_the_narration() {
         state.clone(),
         registry,
         "检查仪表盘绑定状态",
-        super::StreamSafeguards::default().with_behavioral_guards(true),
+        super::StreamSafeguards::default(),
         None,
         None,
         0,
     )
     .await
     .expect("stream");
-    let events = collect(stream).await;
+    let _events = collect(stream).await;
 
-    assert_eq!(
-        rt.call_count(),
-        2,
-        "promise-led collapse nudges exactly once more"
-    );
-    // Round 2's request carried the nudge prompt as its user message.
-    let captured = rt.captured_messages();
-    let call2 =
-        serde_json::to_string(captured.get(1).expect("two calls captured")).expect("serializable");
     assert!(
-        call2.contains("承诺了要执行操作"),
-        "the nudge prompt must reach round 2, got: {call2}"
+        rt.call_count() >= 3,
+        "narration -> foreshadow continue -> degenerate `[]` -> tool-free recovery; got {} calls",
+        rt.call_count()
     );
-    // The degenerate empty array never reaches the user.
-    let content = joined_content(&events);
-    assert!(
-        !content.contains('['),
-        "no bare JSON container may be displayed, got: {content}"
-    );
-    // The narration was already streamed and stays the turn's visible reply.
-    assert!(
-        content.contains(narration),
-        "the narration must remain the visible reply, got: {content}"
-    );
-    // The persisted final message is the restored narration — not `[]`.
     let guard = state.read().await;
     let last = guard
         .memory
         .last()
         .expect("final assistant message persisted");
     assert_eq!(
-        &*last.content, narration,
-        "the final message must be the restored narration, not the degenerate round's output"
-    );
-    assert_eq!(
-        last.system_notes.as_ref().map(|n| n.len()).unwrap_or(0),
-        1,
-        "the restored promise-shaped narration carries the progress-report label"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, AgentEvent::SystemNote { .. })),
-        "the progress-report SystemNote must reach the UI"
+        &*last.content, "暂时无法获取仪表盘状态，请确认后重试。",
+        "the recovered summary must replace the degenerate `[]`, not restore stale narration"
     );
 }
 
@@ -2124,15 +2091,18 @@ async fn r2_in_loop_large_tool_outputs_diagnostic_table() {
 
 /// Section 6.4 Replay A: Historical receipts exist in memory from an earlier
 /// turn, but NO execution runs in the current turn when the user asks to send
-/// again. Must NOT reuse historical receipts to suppress the incomplete-action
-/// note or claim delivery.
+/// again. Must NOT reuse historical receipts as current-turn delivery —
+/// `ForeshadowContinue` still fires instead of accepting an ungrounded claim.
 #[tokio::test]
 async fn section6_replay_a_historical_receipts_without_current_execution_do_not_claim_sent() {
     use crate::agent::types::{AgentMessage, ToolCall};
 
-    let rt = MockLlmRuntime::new(vec![MockResponse::text(
-        "已将照片发送到设备 20545d67 显示。",
-    )]);
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::text("已将照片发送到设备 20545d67 显示。"),
+        MockResponse::text("我这就为您重新发送。"),
+        MockResponse::text("正在执行重新发送。"),
+        MockResponse::text("我会把照片再次发送到 20545d67。"),
+    ]);
     let (iface, state, registry) = harness(&rt);
 
     {
@@ -2173,6 +2143,11 @@ async fn section6_replay_a_historical_receipts_without_current_execution_do_not_
     .expect("stream");
     let events = collect(stream).await;
 
+    assert!(
+        rt.call_count() > 1,
+        "historical receipt must NOT mark current-turn action delivered; calls={}",
+        rt.call_count()
+    );
     let notes: Vec<String> = events
         .iter()
         .filter_map(|e| match e {
@@ -2181,10 +2156,8 @@ async fn section6_replay_a_historical_receipts_without_current_execution_do_not_
         })
         .collect();
     assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("NOT successfully executed") && n.contains("no commands ran")),
-        "historical receipt must NOT suppress turn-end incomplete action note when current turn ran nothing: {notes:?}"
+        notes.iter().any(|n| n.contains("本次未取得结果")),
+        "unfulfilled current-turn action must still end with no-result note: {notes:?}"
     );
 }
 

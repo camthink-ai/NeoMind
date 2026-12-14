@@ -556,18 +556,12 @@ pub(super) fn run_stream_phase<'a>(
                 wall_clock_exhausted: rt.turn_started_at.elapsed() >= rt.turn_wall_clock_budget,
                 truncation_retries: rt.truncation_retries,
                 max_truncation_retries: 1,
-                narration_nudges: rt.narration_nudges,
-                max_narration_nudges: NARRATION_NUDGE_MAX,
                 foreshadow_continues: rt.foreshadow_continues,
                 max_foreshadow_continues: FORESHADOW_CONTINUE_MAX,
                 consecutive_foreshadow_stalls: rt.consecutive_foreshadow_stalls,
-                device_onboarding_redirects: rt.device_onboarding_redirects,
-                max_device_onboarding_redirects: DEVICE_ONBOARDING_REDIRECT_MAX,
-                agent_conclusion_redirect_sent: rt.agent_conclusion_redirect_sent,
                 forced_continue_max: FORCED_CONTINUE_MAX,
             };
             let trunc_policy = super::super::turn_policy::GuardPolicy {
-                behavioral_guards: rt.behavioral_guards,
                 guards_disabled: rt.guards_disabled,
                 no_execution_requested: rt.no_execution_requested,
                 greeting_input: rt.greeting_input,
@@ -613,32 +607,14 @@ pub(super) fn run_stream_phase<'a>(
                 let remaining = &rt.buffer[rt.yielded_up_to..];
                 // Filter out incomplete tool call JSON patterns that leaked through
                 // (happens when LLM hits max_tokens mid-tool-call or stream ends abruptly)
-                let should_suppress = remaining.trim_start().starts_with('[')
+                let should_suppress = (remaining.trim_start().starts_with('[')
                     && (remaining.contains("\"name\"") || remaining.contains("\"arguments\""))
-                    && !remaining.trim_end().ends_with(']');
-                // Nudge round whose ENTIRE output is a bare empty JSON
-                // container: the model complied with "output the tool
-                // calls" literally (live 2026-10-20: `[]` on screen after
-                // a complete answer). Suppress it here — the post-nudge
-                // degenerate guard near the final save restores the
-                // pre-nudge narration as the turn's reply.
-                let degenerate_nudge_output =
-                    rt.round_is_nudge && is_degenerate_final_output(remaining);
-                if degenerate_nudge_output {
-                    rt.guard_ledger.record(
-                        super::super::guard::GuardKind::DegenerateSuppressed,
-                        super::super::guard::GuardOutcome::Fired,
-                        rt.tool_iteration_count + 1,
-                        "bare_empty_container",
-                    );
-                    tracing::warn!(
-                        len = remaining.len(),
-                        "Nudge round produced only a bare empty JSON container — suppressing display; the pre-nudge narration will be restored as the final reply"
-                    );
-                } else if !remaining.is_empty() && !should_suppress {
+                    && !remaining.trim_end().ends_with(']'))
+                    || (rt.round_is_nudge && is_degenerate_final_output(remaining));
+                if !remaining.is_empty() && !should_suppress {
                     rt.content_before_tools.push_str(remaining);
                     yield PhaseItem::Event(AgentEvent::content(remaining));
-                } else if should_suppress {
+                } else if should_suppress && !(rt.round_is_nudge && is_degenerate_final_output(remaining)) {
                     tracing::warn!(
                         "Detected incomplete tool call JSON ({} chars) — LLM stopped mid-output. \
                          Will trigger summary to guide next step.",

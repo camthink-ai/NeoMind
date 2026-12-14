@@ -3571,16 +3571,22 @@ impl LlmInterface {
         original_request: &str,
         instruction: &str,
         history: &[Message],
+        force_disable_thinking: bool,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         let prompt = format!(
             "Original user request:\n{original_request}\n\nFinal response instructions:\n{instruction}"
         );
         if self.supports_kv_preserving_summary().await {
+            let thinking_override = if force_disable_thinking {
+                Some(false)
+            } else {
+                None
+            };
             self.chat_stream_internal_with_opts(
                 prompt,
                 Some(history),
                 true,
-                None,
+                thinking_override,
                 Some(original_request),
                 false,
                 Some(neomind_core::llm::backend::ToolChoice::None),

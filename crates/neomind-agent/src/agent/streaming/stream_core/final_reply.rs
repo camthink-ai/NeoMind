@@ -1,7 +1,7 @@
 use super::super::dedup::deduplicate_tool_results;
-use super::super::next_chunk_or_timeout;
 use super::super::result_format::format_tool_results;
 use super::super::thinking::cleanup_thinking_content;
+use super::super::{next_chunk_or_timeout_or_interrupt, StreamWait};
 use crate::agent::tool_parser::{parse_tool_calls, remove_tool_calls_from_response};
 use crate::agent::types::{AgentEvent, AgentInternalState, AgentMessage};
 use crate::llm::LlmInterface;
@@ -127,6 +127,7 @@ pub(super) fn run_tool_loop_end<'a>(
                         &rt.user_message,
                         &summary_prompt,
                         &summary_history,
+                        false,
                     ).await;
 
                     let mut summary_emitted_transient = false;
@@ -138,9 +139,21 @@ pub(super) fn run_tool_loop_end<'a>(
                     match summary_result {
                         Ok(sum_stream) => {
                             let mut pin = Box::pin(sum_stream);
-                            while let Some(chunk) =
-                                next_chunk_or_timeout(&mut pin, rt.safeguards.max_stream_duration).await
-                            {
+                            loop {
+                                let chunk = match next_chunk_or_timeout_or_interrupt(
+                                    &mut pin,
+                                    rt.safeguards.max_stream_duration,
+                                    rt.safeguards.interrupt_signal.as_ref(),
+                                )
+                                .await
+                                {
+                                    StreamWait::Chunk(Some(c)) => c,
+                                    StreamWait::Chunk(None) => break,
+                                    StreamWait::Interrupted => {
+                                        tracing::info!("Tool-phase summary interrupted by cancel signal");
+                                        break;
+                                    }
+                                };
                                 match chunk {
                                     Ok((text, is_thinking)) => {
                                         if !is_thinking {
@@ -321,10 +334,10 @@ pub(super) async fn build_final_end_event(rt: &mut ReactTurnState) -> AgentEvent
     AgentEvent::final_end(&state.task_state, reason, usage)
 }
 
-/// Run a bounded tool-free summary/recovery call (`include_tools = false`,
-/// `thinking_enabled = Some(false)`) over a compact tail of conversation
-/// history, popping any trailing transient bare-promise message first so
-/// recovery never echoes or learns from an unfulfilled promise turn.
+/// Run a bounded tool-free summary/recovery call (`include_tools = false`)
+/// over a compact tail of conversation history, popping any trailing transient
+/// bare-promise message first so recovery never echoes or learns from an
+/// unfulfilled promise turn.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn collect_tool_free_summary(
     llm_interface: &LlmInterface,
@@ -335,6 +348,8 @@ pub(super) async fn collect_tool_free_summary(
     user_message: &str,
     summary_prompt: &str,
     transient_guard_assistant: &mut Option<String>,
+    force_disable_thinking: bool,
+    interrupt_signal: Option<&tokio::sync::watch::Receiver<bool>>,
 ) -> anyhow::Result<(String, String)> {
     let mut state_guard = internal_state.write().await;
     if let Some(prev) = transient_guard_assistant.take() {
@@ -364,47 +379,129 @@ pub(super) async fn collect_tool_free_summary(
     };
     drop(state_guard);
 
-    let retry_stream = llm_interface
-        .chat_stream_summary_for_task(user_message, summary_prompt, &retry_history)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-    let mut retry_content = String::new();
-    let mut loop_check_bytes = 0usize;
-    let mut summary_loop_aborted = false;
-    let mut pin = Box::pin(retry_stream);
     const RETRY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
     const RETRY_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(180);
     let retry_started = std::time::Instant::now();
-    while let Some(chunk) = next_chunk_or_timeout(&mut pin, RETRY_IDLE_TIMEOUT).await {
-        if retry_started.elapsed() >= RETRY_TOTAL_BUDGET {
-            tracing::warn!(
-                chars_so_far = retry_content.chars().count(),
-                "No-thinking summary exceeded its total budget — using whatever arrived"
-            );
-            break;
-        }
-        match chunk {
-            Ok((text, is_thinking)) => {
-                if !is_thinking {
-                    retry_content.push_str(&text);
-                    if retry_content.len() >= 256
-                        && retry_content.len().saturating_sub(loop_check_bytes) >= 96
-                    {
-                        loop_check_bytes = retry_content.len();
-                        if neomind_llm_loop::narration_guard::is_repetitive_output_loop(
-                            &retry_content,
-                        ) {
-                            tracing::warn!("Mid-stream repetitive loop detected in tool-free summary retry — aborting early");
-                            summary_loop_aborted = true;
-                            break;
+
+    async fn run_summary_pass(
+        llm_interface: &LlmInterface,
+        user_message: &str,
+        summary_prompt: &str,
+        retry_history: &[neomind_core::Message],
+        force_disable_thinking: bool,
+        interrupt_signal: Option<&tokio::sync::watch::Receiver<bool>>,
+        retry_started: std::time::Instant,
+        idle_timeout: std::time::Duration,
+        total_budget: std::time::Duration,
+    ) -> anyhow::Result<(String, usize, bool, bool)> {
+        let retry_stream = llm_interface
+            .chat_stream_summary_for_task(
+                user_message,
+                summary_prompt,
+                retry_history,
+                force_disable_thinking,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        let mut retry_content = String::new();
+        let mut retry_thinking_chars = 0usize;
+        let mut loop_check_bytes = 0usize;
+        let mut summary_loop_aborted = false;
+        let mut interrupted = false;
+        let mut pin = Box::pin(retry_stream);
+        loop {
+            if retry_started.elapsed() >= total_budget {
+                tracing::warn!(
+                    chars_so_far = retry_content.chars().count(),
+                    "Tool-free summary exceeded its total budget — using whatever arrived"
+                );
+                break;
+            }
+            let chunk =
+                match next_chunk_or_timeout_or_interrupt(&mut pin, idle_timeout, interrupt_signal)
+                    .await
+                {
+                    StreamWait::Chunk(Some(c)) => c,
+                    StreamWait::Chunk(None) => break,
+                    StreamWait::Interrupted => {
+                        tracing::info!("Tool-free summary interrupted by cancel signal");
+                        interrupted = true;
+                        break;
+                    }
+                };
+            match chunk {
+                Ok((text, is_thinking)) => {
+                    if is_thinking {
+                        retry_thinking_chars += text.chars().count();
+                    } else {
+                        retry_content.push_str(&text);
+                        if retry_content.len() >= 256
+                            && retry_content.len().saturating_sub(loop_check_bytes) >= 96
+                        {
+                            loop_check_bytes = retry_content.len();
+                            if neomind_llm_loop::narration_guard::is_repetitive_output_loop(
+                                &retry_content,
+                            ) {
+                                tracing::warn!("Mid-stream repetitive loop detected in tool-free summary retry — aborting early");
+                                summary_loop_aborted = true;
+                                break;
+                            }
                         }
                     }
                 }
+                Err(e) => {
+                    tracing::error!("Retry stream error: {}", e);
+                    break;
+                }
             }
-            Err(e) => {
-                tracing::error!("Retry stream error: {}", e);
-                break;
+        }
+        Ok((
+            retry_content,
+            retry_thinking_chars,
+            summary_loop_aborted,
+            interrupted,
+        ))
+    }
+
+    let (mut retry_content, retry_thinking_chars, mut summary_loop_aborted, interrupted) =
+        run_summary_pass(
+            llm_interface,
+            user_message,
+            summary_prompt,
+            &retry_history,
+            force_disable_thinking,
+            interrupt_signal,
+            retry_started,
+            RETRY_IDLE_TIMEOUT,
+            RETRY_TOTAL_BUDGET,
+        )
+        .await?;
+
+    if !interrupted && retry_content.trim().is_empty() && retry_thinking_chars > 0 {
+        tracing::warn!(
+            retry_thinking_chars,
+            force_disable_thinking,
+            "Tool-free summary produced empty content while emitting thinking tokens"
+        );
+        if !force_disable_thinking && retry_started.elapsed() < RETRY_TOTAL_BUDGET {
+            if let Ok((fallback_content, _, fallback_aborted, _)) = run_summary_pass(
+                llm_interface,
+                user_message,
+                summary_prompt,
+                &retry_history,
+                true,
+                interrupt_signal,
+                retry_started,
+                RETRY_IDLE_TIMEOUT,
+                RETRY_TOTAL_BUDGET,
+            )
+            .await
+            {
+                if !fallback_content.trim().is_empty() {
+                    retry_content = fallback_content;
+                    summary_loop_aborted = fallback_aborted;
+                }
             }
         }
     }

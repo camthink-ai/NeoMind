@@ -109,114 +109,119 @@ impl TimeSeriesStore {
         Ok(total_migrated)
     }
 
-    fn migrate_device_prefix_on_db(
-        &self,
-        db: &parking_lot::RwLock<Database>,
-    ) -> Result<u64, Error> {
-        let db_guard = db.read();
-        let write_txn = db_guard.begin_write()?;
-        let migrated;
+    fn migrate_device_prefix_on_db(&self, db: &super::shards::DbHandle) -> Result<u64, Error> {
+        let migrated = db
+            .with_read(|db_guard| {
+                let write_txn = db_guard.begin_write()?;
+                let migrated;
 
-        {
-            if !write_txn
-                .list_tables()?
-                .any(|h| redb::TableHandle::name(&h) == "timeseries")
-            {
-                return Ok(0);
-            }
-            let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
+                {
+                    if !write_txn
+                        .list_tables()?
+                        .any(|h| redb::TableHandle::name(&h) == "timeseries")
+                    {
+                        return Ok(0);
+                    }
+                    let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
 
-            let mut to_migrate: Vec<((String, String, i64), Vec<u8>, String)> = Vec::new();
-            for result in table.iter()? {
-                let (key, value) = result?;
-                let (source_id, metric, ts) = key.value();
-                if source_id.contains(':') {
-                    if let Some(agent_source) = source_id.strip_prefix("device:ai:") {
+                    let mut to_migrate: Vec<((String, String, i64), Vec<u8>, String)> = Vec::new();
+                    for result in table.iter()? {
+                        let (key, value) = result?;
+                        let (source_id, metric, ts) = key.value();
+                        if source_id.contains(':') {
+                            if let Some(agent_source) = source_id.strip_prefix("device:ai:") {
+                                to_migrate.push((
+                                    (format!("ai:{agent_source}"), metric.to_string(), ts),
+                                    value.value().to_vec(),
+                                    source_id.to_string(),
+                                ));
+                            }
+                            continue;
+                        }
                         to_migrate.push((
-                            (format!("ai:{agent_source}"), metric.to_string(), ts),
+                            (format!("device:{source_id}"), metric.to_string(), ts),
                             value.value().to_vec(),
                             source_id.to_string(),
                         ));
                     }
-                    continue;
-                }
-                to_migrate.push((
-                    (format!("device:{source_id}"), metric.to_string(), ts),
-                    value.value().to_vec(),
-                    source_id.to_string(),
-                ));
-            }
 
-            for (new_key, value, _) in &to_migrate {
-                table.insert(
-                    (new_key.0.as_str(), new_key.1.as_str(), new_key.2),
-                    value.as_slice(),
-                )?;
-            }
-
-            for ((_, metric, ts), _, old_source) in &to_migrate {
-                table.remove((old_source.as_str(), metric.as_str(), *ts))?;
-            }
-
-            if !to_migrate.is_empty()
-                && write_txn
-                    .list_tables()?
-                    .any(|h| redb::TableHandle::name(&h) == "series_catalog")
-            {
-                let mut touched_pairs: std::collections::HashSet<(String, String, String)> =
-                    std::collections::HashSet::new();
-                for ((new_source, metric, _), _, old_source) in &to_migrate {
-                    touched_pairs.insert((old_source.clone(), new_source.clone(), metric.clone()));
-                }
-                let mut updates: Vec<(String, String, i64)> = Vec::new();
-                let mut removals: Vec<(String, String)> = Vec::new();
-                for (old_src, new_src, met) in touched_pairs {
-                    let old_still_has = table
-                        .range(
-                            (old_src.as_str(), met.as_str(), i64::MIN)
-                                ..=(old_src.as_str(), met.as_str(), i64::MAX),
-                        )?
-                        .next()
-                        .is_some();
-                    if !old_still_has {
-                        removals.push((old_src, met.clone()));
+                    for (new_key, value, _) in &to_migrate {
+                        table.insert(
+                            (new_key.0.as_str(), new_key.1.as_str(), new_key.2),
+                            value.as_slice(),
+                        )?;
                     }
-                    if let Some(last) = table
-                        .range(
-                            (new_src.as_str(), met.as_str(), i64::MIN)
-                                ..=(new_src.as_str(), met.as_str(), i64::MAX),
-                        )?
-                        .next_back()
-                        .transpose()?
+
+                    for ((_, metric, ts), _, old_source) in &to_migrate {
+                        table.remove((old_source.as_str(), metric.as_str(), *ts))?;
+                    }
+
+                    if !to_migrate.is_empty()
+                        && write_txn
+                            .list_tables()?
+                            .any(|h| redb::TableHandle::name(&h) == "series_catalog")
                     {
-                        updates.push((new_src, met, last.0.value().2));
+                        let mut touched_pairs: std::collections::HashSet<(String, String, String)> =
+                            std::collections::HashSet::new();
+                        for ((new_source, metric, _), _, old_source) in &to_migrate {
+                            touched_pairs.insert((
+                                old_source.clone(),
+                                new_source.clone(),
+                                metric.clone(),
+                            ));
+                        }
+                        let mut updates: Vec<(String, String, i64)> = Vec::new();
+                        let mut removals: Vec<(String, String)> = Vec::new();
+                        for (old_src, new_src, met) in touched_pairs {
+                            let old_still_has = table
+                                .range(
+                                    (old_src.as_str(), met.as_str(), i64::MIN)
+                                        ..=(old_src.as_str(), met.as_str(), i64::MAX),
+                                )?
+                                .next()
+                                .is_some();
+                            if !old_still_has {
+                                removals.push((old_src, met.clone()));
+                            }
+                            if let Some(last) = table
+                                .range(
+                                    (new_src.as_str(), met.as_str(), i64::MIN)
+                                        ..=(new_src.as_str(), met.as_str(), i64::MAX),
+                                )?
+                                .next_back()
+                                .transpose()?
+                            {
+                                updates.push((new_src, met, last.0.value().2));
+                            }
+                        }
+                        drop(table);
+                        let mut cat = write_txn.open_table(SERIES_CATALOG_TABLE)?;
+                        for (old_src, met) in removals {
+                            cat.remove((old_src.as_str(), met.as_str()))?;
+                        }
+                        for (new_src, met, ts) in updates {
+                            let cur = cat
+                                .get((new_src.as_str(), met.as_str()))?
+                                .map(|g| g.value());
+                            let merged = cur.map_or(ts, |c| c.max(ts));
+                            cat.insert((new_src.as_str(), met.as_str()), merged)?;
+                        }
                     }
-                }
-                drop(table);
-                let mut cat = write_txn.open_table(SERIES_CATALOG_TABLE)?;
-                for (old_src, met) in removals {
-                    cat.remove((old_src.as_str(), met.as_str()))?;
-                }
-                for (new_src, met, ts) in updates {
-                    let cur = cat
-                        .get((new_src.as_str(), met.as_str()))?
-                        .map(|g| g.value());
-                    let merged = cur.map_or(ts, |c| c.max(ts));
-                    cat.insert((new_src.as_str(), met.as_str()), merged)?;
-                }
-            }
 
-            for ((new_source, metric, _), _, old_source) in &to_migrate {
-                self.latest_cache
-                    .invalidate(&(old_source.clone(), metric.clone()));
-                self.latest_cache
-                    .invalidate(&(new_source.clone(), metric.clone()));
-            }
+                    for ((new_source, metric, _), _, old_source) in &to_migrate {
+                        self.latest_cache
+                            .invalidate(&(old_source.clone(), metric.clone()));
+                        self.latest_cache
+                            .invalidate(&(new_source.clone(), metric.clone()));
+                    }
 
-            migrated = to_migrate.len() as u64;
-        }
+                    migrated = to_migrate.len() as u64;
+                }
 
-        write_txn.commit()?;
+                write_txn.commit()?;
+                Ok(migrated)
+            })?
+            .unwrap_or(0);
         Ok(migrated)
     }
 }

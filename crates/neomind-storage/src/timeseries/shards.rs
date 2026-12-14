@@ -5,16 +5,75 @@
 //! readable in-place until expired by retention; in-memory stores (`:memory:`)
 //! keep `ShardManager` disabled so zero disk files are created.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use redb::Database;
 
 use super::{mark_catalog_ready_new_db, telemetry_cache_size_bytes};
 use crate::Error;
+
+/// Bounded handle count kept simultaneously open in `ShardManager::open_shards`.
+const MAX_OPEN_SHARDS: usize = 16;
+/// Earliest UTC timestamp eligible for weekly shard creation (2000-01-01T00:00:00Z).
+const MIN_SHARD_TIMESTAMP: i64 = 946_684_800;
+
+/// Unified handle over either the permanent legacy `telemetry.redb` database
+/// or a weekly shard slot (`Option<Database>` becomes `None` once atomically
+/// closed prior to `remove_file`).
+#[derive(Clone)]
+pub(crate) enum DbHandle {
+    Legacy(Arc<RwLock<Database>>),
+    Shard(Arc<RwLock<Option<Database>>>),
+}
+
+impl DbHandle {
+    /// Execute `f` with read access to the underlying `Database`, returning
+    /// `Ok(None)` if this shard was concurrently dropped before locking.
+    pub(crate) fn with_read<R>(
+        &self,
+        f: impl FnOnce(&Database) -> Result<R, Error>,
+    ) -> Result<Option<R>, Error> {
+        match self {
+            Self::Legacy(db) => {
+                let guard = db.read();
+                f(&guard).map(Some)
+            }
+            Self::Shard(slot) => {
+                let guard = slot.read();
+                match guard.as_ref() {
+                    Some(db) => f(db).map(Some),
+                    None => Ok(None),
+                }
+            }
+        }
+    }
+
+    /// Execute `f` with exclusive `&mut Database` access (e.g. `compact`),
+    /// returning `Ok(None)` if the shard was concurrently dropped.
+    pub(crate) fn with_write<R>(
+        &self,
+        f: impl FnOnce(&mut Database) -> Result<R, Error>,
+    ) -> Result<Option<R>, Error> {
+        match self {
+            Self::Legacy(db) => {
+                let mut guard = db.write();
+                f(&mut guard).map(Some)
+            }
+            Self::Shard(slot) => {
+                let mut guard = slot.write();
+                match guard.as_mut() {
+                    Some(db) => f(db).map(Some),
+                    None => Ok(None),
+                }
+            }
+        }
+    }
+}
 
 /// ISO calendar week key backing weekly telemetry shards (`YYYY-Www`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -41,6 +100,17 @@ impl WeekKey {
             year,
             week: iso.week(),
         })
+    }
+
+    /// Resolve a shard week only for plausible wall-clock timestamps
+    /// (`>= 2000-01-01` and `<= now + 7 days`) so unset-RTC (`1970-W01`) or
+    /// far-future timestamps stay in the legacy database instead of spawning
+    /// unbounded un-evictable shard files.
+    pub(super) fn from_bounded_timestamp(ts: i64, now_ts: i64) -> Option<Self> {
+        if ts < MIN_SHARD_TIMESTAMP || ts > now_ts.saturating_add(7 * 86_400) {
+            return None;
+        }
+        Self::from_timestamp(ts)
     }
 
     /// Current UTC ISO week.
@@ -88,14 +158,49 @@ impl WeekKey {
 /// Manages weekly shard `Database` instances under `<stem>_shards/`.
 pub(super) struct ShardManager {
     shard_dir: PathBuf,
-    open_shards: RwLock<BTreeMap<WeekKey, Arc<RwLock<Database>>>>,
+    /// All known valid `YYYY-Www.redb` shards currently on disk.
+    known_shards: RwLock<BTreeSet<WeekKey>>,
+    /// Bounded LRU of open shard slots; evicted entries drop `Database` when unused.
+    open_shards: RwLock<BTreeMap<WeekKey, (u64, Arc<RwLock<Option<Database>>>)>>,
+    /// Serializes cold shard opens/creations against `try_drop_shard_if` unlinks.
+    lifecycle_lock: Mutex<()>,
+    access_seq: AtomicU64,
     per_shard_cache_bytes: usize,
 }
 
 impl ShardManager {
+    fn next_seq(&self) -> u64 {
+        self.access_seq.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn evict_cold_shards_locked(
+        map: &mut BTreeMap<WeekKey, (u64, Arc<RwLock<Option<Database>>>)>,
+        keep: WeekKey,
+        current_week: WeekKey,
+    ) {
+        while map.len() > MAX_OPEN_SHARDS {
+            let victim = map
+                .iter()
+                .filter(|(&wk, (_, handle))| {
+                    wk != keep && wk != current_week && Arc::strong_count(handle) == 1
+                })
+                .min_by_key(|(_, (seq, _))| *seq)
+                .map(|(&wk, _)| wk);
+            let Some(victim_key) = victim else {
+                break;
+            };
+            if let Some((_, handle)) = map.remove(&victim_key) {
+                if let Some(mut slot) = handle.try_write() {
+                    let db = slot.take();
+                    drop(db);
+                }
+            }
+        }
+    }
+
     /// Build a shard manager for a file-backed `TimeSeriesStore`.
-    /// Discovers and opens any pre-existing `YYYY-Www.redb` shards, without
-    /// creating the shard directory until the first sharded write.
+    /// Discovers all pre-existing `YYYY-Www.redb` shards and eagerly opens only
+    /// up to `MAX_OPEN_SHARDS` newest valid shards, skipping corrupt files.
     pub(super) fn open_existing(base_path: &Path) -> Result<Self, Error> {
         let parent = base_path
             .parent()
@@ -108,9 +213,11 @@ impl ShardManager {
             .unwrap_or("telemetry");
         let shard_dir = parent.join(format!("{stem}_shards"));
         let per_shard_cache_bytes =
-            (telemetry_cache_size_bytes() / 4).clamp(4 * 1024 * 1024, 64 * 1024 * 1024);
+            (telemetry_cache_size_bytes() / 16).clamp(4 * 1024 * 1024, 16 * 1024 * 1024);
 
+        let mut known = BTreeSet::new();
         let mut map = BTreeMap::new();
+        let access_seq = AtomicU64::new(0);
         if shard_dir.is_dir() {
             let mut found = Vec::new();
             for entry in std::fs::read_dir(&shard_dir)? {
@@ -127,32 +234,127 @@ impl ShardManager {
                 }
             }
             found.sort_by_key(|(wk, _)| *wk);
-            for (wk, path) in found {
+            let eager_start = found.len().saturating_sub(MAX_OPEN_SHARDS);
+            for (idx, (wk, path)) in found.into_iter().enumerate() {
+                if idx < eager_start {
+                    known.insert(wk);
+                    continue;
+                }
                 let mut builder = Database::builder();
                 builder.set_cache_size(per_shard_cache_bytes);
-                let db = builder.open(&path)?;
-                crate::schema::check_or_stamp(&db)
-                    .map_err(|e| Error::Storage(format!("shard schema version: {e}")))?;
-                map.insert(wk, Arc::new(RwLock::new(db)));
+                match builder.open(&path) {
+                    Ok(db) => {
+                        if let Err(e) = crate::schema::check_or_stamp(&db) {
+                            tracing::error!(
+                                category = "storage",
+                                shard = %wk.filename(),
+                                error = %e,
+                                "Skipping incompatible telemetry shard during startup"
+                            );
+                            continue;
+                        }
+                        known.insert(wk);
+                        let seq = access_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                        map.insert(wk, (seq, Arc::new(RwLock::new(Some(db)))));
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            category = "storage",
+                            shard = %wk.filename(),
+                            error = %e,
+                            "Skipping corrupt telemetry shard during startup"
+                        );
+                    }
+                }
             }
         }
 
         Ok(Self {
             shard_dir,
+            known_shards: RwLock::new(known),
             open_shards: RwLock::new(map),
+            lifecycle_lock: Mutex::new(()),
+            access_seq,
             per_shard_cache_bytes,
         })
     }
 
-    /// Return the shard handle for `key`, creating `YYYY-Www.redb` if absent.
-    pub(super) fn get_or_create_shard(&self, key: WeekKey) -> Result<Arc<RwLock<Database>>, Error> {
-        if let Some(existing) = self.open_shards.read().get(&key).cloned() {
-            return Ok(existing);
+    fn get_or_open_known(&self, key: WeekKey) -> Result<Option<DbHandle>, Error> {
+        {
+            let mut open = self.open_shards.write();
+            if let Some((seq, handle)) = open.get_mut(&key) {
+                *seq = self.next_seq();
+                return Ok(Some(DbHandle::Shard(handle.clone())));
+            }
         }
 
-        let mut guard = self.open_shards.write();
-        if let Some(existing) = guard.get(&key).cloned() {
-            return Ok(existing);
+        let _life = self.lifecycle_lock.lock();
+        if !self.known_shards.read().contains(&key) {
+            return Ok(None);
+        }
+        {
+            let mut open = self.open_shards.write();
+            if let Some((seq, handle)) = open.get_mut(&key) {
+                *seq = self.next_seq();
+                return Ok(Some(DbHandle::Shard(handle.clone())));
+            }
+        }
+
+        let shard_path = self.shard_dir.join(key.filename());
+        if !shard_path.is_file() {
+            self.known_shards.write().remove(&key);
+            return Ok(None);
+        }
+
+        let mut builder = Database::builder();
+        builder.set_cache_size(self.per_shard_cache_bytes);
+        let db = match builder.open(&shard_path) {
+            Ok(db) => db,
+            Err(e) => {
+                tracing::error!(
+                    category = "storage",
+                    shard = %key.filename(),
+                    error = %e,
+                    "Failed to open evicted telemetry shard"
+                );
+                return Ok(None);
+            }
+        };
+        if let Err(e) = crate::schema::check_or_stamp(&db) {
+            tracing::error!(
+                category = "storage",
+                shard = %key.filename(),
+                error = %e,
+                "Evicted telemetry shard failed schema check"
+            );
+            return Ok(None);
+        }
+
+        let handle = Arc::new(RwLock::new(Some(db)));
+        let seq = self.next_seq();
+        let mut open = self.open_shards.write();
+        open.insert(key, (seq, handle.clone()));
+        Self::evict_cold_shards_locked(&mut open, key, WeekKey::current_utc());
+        Ok(Some(DbHandle::Shard(handle)))
+    }
+
+    /// Return the shard handle for `key`, creating `YYYY-Www.redb` if absent.
+    pub(super) fn get_or_create_shard(&self, key: WeekKey) -> Result<DbHandle, Error> {
+        {
+            let mut open = self.open_shards.write();
+            if let Some((seq, handle)) = open.get_mut(&key) {
+                *seq = self.next_seq();
+                return Ok(DbHandle::Shard(handle.clone()));
+            }
+        }
+
+        let _life = self.lifecycle_lock.lock();
+        {
+            let mut open = self.open_shards.write();
+            if let Some((seq, handle)) = open.get_mut(&key) {
+                *seq = self.next_seq();
+                return Ok(DbHandle::Shard(handle.clone()));
+            }
         }
 
         std::fs::create_dir_all(&self.shard_dir)?;
@@ -171,55 +373,127 @@ impl ShardManager {
             mark_catalog_ready_new_db(&db)?;
         }
 
-        let handle = Arc::new(RwLock::new(db));
-        guard.insert(key, handle.clone());
-        Ok(handle)
+        self.known_shards.write().insert(key);
+        let handle = Arc::new(RwLock::new(Some(db)));
+        let seq = self.next_seq();
+        let mut open = self.open_shards.write();
+        open.insert(key, (seq, handle.clone()));
+        Self::evict_cold_shards_locked(&mut open, key, WeekKey::current_utc());
+        Ok(DbHandle::Shard(handle))
     }
 
     /// Shards sorted oldest -> newest whose week bounds overlap `[start, end]`.
-    pub(super) fn shards_overlapping(
-        &self,
-        start: i64,
-        end: i64,
-    ) -> Vec<(WeekKey, Arc<RwLock<Database>>)> {
+    pub(super) fn shards_overlapping(&self, start: i64, end: i64) -> Vec<(WeekKey, DbHandle)> {
         if start > end {
             return Vec::new();
         }
-        self.open_shards
+        let keys: Vec<WeekKey> = self
+            .known_shards
             .read()
             .iter()
-            .filter(|(wk, _)| wk.bounds().is_some_and(|(s, e)| e >= start && s <= end))
-            .map(|(wk, db)| (*wk, db.clone()))
+            .copied()
+            .filter(|wk| wk.bounds().is_some_and(|(s, e)| e >= start && s <= end))
+            .collect();
+        let mut out = Vec::with_capacity(keys.len());
+        for wk in keys {
+            if let Ok(Some(h)) = self.get_or_open_known(wk) {
+                out.push((wk, h));
+            }
+        }
+        out
+    }
+
+    /// All known shards sorted chronologically (oldest -> newest).
+    pub(super) fn all_shards(&self) -> Vec<(WeekKey, DbHandle)> {
+        let keys: Vec<WeekKey> = self.known_shards.read().iter().copied().collect();
+        let mut out = Vec::with_capacity(keys.len());
+        for wk in keys {
+            if let Ok(Some(h)) = self.get_or_open_known(wk) {
+                out.push((wk, h));
+            }
+        }
+        out
+    }
+
+    /// Known historical shard week keys on disk without forcing eager DB opens.
+    pub(super) fn closed_weeks_before(&self, current_week: WeekKey) -> Vec<WeekKey> {
+        self.known_shards
+            .read()
+            .iter()
+            .copied()
+            .filter(|wk| *wk < current_week)
             .collect()
     }
 
-    /// All open shards sorted chronologically (oldest -> newest).
-    pub(super) fn all_shards(&self) -> Vec<(WeekKey, Arc<RwLock<Database>>)> {
-        self.open_shards
-            .read()
-            .iter()
-            .map(|(wk, db)| (*wk, db.clone()))
-            .collect()
+    /// Open `key` if known (for retention inspection).
+    pub(super) fn open_known(&self, key: WeekKey) -> Result<Option<DbHandle>, Error> {
+        self.get_or_open_known(key)
     }
 
-    /// Close and delete the shard file for `key` in O(1).
-    pub(super) fn drop_shard(&self, key: WeekKey) -> Result<bool, Error> {
-        let removed = self.open_shards.write().remove(&key);
-        let Some(handle) = removed else {
-            return Ok(false);
-        };
-        // Drop the `Database` handle before unlinking its file on disk.
-        drop(handle);
+    /// Atomically verify `still_expired(&Database)` under exclusive shard write
+    /// ownership, drop the `Database` handle cleanly, and unlink `YYYY-Www.redb`.
+    /// Prevents concurrent writes to ghost inodes and retention TOCTOU loss.
+    pub(super) fn try_drop_shard_if<T, F>(
+        &self,
+        key: WeekKey,
+        still_expired: F,
+    ) -> Result<Option<T>, Error>
+    where
+        F: FnOnce(&Database) -> Result<Option<T>, Error>,
+    {
+        let _life = self.lifecycle_lock.lock();
+        if !self.known_shards.read().contains(&key) {
+            return Ok(None);
+        }
+
         let shard_path = self.shard_dir.join(key.filename());
+        let removed_open = self.open_shards.write().remove(&key);
+        let handle = if let Some((_, h)) = removed_open {
+            h
+        } else {
+            if !shard_path.is_file() {
+                self.known_shards.write().remove(&key);
+                return Ok(None);
+            }
+            let mut builder = Database::builder();
+            builder.set_cache_size(self.per_shard_cache_bytes);
+            let db = builder.open(&shard_path)?;
+            crate::schema::check_or_stamp(&db)
+                .map_err(|e| Error::Storage(format!("shard schema version: {e}")))?;
+            Arc::new(RwLock::new(Some(db)))
+        };
+
+        // Block until every cloned `Arc` reader/writer releases its guard.
+        let mut slot = handle.write();
+        let Some(db_ref) = slot.as_ref() else {
+            self.known_shards.write().remove(&key);
+            return Ok(None);
+        };
+
+        let result = still_expired(db_ref)?;
+        let Some(payload) = result else {
+            // Re-check found live/unexpired data — restore shard into open_shards.
+            let seq = self.next_seq();
+            let mut open = self.open_shards.write();
+            open.insert(key, (seq, handle.clone()));
+            Self::evict_cold_shards_locked(&mut open, key, WeekKey::current_utc());
+            return Ok(None);
+        };
+
+        // Destroy the sole `Database` instance before unlinking on disk.
+        let db = slot.take();
+        drop(db);
+        drop(slot);
+        self.known_shards.write().remove(&key);
         if shard_path.exists() {
             std::fs::remove_file(&shard_path)?;
         }
-        Ok(true)
+        Ok(Some(payload))
     }
 
     /// Summarize on-disk weekly shard count, byte footprint, and UTC week span.
     pub(super) fn stats(&self) -> (usize, u64, Option<String>, Option<String>) {
-        let keys: Vec<WeekKey> = self.open_shards.read().keys().copied().collect();
+        let keys: Vec<WeekKey> = self.known_shards.read().iter().copied().collect();
         if keys.is_empty() {
             return (0, 0, None, None);
         }

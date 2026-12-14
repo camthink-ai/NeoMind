@@ -143,10 +143,13 @@ struct DataCache {
     sums: HashMap<String, u64>,
     /// message_id → first-seen timestamp for TTL expiration & oldest-eviction.
     timestamps: HashMap<String, std::time::Instant>,
+    /// Total buffered payload bytes across all incomplete shards.
+    total_bytes: usize,
 }
 
 impl DataCache {
     const MAX_ENTRIES: usize = 256;
+    const MAX_BUFFERED_BYTES: usize = 4 * 1024 * 1024;
     const ENTRY_TTL: Duration = Duration::from_secs(60);
 
     fn new() -> Self {
@@ -154,6 +157,31 @@ impl DataCache {
             shards: HashMap::new(),
             sums: HashMap::new(),
             timestamps: HashMap::new(),
+            total_bytes: 0,
+        }
+    }
+
+    fn remove_entry(&mut self, key: &str) {
+        if let Some(map) = self.shards.remove(key) {
+            let entry_bytes: usize = map.values().map(Vec::len).sum();
+            self.total_bytes = self.total_bytes.saturating_sub(entry_bytes);
+        }
+        self.sums.remove(key);
+        self.timestamps.remove(key);
+    }
+
+    fn evict_oldest(&mut self, exclude_key: Option<&str>) -> bool {
+        let oldest = self
+            .timestamps
+            .iter()
+            .filter(|(k, _)| Some(k.as_str()) != exclude_key)
+            .min_by_key(|(_, ts)| *ts)
+            .map(|(k, _)| k.clone());
+        if let Some(oldest_key) = oldest {
+            self.remove_entry(&oldest_key);
+            true
+        } else {
+            false
         }
     }
 
@@ -170,9 +198,7 @@ impl DataCache {
             })
             .collect();
         for k in expired {
-            self.shards.remove(&k);
-            self.sums.remove(&k);
-            self.timestamps.remove(&k);
+            self.remove_entry(&k);
         }
     }
 
@@ -186,21 +212,44 @@ impl DataCache {
         sum: u64,
         payload: Vec<u8>,
     ) -> Option<Vec<u8>> {
+        if sum == 0 || payload.len() > Self::MAX_BUFFERED_BYTES {
+            return None;
+        }
+
         let now = std::time::Instant::now();
         self.prune_expired(now);
 
         if !self.shards.contains_key(message_id) && self.shards.len() >= Self::MAX_ENTRIES {
             // Evict oldest incomplete entry to maintain hard bound.
-            if let Some(oldest_key) = self
-                .timestamps
-                .iter()
-                .min_by_key(|(_, ts)| *ts)
-                .map(|(k, _)| k.clone())
-            {
-                self.shards.remove(&oldest_key);
-                self.sums.remove(&oldest_key);
-                self.timestamps.remove(&oldest_key);
+            self.evict_oldest(None);
+        }
+
+        // Account for replacing an existing seq shard if present.
+        let prev_seq_len = self
+            .shards
+            .get(message_id)
+            .and_then(|m| m.get(&seq))
+            .map(Vec::len)
+            .unwrap_or(0);
+        let added_bytes = payload.len().saturating_sub(prev_seq_len);
+        while self.total_bytes.saturating_add(added_bytes) > Self::MAX_BUFFERED_BYTES {
+            if !self.evict_oldest(Some(message_id)) {
+                return None;
             }
+        }
+        // Also check if replacing within this same message exceeds MAX_BUFFERED_BYTES
+        let current_msg_bytes: usize = self
+            .shards
+            .get(message_id)
+            .map(|m| m.values().map(Vec::len).sum())
+            .unwrap_or(0);
+        if current_msg_bytes
+            .saturating_sub(prev_seq_len)
+            .saturating_add(payload.len())
+            > Self::MAX_BUFFERED_BYTES
+        {
+            self.remove_entry(message_id);
+            return None;
         }
 
         self.timestamps.entry(message_id.to_string()).or_insert(now);
@@ -208,7 +257,12 @@ impl DataCache {
         let entry = self.shards.entry(message_id.to_string()).or_default();
         // Last-write-wins per seq; Feishu shouldn't resend differing bytes for
         // the same (message_id, seq), so this is just defensive.
-        entry.insert(seq, payload);
+        if let Some(old) = entry.insert(seq, payload) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+        }
+        if let Some(inserted) = entry.get(&seq) {
+            self.total_bytes = self.total_bytes.saturating_add(inserted.len());
+        }
 
         let expected = *self.sums.get(message_id).unwrap_or(&0);
         if expected > 0 && (entry.len() as u64) >= expected {
@@ -217,10 +271,7 @@ impl DataCache {
             for chunk in entry.values() {
                 merged.extend_from_slice(chunk);
             }
-            let message_id = message_id.to_string();
-            self.shards.remove(&message_id);
-            self.sums.remove(&message_id);
-            self.timestamps.remove(&message_id);
+            self.remove_entry(message_id);
             Some(merged)
         } else {
             None
@@ -241,6 +292,9 @@ pub struct FeishuWsClient {
     client: reqwest::Client,
     /// Cancellation flag: `start()` sets true, `stop()` sets false.
     running: Arc<AtomicBool>,
+    /// Permanent stop guard so a `stop()` arriving before `start_async()` is
+    /// first polled prevents spawning a zombie reconnect loop.
+    stopped: Arc<AtomicBool>,
     /// Handle of the spawned connection loop, so `stop()` can abort it for a
     /// prompt teardown even if it's parked in a long backoff.
     handle: Mutex<Option<JoinHandle<()>>>,
@@ -263,9 +317,13 @@ impl FeishuWsClient {
         Self {
             app_id: app_id.into(),
             app_secret: app_secret.into(),
-            domain: domain.unwrap_or_else(|| DEFAULT_DOMAIN.to_string()),
+            domain: domain
+                .map(|d| d.trim().trim_end_matches('/').to_string())
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| DEFAULT_DOMAIN.to_string()),
             client,
             running: Arc::new(AtomicBool::new(false)),
+            stopped: Arc::new(AtomicBool::new(false)),
             handle: Mutex::new(None),
         }
     }
@@ -275,17 +333,35 @@ impl FeishuWsClient {
         self.running.load(Ordering::SeqCst)
     }
 
-    /// Spawn the connect → ping → dispatch → reconnect loop. Returns
-    /// immediately; the spawned task owns the `event_handler` closure and calls
-    /// it with each fully-assembled event JSON's bytes.
-    ///
-    /// The caller passes `self` as `Arc` and keeps a clone to invoke `stop()`.
-    /// If `start()` is called twice, the second call is a no-op (guard via the
-    /// running flag).
+    /// Spawn the connect → ping → dispatch → reconnect loop with a sync event handler.
     pub async fn start<F>(self: Arc<Self>, event_handler: F)
     where
         F: Fn(Vec<u8>) + Send + Sync + 'static,
     {
+        self.start_async(move |payload| {
+            event_handler(payload);
+            std::future::ready(true)
+        })
+        .await;
+    }
+
+    /// Spawn the connect → ping → dispatch → reconnect loop with an async event handler
+    /// returning `true` if the event was handled/published and should be 200-ACKed.
+    pub async fn start_async<F, Fut>(self: Arc<Self>, event_handler: F)
+    where
+        F: Fn(Vec<u8>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = bool> + Send + 'static,
+    {
+        struct RunningGuard(Arc<AtomicBool>);
+        impl Drop for RunningGuard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         // Guard against double-start: if already running, do nothing.
         if self
             .running
@@ -296,16 +372,17 @@ impl FeishuWsClient {
         }
         let this = self.clone();
         let handle = tokio::spawn(async move {
+            let _guard = RunningGuard(this.running.clone());
             if let Err(e) = this.run_loop(event_handler).await {
                 tracing::error!(error = %e, "feishu ws client loop exited with error");
             }
-            this.running.store(false, Ordering::SeqCst);
         });
         *self.handle.lock().await = Some(handle);
     }
 
     /// Stop the client: flip the flag and abort the spawned task. Idempotent.
     pub async fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
         if let Some(h) = self.handle.lock().await.take() {
             h.abort();
@@ -314,9 +391,10 @@ impl FeishuWsClient {
 
     /// Outer loop: fetch endpoint → connect → run connection until disconnect →
     /// back off → repeat. Respects `running` and `reconnect_count`.
-    async fn run_loop<F>(&self, event_handler: F) -> Result<()>
+    async fn run_loop<F, Fut>(&self, event_handler: F) -> Result<()>
     where
-        F: Fn(Vec<u8>) + Send + Sync + 'static,
+        F: Fn(Vec<u8>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = bool> + Send + 'static,
     {
         let mut attempts: i64 = 0;
         loop {
@@ -327,7 +405,8 @@ impl FeishuWsClient {
             let cfg = match self.fetch_endpoint().await {
                 Ok(c) => c,
                 Err(e) => {
-                    tracing::warn!(error = ?e, "feishu endpoint fetch failed");
+                    let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+                    tracing::warn!(error = %scrubbed, "feishu endpoint fetch failed");
                     attempts += 1;
                     if !self.should_retry(attempts, -1) {
                         return Err(anyhow!(
@@ -335,7 +414,8 @@ impl FeishuWsClient {
                             attempts
                         ));
                     }
-                    self.sleep_interruptible(Duration::from_secs(3)).await;
+                    let delay = self.reconnect_backoff(3, 1, attempts);
+                    self.sleep_interruptible(delay).await;
                     continue;
                 }
             };
@@ -358,7 +438,8 @@ impl FeishuWsClient {
                     tracing::info!("feishu ws connection ended; will reconnect");
                 }
                 Ok(Err(e)) => {
-                    tracing::warn!(error = %e, "feishu ws connect failed");
+                    let scrubbed = crate::manager::scrub_credentials(&e.to_string());
+                    tracing::warn!(error = %scrubbed, "feishu ws connect failed");
                     attempts += 1;
                     if !self.should_retry(attempts, cfg.reconnect_count) {
                         return Err(anyhow!(
@@ -384,10 +465,12 @@ impl FeishuWsClient {
             if !self.running.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            self.sleep_interruptible(
-                self.endpoint_backoff(cfg.reconnect_interval.as_secs(), cfg.reconnect_nonce),
-            )
-            .await;
+            let delay = self.reconnect_backoff(
+                cfg.reconnect_interval.as_secs(),
+                cfg.reconnect_nonce,
+                attempts,
+            );
+            self.sleep_interruptible(delay).await;
         }
     }
 
@@ -406,7 +489,28 @@ impl FeishuWsClient {
         } else {
             rand::thread_rng().gen_range(0..=nonce)
         };
-        Duration::from_secs(interval_secs + jitter)
+        Duration::from_secs(interval_secs.saturating_add(jitter))
+    }
+
+    /// Exponential reconnect backoff capped at 60s when consecutive failures occur.
+    fn reconnect_backoff(&self, base_secs: u64, nonce: u64, attempts: i64) -> Duration {
+        const MAX_BACKOFF_SECS: u64 = 60;
+        if attempts <= 0 {
+            return self
+                .endpoint_backoff(base_secs, nonce)
+                .min(Duration::from_secs(MAX_BACKOFF_SECS));
+        }
+        let exp = (attempts as u32).saturating_sub(1).min(6);
+        let scaled = base_secs
+            .max(1)
+            .saturating_mul(1u64 << exp)
+            .min(MAX_BACKOFF_SECS);
+        let jitter = if nonce == 0 {
+            0
+        } else {
+            rand::thread_rng().gen_range(0..=nonce)
+        };
+        Duration::from_secs(scaled.saturating_add(jitter).min(MAX_BACKOFF_SECS))
     }
 
     /// Sleep that yields to `stop()` quickly (checks `running` every 200ms).
@@ -468,7 +572,7 @@ impl FeishuWsClient {
 
     /// Inner read/ping loop for one WS connection. Returns when the stream ends
     /// or errors (caller then reconnects). Updates `cfg` in place on pong.
-    async fn run_connection<F>(
+    async fn run_connection<F, Fut>(
         &self,
         cfg: &mut EndpointConfig,
         stream: tokio_tungstenite::WebSocketStream<
@@ -476,7 +580,8 @@ impl FeishuWsClient {
         >,
         event_handler: &F,
     ) where
-        F: Fn(Vec<u8>) + Send + Sync + 'static,
+        F: Fn(Vec<u8>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = bool> + Send + 'static,
     {
         use futures::SinkExt as _;
         use futures::StreamExt;
@@ -484,19 +589,8 @@ impl FeishuWsClient {
         let (mut write, mut read) = stream.split();
         let mut cache = DataCache::new();
 
-        // Persistent ping interval. CRITICAL: a `tokio::time::Interval` keeps
-        // its own deadline state across select iterations, so it is NOT reset
-        // when a faster timer (or an incoming message) wins the select. An
-        // earlier attempt recreated `sleep(ping_interval)` each iteration; that
-        // combined with a 500ms liveness tick meant the ping timer was reset
-        // every 500ms and never reached its (1s/30s) deadline — pings were
-        // never sent. `Interval::tick()` futures are stateless; the Interval
-        // holds the schedule.
         let mut ping = tokio::time::interval(cfg.ping_interval);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // tokio's interval fires its first tick immediately; consume it so the
-        // first ping goes out after one full `ping_interval` (matches Feishu's
-        // keepalive cadence, and avoids a spurious ping right at connect).
         let _ = ping.tick().await;
         let mut last_activity = tokio::time::Instant::now();
 
@@ -512,9 +606,11 @@ impl FeishuWsClient {
                     match msg {
                         Some(Ok(Message::Binary(bytes))) => {
                             last_activity = tokio::time::Instant::now();
-                            tracing::info!(len = bytes.len(), "feishu ws received binary frame");
+                            tracing::debug!(len = bytes.len(), "feishu ws received binary frame");
                             let prev_ping = cfg.ping_interval;
-                            self.handle_frame(&mut write, cfg, &mut cache, &bytes, event_handler).await;
+                            if !self.handle_frame(&mut write, cfg, &mut cache, &bytes, event_handler).await {
+                                break;
+                            }
                             if cfg.ping_interval != prev_ping {
                                 ping = tokio::time::interval(cfg.ping_interval);
                                 ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -523,7 +619,6 @@ impl FeishuWsClient {
                         }
                         Some(Ok(Message::Ping(p))) => {
                             last_activity = tokio::time::Instant::now();
-                            // tungstenite auto-pongs at protocol level; ignore explicitly.
                             let _ = p;
                         }
                         Some(Ok(Message::Pong(_))) => {
@@ -535,7 +630,6 @@ impl FeishuWsClient {
                         }
                         Some(Ok(_)) => {
                             last_activity = tokio::time::Instant::now();
-                            // Text / raw frame — pbbp2 only travels as Binary.
                         }
                         Some(Err(e)) => {
                             tracing::warn!(error = %e, "feishu ws read error");
@@ -549,9 +643,21 @@ impl FeishuWsClient {
                 }
                 _ = ping.tick() => {
                     let frame = Frame::ping(0, 0, cfg.service_id);
-                    if let Err(e) = write.send(Message::Binary(frame.encode())).await {
-                        tracing::warn!(error = %e, "feishu ws ping send failed; reconnecting");
-                        break;
+                    match tokio::time::timeout(
+                        Duration::from_secs(10),
+                        write.send(Message::Binary(frame.encode())),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            tracing::warn!(error = %e, "feishu ws ping send failed; reconnecting");
+                            break;
+                        }
+                        Err(_) => {
+                            tracing::warn!("feishu ws ping send timed out after 10s; reconnecting");
+                            break;
+                        }
                     }
                 }
                 _ = tokio::time::sleep_until(liveness_deadline) => {
@@ -565,8 +671,9 @@ impl FeishuWsClient {
         }
     }
 
-    /// Decode + dispatch one binary frame.
-    async fn handle_frame(
+    /// Decode + dispatch one binary frame. Returns `false` if ACK write failed
+    /// (caller must break and reconnect).
+    async fn handle_frame<F, Fut>(
         &self,
         write: &mut futures::stream::SplitSink<
             tokio_tungstenite::WebSocketStream<
@@ -577,35 +684,56 @@ impl FeishuWsClient {
         cfg: &mut EndpointConfig,
         cache: &mut DataCache,
         bytes: &[u8],
-        event_handler: &(dyn Fn(Vec<u8>) + Sync),
-    ) {
+        event_handler: &F,
+    ) -> bool
+    where
+        F: Fn(Vec<u8>) -> Fut + Sync,
+        Fut: std::future::Future<Output = bool> + Send,
+    {
         let frame = match Frame::decode(bytes) {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!(error = ?e, "feishu ws frame decode failed; dropping");
-                return;
+                return true;
             }
         };
         let htype = header_value(&frame, header_key::TYPE).unwrap_or("");
-        tracing::info!(
+        tracing::debug!(
             frame_type = ?frame.frame_type,
             msg_type = %htype,
             has_payload = frame.payload.is_some(),
             "feishu ws frame decoded"
         );
         match frame.frame_type {
-            FrameType::Control => self.handle_control(cfg, &frame),
+            FrameType::Control => {
+                self.handle_control(cfg, &frame);
+                true
+            }
             FrameType::Data => {
                 let started = std::time::Instant::now();
-                let maybe_event = self.handle_data(cache, &frame, event_handler);
-                if maybe_event {
-                    // Acknowledge with processing time (biz_rt, ms).
+                let should_ack = self.handle_data(cache, &frame, event_handler).await;
+                if should_ack {
                     let biz_rt = started.elapsed().as_millis().to_string();
                     let ack = Self::build_ack(&frame, biz_rt);
                     use futures::SinkExt as _;
-                    if let Err(e) = write.send(Message::Binary(ack.encode())).await {
-                        tracing::warn!(error = %e, "feishu ws ack send failed");
+                    match tokio::time::timeout(
+                        Duration::from_secs(10),
+                        write.send(Message::Binary(ack.encode())),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => true,
+                        Ok(Err(e)) => {
+                            tracing::warn!(error = %e, "feishu ws ack send failed; reconnecting");
+                            false
+                        }
+                        Err(_) => {
+                            tracing::warn!("feishu ws ack send timed out after 10s; reconnecting");
+                            false
+                        }
                     }
+                } else {
+                    true
                 }
             }
         }
@@ -644,12 +772,16 @@ impl FeishuWsClient {
 
     /// `data` frame: shard-merge on `type=event`, fire handler on completion.
     /// Returns `true` if the frame should be acked.
-    fn handle_data(
+    async fn handle_data<F, Fut>(
         &self,
         cache: &mut DataCache,
         frame: &Frame,
-        event_handler: &(dyn Fn(Vec<u8>) + Sync),
-    ) -> bool {
+        event_handler: &F,
+    ) -> bool
+    where
+        F: Fn(Vec<u8>) -> Fut + Sync,
+        Fut: std::future::Future<Output = bool> + Send,
+    {
         let htype = header_value(frame, header_key::TYPE).unwrap_or("");
         if htype != message_type::EVENT {
             // Non-event data (e.g. `card`) — still ack per protocol.
@@ -666,23 +798,37 @@ impl FeishuWsClient {
             .and_then(|s| s.parse().ok())
             .unwrap_or(1);
         let payload = frame.payload.clone().unwrap_or_default();
-        tracing::info!(
+        tracing::debug!(
             message_id = %message_id, sum, seq,
             payload_len = payload.len(),
             "feishu ws data event shard received"
         );
 
         if let Some(merged) = cache.insert(&message_id, seq, sum, payload) {
-            tracing::info!(
+            tracing::debug!(
                 message_id = %message_id,
                 merged_len = merged.len(),
                 "feishu ws event fully merged -> invoking handler"
             );
-            event_handler(merged);
+            match tokio::time::timeout(Duration::from_secs(5), event_handler(merged)).await {
+                Ok(true) => return true,
+                Ok(false) => {
+                    tracing::warn!(
+                        message_id = %message_id,
+                        "feishu event handler returned false; skipping 200 ack"
+                    );
+                    return false;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        message_id = %message_id,
+                        "feishu event handler timed out; skipping 200 ack"
+                    );
+                    return false;
+                }
+            }
         }
-        // Ack every received data shard (matches larksuite/node-sdk: each
-        // payload message is acked individually so the server stops retrying
-        // that shard). See module docs for the per-frame ack rationale.
+        // Ack intermediate shards individually so the server stops retrying them.
         true
     }
 
@@ -700,7 +846,7 @@ impl FeishuWsClient {
             payload_encoding: Some("json".to_string()),
             payload_type: None,
             payload: Some(serde_json::to_vec(&serde_json::json!({"code":200})).unwrap_or_default()),
-            log_id_new: None,
+            log_id_new: src.log_id_new.clone(),
         }
     }
 }
@@ -1046,5 +1192,32 @@ mod tests {
             res.is_err(),
             "endpoint fetch must fail on persistent code!=0"
         );
+    }
+
+    #[test]
+    fn data_cache_rejects_zero_sum_and_caps_total_bytes() {
+        let mut c = DataCache::new();
+        assert!(c.insert("bad", 1, 0, b"hi".to_vec()).is_none());
+        assert!(c.shards.is_empty());
+
+        let big = vec![0x61u8; 3 * 1024 * 1024];
+        assert!(c.insert("m1", 1, 2, big.clone()).is_none());
+        assert!(c.total_bytes <= DataCache::MAX_BUFFERED_BYTES);
+
+        // Inserting another 3 MB entry evicts m1 so total_bytes stays <= 4 MB.
+        assert!(c.insert("m2", 1, 2, big).is_none());
+        assert!(c.total_bytes <= DataCache::MAX_BUFFERED_BYTES);
+        assert!(!c.shards.contains_key("m1"));
+    }
+
+    #[test]
+    fn ack_frame_preserves_log_id_new_and_backoff_caps_at_60s() {
+        let mut src = Frame::event(5, 6, 9, "om_x", 1, 1, br#"{"e":"x"}"#.to_vec());
+        src.log_id_new = Some("log-new-99".to_string());
+        let ack = FeishuWsClient::build_ack(&src, "7".to_string());
+        assert_eq!(ack.log_id_new.as_deref(), Some("log-new-99"));
+
+        let client = FeishuWsClient::new("a", "s", None);
+        assert!(client.reconnect_backoff(10, 5, 10) <= Duration::from_secs(60));
     }
 }

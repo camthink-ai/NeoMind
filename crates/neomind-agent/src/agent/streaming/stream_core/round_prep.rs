@@ -1,8 +1,4 @@
-use super::super::intent::{
-    all_tools_were_read_only, build_agent_conclusion_redirect_with_results,
-    build_device_onboarding_redirect, build_list_only_dead_end_prompt,
-};
-use super::super::next_chunk_or_timeout;
+use super::super::{next_chunk_or_timeout_or_interrupt, StreamWait};
 use crate::agent::tool_parser::remove_tool_calls_from_response;
 use crate::agent::types::{AgentEvent, AgentMessage};
 use futures::Stream;
@@ -84,36 +80,18 @@ pub(super) fn run_round_prep<'a>(
                     yield PhaseItem::Event(AgentEvent::system_note(note));
                 }
 
-                // Narration-nudge bookkeeping is separate from the tool-
-                // array `[` hold-back (redirects must not pollute
-                // DegenerateRestore / NarrationNudgeOutcome).
                 rt.round_is_nudge = rt.narration_nudge_pending.is_some();
-                rt.round_forces_tool_array_guard = rt.round_is_nudge
-                    || rt.agent_conclusion_redirect_pending.is_some()
-                    || rt.device_onboarding_redirect_pending.is_some();
-                let forced_continues_used = rt.foreshadow_continues
-                    + rt.narration_nudges
-                    + rt.device_onboarding_redirects
-                    + usize::from(rt.agent_conclusion_redirect_sent);
+                rt.round_forces_tool_array_guard = rt.round_is_nudge;
                 let mut is_generic_tool_followup = false;
                 let context_msg = if rt.guide_recovery_this_round {
                     super::super::guard::guide_recovery_directive().to_string()
                 } else if let Some(trunc_retry) = rt.truncation_retry_pending.take() {
                     trunc_retry
                 } else if let Some(nudge) = rt.narration_nudge_pending.take() {
-                    // Narration-collapse retry: a pointed nudge replaces the
+                    // Foreshadow-continue retry: a pointed nudge replaces the
                     // generic round prompt so the model can't pattern-match
                     // its way around it.
                     nudge
-                } else if let Some(directive) = rt.promise_directive_pending.take() {
-                    // Stated-intent mismatch: same principle — a pointed
-                    // directive replaces the generic round prompt.
-                    directive
-                } else if let Some(redirect) = rt.agent_conclusion_redirect_pending.take() {
-                    // Status-question → latest-execution redirect.
-                    redirect
-                } else if let Some(redirect) = rt.device_onboarding_redirect_pending.take() {
-                    redirect
                 } else if recently_executed.is_empty() {
                     if rt.session_prefers_chinese {
                         format!(
@@ -139,30 +117,6 @@ pub(super) fn run_round_prep<'a>(
                             .join("\n")
                     };
 
-                    // === "LIST-ONLY DEAD END" DETECTION ===
-                    // If the user asked for an action (create/delete/control/enable/etc)
-                    // but all executed tools were read-only (list/get/latest/history),
-                    // inject a FORCED continuation prompt to push the LLM to complete the task.
-                    // At most once per turn (see list_only_dead_end_injected).
-                    let commands_ref: Vec<&str> = rt.recently_executed_commands.iter().map(|s| s.as_str()).collect();
-
-                    // Streak bookkeeping always runs — redirects must not
-                    // skip consecutive_read_only_rounds / failure_guard.
-                    let cmds: Vec<&str> =
-                        rt.recently_executed_commands.iter().map(|s| s.as_str()).collect();
-                    let round_was_read_only =
-                        all_tools_were_read_only(&cmds, &rt.all_round_tool_results);
-                    if rt.list_only_dead_end_injected {
-                        if round_was_read_only {
-                            rt.post_dead_end_read_only_rounds += 1;
-                        } else {
-                            rt.post_dead_end_read_only_rounds = 0;
-                        }
-                    } else if round_was_read_only {
-                        rt.consecutive_read_only_rounds += 1;
-                    } else {
-                        rt.consecutive_read_only_rounds = 0;
-                    }
                     let goal_fact_block = {
                         let state_guard = rt.internal_state.read().await;
                         state_guard
@@ -176,10 +130,6 @@ pub(super) fn run_round_prep<'a>(
                         Some(block) => format!("\n\n{block}"),
                         None => String::new(),
                     };
-                    let action_exit_guard = match rt.skill_action_exit_hint_pending.take() {
-                        Some(hint) => format!("\n\n{}", hint),
-                        None => String::new(),
-                    };
                     let vision_available = rt.llm_interface
                         .is_vision_tool_exposed(
                             rt.has_user_images,
@@ -187,154 +137,48 @@ pub(super) fn run_round_prep<'a>(
                         )
                         .await;
 
-                    // Agent status → latest-execution redirect (default
-                    // policy; independent of behavioral_guards). Prefer
-                    // this over generic continuation when applicable.
-                    let conclusion_redirect_msg = if rt.guards_disabled
-                        || rt.agent_conclusion_redirect_sent
-                        || forced_continues_used >= FORCED_CONTINUE_MAX
-                    {
-                        None
-                    } else {
-                        build_agent_conclusion_redirect_with_results(
+                    is_generic_tool_followup = true;
+                    let tg_frontier_hint = if crate::tool_graph::is_enabled() {
+                        crate::tool_graph::build_frontier_hint_for_turn(
                             &rt.user_message,
-                            &commands_ref,
-                            &rt.all_round_tool_results,
+                            &mut rt.tool_graph_bb,
+                            rt.tg_prior_tools,
+                            vision_available,
                         )
-                    };
-
-                    let tg_onboarding_suppressed = crate::tool_graph::is_enabled()
-                        && (rt.tool_graph_bb.completed_nodes.contains("device:drafts:list")
-                            || rt.tool_graph_bb.ambiguous_write_turn);
-                    let onboarding_redirect_msg = if rt.guards_disabled
-                        || tg_onboarding_suppressed
-                        || rt.device_onboarding_redirects >= DEVICE_ONBOARDING_REDIRECT_MAX
-                        || forced_continues_used >= FORCED_CONTINUE_MAX
-                    {
-                        None
+                        .map(|h| format!("\n\n{h}"))
+                        .unwrap_or_default()
                     } else {
-                        build_device_onboarding_redirect(&rt.user_message, &commands_ref)
+                        String::new()
                     };
-
-                    let dead_end_msg = if rt.guards_disabled
-                        || !rt.behavioral_guards
-                        || rt.list_only_dead_end_injected
-                    {
-                        None
-                    } else {
-                        build_list_only_dead_end_prompt(
-                            &rt.user_message,
-                            &commands_ref,
-                            &rt.all_round_tool_results,
-                            rt.consecutive_read_only_rounds,
+                    if rt.session_prefers_chinese {
+                        format!(
+                            "第 {} 轮处理（请保持与用户一致的中文回复；仅依据上方已有工具结果作答，若结果不足或搜索不可用请如实说明，切勿编造或重复无效搜索）。\n\n\
+                            已执行的工具（结果见上方上下文）：\n{}\n\n\
+                            请先判断：是否还需要更多工具，或已可直接回答？\n\
+                            - 若上方工具结果已包含所需信息 → 立即给出最终中文回复，不要再重复调用工具。\n\
+                            - 若缺少只有用户能提供的信息 → 在最终回复中简洁向用户确认一次，不要猜测或反复搜索。\n\
+                            - 若原始目标尚未端到端完成（预期数据未返回或资源尚未可读）→ 立即执行下一步工具调用，仅列计划不算完成。\n\
+                            - 若需要调用其他工具 → 在一次 JSON 数组中批量调用：[{{\"name\":\"tool\",\"arguments\":{{...}}}}]{}{}",
+                            rt.tool_iteration_count + 1,
+                            executed_summary,
+                            failure_guard,
+                            tg_frontier_hint
                         )
-                    };
-
-                    if let Some(redirect) = conclusion_redirect_msg {
-                        rt.agent_conclusion_redirect_sent = true;
-                        // Mid-turn redirect is decided after the round
-                        // flags above — enable the `[` buffer for this
-                        // round so the forced tool-call array is held.
-                        rt.round_forces_tool_array_guard = true;
-                        rt.guard_ledger.record(
-                            super::super::guard::GuardKind::AgentConclusionRedirect,
-                            super::super::guard::GuardOutcome::Fired,
-                            rt.tool_iteration_count + 1,
-                            "status_without_conclusion",
-                        );
-                        tracing::info!(
-                            round = rt.tool_iteration_count + 1,
-                            "Agent status question without conclusion read — mid-turn redirect"
-                        );
-                        format!("{redirect}{failure_guard}{action_exit_guard}")
-                    } else if let Some(redirect) = onboarding_redirect_msg {
-                        rt.device_onboarding_redirects += 1;
-                        rt.round_forces_tool_array_guard = true;
-                        rt.guard_ledger.record(
-                            super::super::guard::GuardKind::DeviceOnboardingRedirect,
-                            super::super::guard::GuardOutcome::Fired,
-                            rt.tool_iteration_count + 1,
-                            "onboarding_without_create",
-                        );
-                        tracing::info!(
-                            round = rt.tool_iteration_count + 1,
-                            n = rt.device_onboarding_redirects,
-                            "Guided device onboarding without create — mid-turn redirect"
-                        );
-                        format!("{redirect}{failure_guard}{action_exit_guard}")
-                    } else if let Some(dead_end_msg) = dead_end_msg {
-                        rt.list_only_dead_end_injected = true;
-                        rt.guard_ledger.record(
-                            super::super::guard::GuardKind::ListOnlyCoercion,
-                            super::super::guard::GuardOutcome::Fired,
-                            rt.tool_iteration_count + 1,
-                            "only_read_only_commands",
-                        );
-                        dead_end_msg
-                    } else if rt.behavioral_guards
-                        && !rt.guards_disabled
-                        && rt.post_dead_end_read_only_rounds >= 2
-                        && !rt.explore_recovery_nudged
-                    {
-                        rt.explore_recovery_nudged = true;
-                        rt.guard_ledger.record(
-                            super::super::guard::GuardKind::ExploreRecovery,
-                            super::super::guard::GuardOutcome::Fired,
-                            rt.tool_iteration_count + 1,
-                            "read_only_streak",
-                        );
-                        tracing::warn!(
-                            "Read-only explore loop after dead-end continuation \
-                             ({} consecutive rounds) — injecting act-now directive",
-                            rt.post_dead_end_read_only_rounds
-                        );
-                        "You have now listed the relevant CLI surface more than once but the user's action is still not performed. Do NOT call any more list/help/query tools. Either execute the actual action command now with the concrete arguments, or — only if a required value is genuinely missing — ask the user for exactly that value and end your turn.".to_string()
                     } else {
-                        is_generic_tool_followup = action_exit_guard.is_empty();
-                        let tg_frontier_hint = if crate::tool_graph::is_enabled() {
-                            crate::tool_graph::build_frontier_hint_for_turn(
-                                &rt.user_message,
-                                &mut rt.tool_graph_bb,
-                                rt.tg_prior_tools,
-                                vision_available,
-                            )
-                            .map(|h| format!("\n\n{h}"))
-                            .unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
-                        if rt.session_prefers_chinese {
-                            format!(
-                                "第 {} 轮处理（请保持与用户一致的中文回复；仅依据上方已有工具结果作答，若结果不足或搜索不可用请如实说明，切勿编造或重复无效搜索）。\n\n\
-                                已执行的工具（结果见上方上下文）：\n{}\n\n\
-                                请先判断：是否还需要更多工具，或已可直接回答？\n\
-                                - 若上方工具结果已包含所需信息 → 立即给出最终中文回复，不要再重复调用工具。\n\
-                                - 若缺少只有用户能提供的信息 → 在最终回复中简洁向用户确认一次，不要猜测或反复搜索。\n\
-                                - 若原始目标尚未端到端完成（预期数据未返回或资源尚未可读）→ 立即执行下一步工具调用，仅列计划不算完成。\n\
-                                - 若需要调用其他工具 → 在一次 JSON 数组中批量调用：[{{\"name\":\"tool\",\"arguments\":{{...}}}}]{}{}{}",
-                                rt.tool_iteration_count + 1,
-                                executed_summary,
-                                failure_guard,
-                                action_exit_guard,
-                                tg_frontier_hint
-                            )
-                        } else {
-                            format!(
-                                "Round {} of processing.\n\n\
-                                Previously executed tools (results are in context above):\n{}\n\n\
-                                STOP AND THINK: Do you need MORE tools, or can you answer from the results above?\n\
-                                - If tools above already returned the data you need → give the final response NOW. Do NOT call them again.\n\
-                                - If information that ONLY the user can provide is missing → ask ONE concise clarifying question in your final answer; do not guess and do not keep calling tools to search for it.\n\
-                                - If the original goal is NOT yet verified end-to-end (expected data not returned, created resource not yet readable) → continue with the next tool call now — a plan alone is not a completed task.\n\
-                                - If you need different tools → call them in ONE batch using JSON array: [{{\"name\":\"tool\",\"arguments\":{{...}}}}]\n\
-                                - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.{}{}{}",
-                                rt.tool_iteration_count + 1,
-                                executed_summary,
-                                failure_guard,
-                                action_exit_guard,
-                                tg_frontier_hint
-                            )
-                        }
+                        format!(
+                            "Round {} of processing.\n\n\
+                            Previously executed tools (results are in context above):\n{}\n\n\
+                            STOP AND THINK: Do you need MORE tools, or can you answer from the results above?\n\
+                            - If tools above already returned the data you need → give the final response NOW. Do NOT call them again.\n\
+                            - If information that ONLY the user can provide is missing → ask ONE concise clarifying question in your final answer; do not guess and do not keep calling tools to search for it.\n\
+                            - If the original goal is NOT yet verified end-to-end (expected data not returned, created resource not yet readable) → continue with the next tool call now — a plan alone is not a completed task.\n\
+                            - If you need different tools → call them in ONE batch using JSON array: [{{\"name\":\"tool\",\"arguments\":{{...}}}}]\n\
+                            - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.{}{}",
+                            rt.tool_iteration_count + 1,
+                            executed_summary,
+                            failure_guard,
+                            tg_frontier_hint
+                        )
                     }
                 };
 
@@ -434,6 +278,7 @@ pub(super) fn run_round_prep<'a>(
                                 &rt.user_message,
                                 &fallback_prompt,
                                 &summary_history,
+                                false,
                             ).await;
 
                             match summary_result {
@@ -441,10 +286,23 @@ pub(super) fn run_round_prep<'a>(
                                     let mut summary_buf = String::new();
                                     let mut check_bytes = 0usize;
                                     let mut aborted = false;
+                                    let mut interrupted = false;
                                     let mut pin = Box::pin(s);
-                                    while let Some(chunk) =
-                                        next_chunk_or_timeout(&mut pin, rt.safeguards.max_stream_duration).await
-                                    {
+                                    loop {
+                                        let chunk = match next_chunk_or_timeout_or_interrupt(
+                                            &mut pin,
+                                            rt.safeguards.max_stream_duration,
+                                            rt.safeguards.interrupt_signal.as_ref(),
+                                        )
+                                        .await
+                                        {
+                                            StreamWait::Chunk(Some(c)) => c,
+                                            StreamWait::Chunk(None) => break,
+                                            StreamWait::Interrupted => {
+                                                interrupted = true;
+                                                break;
+                                            }
+                                        };
                                         match chunk {
                                             Ok((text, is_thinking)) => {
                                                 if !is_thinking {
@@ -481,6 +339,12 @@ pub(super) fn run_round_prep<'a>(
                                         let mut state = rt.internal_state.write().await;
                                         state.register_response(&cleaned);
                                         state.push_message(AgentMessage::assistant(&cleaned));
+                                    } else if !interrupted {
+                                        tracing::warn!("Fallback summary returned empty content after backend error");
+                                        rt.stream_aborted_on_error = true;
+                                        yield PhaseItem::Event(AgentEvent::error(format!("Processing failed: {}", e)));
+                                    } else {
+                                        rt.stream_aborted_on_error = true;
                                     }
                                 }
                                 Err(se) => {

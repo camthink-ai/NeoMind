@@ -286,24 +286,66 @@ impl MemoryTool {
         format!("{}\n", trimmed)
     }
 
+    /// Format a clear, actionable mismatch error preserving the prefix and
+    /// giving small models safe guidance (avoiding raw `user` PII in error logs).
+    fn text_not_found_error(content: &str, old_text: &str, include_preview: bool) -> ToolError {
+        let mut shown_old: String = old_text.chars().take(120).collect();
+        if old_text.chars().count() > 120 {
+            shown_old.push_str("...");
+        }
+        let total_chars = content.chars().count();
+        if total_chars == 0 {
+            return ToolError::InvalidArguments(format!(
+                "Text '{}' not found in content. Target is empty (0 chars); use action='append' or action='rewrite'.",
+                shown_old
+            ));
+        }
+        if !include_preview {
+            return ToolError::InvalidArguments(format!(
+                "Text '{}' not found in content. Target has {} chars; call memory(action='read', ...) first to inspect exact text.",
+                shown_old, total_chars
+            ));
+        }
+        let mut preview: String = content.chars().take(240).collect();
+        if total_chars > 240 {
+            preview.push_str("...");
+        }
+        let preview_oneline = preview.replace('\r', "").replace('\n', " ⏎ ");
+        ToolError::InvalidArguments(format!(
+            "Text '{}' not found in content. Call memory(action='read', ...) first to copy exact text ({} chars total). Start of content: {}",
+            shown_old, total_chars, preview_oneline
+        ))
+    }
+
     /// Find and replace text in content (first occurrence only).
-    fn replace_in_content(content: &str, old_text: &str, new_text: &str) -> Result<String> {
+    fn replace_in_content_for_target(
+        target: &str,
+        content: &str,
+        old_text: &str,
+        new_text: &str,
+    ) -> Result<String> {
         if !content.contains(old_text) {
-            return Err(ToolError::InvalidArguments(format!(
-                "Text '{}' not found in content",
-                old_text
-            )));
+            return Err(Self::text_not_found_error(
+                content,
+                old_text,
+                target != "user",
+            ));
         }
         Ok(content.replacen(old_text, new_text, 1))
     }
 
     /// Find and remove text from content (first occurrence only).
-    fn remove_from_content(content: &str, old_text: &str) -> Result<String> {
+    fn remove_from_content_for_target(
+        target: &str,
+        content: &str,
+        old_text: &str,
+    ) -> Result<String> {
         if !content.contains(old_text) {
-            return Err(ToolError::InvalidArguments(format!(
-                "Text '{}' not found in content",
-                old_text
-            )));
+            return Err(Self::text_not_found_error(
+                content,
+                old_text,
+                target != "user",
+            ));
         }
         Ok(content.replacen(old_text, "", 1))
     }
@@ -765,7 +807,10 @@ impl Tool for MemoryTool {
                     ToolError::InvalidArguments("content is required for replace".into())
                 })?;
                 let old_text = args["old_text"].as_str().ok_or_else(|| {
-                    ToolError::InvalidArguments("old_text is required for replace".into())
+                    ToolError::InvalidArguments(
+                        "old_text is required for replace. Call memory(action='read', ...) first to inspect exact text to match, or use action='rewrite' to replace the entire target."
+                            .into(),
+                    )
                 })?;
 
                 let store = self.store.write().await;
@@ -775,7 +820,9 @@ impl Tool for MemoryTool {
                         &store,
                         agent_id.as_deref(),
                         custom_name,
-                        |existing| Self::replace_in_content(existing, old_text, content),
+                        |existing| {
+                            Self::replace_in_content_for_target(target, existing, old_text, content)
+                        },
                     )
                     .await?;
                     format!("Replaced in custom:{} ({} chars)", custom_name, new_chars)
@@ -783,7 +830,9 @@ impl Tool for MemoryTool {
                     match target {
                         "user" | "knowledge" | "procedures" => {
                             let new_chars = Self::modify_persisted(&store, target, |existing| {
-                                Self::replace_in_content(existing, old_text, content)
+                                Self::replace_in_content_for_target(
+                                    target, existing, old_text, content,
+                                )
                             })
                             .await?;
                             format!("Replaced in {} ({} chars)", target, new_chars)
@@ -791,7 +840,9 @@ impl Tool for MemoryTool {
                         "session" => {
                             let session_id = self.require_session_id().await?;
                             let existing = store.read_session_file(&session_id, "notes").await?;
-                            let new_content = Self::replace_in_content(&existing, old_text, content)?;
+                            let new_content = Self::replace_in_content_for_target(
+                                target, &existing, old_text, content,
+                            )?;
                             store
                                 .write_session_file(&session_id, "notes", &new_content)
                                 .await?;
@@ -815,7 +866,10 @@ impl Tool for MemoryTool {
             }
             "remove" => {
                 let old_text = args["old_text"].as_str().ok_or_else(|| {
-                    ToolError::InvalidArguments("old_text is required for remove".into())
+                    ToolError::InvalidArguments(
+                        "old_text is required for remove. Call memory(action='read', ...) first to inspect exact text to match, or use action='rewrite' to clear/overwrite."
+                            .into(),
+                    )
                 })?;
 
                 let store = self.store.write().await;
@@ -825,7 +879,7 @@ impl Tool for MemoryTool {
                         &store,
                         agent_id.as_deref(),
                         custom_name,
-                        |existing| Self::remove_from_content(existing, old_text),
+                        |existing| Self::remove_from_content_for_target(target, existing, old_text),
                     )
                     .await?;
                     format!("Removed from custom:{} ({} chars)", custom_name, new_chars)
@@ -833,7 +887,7 @@ impl Tool for MemoryTool {
                     match target {
                         "user" | "knowledge" | "procedures" => {
                             let new_chars = Self::modify_persisted(&store, target, |existing| {
-                                Self::remove_from_content(existing, old_text)
+                                Self::remove_from_content_for_target(target, existing, old_text)
                             })
                             .await?;
                             format!("Removed from {} ({} chars)", target, new_chars)
@@ -841,7 +895,9 @@ impl Tool for MemoryTool {
                         "session" => {
                             let session_id = self.require_session_id().await?;
                             let existing = store.read_session_file(&session_id, "notes").await?;
-                            let new_content = Self::remove_from_content(&existing, old_text)?;
+                            let new_content = Self::remove_from_content_for_target(
+                                target, &existing, old_text,
+                            )?;
                             store
                                 .write_session_file(&session_id, "notes", &new_content)
                                 .await?;
@@ -1200,5 +1256,67 @@ mod tests {
             "preview must be a substantial sample, got {} chars",
             preview.chars().count()
         );
+    }
+
+    #[tokio::test]
+    async fn test_replace_and_remove_errors_carry_read_and_preview_hints() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let store = neomind_storage::MarkdownMemoryStore::new(temp.path());
+        store.init().unwrap();
+        let tool = MemoryTool::new(std::sync::Arc::new(tokio::sync::RwLock::new(store)));
+
+        tool.execute(serde_json::json!({
+            "action": "rewrite",
+            "target": "knowledge",
+            "content": "- preferred language: zh-CN\n"
+        }))
+        .await
+        .unwrap();
+        tool.execute(serde_json::json!({
+            "action": "rewrite",
+            "target": "user",
+            "content": "- secret_note: sensitive\n"
+        }))
+        .await
+        .unwrap();
+
+        let missing_old = tool
+            .execute(serde_json::json!({
+                "action": "replace",
+                "target": "knowledge",
+                "content": "- preferred language: en-US\n"
+            }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(missing_old.contains("old_text is required for replace"));
+        assert!(missing_old.contains("action='read'"), "{missing_old}");
+
+        let not_found = tool
+            .execute(serde_json::json!({
+                "action": "remove",
+                "target": "knowledge",
+                "old_text": "nonexistent line"
+            }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(not_found.contains("Text 'nonexistent line' not found in content"));
+        assert!(
+            not_found.contains("preferred language: zh-CN"),
+            "{not_found}"
+        );
+
+        let user_err = tool
+            .execute(serde_json::json!({
+                "action": "remove",
+                "target": "user",
+                "old_text": "missing"
+            }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(user_err.contains("Text 'missing' not found in content"));
+        assert!(!user_err.contains("sensitive"), "{user_err}");
     }
 }

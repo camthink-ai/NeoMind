@@ -353,14 +353,11 @@ impl Tool for FileEditTool {
                 resolved.display()
             ),
         });
-        if let Some((shell_path, suffix)) =
-            super::file_write::build_shell_path_hint(self.validator.data_dir(), &resolved)
-        {
-            payload["shell_path"] = serde_json::Value::String(shell_path);
-            if let Some(msg) = payload["message"].as_str() {
-                payload["message"] = serde_json::Value::String(format!("{msg}{suffix}"));
-            }
-        }
+        super::file_write::apply_shell_path_hint(
+            self.validator.data_dir(),
+            &resolved,
+            &mut payload,
+        );
         Ok(ToolOutput::success(payload))
     }
 }

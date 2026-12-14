@@ -62,31 +62,37 @@ impl WeComChannel {
     }
 
     fn format_message(&self, message: &Message) -> serde_json::Value {
-        let severity_color = match message.severity {
-            MessageSeverity::Info => "info",
-            MessageSeverity::Warning => "warning",
-            MessageSeverity::Critical => "warning",
-            MessageSeverity::Emergency => "warning",
+        let (severity_emoji, severity_color) = match message.severity {
+            MessageSeverity::Info => ("ℹ️", "info"),
+            MessageSeverity::Warning => ("⚠️", "warning"),
+            MessageSeverity::Critical => ("🔴", "warning"),
+            MessageSeverity::Emergency => ("🚨", "warning"),
         };
 
         let severity_tag = format!(
-            "<font color=\"{}\">{}</font>",
+            "<font color=\"{}\">{} {}</font>",
             severity_color,
+            severity_emoji,
             message.severity.as_str().to_uppercase()
         );
+        let display_source = super::format::format_display_source(message);
+        let local_time = super::format::format_local_timestamp(&message.timestamp);
+        let body_md = super::format::markdown_tables_to_list(&message.message);
 
         let content = format!(
-            "### {title}\n\
+            "### {emoji} {title}\n\
              > Severity: {severity_tag}\n\
              > Source: {source}\n\
              > Time: {time}\n\n\
              {body}",
+            emoji = severity_emoji,
             title = message.title,
             severity_tag = severity_tag,
-            source = message.source,
-            time = message.timestamp.format("%Y-%m-%d %H:%M:%S"),
-            body = message.message,
+            source = display_source,
+            time = local_time,
+            body = body_md,
         );
+        let content = super::format::truncate_utf8_bytes(&content, 4050);
 
         serde_json::json!({
             "msgtype": "markdown",
@@ -142,10 +148,11 @@ impl super::ChannelFactory for WeComChannelFactory {
         // WeCom's console shows the robot's whole webhook address and nothing
         // named "key", so accept either it or the bare key.
         let key = normalize_webhook_key(raw).ok_or_else(|| {
-            Error::InvalidConfiguration(format!(
+            Error::InvalidConfiguration(
                 "Invalid key: expected the group robot's webhook address \
-                 (https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…) or the key itself, got {raw:?}"
-            ))
+                 (https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…) or the key itself"
+                    .to_string(),
+            )
         })?;
 
         let name = config
@@ -264,8 +271,26 @@ mod tests {
 
         assert_eq!(body["msgtype"], "markdown");
         let content = body["markdown"]["content"].as_str().unwrap();
-        assert!(content.contains("Test Alert"));
+        assert!(content.contains("### ⚠️ Test Alert"));
         assert!(content.contains("WARNING"));
         assert!(content.contains("sensor_1"));
+
+        // Differentiate Warning vs Critical/Emergency and enforce <= 4050 bytes.
+        let mut crit = make_test_message();
+        crit.severity = MessageSeverity::Critical;
+        crit.message = "数据异常".repeat(1500);
+        let crit_body = channel.format_message(&crit);
+        let crit_content = crit_body["markdown"]["content"].as_str().unwrap();
+        assert!(crit_content.contains("🔴 CRITICAL"));
+        assert!(crit_content.len() <= 4050);
+
+        // No raw credential echo in factory error.
+        let factory = WeComChannelFactory;
+        let err = factory
+            .create(&serde_json::json!({ "key": "https://evil.com/secret-wecom-key" }))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(!err.contains("secret-wecom-key"), "{err}");
     }
 }

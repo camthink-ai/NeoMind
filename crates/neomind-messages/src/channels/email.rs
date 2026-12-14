@@ -21,20 +21,6 @@ fn html_escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Wrapper for SmtpTransport that implements Debug and Clone.
-#[cfg(feature = "email")]
-#[derive(Clone)]
-struct SmtpTransportHandle {
-    inner: Arc<std::sync::Mutex<lettre::SmtpTransport>>,
-}
-
-#[cfg(feature = "email")]
-impl std::fmt::Debug for SmtpTransportHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SmtpTransportHandle").finish()
-    }
-}
-
 /// How a TLS SMTP session is established. Port 465 speaks TLS from the first
 /// byte (implicit TLS / SMTPS); 587 and 25 start plaintext and upgrade via
 /// STARTTLS. lettre models these as `Tls::Wrapper` and `Tls::Required`
@@ -73,6 +59,7 @@ fn build_smtp_transport(
     username: String,
     password: String,
     use_tls: bool,
+    tls_mode_override: Option<SmtpTlsMode>,
 ) -> std::result::Result<lettre::SmtpTransport, Error> {
     let creds = lettre::transport::smtp::authentication::Credentials::new(username, password);
 
@@ -82,15 +69,18 @@ fn build_smtp_transport(
 
         let tls_params = TlsParametersBuilder::new(smtp_server.to_string())
             .build()
-            .map_err(|e| Error::SendFailed(format!("Failed to build TLS params: {}", e)))?;
+            .map_err(|e| {
+                Error::InvalidConfiguration(format!("Failed to build TLS params: {}", e))
+            })?;
 
-        let tls = match tls_mode_for_port(smtp_port) {
+        let mode = tls_mode_override.unwrap_or_else(|| tls_mode_for_port(smtp_port));
+        let tls = match mode {
             SmtpTlsMode::ImplicitTls => Tls::Wrapper(tls_params),
             SmtpTlsMode::StartTls => Tls::Required(tls_params),
         };
 
         Ok(lettre::SmtpTransport::relay(smtp_server)
-            .map_err(|e| Error::SendFailed(format!("Invalid SMTP server: {}", e)))?
+            .map_err(|e| Error::InvalidConfiguration(format!("Invalid SMTP server: {}", e)))?
             .port(smtp_port)
             .tls(tls)
             .credentials(creds)
@@ -118,8 +108,9 @@ pub struct EmailChannel {
     from_address: String,
     to_addresses: Vec<String>,
     use_tls: bool,
-    /// Cached SMTP transport for reuse.
-    transport: Option<SmtpTransportHandle>,
+    tls_mode_override: Option<SmtpTlsMode>,
+    /// Cached SMTP transport for reuse (`SmtpTransport` is `Send + Sync` without a Mutex).
+    transport: Option<Arc<lettre::SmtpTransport>>,
 }
 
 #[cfg(feature = "email")]
@@ -155,11 +146,10 @@ impl EmailChannel {
             username.clone(),
             password.clone(),
             true,
+            None,
         )
         .ok()
-        .map(|t| SmtpTransportHandle {
-            inner: Arc::new(std::sync::Mutex::new(t)),
-        });
+        .map(Arc::new);
 
         Self {
             name,
@@ -171,8 +161,65 @@ impl EmailChannel {
             from_address,
             to_addresses: Vec::new(),
             use_tls: true,
+            tls_mode_override: None,
             transport,
         }
+    }
+
+    #[allow(dead_code)]
+    fn try_new(
+        name: String,
+        from_address: String,
+        smtp_server: String,
+        smtp_port: u16,
+        username: String,
+        password: String,
+    ) -> Result<Self> {
+        Self::try_new_with_tls(
+            name,
+            from_address,
+            smtp_server,
+            smtp_port,
+            username,
+            password,
+            true,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_new_with_tls(
+        name: String,
+        from_address: String,
+        smtp_server: String,
+        smtp_port: u16,
+        username: String,
+        password: String,
+        use_tls: bool,
+        tls_mode_override: Option<SmtpTlsMode>,
+    ) -> Result<Self> {
+        let transport = build_smtp_transport(
+            &smtp_server,
+            smtp_port,
+            username.clone(),
+            password.clone(),
+            use_tls,
+            tls_mode_override,
+        )?;
+
+        Ok(Self {
+            name,
+            enabled: true,
+            smtp_server,
+            smtp_port,
+            username,
+            password,
+            from_address,
+            to_addresses: Vec::new(),
+            use_tls,
+            tls_mode_override,
+            transport: Some(Arc::new(transport)),
+        })
     }
 
     pub fn add_recipient(mut self, address: String) -> Self {
@@ -197,17 +244,17 @@ impl EmailChannel {
 
     pub fn without_tls(mut self) -> Self {
         self.use_tls = false;
+        self.tls_mode_override = None;
         self.transport = build_smtp_transport(
             &self.smtp_server,
             self.smtp_port,
             self.username.clone(),
             self.password.clone(),
             false,
+            None,
         )
         .ok()
-        .map(|t| SmtpTransportHandle {
-            inner: Arc::new(std::sync::Mutex::new(t)),
-        });
+        .map(Arc::new);
         self
     }
 
@@ -225,8 +272,11 @@ impl EmailChannel {
     }
 
     fn build_email_body(&self, message: &Message) -> String {
-        // Build message content section
-        let message_content = html_escape(&message.message);
+        // Build XSS-safe HTML from Markdown report content
+        let message_content = super::format::markdown_to_email_html(&message.message);
+        let display_source = super::format::format_display_source(message);
+        let local_time = super::format::format_local_timestamp(&message.timestamp);
+        let severity_upper = message.severity.as_str().to_uppercase();
 
         // Severity colors using orange accent theme
         let (severity_color, severity_bg, severity_border) = match message.severity {
@@ -245,7 +295,7 @@ impl EmailChannel {
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
         body {{ font-family: Arial, Helvetica, sans-serif; background-color: #f8f9fa; color: #333; line-height: 1.6; }}
-        .email-container {{ max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }}
+        .email-container {{ max-width: 640px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }}
         .header {{ background-color: #1a1a1a; color: #ffffff; padding: 24px 32px; text-align: center; }}
         .header h1 {{ font-size: 24px; font-weight: bold; margin-bottom: 4px; }}
         .header p {{ font-size: 12px; color: #888; letter-spacing: 2px; text-transform: uppercase; }}
@@ -258,7 +308,10 @@ impl EmailChannel {
         .meta-row {{ display: flex; margin-bottom: 8px; font-size: 14px; }}
         .meta-label {{ color: #888; width: 80px; flex-shrink: 0; }}
         .meta-value {{ color: #333; font-weight: 500; }}
-        .message-body {{ font-size: 15px; color: #555; line-height: 1.7; padding: 16px; background-color: #ffffff; border-radius: 4px; }}
+        .message-body {{ font-size: 15px; color: #444; line-height: 1.7; padding: 16px; background-color: #ffffff; border-radius: 4px; white-space: normal; word-break: break-word; }}
+        .message-body p {{ margin: 8px 0; white-space: pre-wrap; }}
+        .message-body table {{ border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 14px; }}
+        .message-body th, .message-body td {{ border: 1px solid #dee2e6; padding: 8px 12px; text-align: left; }}
         .footer {{ background-color: #1a1a1a; color: #888; padding: 24px 32px; text-align: center; }}
         .footer p {{ font-size: 13px; margin-bottom: 8px; }}
         .footer a {{ color: #e67e22; text-decoration: none; }}
@@ -290,14 +343,11 @@ impl EmailChannel {
                     </div>
                 </div>
                 <div class="divider"></div>
-                <div class="message-body">
-                    {}
-                </div>
+                <div class="message-body">{}</div>
             </div>
         </div>
         <div class="footer">
-            <p>This email was automatically sent by NeoMind Platform</p>
-            <p>© 2024 NeoMind Edge AI Platform. All rights reserved.</p>
+            <p>This email was automatically sent by NeoMind Edge AI Platform.</p>
         </div>
     </div>
 </body>
@@ -311,9 +361,9 @@ impl EmailChannel {
             // recipients' clients. Only severity/timestamp are trusted here.
             html_escape(&message.title),
             severity_color,
-            message.severity.as_str(),
-            message.timestamp.format("%Y-%m-%d %H:%M:%S"),
-            html_escape(&message.source),
+            severity_upper,
+            html_escape(&local_time),
+            html_escape(&display_source),
             message_content,
         )
     }
@@ -344,7 +394,21 @@ impl MessageChannel for EmailChannel {
         }
 
         let html_body = self.build_email_body(message);
-        let subject = format!("[{}] {}", message.severity, message.title);
+        let severity_upper = message.severity.as_str().to_uppercase();
+        // Strip CR/LF from subject to prevent email header injection.
+        let subject: String = format!("[{}] {}", severity_upper, message.title)
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        let plain_body = format!(
+            "[{}] {}\nSeverity: {}\nSource: {}\nTime: {}\n\n{}",
+            severity_upper,
+            message.title,
+            severity_upper,
+            super::format::format_display_source(message),
+            super::format::format_local_timestamp(&message.timestamp),
+            message.message,
+        );
 
         let from_mailbox: lettre::message::Mailbox = self
             .from_address
@@ -368,7 +432,7 @@ impl MessageChannel for EmailChannel {
                     .singlepart(
                         lettre::message::SinglePart::builder()
                             .header(lettre::message::header::ContentType::TEXT_PLAIN)
-                            .body(format!("{}\n\n{}", message.title, message.message)),
+                            .body(plain_body),
                     )
                     .singlepart(
                         lettre::message::SinglePart::builder()
@@ -383,18 +447,24 @@ impl MessageChannel for EmailChannel {
         let username = self.username.clone();
         let password = self.password.clone();
         let use_tls = self.use_tls;
+        let tls_mode_override = self.tls_mode_override;
         let transport = self.transport.clone();
 
         tokio::task::spawn_blocking(move || {
-            if let Some(handle) = transport {
-                // Reuse cached transport
-                let guard = handle.inner.lock().unwrap();
-                lettre::Transport::send(&*guard, &email)
+            if let Some(mailer) = transport {
+                // Reuse cached transport directly (`SmtpTransport` is Send + Sync)
+                lettre::Transport::send(mailer.as_ref(), &email)
                     .map_err(|e| Error::SendFailed(format!("Failed to send email: {}", e)))?;
             } else {
-                // Fallback: build transport on-the-fly (should not normally happen)
-                let mailer =
-                    build_smtp_transport(&smtp_server, smtp_port, username, password, use_tls)?;
+                // Fallback: build transport on-the-fly (only when constructed via EmailChannel::new with invalid config)
+                let mailer = build_smtp_transport(
+                    &smtp_server,
+                    smtp_port,
+                    username,
+                    password,
+                    use_tls,
+                    tls_mode_override,
+                )?;
                 lettre::Transport::send(&mailer, &email)
                     .map_err(|e| Error::SendFailed(format!("Failed to send email: {}", e)))?;
             }
@@ -428,23 +498,33 @@ impl super::ChannelFactory for EmailChannelFactory {
         let smtp_server = config
             .get("smtp_server")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| Error::InvalidConfiguration("Missing smtp_server".to_string()))?;
 
-        // Support both number and string types for smtp_port
-        let smtp_port = config
+        // Support both number and string types for smtp_port, validating 1..=65535
+        let smtp_port_u64 = config
             .get("smtp_port")
             .and_then(|v| {
                 if let Some(n) = v.as_u64() {
                     Some(n)
                 } else if let Some(s) = v.as_str() {
-                    s.parse::<u64>().ok()
+                    s.trim().parse::<u64>().ok()
                 } else {
                     None
                 }
             })
             .ok_or_else(|| {
                 Error::InvalidConfiguration("Missing or invalid smtp_port".to_string())
-            })? as u16;
+            })?;
+        let smtp_port = u16::try_from(smtp_port_u64)
+            .ok()
+            .filter(|&p| p >= 1)
+            .ok_or_else(|| {
+                Error::InvalidConfiguration(
+                    "Invalid smtp_port: must be between 1 and 65535".to_string(),
+                )
+            })?;
 
         let username = config
             .get("username")
@@ -461,8 +541,54 @@ impl super::ChannelFactory for EmailChannelFactory {
         let from_address = config
             .get("from_address")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| Error::InvalidConfiguration("Missing from_address".to_string()))?
             .to_string();
+        from_address
+            .parse::<lettre::message::Mailbox>()
+            .map_err(|e| Error::InvalidConfiguration(format!("Invalid from_address: {}", e)))?;
+
+        let mut recipients = Vec::new();
+        if let Some(recips) = config.get("recipients") {
+            if let Some(arr) = recips.as_array() {
+                for addr in arr {
+                    if let Some(str_addr) = addr.as_str() {
+                        let trimmed = str_addr.trim();
+                        if !trimmed.is_empty() {
+                            trimmed.parse::<lettre::message::Mailbox>().map_err(|e| {
+                                Error::InvalidConfiguration(format!(
+                                    "Invalid recipient address '{}': {}",
+                                    trimmed, e
+                                ))
+                            })?;
+                            recipients.push(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        let (use_tls, tls_mode_override) = match config.get("tls_mode").and_then(|v| v.as_str()) {
+            Some(mode) => match mode.trim().to_ascii_lowercase().as_str() {
+                "implicit" => (true, Some(SmtpTlsMode::ImplicitTls)),
+                "starttls" => (true, Some(SmtpTlsMode::StartTls)),
+                "none" => (false, None),
+                other => {
+                    return Err(Error::InvalidConfiguration(format!(
+                        "Invalid tls_mode '{}': expected 'starttls', 'implicit', or 'none'",
+                        other
+                    )));
+                }
+            },
+            None => {
+                let use_tls = config
+                    .get("use_tls")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                (use_tls, None)
+            }
+        };
 
         let name = config
             .get("name")
@@ -470,32 +596,17 @@ impl super::ChannelFactory for EmailChannelFactory {
             .unwrap_or("email")
             .to_string();
 
-        let mut channel = EmailChannel::new(
+        let mut channel = EmailChannel::try_new_with_tls(
             name,
+            from_address,
             smtp_server.to_string(),
             smtp_port,
             username,
             password,
-            from_address,
-        );
-
-        if let Some(recipients) = config.get("recipients") {
-            if let Some(arr) = recipients.as_array() {
-                for addr in arr {
-                    if let Some(str_addr) = addr.as_str() {
-                        channel = channel.add_recipient(str_addr.to_string());
-                    }
-                }
-            }
-        }
-
-        if !config
-            .get("use_tls")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true)
-        {
-            channel = channel.without_tls();
-        }
+            use_tls,
+            tls_mode_override,
+        )?
+        .with_recipients(recipients);
 
         if !config
             .get("enabled")
@@ -523,5 +634,70 @@ mod tests {
         assert_eq!(tls_mode_for_port(465), SmtpTlsMode::ImplicitTls);
         assert_eq!(tls_mode_for_port(587), SmtpTlsMode::StartTls);
         assert_eq!(tls_mode_for_port(25), SmtpTlsMode::StartTls);
+    }
+
+    #[test]
+    fn email_validates_port_mailboxes_tls_mode_and_renders_markdown_html() {
+        use crate::channels::ChannelFactory;
+
+        let factory = EmailChannelFactory;
+        let base = serde_json::json!({
+            "smtp_server": "smtp.example.com",
+            "smtp_port": 587,
+            "username": "bot@example.com",
+            "password": "secret",
+            "from_address": "bot@example.com",
+            "recipients": ["ops@example.com"]
+        });
+
+        // Out-of-range ports rejected
+        let mut bad_port = base.clone();
+        bad_port["smtp_port"] = serde_json::json!(70000);
+        assert!(factory.create(&bad_port).is_err());
+
+        let mut zero_port = base.clone();
+        zero_port["smtp_port"] = serde_json::json!(0);
+        assert!(factory.create(&zero_port).is_err());
+
+        // Invalid mailboxes rejected
+        let mut bad_from = base.clone();
+        bad_from["from_address"] = serde_json::json!("not-an-email");
+        assert!(factory.create(&bad_from).is_err());
+
+        let mut bad_recip = base.clone();
+        bad_recip["recipients"] = serde_json::json!(["bad-addr"]);
+        assert!(factory.create(&bad_recip).is_err());
+
+        // tls_mode variants
+        for mode in ["starttls", "implicit", "none"] {
+            let mut cfg = base.clone();
+            cfg["tls_mode"] = serde_json::json!(mode);
+            assert!(factory.create(&cfg).is_ok(), "mode {mode} should succeed");
+        }
+        let mut bad_mode = base.clone();
+        bad_mode["tls_mode"] = serde_json::json!("bogus");
+        assert!(factory.create(&bad_mode).is_err());
+
+        // Body rendering: markdown table, XSS safe, uppercase badge, no © 2024
+        let ch = EmailChannel::new(
+            "mail".into(),
+            "smtp.example.com".into(),
+            587,
+            "u".into(),
+            "p".into(),
+            "bot@example.com".into(),
+        );
+        let msg = Message::alert(
+            crate::MessageSeverity::Critical,
+            "Alert\r\nBcc: evil@attacker.com".into(),
+            "| Key | Val |\n|---|---|\n| k | <script>x</script> |".into(),
+            "agent-exec:99".into(),
+        );
+        let html = ch.build_email_body(&msg);
+        assert!(html.contains("CRITICAL"));
+        assert!(html.contains(">Agent<"));
+        assert!(html.contains("<table "));
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("© 2024"));
     }
 }

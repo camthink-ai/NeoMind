@@ -42,7 +42,7 @@ export function SimpleRuleBuilderSplit({
   onSave,
   resources = { devices: [], deviceTypes: [] },
 }: RuleBuilderProps) {
-  const { t } = useTranslation(['automation', 'common', 'dashboardComponents'])
+  const { t } = useTranslation(['automation', 'common', 'dashboardComponents', 'extensions'])
 
   const [workspaceTab, setWorkspaceTab] = useState<'form' | 'dsl'>('form')
   const [name, setName] = useState('')

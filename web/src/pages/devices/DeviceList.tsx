@@ -56,7 +56,7 @@ export function DeviceList({
   onAddDevice: _onAddDevice,
   addDeviceDialog,
 }: DeviceListProps) {
-  const { t } = useTranslation(['common', 'devices'])
+  const { t } = useTranslation(['common', 'devices', 'automation'])
   const updateDeviceStatus = useStore((state) => state.updateDeviceStatus)
   const touchDeviceActivity = useStore((state) => state.touchDeviceActivity)
   const isMobile = useIsMobile()

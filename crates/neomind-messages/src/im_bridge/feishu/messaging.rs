@@ -55,10 +55,25 @@ impl FeishuMessenger {
         Self {
             app_id,
             app_secret,
-            domain: domain.unwrap_or_else(|| DEFAULT_DOMAIN.to_string()),
+            domain: domain
+                .map(|d| {
+                    let t = d.trim().trim_end_matches('/');
+                    if t.is_empty() {
+                        DEFAULT_DOMAIN.to_string()
+                    } else if t.starts_with("http://") || t.starts_with("https://") {
+                        t.to_string()
+                    } else {
+                        format!("https://{t}")
+                    }
+                })
+                .unwrap_or_else(|| DEFAULT_DOMAIN.to_string()),
             http,
             token_cache: Mutex::new(None),
         }
+    }
+
+    async fn invalidate_token(&self) {
+        *self.token_cache.lock().await = None;
     }
 
     /// Return a non-expired `tenant_access_token`, fetching + caching a fresh
@@ -87,7 +102,9 @@ impl FeishuMessenger {
             "app_id": self.app_id,
             "app_secret": self.app_secret,
         });
-        let resp = self.http.post(&url).json(&body).send().await?;
+        let resp = self.http.post(&url).json(&body).send().await.map_err(|e| {
+            anyhow::anyhow!("{}", crate::manager::scrub_credentials(&e.to_string()))
+        })?;
         let status = resp.status();
         let v: Value = resp.json().await.unwrap_or_default();
         if !status.is_success() {
@@ -111,18 +128,28 @@ impl FeishuMessenger {
         Ok(token)
     }
 
-    /// Send a text message to `chat_id`. Returns the platform `message_id`
-    /// (`Some`) so callers can later edit/stream the same message; returns
-    /// `None` if Feishu's response omitted `data.message_id` (still a
-    /// successful send, just no id to edit). Aligns with
-    /// `TelegramBridge::reply`'s `Option<String>`.
+    /// Send a text message to `chat_id`, chunking long texts cleanly on
+    /// line/word boundaries (`<= 3500` chars and `<= 12_000` UTF-8 bytes).
+    /// Returns the last chunk's platform `message_id`.
     pub async fn send_text(&self, chat_id: &str, text: &str) -> anyhow::Result<Option<String>> {
-        let token = self.tenant_access_token().await?;
+        const MAX_CHARS: usize = 3500;
+        const MAX_BYTES: usize = 12_000;
+
+        let chunks = split_text_chunks(text, MAX_CHARS, MAX_BYTES);
+        let mut last_id: Option<String> = None;
+        for chunk in chunks {
+            if let Some(id) = self.send_single_chunk(chat_id, chunk).await? {
+                last_id = Some(id);
+            }
+        }
+        Ok(last_id)
+    }
+
+    async fn send_single_chunk(&self, chat_id: &str, text: &str) -> anyhow::Result<Option<String>> {
         let url = format!(
             "{}/open-apis/im/v1/messages?receive_id_type=chat_id",
             self.domain
         );
-
         // Feishu requires `content` to be a JSON-encoded *string*, not a nested
         // object; `to_string` of `{"text": text}` yields exactly that.
         let content = serde_json::to_string(&serde_json::json!({ "text": text }))?;
@@ -132,29 +159,130 @@ impl FeishuMessenger {
             "content": content,
         });
 
-        let resp = self
-            .http
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", token))
-            .json(&body)
-            .send()
-            .await?;
-        let status = resp.status();
-        let v: Value = resp.json().await.unwrap_or_default();
-        if !status.is_success() {
-            anyhow::bail!("feishu send_text http {}: {}", status, v);
+        let mut token_retried = false;
+        let mut rate_retries = 0u32;
+
+        loop {
+            let token = self.tenant_access_token().await?;
+            let resp = self
+                .http
+                .post(&url)
+                .header("Authorization", format!("Bearer {}", token))
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!("{}", crate::manager::scrub_credentials(&e.to_string()))
+                })?;
+
+            let status = resp.status();
+            let retry_after = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok());
+
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && rate_retries < 2 {
+                rate_retries += 1;
+                let wait_secs = retry_after.unwrap_or(2).clamp(1, 30);
+                tracing::warn!(
+                    chat_id,
+                    wait_secs,
+                    attempt = rate_retries,
+                    "feishu send_text rate-limited (429); backing off"
+                );
+                tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+                continue;
+            }
+
+            let v: Value = resp.json().await.unwrap_or_default();
+            let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
+
+            if !token_retried && is_token_invalid(status, code) {
+                tracing::warn!(
+                    status = %status,
+                    code,
+                    "feishu token rejected; invalidating cache and retrying once"
+                );
+                self.invalidate_token().await;
+                token_retried = true;
+                continue;
+            }
+
+            if !status.is_success() {
+                let scrubbed = crate::manager::scrub_credentials(&v.to_string());
+                anyhow::bail!("feishu send_text http {}: {}", status, scrubbed);
+            }
+            if code != 0 {
+                let scrubbed = crate::manager::scrub_credentials(&v.to_string());
+                anyhow::bail!("feishu send_text code={}: {}", code, scrubbed);
+            }
+            let message_id = v
+                .get("data")
+                .and_then(|d| d.get("message_id"))
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string());
+            return Ok(message_id);
         }
-        let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
-        if code != 0 {
-            anyhow::bail!("feishu send_text code={}: {}", code, v);
-        }
-        let message_id = v
-            .get("data")
-            .and_then(|d| d.get("message_id"))
-            .and_then(|x| x.as_str())
-            .map(|s| s.to_string());
-        Ok(message_id)
     }
+}
+
+fn is_token_invalid(status: reqwest::StatusCode, code: i64) -> bool {
+    status == reqwest::StatusCode::UNAUTHORIZED || matches!(code, 99991663 | 99991668 | 99991671)
+}
+
+/// Split `text` into chunks bounded by both `max_chars` (Unicode scalar values)
+/// and `max_bytes` (UTF-8 bytes), preferring newline then whitespace boundaries.
+/// Concatenating all returned slices reproduces `text` verbatim.
+fn split_text_chunks(text: &str, max_chars: usize, max_bytes: usize) -> Vec<&str> {
+    if text.is_empty() {
+        return vec![""];
+    }
+    let mut chunks = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.len() <= max_bytes && rest.chars().count() <= max_chars {
+            chunks.push(rest);
+            break;
+        }
+        let mut hard_end = 0usize;
+        for (count, (idx, ch)) in rest.char_indices().enumerate() {
+            let end = idx + ch.len_utf8();
+            if count + 1 > max_chars || end > max_bytes {
+                break;
+            }
+            hard_end = end;
+        }
+        if hard_end == 0 {
+            // Single character exceeds max_bytes; advance at least one char.
+            hard_end = rest
+                .chars()
+                .next()
+                .map(|c| c.len_utf8())
+                .unwrap_or(rest.len());
+        }
+        let window = &rest[..hard_end];
+        let split_at = window
+            .rfind('\n')
+            .filter(|&pos| pos > 0)
+            .map(|pos| pos + 1)
+            .or_else(|| {
+                window
+                    .rfind(char::is_whitespace)
+                    .filter(|&pos| pos > 0)
+                    .map(|pos| {
+                        pos + rest[pos..]
+                            .chars()
+                            .next()
+                            .map(|c| c.len_utf8())
+                            .unwrap_or(1)
+                    })
+            })
+            .unwrap_or(hard_end);
+        chunks.push(&rest[..split_at]);
+        rest = &rest[split_at..];
+    }
+    chunks
 }
 
 fn now_unix() -> i64 {
@@ -413,5 +541,125 @@ mod tests {
         // The failing token handler is a standalone closure (not wired to the
         // Shared counter), so we don't assert token_calls here — the error
         // propagation + zero sends above already pin the behavior.
+    }
+
+    #[tokio::test]
+    async fn send_text_invalidates_token_and_retries_once_on_99991663() {
+        let token_calls = Arc::new(AtomicU64::new(0));
+        let send_calls = Arc::new(AtomicU64::new(0));
+        let tc = token_calls.clone();
+        let sc = send_calls.clone();
+
+        let app = Router::new()
+            .route(
+                "/open-apis/auth/v3/tenant_access_token/internal",
+                post(move || {
+                    let tc = tc.clone();
+                    async move {
+                        let n = tc.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!({
+                            "code": 0,
+                            "tenant_access_token": format!("tok_{n}"),
+                            "expire": 7200,
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/open-apis/im/v1/messages",
+                post(move |headers: HeaderMap| {
+                    let sc = sc.clone();
+                    async move {
+                        let call = sc.fetch_add(1, Ordering::SeqCst);
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if call == 0 {
+                            assert_eq!(auth, "Bearer tok_0");
+                            Json(serde_json::json!({ "code": 99991663, "msg": "token expired" }))
+                        } else {
+                            assert_eq!(auth, "Bearer tok_1");
+                            Json(serde_json::json!({
+                                "code": 0,
+                                "data": { "message_id": "om_retried" }
+                            }))
+                        }
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let m = FeishuMessenger::new("a".into(), "b".into(), Some(format!("http://{}", addr)));
+        let id = m.send_text("c1", "hi").await.expect("retry succeeds");
+        assert_eq!(id.as_deref(), Some("om_retried"));
+        assert_eq!(token_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(send_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn send_text_retries_on_http_429_and_chunks_long_messages() {
+        use axum::http::{Response, StatusCode};
+        let send_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let attempts = Arc::new(AtomicU64::new(0));
+        let sb = send_bodies.clone();
+        let att = attempts.clone();
+
+        let app = Router::new()
+            .route(
+                "/open-apis/auth/v3/tenant_access_token/internal",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "code": 0,
+                        "tenant_access_token": "tok_ok",
+                        "expire": 7200,
+                    }))
+                }),
+            )
+            .route(
+                "/open-apis/im/v1/messages",
+                post(move |Json(body): Json<SendBody>| {
+                    let sb = sb.clone();
+                    let att = att.clone();
+                    async move {
+                        let n = att.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            return Response::builder()
+                                .status(StatusCode::TOO_MANY_REQUESTS)
+                                .header("retry-after", "1")
+                                .body(axum::body::Body::from("{}"))
+                                .unwrap();
+                        }
+                        let inner: Value = serde_json::from_str(&body.content).unwrap();
+                        sb.lock()
+                            .unwrap()
+                            .push(inner.get("text").unwrap().as_str().unwrap().to_string());
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/json")
+                            .body(axum::body::Body::from(
+                                serde_json::json!({"code": 0, "data": {"message_id": "om_ok"}})
+                                    .to_string(),
+                            ))
+                            .unwrap()
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let m = FeishuMessenger::new("a".into(), "b".into(), Some(format!("http://{}", addr)));
+        let long_text = format!("{}\n{}", "a".repeat(3400), "b".repeat(300));
+        let id = m.send_text("c1", &long_text).await.expect("send ok");
+        assert_eq!(id.as_deref(), Some("om_ok"));
+        let chunks = send_bodies.lock().unwrap().clone();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks.concat(), long_text);
+        assert!(chunks
+            .iter()
+            .all(|c| c.chars().count() <= 3500 && c.len() <= 12_000));
     }
 }

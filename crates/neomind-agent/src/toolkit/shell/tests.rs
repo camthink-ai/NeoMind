@@ -3305,4 +3305,178 @@ mod p0_2_envelope_help_session_tests {
         )
         .is_none());
     }
+
+    #[test]
+    fn skill_id_and_nested_subcommand_auto_correct_and_preserve_unknown_domain_hint() {
+        let (dom, sub, note) =
+            ShellTool::resolve_skill_or_nested_subcommand("rule-management").expect("skill ID map");
+        assert_eq!(dom, "rule");
+        assert_eq!(sub, None);
+        assert!(note.contains("neomind rule"), "{note}");
+
+        let (dom, sub, note) =
+            ShellTool::resolve_skill_or_nested_subcommand("dashboard-management")
+                .expect("dashboard skill ID map");
+        assert_eq!(dom, "dashboard");
+        assert_eq!(sub, None);
+        assert!(note.contains("neomind dashboard"), "{note}");
+
+        let (dom, sub, note) =
+            ShellTool::resolve_skill_or_nested_subcommand("channel-list").expect("nested map");
+        assert_eq!(dom, "message");
+        assert_eq!(sub.as_deref(), Some("channel-list"));
+        assert!(note.contains("neomind message channel-list"), "{note}");
+
+        let recovery = ShellTool::recovery_hint(
+            "neomind rule-management list",
+            "",
+            "error: unrecognized subcommand 'rule-management'",
+        )
+        .expect("recovery hint");
+        assert!(recovery.contains("neomind rule"), "{recovery}");
+
+        let missing_id = ShellTool::recovery_hint(
+            "neomind dashboard add-components",
+            "",
+            "error: the following required arguments were not provided:\n  <ID>",
+        )
+        .expect("missing ID recovery");
+        assert!(missing_id.starts_with("ID is a positional argument"));
+        assert!(
+            missing_id.contains("components") || missing_id.contains("Contract"),
+            "{missing_id}"
+        );
+
+        let angle = tokenize_neomind_command("neomind dashboard add-components <dashboard_id>")
+            .unwrap_err();
+        assert!(angle.starts_with("shell construct outside quotes"));
+        assert!(angle.contains("<ID>"), "{angle}");
+
+        let ws_hint = subprocess_missing_path_hint(
+            "cd /workspace && python3 calc_crc.py",
+            "sh: cd: /workspace: No such file or directory",
+            std::path::Path::new("/tmp/fake-data"),
+        )
+        .expect("workspace hint");
+        assert!(ws_hint.contains("$NEOMIND_DATA_DIR"), "{ws_hint}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("calc_crc.py"), "print(1)\n").unwrap();
+        let rel_hint = subprocess_missing_path_hint(
+            "python3 calc_crc.py",
+            "python3: can't open file 'calc_crc.py': [Errno 2] No such file or directory",
+            tmp.path(),
+        )
+        .expect("data_dir relative hint");
+        assert!(rel_hint.contains("calc_crc.py"), "{rel_hint}");
+        assert!(
+            rel_hint.contains("$NEOMIND_DATA_DIR/calc_crc.py"),
+            "{rel_hint}"
+        );
+
+        // Security & specificity guards for `subprocess_missing_path_hint`:
+        std::fs::write(tmp.path().join(".jwt_secret"), "secret").unwrap();
+        std::fs::write(tmp.path().join("telemetry.redb"), "db").unwrap();
+        assert!(subprocess_missing_path_hint(
+            "cat .jwt_secret",
+            "cat: .jwt_secret: No such file or directory",
+            tmp.path()
+        )
+        .is_none());
+        assert!(subprocess_missing_path_hint(
+            "ls telemetry.redb",
+            "ls: telemetry.redb: No such file or directory",
+            tmp.path()
+        )
+        .is_none());
+        assert!(subprocess_missing_path_hint(
+            "cat ../../../etc/passwd",
+            "cat: ../../../etc/passwd: No such file or directory",
+            tmp.path()
+        )
+        .is_none());
+        assert!(subprocess_missing_path_hint(
+            "python3 calc_crc.py /missing/input.csv",
+            "No such file or directory: '/missing/input.csv'",
+            tmp.path()
+        )
+        .is_none());
+        assert!(subprocess_missing_path_hint(
+            "ls /workspace_backup",
+            "ls: /workspace_backup: No such file or directory",
+            tmp.path()
+        )
+        .is_none());
+
+        // Every CLI-backed builtin skill ID resolves to a valid domain when misused as CLI domain.
+        let reg = crate::skills::SkillRegistry::load_all(None);
+        for sk in reg.list() {
+            if sk.metadata.id == "host-ops" {
+                continue;
+            }
+            assert!(
+                ShellTool::resolve_skill_or_nested_subcommand(&sk.metadata.id).is_some(),
+                "builtin skill ID '{}' missing from resolve_skill_or_nested_subcommand",
+                sk.metadata.id
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_in_process_handles_multitoken_skill_ids_flags_and_placeholders() {
+        let tool = ShellTool::new(ShellConfig::default());
+        let timeout = std::time::Duration::from_secs(5);
+
+        let skill_err = tool
+            .dispatch_in_process(
+                "neomind rule-management list",
+                Some(std::path::Path::new(".")),
+                timeout,
+            )
+            .await
+            .expect("rule-management list dispatched in-process");
+        assert_eq!(skill_err.exit_code, Some(2));
+        let uh = skill_err
+            .usage_hint
+            .expect("usage_hint required for multi-token skill ID");
+        assert!(uh.contains("neomind rule"), "{uh}");
+
+        let push_err = tool
+            .dispatch_in_process(
+                "neomind data-push-management create",
+                Some(std::path::Path::new(".")),
+                timeout,
+            )
+            .await
+            .expect("data-push-management create dispatched in-process");
+        assert_eq!(push_err.exit_code, Some(2));
+        assert!(push_err.usage_hint.unwrap().contains("neomind push"));
+
+        let flag_err = tool
+            .dispatch_in_process("neomind --bogus", Some(std::path::Path::new(".")), timeout)
+            .await
+            .expect("--bogus dispatched in-process");
+        assert_eq!(flag_err.exit_code, Some(2));
+        assert!(
+            flag_err
+                .usage_hint
+                .as_deref()
+                .is_none_or(|h| !h.contains("Unknown domain `--bogus`")),
+            "{:?}",
+            flag_err.usage_hint
+        );
+
+        let placeholder_err = tool
+            .dispatch_in_process(
+                "neomind dashboard add-components <dashboard_id>",
+                Some(std::path::Path::new(".")),
+                timeout,
+            )
+            .await
+            .expect("bare <placeholder> command intercepted cleanly without /bin/sh");
+        assert_eq!(placeholder_err.exit_code, Some(2));
+        assert!(placeholder_err
+            .stderr
+            .contains("angle-bracket placeholders"));
+    }
 }
