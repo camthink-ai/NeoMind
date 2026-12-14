@@ -101,6 +101,9 @@ pub struct ImRouter {
     seen: Mutex<SeenSet>,
     /// per-chat 串行锁。
     chat_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Last detected user language per `(platform, chat_id)`, used for slash
+    /// commands and punctuation-only messages that carry no script signal.
+    chat_langs: Mutex<HashMap<String, ImLang>>,
     /// Optional global concurrency cap acquired INSIDE `chat_lock` (never
     /// before it, so one chat queuing bursts cannot starve other chats).
     inbound_semaphore: Option<Arc<tokio::sync::Semaphore>>,
@@ -112,23 +115,102 @@ pub struct ImRouter {
     interim_after: std::time::Duration,
 }
 
-/// Unified user-facing messages.
-const MSG_INVITE_REQUIRED: &str = "需要邀请码，请联系管理员获取";
-const MSG_BIND_SUCCESS: &str = "✅ 绑定成功，现在可以与我对话了";
-const MSG_BIND_FAILED: &str = "绑定保存失败，请稍后重试";
-const MSG_INVITE_INVALID: &str = "邀请无效或已使用";
-const MSG_RESET_OK: &str = "会话已重置 ✅";
-const MSG_HELP: &str =
-    "NeoMind IM Bridge\n/reset — 重置会话上下文\n/help — 显示此帮助\n直接发消息即可对话";
-const MSG_NO_ACTIVE_AGENT: &str = "No active agent yet — ask the operator to create one";
-const MSG_RUN_TIMEOUT: &str =
-    "Request timed out after 10 minutes. Please try again or simplify your request.";
-const MSG_PROCESS_FAILED: &str = "Failed to process your request. Please try again later.";
-const MSG_EMPTY_REPLY: &str = "Completed with no text output.";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImLang {
+    Zh,
+    En,
+}
 
-/// Sent once if a run is still going. Silence for minutes reads as broken;
-/// silence for seconds does not.
-const INTERIM_NOTICE: &str = "⏳ 正在处理，可能需要几分钟，完成后我会回复你";
+#[derive(Debug, Clone, Copy)]
+enum ImNotice {
+    InviteRequired,
+    BindSuccess,
+    BindFailed,
+    InviteInvalid,
+    ResetOk,
+    Help,
+    NoActiveAgent,
+    RunTimeout,
+    ProcessFailed,
+    EmptyReply,
+    InterimNotice,
+}
+
+impl ImNotice {
+    fn text(self, lang: ImLang) -> &'static str {
+        match (self, lang) {
+            (Self::InviteRequired, ImLang::Zh) => "需要邀请码才能使用，请联系管理员获取。",
+            (Self::InviteRequired, ImLang::En) => {
+                "An invite code is required. Please contact the administrator."
+            }
+            (Self::BindSuccess, ImLang::Zh) => "✅ 绑定成功，现在可以直接发消息与我对话。",
+            (Self::BindSuccess, ImLang::En) => "✅ Connected. You can start chatting with me now.",
+            (Self::BindFailed, ImLang::Zh) => "绑定保存失败，请稍后重试。",
+            (Self::BindFailed, ImLang::En) => "Failed to save binding. Please try again later.",
+            (Self::InviteInvalid, ImLang::Zh) => "邀请码无效或已使用。",
+            (Self::InviteInvalid, ImLang::En) => "Invite code is invalid or has already been used.",
+            (Self::ResetOk, ImLang::Zh) => "会话已重置 ✅",
+            (Self::ResetOk, ImLang::En) => "Session reset ✅",
+            (Self::Help, ImLang::Zh) => {
+                "NeoMind IM 助手\n/reset — 重置当前会话上下文\n/help — 显示此帮助\n直接发送消息即可开始对话"
+            }
+            (Self::Help, ImLang::En) => {
+                "NeoMind IM Bridge\n/reset — Reset conversation context\n/help — Show this help\nSend any message to start chatting"
+            }
+            (Self::NoActiveAgent, ImLang::Zh) => {
+                "当前没有可用的智能体，请联系管理员先创建或启用一个智能体。"
+            }
+            (Self::NoActiveAgent, ImLang::En) => {
+                "No active agent yet — please ask the administrator to create or activate one."
+            }
+            (Self::RunTimeout, ImLang::Zh) => {
+                "处理超时（已超过 10 分钟），请稍后重试或简化你的请求。"
+            }
+            (Self::RunTimeout, ImLang::En) => {
+                "Request timed out after 10 minutes. Please try again or simplify your request."
+            }
+            (Self::ProcessFailed, ImLang::Zh) => "处理请求时发生错误，请稍后重试。",
+            (Self::ProcessFailed, ImLang::En) => {
+                "Failed to process your request. Please try again later."
+            }
+            (Self::EmptyReply, ImLang::Zh) => "已完成处理，但未生成文本回复。",
+            (Self::EmptyReply, ImLang::En) => "Completed with no text output.",
+            (Self::InterimNotice, ImLang::Zh) => "⏳ 正在处理中，请稍候，完成后我会回复你。",
+            (Self::InterimNotice, ImLang::En) => {
+                "⏳ Still working on it — I'll reply as soon as it's ready."
+            }
+        }
+    }
+}
+
+fn detect_text_lang(text: &str) -> Option<ImLang> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return None;
+    }
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            '\u{4E00}'..='\u{9FFF}'
+                | '\u{3400}'..='\u{4DBF}'
+                | '\u{3000}'..='\u{303F}'
+                | '\u{FF00}'..='\u{FFEF}'
+        )
+    }) {
+        Some(ImLang::Zh)
+    } else if trimmed.chars().any(|c| c.is_ascii_alphabetic()) {
+        Some(ImLang::En)
+    } else {
+        None
+    }
+}
+
+fn platform_default_lang(platform: &ImPlatform) -> ImLang {
+    match platform {
+        ImPlatform::Feishu => ImLang::Zh,
+        _ => ImLang::En,
+    }
+}
 
 /// How long a run may run before the notice goes out (production default).
 const INTERIM_AFTER_DEFAULT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -151,6 +233,7 @@ impl ImRouter {
             allowlist: Mutex::new(allowlist),
             seen: Mutex::new(SeenSet::default()),
             chat_locks: Mutex::new(HashMap::new()),
+            chat_langs: Mutex::new(HashMap::new()),
             inbound_semaphore: None,
             start_attempts: Mutex::new(HashMap::new()),
             interim_after: INTERIM_AFTER_DEFAULT,
@@ -255,6 +338,8 @@ impl ImRouter {
             }
         }
 
+        let lang = self.resolve_lang(&m.platform, &m.chat_id, trimmed).await;
+
         // 2) `/start` invite-bind（已通过 msg_id 去重，对同一 `(platform, sender_id)` 限流）。
         if let Some(token) = start_cmd {
             if !self
@@ -272,7 +357,9 @@ impl ImRouter {
             match token {
                 None => {
                     if let Some(b) = self.registry.get(&m.platform).await {
-                        let _ = b.reply(&m.chat_id, MSG_INVITE_REQUIRED).await;
+                        let _ = b
+                            .reply(&m.chat_id, ImNotice::InviteRequired.text(lang))
+                            .await;
                     }
                 }
                 Some(tok) => {
@@ -291,21 +378,26 @@ impl ImRouter {
                                     "im allow_add_for failed during /start bind"
                                 );
                                 if let Some(b) = self.registry.get(&m.platform).await {
-                                    let _ = b.reply(&m.chat_id, MSG_BIND_FAILED).await;
+                                    let _ =
+                                        b.reply(&m.chat_id, ImNotice::BindFailed.text(lang)).await;
                                 }
                             } else if let Some(b) = self.registry.get(&m.platform).await {
-                                let _ = b.reply(&m.chat_id, MSG_BIND_SUCCESS).await;
+                                let _ = b.reply(&m.chat_id, ImNotice::BindSuccess.text(lang)).await;
                             }
                         }
                         Ok(false) => {
                             if let Some(b) = self.registry.get(&m.platform).await {
-                                let _ = b.reply(&m.chat_id, MSG_INVITE_INVALID).await;
+                                let _ = b
+                                    .reply(&m.chat_id, ImNotice::InviteInvalid.text(lang))
+                                    .await;
                             }
                         }
                         Err(e) => {
                             tracing::error!(error = %e, "consume_invite_for failed");
                             if let Some(b) = self.registry.get(&m.platform).await {
-                                let _ = b.reply(&m.chat_id, MSG_INVITE_INVALID).await;
+                                let _ = b
+                                    .reply(&m.chat_id, ImNotice::InviteInvalid.text(lang))
+                                    .await;
                             }
                         }
                     }
@@ -336,13 +428,13 @@ impl ImRouter {
                 tracing::error!(error=%e, "im_session reset failed");
             }
             if let Some(b) = self.registry.get(&m.platform).await {
-                let _ = b.reply(&m.chat_id, MSG_RESET_OK).await;
+                let _ = b.reply(&m.chat_id, ImNotice::ResetOk.text(lang)).await;
             }
             return;
         }
         if Self::is_single_command(trimmed, "/help", "/help@") {
             if let Some(b) = self.registry.get(&m.platform).await {
-                let _ = b.reply(&m.chat_id, MSG_HELP).await;
+                let _ = b.reply(&m.chat_id, ImNotice::Help.text(lang)).await;
             }
             return;
         }
@@ -371,7 +463,9 @@ impl ImRouter {
                             "IM inbound dropped: no Active agent to bind as default — create or activate an agent first"
                         );
                         if let Some(b) = self.registry.get(&m.platform).await {
-                            let _ = b.reply(&m.chat_id, MSG_NO_ACTIVE_AGENT).await;
+                            let _ = b
+                                .reply(&m.chat_id, ImNotice::NoActiveAgent.text(lang))
+                                .await;
                         }
                         // Redelivery must be able to reach us once an agent
                         // exists — forget this msg_id.
@@ -450,7 +544,7 @@ impl ImRouter {
                                 session_id = %rec.neo_session_id,
                                 "IM agent returned empty reply"
                             );
-                            MSG_EMPTY_REPLY.to_string()
+                            ImNotice::EmptyReply.text(lang).to_string()
                         }
                         Ok(t) => t,
                         Err(e) => {
@@ -461,14 +555,14 @@ impl ImRouter {
                                 session_id = %rec.neo_session_id,
                                 "IM agent run failed"
                             );
-                            MSG_PROCESS_FAILED.to_string()
+                            ImNotice::ProcessFailed.text(lang).to_string()
                         }
                     };
                 }
                 _ = &mut interim, if !announced => {
                     announced = true;
                     if let Some(bridge) = self.registry.get(&m.platform).await {
-                        let _ = bridge.reply(&m.chat_id, INTERIM_NOTICE).await;
+                        let _ = bridge.reply(&m.chat_id, ImNotice::InterimNotice.text(lang)).await;
                     }
                 }
                 _ = &mut deadline => {
@@ -479,7 +573,7 @@ impl ImRouter {
                     if let Err(e) = self.runner.persist(&sid).await {
                         tracing::warn!(error=%e, session_id=%sid, "post-timeout persist failed");
                     }
-                    break MSG_RUN_TIMEOUT.to_string();
+                    break ImNotice::RunTimeout.text(lang).to_string();
                 }
             }
         };
@@ -491,6 +585,24 @@ impl ImRouter {
         if let Some(bridge) = self.registry.get(&m.platform).await {
             let _ = bridge.reply(&m.chat_id, &reply_text).await;
         }
+    }
+
+    async fn resolve_lang(&self, platform: &ImPlatform, chat_id: &str, text: &str) -> ImLang {
+        let key = format!("{}:{}", platform.as_str(), chat_id);
+        if let Some(detected) = detect_text_lang(text) {
+            let mut langs = self.chat_langs.lock().await;
+            if !langs.contains_key(&key) && langs.len() >= CHAT_LOCKS_CAP {
+                langs.clear();
+            }
+            langs.insert(key, detected);
+            return detected;
+        }
+        self.chat_langs
+            .lock()
+            .await
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| platform_default_lang(platform))
     }
 
     /// 撤销一条 msg_id 的"已见"标记。处理失败（无默认 agent、会话创建失败、
@@ -746,7 +858,7 @@ mod tests {
         let replies = bridge.replies_snapshot();
         assert_eq!(replies.len(), 2, "the notice, then the answer: {replies:?}");
         assert!(
-            replies[0].1.contains("正在处理"),
+            replies[0].1.contains("Still working on it"),
             "the first message is the notice: {:?}",
             replies[0]
         );
@@ -803,7 +915,7 @@ mod tests {
         let replies = bridge.replies_snapshot();
         assert_eq!(replies.len(), 1, "no 思考中 for commands");
         assert!(
-            replies[0].1.contains("已重置"),
+            replies[0].1.contains("Session reset"),
             "reset reply text, got: {}",
             replies[0].1
         );
@@ -969,7 +1081,7 @@ mod tests {
         let replies = bridge.replies_snapshot();
         assert_eq!(replies.len(), 1, "exactly one reply for /start with no arg");
         assert!(
-            replies[0].1.contains("需要邀请码"),
+            replies[0].1.contains("invite code is required"),
             "reply should ask for invite code, got: {}",
             replies[0].1
         );
@@ -1002,7 +1114,7 @@ mod tests {
         // 关键断言 1：/start 未被 allowlist 拦截（runs before guard）→ 有回复。
         assert_eq!(replies.len(), 1, "/start must bypass allowlist guard");
         assert!(
-            replies[0].1.contains("绑定成功"),
+            replies[0].1.contains("Connected."),
             "reply should confirm bind success, got: {}",
             replies[0].1
         );
@@ -1065,11 +1177,11 @@ mod tests {
         let replies = bridge.replies_snapshot();
         assert_eq!(replies.len(), 2, "two /start sends → two replies");
         assert!(
-            replies[0].1.contains("绑定成功"),
+            replies[0].1.contains("Connected."),
             "first /start should succeed"
         );
         assert!(
-            replies[1].1.contains("邀请无效或已使用"),
+            replies[1].1.contains("invalid or has already been used"),
             "second /start with used token should be rejected, got: {}",
             replies[1].1
         );
@@ -1106,7 +1218,7 @@ mod tests {
         let replies = bridge.replies_snapshot();
         assert_eq!(replies.len(), 1);
         assert!(
-            replies[0].1.contains("邀请无效或已使用"),
+            replies[0].1.contains("invalid or has already been used"),
             "nonexistent token should be rejected, got: {}",
             replies[0].1
         );
@@ -1304,7 +1416,7 @@ mod tests {
         }
         let replies = bridge.replies_snapshot();
         assert_eq!(replies.len(), 1);
-        assert!(replies[0].1.contains("绑定成功"));
+        assert!(replies[0].1.contains("Connected."));
     }
 
     #[tokio::test]
@@ -1382,7 +1494,7 @@ mod tests {
         assert_eq!(replies.len(), 2);
         assert!(replies[0].1.contains("Failed to process"));
         assert!(!replies[0].1.contains("/var/private.db"));
-        assert_eq!(replies[1].1, MSG_EMPTY_REPLY);
+        assert_eq!(replies[1].1, ImNotice::EmptyReply.text(ImLang::En));
     }
 
     #[tokio::test]
@@ -1736,7 +1848,7 @@ mod e2e_tests {
             "/start bind should produce exactly 1 reply, got: {after_bind:?}"
         );
         assert!(
-            after_bind[0].1.contains("绑定成功"),
+            after_bind[0].1.contains("Connected."),
             "bind reply should confirm success, got: {}",
             after_bind[0].1
         );
@@ -1823,7 +1935,7 @@ mod e2e_tests {
             "bogus /start should produce exactly 1 reply, got: {replies:?}"
         );
         assert!(
-            replies[0].1.contains("邀请无效或已使用"),
+            replies[0].1.contains("invalid or has already been used"),
             "bogus token should be rejected, got: {}",
             replies[0].1
         );
@@ -1836,5 +1948,204 @@ mod e2e_tests {
                 .any(|c| c == "chat-bogus"),
             "failed bind must not add chat_id to allow_list"
         );
+    }
+
+    #[tokio::test]
+    async fn feishu_slash_commands_default_to_chinese() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+        let token = store.create_invite().unwrap();
+        let bridge = MockBridge::new(ImPlatform::Feishu);
+        let router = ImRouter::new(
+            store,
+            Arc::new(EchoRunner::new()),
+            resolver("agent-1"),
+            Some(HashSet::new()),
+        );
+        router.registry.register(bridge.clone()).await;
+
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Feishu,
+                chat_id: "oc_feishu_1".into(),
+                sender_id: "ou_1".into(),
+                text: "/start".into(),
+                msg_id: "fs-start-empty".into(),
+                timestamp: 1,
+            })
+            .await;
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Feishu,
+                chat_id: "oc_feishu_1".into(),
+                sender_id: "ou_1".into(),
+                text: format!("/start {token}"),
+                msg_id: "fs-start-ok".into(),
+                timestamp: 2,
+            })
+            .await;
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Feishu,
+                chat_id: "oc_feishu_1".into(),
+                sender_id: "ou_1".into(),
+                text: "/help".into(),
+                msg_id: "fs-help".into(),
+                timestamp: 3,
+            })
+            .await;
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Feishu,
+                chat_id: "oc_feishu_1".into(),
+                sender_id: "ou_1".into(),
+                text: "/reset".into(),
+                msg_id: "fs-reset".into(),
+                timestamp: 4,
+            })
+            .await;
+
+        let replies = bridge.replies_snapshot();
+        assert_eq!(replies.len(), 4);
+        assert_eq!(replies[0].1, ImNotice::InviteRequired.text(ImLang::Zh));
+        assert_eq!(replies[1].1, ImNotice::BindSuccess.text(ImLang::Zh));
+        assert_eq!(replies[2].1, ImNotice::Help.text(ImLang::Zh));
+        assert_eq!(replies[3].1, ImNotice::ResetOk.text(ImLang::Zh));
+    }
+
+    #[tokio::test]
+    async fn chinese_message_on_telegram_switches_notices_to_chinese_and_remembers_for_commands() {
+        struct SlowAndErrorRunner;
+        #[async_trait]
+        impl AgentRunner for SlowAndErrorRunner {
+            async fn create_session(&self) -> anyhow::Result<String> {
+                Ok("s-lang-zh".into())
+            }
+            async fn run(&self, _session_id: &str, text: &str) -> anyhow::Result<String> {
+                if text.contains("慢") {
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    Ok("你好！".into())
+                } else if text.contains("空") {
+                    Ok("   ".into())
+                } else {
+                    Err(anyhow::anyhow!("boom"))
+                }
+            }
+        }
+
+        let bridge = MockBridge::new(ImPlatform::Telegram);
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+        let router = ImRouter::new(
+            store,
+            Arc::new(SlowAndErrorRunner),
+            resolver("agent-1"),
+            None,
+        )
+        .with_interim_after(std::time::Duration::from_millis(20));
+        router.registry.register(bridge.clone()).await;
+
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "tg-zh".into(),
+                sender_id: "tg-zh".into(),
+                text: "请帮我查一下慢任务".into(),
+                msg_id: "tg-zh-1".into(),
+                timestamp: 1,
+            })
+            .await;
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "tg-zh".into(),
+                sender_id: "tg-zh".into(),
+                text: "返回空内容".into(),
+                msg_id: "tg-zh-2".into(),
+                timestamp: 2,
+            })
+            .await;
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "tg-zh".into(),
+                sender_id: "tg-zh".into(),
+                text: "触发失败".into(),
+                msg_id: "tg-zh-3".into(),
+                timestamp: 3,
+            })
+            .await;
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Telegram,
+                chat_id: "tg-zh".into(),
+                sender_id: "tg-zh".into(),
+                text: "/reset".into(),
+                msg_id: "tg-zh-4".into(),
+                timestamp: 4,
+            })
+            .await;
+
+        let replies = bridge.replies_snapshot();
+        assert_eq!(replies.len(), 5, "replies: {replies:?}");
+        assert_eq!(replies[0].1, ImNotice::InterimNotice.text(ImLang::Zh));
+        assert_eq!(replies[1].1, "你好！");
+        assert_eq!(replies[2].1, ImNotice::EmptyReply.text(ImLang::Zh));
+        assert_eq!(replies[3].1, ImNotice::ProcessFailed.text(ImLang::Zh));
+        assert_eq!(replies[4].1, ImNotice::ResetOk.text(ImLang::Zh));
+    }
+
+    #[tokio::test]
+    async fn english_message_on_feishu_switches_notices_to_english_and_remembers_for_commands() {
+        struct SlowEnglishRunner;
+        #[async_trait]
+        impl AgentRunner for SlowEnglishRunner {
+            async fn create_session(&self) -> anyhow::Result<String> {
+                Ok("s-lang-en".into())
+            }
+            async fn run(&self, _session_id: &str, _text: &str) -> anyhow::Result<String> {
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                Ok("Done!".into())
+            }
+        }
+
+        let bridge = MockBridge::new(ImPlatform::Feishu);
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ImSessionStore::open(tmp.path()).unwrap());
+        let router = ImRouter::new(
+            store,
+            Arc::new(SlowEnglishRunner),
+            resolver("agent-1"),
+            None,
+        )
+        .with_interim_after(std::time::Duration::from_millis(20));
+        router.registry.register(bridge.clone()).await;
+
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Feishu,
+                chat_id: "oc_en".into(),
+                sender_id: "ou_en".into(),
+                text: "Check all devices".into(),
+                msg_id: "fs-en-1".into(),
+                timestamp: 1,
+            })
+            .await;
+        router
+            .handle_inbound(InboundMessage {
+                platform: ImPlatform::Feishu,
+                chat_id: "oc_en".into(),
+                sender_id: "ou_en".into(),
+                text: "/reset".into(),
+                msg_id: "fs-en-2".into(),
+                timestamp: 2,
+            })
+            .await;
+
+        let replies = bridge.replies_snapshot();
+        assert_eq!(replies.len(), 3, "replies: {replies:?}");
+        assert_eq!(replies[0].1, ImNotice::InterimNotice.text(ImLang::En));
+        assert_eq!(replies[1].1, "Done!");
+        assert_eq!(replies[2].1, ImNotice::ResetOk.text(ImLang::En));
     }
 }

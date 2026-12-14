@@ -105,7 +105,6 @@ module.exports = {
         'src/pages/devices/DeviceTypeDialogs.tsx',
         'src/pages/devices/PendingDevicesList.tsx',
         'src/pages/messages.tsx',
-        'src/pages/settings/AboutTab.tsx',
         'src/pages/settings/AiMemorySettingsTab.tsx',
         'src/pages/settings/DataOpsSettingsTab.tsx',
         'src/pages/settings/WebSearchSettingsSection.tsx',
