@@ -1,0 +1,84 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.0-sparkx2.6-4b-general92",
+    "total": 92,
+    "correctness": {
+      "product_pass": 87,
+      "product_asserted": 92,
+      "product_pass_pct": 94.6,
+      "diagnostic_pass": 87,
+      "diagnostic_asserted": 92,
+      "diagnostic_pass_pct": 94.6,
+      "sq_pass": 25,
+      "sq_total": 26,
+      "sq_pass_pct": 96.2,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 4,
+      "wrong_tool": 0
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 5208,
+      "peak_tokens_p90": 7831
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 5,
+      "thinking_bloat_pct": 5.4,
+      "thinking_chars_p50": 2042,
+      "thinking_chars_p90": 10821,
+      "cmd_streak_ge3_count": 1,
+      "duplicate_writes": 0,
+      "exploratory_calls": 9,
+      "repeated_failed_calls": 0,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 90,
+      "passed": 89,
+      "adherence_pct": 98.9,
+      "zh_pass_pct": 93.5,
+      "en_pass_pct": 95.7,
+      "bilingual_gap_pp": 2.2
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 24.8,
+      "latency_p90_s": 94.7
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 19,
+      "first_shot_cmd_total": 19,
+      "first_shot_cmd_rate_pct": 100.0,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 0,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "top_failed_commands": [
+        {
+          "command": "python3 test_window.py",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "find / \"aibox_dns_diag.txt\"",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "find / \"aibox_journal.log\"",
+          "reason": "business_or_runtime",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

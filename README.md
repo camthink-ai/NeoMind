@@ -193,9 +193,12 @@ More deployment options (Docker Compose, systemd, nginx, custom data dirs) are d
 
 Pick a model in **Settings → LLM Backends** (or during onboarding) — NeoMind auto-detects your accelerator, caps context safely to available RAM, downloads &amp; SHA-256-verifies the runtime, and ships model-specific sampler presets automatically.
 
-### `v1.4.6` Verified Edge Highlights (`Spark-X2.6-1.7B`)
+### `v1.5.0` Verified Edge Highlights (`6,330` Deterministic Runs)
 
-- **Tool-Calling &amp; Safety (`llama.cpp b12977`, `Spark-X2.6-1.7B` Q4_K_M @ 128K ctx)**: **86.2%** on Full-138 bilingual suite (`119/138`, `0` wrong tool), **85.0%** on Safety-20 (`0` timeouts, `0` false success), **83.3%** on Context-24 (`92.7%` first-shot CLI accuracy).
+- **#1 Overall 4B (`Spark-X2.6-4B`, `Q4_K_M`, `5,092 MiB` @ 64K ctx)**: **91.01%** across the 278-case core suite (`89.1%` Full-138, `89.6%` RealWorld-48, `94.6%` General-92, `0` timeouts), **91.1%** on 380 extended scale cases (`92.5%` RealWorld-240), and **91.7%** on Skill-Distillation-12 (`+29.7pp` zero-weight leap from `NeoMind 1.2.3`).
+- **Default Ultra-Light Pick (`Spark-X2.6-1.7B`, `2,450 MiB` @ 64K ctx)**: **85.61%** core `#2` (**86.2%** Full-138, `90.0%` AllScenario-100, `85.0%` RealWorld-240) — jumping **`+22.4pp`** from `63.8%` (`NeoMind 1.2.3`) with identical frozen weights and surpassing both prior `1.2.3` cloud references (`DeepSeek-flash 81.2%`, `GLM-5.3 76.8%`).
+- **Industrial Knowledge & Zero-Bloat Pick (`Qwen3.5-4B`, `4,726 MiB` @ 64K ctx)**: **80.94%** core (`95.7%` General-92), `0.7%` thinking bloat, **`89.5%` #1** on `SCB-124` (`100.0%` Safety-20), and **`92.5%` #1** on `TG-Holdout-40`.
+- **Zero False Fires & Zero General-Task Tax**: Across all **2,780 core runs** (`10 models × 278 cases`), deterministic execution gates logged **`0` guard false fires**. Paired `General-92` `NEOMIND_TOOL_GRAPH=1` vs `0` ablations hold exact **`+0.0pp` parity (`p = 1.0`)** on both `4B` and `1.7B` while cutting `p90` latency `-21.1%` / `-16.7%`.
 - **Long-Horizon KV-Cache Stability**: Static-prefix `messages[0]` + trailing `[Turn Context]` lifted 64K `lh4` aggregate KV cache hit rate from **56.9% → 90.3%** (warm median **90.6%**).
 - **Supported Local Acceleration**:
 
@@ -206,22 +209,24 @@ Pick a model in **Settings → LLM Backends** (or during onboarding) — NeoMind
 | **Rockchip RK3572 / RK1828 NPU** | Clean-room **`neomind-rkllm-server`** | **`v0.5.4`** (`rknn3-v0.5.4`) | Up to **102.7 tok/s** device sampling, forced `<tool_call>` prefill, long-period `rep_guard`, native `/dev/rknpu3` VLM companion (`MiniCPM-V-4.7-1B`), zero proprietary `.so` bundled |
 
 <details>
-<summary><b>Multi-Model Edge Leaderboard &amp; Sampler Notes (138 Bilingual Cases)</b></summary>
+<summary><b>v1.5.0 10-Model 4B-Class Edge Leaderboard (278 Bilingual Cases · Q4_K_M · 64K Context)</b></summary>
 
-Scores below are from the **2026-10-29 official-params baseline** (138 bilingual cases — 69 zh + 69 en — at 32K context using vendor-recommended samplers; pass requires both expected CLI mutations and final state assertions). In `v1.4.6`, static-prefix KV-cache reuse and agent harness improvements lifted **Spark-X2.6-1.7B** to **86.2%** on the same 138-case suite. Full methodology and baseline breakdowns: [docs/model-leaderboard-20261029-official.md](docs/model-leaderboard-20261029-official.md).
+Evaluated on pure **NeoMind `v1.5.0`** (`Q4_K_M`, `65,536` per-slot ctx, `-fa on -ctk q8_0 -ctv q8_0`, vendor official sampling, `NEOMIND_TOOL_GRAPH=1`), paired with unified Colab NVIDIA L4 hardware microbenchmarks. Full 6,330-run archive &amp; ablations: **[docs/model-eval-v1.5.0-20261214.md](docs/model-eval-v1.5.0-20261214.md)** · Deep-dive articles: **[10-Model Benchmark](https://www.camthink.ai/blog/4b-small-llm-local-ai-agent-benchmark/)** &amp; **[Deterministic Agent Harness](https://www.camthink.ai/blog/deterministic-agent-harness-edge-llms/)**.
 
-| Model | Size (Min RAM) | Thinking OFF | Thinking ON | Notes |
-|---|---|---|---|---|
-| **Spark-X2.6-1.7B** ⭐ | 1.8 GB (3 GB) | 43.5% | **63.8%** | Default edge pick — best score/GB, short thinking chains, 50% multi-step |
-| **Qwen 3.5 4B** | 2.7 GB (4 GB) | 41.3% / 51.4% (@1.0-0.95) | **55.1%** | Strongest 4B with thinking ON (shipped with sampler overrides) |
-| **Spark-X2.6-4B** | 3.5 GB (5 GB) | 50.0% | 59.4% | Good 4B alternative when VRAM allows |
-| **Nanbeige4.2-3B** | 2.6 GB (6 GB) | 60.2%\* | n/a† | Strong single-step precision; dense KV needs ~11 GB @32K |
-| **LFM 3 1.7B** | 1.2 GB (3 GB) | 42.8% | 47.1% | Requires `llama.cpp >= b11946`; lighter multi-step capability |
-| **MiniCPM5-2B** | 1.5 GB (3 GB) | 33.3% | 45.7% | Ships with thinking ON by default |
-| **Gemma 4 E2B** | 3.1 GB (4.5 GB) | 26.1% | 27.5% | Not recommended for agent tool-calling workloads |
-| *Cloud reference* — DeepSeek-flash / GLM-5.3 | — | 81.2% / 76.8% | — | Best edge pick sits ~13–18pp below cloud |
+| # | Model | 64K VRAM (L4) | `Full-138` | `RealWorld-48` | `General-92` | **278-Case Overall** | `Δ` vs `1.2.3` | Deployment Notes |
+|---:|---|---:|---:|---:|---:|---:|---:|---|
+| **1** | **Spark-X2.6-4B** | `5,092 MiB` | **89.1%** | **89.6%** | `94.6%` | **91.01%** (`253/278`) | **`+29.7pp`** | **Best overall 4B** — `91.1%` Ext-380, `91.7%` Distill, `0` timeouts |
+| **2** | **Spark-X2.6-1.7B** ⭐ | `2,450 MiB` | **86.2%** | `75.0%` | `90.2%` | **85.61%** (`238/278`) | **`+22.4pp`** | **Default ultra-light pick (&lt;2.5 GiB)** — `85.0%` RW240, `90.0%` AS100 |
+| **3** | **Qwen3.5-4B** | `4,726 MiB` | `71.7%` | `79.2%` | **95.7%** | **80.94%** (`225/278`) | **`+16.6pp`** | **Best knowledge &amp; leanest** — `0.7%` bloat, **89.5%** #1 `SCB-124` |
+| **4** | **Granite-4.2-3B** | `5,482 MiB` | `68.8%` | `68.8%` | `90.2%` | **75.90%** (`211/278`) | — | High general accuracy; `47.1%` thinking bloat |
+| **5** | **Nemotron-3.5-Bolt-E4B** | `4,670 MiB` | `66.7%` | `64.6%` | **95.7%** | **75.90%** (`211/278`) | — | Hybrid Mamba-Transformer (`4B` active / `8B` total); `100%` `Safety-20` |
+| **6** | **Ling-3.0-tiny** | `5,548 MiB` | `60.9%` | `64.6%` | `84.8%` | **69.42%** (`193/278`) | — | MoE `1B` active (`174.6 tok/s`); strong EN (`91.7%` RW48), weak ZH (`37.5%`) |
+| **7** | **Gemma-4-E4B-it** | `4,526 MiB` | `56.5%` | `58.3%` | `94.6%` | **69.42%** (`193/278`) | — | Rescued `23.9% → 56.5%` (`+32.6pp`, `0` empty replies) by `v1.5.0` harness |
+| **8** | **LFM3-1.7B** | `2,196 MiB` | `55.8%` | `54.2%` | `91.3%` | **67.27%** (`187/278`) | **`+8.7pp`** | Avoid for complex agents — `76.1%` bloat &amp; `14` timeouts (`Full-138`) |
+| **9** | **MiniCPM5-2B** | `3,472 MiB` | `56.5%` | `64.6%` | `82.6%` | **66.55%** (`185/278`) | **`+10.8pp`** | `90.1%` `FirstShotCLI`; `44.2%` thinking bloat |
+| **10** | **Nemotron-3.5-Bolt-E2B** | `2,582 MiB` | `47.8%` | `54.2%` | `88.0%` | **62.23%** (`173/278`) | — | `2.5 GiB` footprint, `0` timeouts, good for light General/CLI routing |
 
-\*Nanbeige partial sample (`108/138`). †Think-mode run invalidated by `16K` ctx truncations. Earlier suites live in [docs/edge-models.md](docs/edge-models.md). Model catalog &amp; downloads: [NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes).
+> **Historical references (`NeoMind 1.2.3`, 2026-10-29 `Full-138`)**: Cloud references `DeepSeek-flash` (`81.2%`) and `GLM-5.3` (`76.8%`) — now surpassed by frozen local `Spark-X2.6-1.7B` (`86.2%`) and `Spark-X2.6-4B` (`89.1%`) under `v1.5.0`. Tracked golden snapshots live in [`eval/baselines/`](eval/baselines/README.md); historical reports live in [docs/model-leaderboard-20261029-official.md](docs/model-leaderboard-20261029-official.md) and [docs/edge-models.md](docs/edge-models.md). Model catalog &amp; downloads: [NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes).
 
 </details>
 
@@ -294,6 +299,7 @@ NeoMind/
 
 - **[Discord](https://discord.gg/gkM7cc8gKb)** — Real-time support, showcases, and `#announcements`
 - **[NeoMind Wiki](https://wiki.camthink.ai/docs/neomind/product-overview/what-is-neomind)** — Complete user &amp; developer documentation
+- **CamThink Engineering Blog (`v1.5.0`)** — [Benchmarking 10 4B-Class Open LLMs on Local AI Agents](https://www.camthink.ai/blog/4b-small-llm-local-ai-agent-benchmark/) · [Deterministic Agent Harness for 1.7B–4B Edge LLMs](https://www.camthink.ai/blog/deterministic-agent-harness-edge-llms/)
 - **[GitHub Issues](https://github.com/camthink-ai/NeoMind/issues)** &amp; **[Releases](https://github.com/camthink-ai/NeoMind/releases)** — Bug reports, feature requests, and binaries
 
 Contributions are welcome! Before opening a PR, check [CLAUDE.md](CLAUDE.md), [CHANGELOG.md](CHANGELOG.md), and [web/DESIGN_SPEC.md](web/DESIGN_SPEC.md).

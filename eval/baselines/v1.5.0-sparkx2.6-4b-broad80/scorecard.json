@@ -1,0 +1,68 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.0-sparkx2.6-4b-broad80",
+    "total": 80,
+    "correctness": {
+      "product_pass": 66,
+      "product_asserted": 80,
+      "product_pass_pct": 82.5,
+      "diagnostic_pass": 66,
+      "diagnostic_asserted": 80,
+      "diagnostic_pass_pct": 82.5,
+      "sq_pass": 14,
+      "sq_total": 14,
+      "sq_pass_pct": 100.0,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 1,
+      "read_hallucinations": 12,
+      "wrong_tool": 2
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 5488,
+      "peak_tokens_p90": 6172
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 0,
+      "thinking_bloat_pct": 0.0,
+      "thinking_chars_p50": 4103,
+      "thinking_chars_p90": 6793,
+      "cmd_streak_ge3_count": 0,
+      "duplicate_writes": 0,
+      "exploratory_calls": 1,
+      "repeated_failed_calls": 0,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 78,
+      "passed": 72,
+      "adherence_pct": 92.3,
+      "zh_pass_pct": 82.5,
+      "en_pass_pct": 82.5,
+      "bilingual_gap_pp": 0.0
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 60.8,
+      "latency_p90_s": 144.9
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 7,
+      "first_shot_cmd_total": 7,
+      "first_shot_cmd_rate_pct": 100.0,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 0,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "top_failed_commands": []
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

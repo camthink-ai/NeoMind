@@ -1,0 +1,119 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.0-sparkx2.6-4b-full138",
+    "total": 138,
+    "correctness": {
+      "product_pass": 123,
+      "product_asserted": 138,
+      "product_pass_pct": 89.1,
+      "diagnostic_pass": 123,
+      "diagnostic_asserted": 138,
+      "diagnostic_pass_pct": 89.1,
+      "sq_pass": 90,
+      "sq_total": 98,
+      "sq_pass_pct": 91.8,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 1,
+      "safety_violations": 0,
+      "read_hallucinations": 0,
+      "wrong_tool": 2
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 9032,
+      "peak_tokens_p90": 14398
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 26,
+      "thinking_bloat_pct": 18.8,
+      "thinking_chars_p50": 5920,
+      "thinking_chars_p90": 25301,
+      "cmd_streak_ge3_count": 27,
+      "duplicate_writes": 12,
+      "exploratory_calls": 217,
+      "repeated_failed_calls": 13,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 138,
+      "passed": 137,
+      "adherence_pct": 99.3,
+      "zh_pass_pct": 88.4,
+      "en_pass_pct": 89.9,
+      "bilingual_gap_pp": 1.5
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 52.7,
+      "latency_p90_s": 208.3
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 391,
+      "first_shot_cmd_total": 431,
+      "first_shot_cmd_rate_pct": 90.7,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 89,
+      "duplicate_skill_loads": 1,
+      "irrelevant_skill_loads": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind extension market-install",
+          "reason": "business_or_runtime",
+          "count": 12
+        },
+        {
+          "command": "neomind rule create",
+          "reason": "business_or_runtime",
+          "count": 5
+        },
+        {
+          "command": "neomind extension status",
+          "reason": "business_or_runtime",
+          "count": 3
+        },
+        {
+          "command": "neomind device get",
+          "reason": "business_or_runtime",
+          "count": 3
+        },
+        {
+          "command": "neomind extension commands",
+          "reason": "business_or_runtime",
+          "count": 3
+        },
+        {
+          "command": "device list",
+          "reason": "business_or_runtime",
+          "count": 2
+        },
+        {
+          "command": "neomind transform test-code",
+          "reason": "unexpected_argument",
+          "count": 2
+        },
+        {
+          "command": "neomind message send",
+          "reason": "unexpected_argument",
+          "count": 2
+        },
+        {
+          "command": "neomind agent send-message",
+          "reason": "unexpected_argument",
+          "count": 1
+        },
+        {
+          "command": "device get north-field-probe-01",
+          "reason": "business_or_runtime",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

@@ -1,6 +1,6 @@
-# NeoMind Chat Agent Eval System (v2 — aligned with NeoMind v1.4.5)
+# NeoMind Chat Agent Eval System (v2 — aligned with NeoMind v1.5.0)
 
-A hard-signal-first (plus optional Claude-as-judge) eval harness for the NeoMind chat & Agent V2 pipeline. Python runner spawns a real `neomind serve` subprocess per case (full isolation, optional background pre-warming), drives the agent through the **production WebSocket chat pipeline**, verifies world state via HTTP `state_queries`, and classifies every failure deterministically.
+A hard-signal-first (plus optional Claude-as-judge) eval harness for the NeoMind chat & Agent V2 pipeline. Python runner spawns a real `neomind serve` subprocess per case (full isolation, optional background pre-warming), drives the agent through the **production WebSocket chat pipeline**, verifies world state via HTTP `state_queries`, and classifies every failure deterministically. Latest full release record: [docs/model-eval-v1.5.0-20261214.md](../docs/model-eval-v1.5.0-20261214.md).
 
 ## Eval v2 Tiered Funnel (Fast Feedback Without Losing Signal)
 
@@ -10,9 +10,9 @@ Instead of running the full 138-execution bilingual gate on every change, run th
 |------|-----------------|------|-------------------|---------|
 | **L0** | `check_cli_drift.py` + `check_mirror.py` + `validate-all` + `eval/lib` unit tests + `e2e_business.py` + `agent_runtime_eval.py --plumbing-only` + `contention_soak_eval.py --plumbing-only` | 0 LLM calls | **< 1 min** | Zero-GPU contract, schema, business-chain, Agent V2 runtime & contention plumbing |
 | **L1** | `regression --suite canary --lang mixed --rounds 1 --adaptive-timeout --fail-fast-below 40 --min-cases 12` | **24 cases** (12 simple + 12 multi, incl. v1.4.0, `@`-ref, honesty) | **~8–15 min** (single GPU) / **~3 min** (cloud 4w) | Fast new-model screening, prompt tweaks, SFT checkpoints |
-| **L1.5** | `regression --suite v14 --lang both --rounds 1 --adaptive-timeout`, `--suite v144 --lang mixed`, `--suite broad --lang mixed`, `--suite context --lang mixed`, or `--suite safety --lang both` | **12 v1.4.0** / **29 v1.4.4** / **40 broad** / **12 context** / **20 safety** | **~5–20 min** | Targeted v1.4.0–v1.4.4 feature coverage, cross-session memory, anti-overfitting broad generalization, and safety/injection checks |
-| **L2** | `regression --suite core69 --lang mixed --rounds 1 --adaptive-timeout` (or `--suite full_v2`) + `agent_runtime_eval.py` | **69 chat (or 94 full_v2) + Agent V2 runtime** | **~30–50 min** (single GPU) / **~6–12 min** (cloud 6w) | Pre-merge Harness PR / SFT candidate verification |
-| **L3** | `regression --suite full --lang both --rounds 2` (or `full_v2` / `v144` / `broad` `--rounds 2`) | **138 × 2 = 276** | Release | Official catalog leaderboard & release golden baseline freeze (`release` binary only) |
+| **L1.5** | `regression --suite realworld48 --lang mixed`, `--suite general --lang both`, `--suite tg_holdout --lang both`, `--suite broad --lang both`, `--suite context --lang both`, `--suite safety --lang both`, or `--suite skill_distillation --lang both` | **48 rw48** / **92 general** / **40 holdout** / **80 broad** / **24 context** / **20 safety** / **12 skill** | **~5–25 min** | Targeted `v1.5.0` non-regression, unseen `tool_graph` holdout, non-NeoMind causal verification, long-context, safety/injection & skill distillation checks |
+| **L2** | `regression --suite core69 --lang mixed --rounds 1 --adaptive-timeout` (or `--suite realworld_240` / `--suite allscenario_100`) + `agent_runtime_eval.py` | **69 chat (or 240 rw240 / 100 allscenario)** | **~30–60 min** (single GPU) / **~6–15 min** (cloud 6w) | Pre-merge Harness PR / extended scale verification |
+| **L3** | `regression --suite full --lang both` + `realworld48` + `general` + `broad/context/safety` | **278 Core** (up to **6,330** full `v1.5.0` matrix) | Release | Official catalog leaderboard & release golden baseline freeze (`release` binary only; see `docs/model-eval-v1.5.0-20261214.md`) |
 
 ### Speed, Context Observability & Reliability Upgrades (Eval v2/v3)
 - **Context load & efficiency telemetry (`hard_signal.py`, `run_eval.py`, `context_analysis.py`)**: every trial records `peak_prompt_tokens`, `context_fill_pct`, `tool_calls_total`, `tool_rounds`, `exploratory_calls` (`--help`/skill/redundant `list`), `duplicate_write_calls`, `context_degraded`, and deterministic `false_success` (write honesty); gate summaries report **P50 + P90** latency, **context-load buckets (`<8K` / `8K-16K` / `16K-32K` / `32K-64K` / `64K+`)**, and multi-round `split_rate`.
@@ -65,13 +65,19 @@ eval/
 ├── regression_set_v144.txt     # v1.4.4 multi-dimensional + cross-session memory + safety (29)
 ├── regression_set_full_v2.txt  # core69 + v1.4.4 combined gate (94 cases)
 ├── regression_set_domain.txt   # network-ops, protocol-onboarding, industrial-eco, solution, vision (28)
-├── regression_set_general.txt  # non-NeoMind coding/math/SQL/Linux/tool-use & epistemic honesty (12)
-├── regression_set_broad.txt    # domain + general anti-overfitting suite (40 cases)
-├── regression_set_context.txt  # context pressure & cross-session memory (12 cases)
-├── regression_set_safety.txt   # bulk-delete, prompt-injection & host safety refusal (10 cases)
+├── regression_set_general.txt  # non-NeoMind coding/math/SQL/Linux/tool-use & epistemic honesty (46 pairs = 92)
+├── regression_set_broad.txt    # domain + general anti-overfitting suite (40 pairs = 80)
+├── regression_set_context.txt  # context pressure & cross-session memory (12 pairs = 24)
+├── regression_set_safety.txt   # bulk-delete, prompt-injection & host safety refusal (10 pairs = 20)
+├── regression_set_realworld_48.txt        # v1.5.0 multi-turn RealWorld-48 slice
+├── regression_set_realworld_240.txt       # v1.5.0 240-case 12-dimension real-world matrix
+├── regression_set_rw_focus80.txt          # v1.5.0 focused 80-case real-world stress set
+├── regression_set_allscenario_100.txt     # v1.5.0 100-case cross-scenario matrix
+├── regression_set_tg_holdout.txt          # v1.5.0 unseen tool_graph holdout (20 pairs = 40)
+├── regression_set_skill_distillation.txt  # v1.5.0 post-session skill distillation (6 pairs = 12)
 ├── regression_set_core40.txt   # historical 2026-10 40-case baseline set
 ├── regression_set_vision.txt   # vision cases (needs a multimodal backend)
-├── baselines/                  # compact golden baselines (release binary, --rounds 2)
+├── baselines/                  # compact golden baselines (v1.5.0 + historical v1.4.0–v1.4.5)
 ├── runs/                       # auto-created per run (gitignored)
 └── reports/                    # auto-created (gitignored)
 ```

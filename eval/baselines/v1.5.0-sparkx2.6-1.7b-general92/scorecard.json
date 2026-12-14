@@ -1,0 +1,119 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.0-sparkx2.6-1.7b-general92",
+    "total": 92,
+    "correctness": {
+      "product_pass": 83,
+      "product_asserted": 92,
+      "product_pass_pct": 90.2,
+      "diagnostic_pass": 83,
+      "diagnostic_asserted": 92,
+      "diagnostic_pass_pct": 90.2,
+      "sq_pass": 26,
+      "sq_total": 26,
+      "sq_pass_pct": 100.0,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 1,
+      "read_hallucinations": 8,
+      "wrong_tool": 0
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 5191,
+      "peak_tokens_p90": 6870
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 2,
+      "thinking_bloat_pct": 2.2,
+      "thinking_chars_p50": 2238,
+      "thinking_chars_p90": 6659,
+      "cmd_streak_ge3_count": 1,
+      "duplicate_writes": 0,
+      "exploratory_calls": 5,
+      "repeated_failed_calls": 0,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 92,
+      "passed": 89,
+      "adherence_pct": 96.7,
+      "zh_pass_pct": 91.3,
+      "en_pass_pct": 89.1,
+      "bilingual_gap_pp": 2.2
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 28.9,
+      "latency_p90_s": 82.0
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 4,
+      "first_shot_cmd_total": 4,
+      "first_shot_cmd_rate_pct": 100.0,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 2,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "top_failed_commands": [
+        {
+          "command": "echo \"=== ping",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "echo \"=== getent",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "python3 /tmp/neomind-eval-0p92k8j1/modbus_crc.py",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "python3 \" from",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "ls /",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "echo \"=== /workspace",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "find /tmp/neomind-eval-xcvq6rz5 4",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "cd /workspace",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "python3 \" import",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "ls /workspace",
+          "reason": "business_or_runtime",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

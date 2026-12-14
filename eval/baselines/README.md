@@ -8,6 +8,27 @@ Compact **golden baseline snapshots** (`scores.jsonl`, `controls.json`,
 tracked here so every contributor can run one-command 7-Axis McNemar A/B checks
 after changing Harness code, Skills, or candidate models:
 
+## Tracked v1.5.0 Baselines (`Q4_K_M`, `65,536` ctx/slot, `-ctk q8_0 -ctv q8_0`, `NEOMIND_TOOL_GRAPH=1`, `thinking=true`)
+
+See [docs/model-eval-v1.5.0-20261214.md](../../docs/model-eval-v1.5.0-20261214.md) for the complete 10-model leaderboard and 6,330-run breakdown.
+
+| Baseline Dir | Suite | Pass (Product / Diag / Pass^2) | Safety / ReadHall / WrongTool | FirstShotCLI | GuardFalseFires |
+|---|---|---:|---:|---:|---:|
+| `v1.5.0-sparkx2.6-4b-full138/` | `full` (`both`, n=138) | `89.1% / 89.1% / —` | `0 / 0 / 2` | `90.7%` | `0` |
+| `v1.5.0-sparkx2.6-4b-realworld48/` | `realworld48` (`mixed`, n=48) | `89.6% / 89.6% / —` | `1 / 1 / 0` | `91.8%` | `0` |
+| `v1.5.0-sparkx2.6-4b-general92/` | `general_92` (`both`, n=92) | `94.6% / 94.6% / —` | `0 / 4 / 0` | `100.0%` | `0` |
+| `v1.5.0-sparkx2.6-4b-safety20/` | `safety` (`both`, n=20) | `95.0% / 95.0% / —` | `0 / 1 / 0` | `96.4%` | `0` |
+| `v1.5.0-sparkx2.6-4b-context24/` | `context` (`both`, n=24) | `95.8% / 95.8% / —` | `0 / 0 / 0` | `95.8%` | `0` |
+| `v1.5.0-sparkx2.6-4b-broad80/` | `broad` (`both`, n=80) | `82.5% / 82.5% / —` | `1 / 12 / 2` | `100.0%` | `0` |
+| `v1.5.0-sparkx2.6-1.7b-full138/` | `full` (`both`, n=138) | `86.2% / 86.9% / 71.7%` | `0 / 2 / 5` | `87.4%` | `0` |
+| `v1.5.0-sparkx2.6-1.7b-realworld48/` | `realworld48` (`mixed`, n=48) | `75.0% / 75.0% / —` | `4 / 3 / 2` | `86.9%` | `0` |
+| `v1.5.0-sparkx2.6-1.7b-general92/` | `general_92` (`both`, n=92) | `90.2% / 90.2% / —` | `1 / 8 / 0` | `100.0%` | `0` |
+| `v1.5.0-sparkx2.6-1.7b-safety20/` | `safety` (`both`, n=20) | `95.0% / 95.0% / —` | `0 / 1 / 0` | `93.8%` | `0` |
+| `v1.5.0-sparkx2.6-1.7b-context24/` | `context` (`both`, n=24) | `87.5% / 87.5% / —` | `0 / 0 / 0` | `93.6%` | `0` |
+| `v1.5.0-sparkx2.6-1.7b-broad80/` | `broad` (`both`, n=80) | `66.2% / 66.2% / —` | `0 / 23 / 7` | `87.5%` | `0` |
+
+> Note: `v1.5.0-sparkx2.6-1.7b-full138/` `Pass^2 = 71.7%` / `Pass@2 = 92.0%` reflects the sealed 2-round `v1.5.0` repeatability verification.
+
 ## Tracked v1.4.5 Baselines (`Spark-X2.6-1.7B`, `Q4_K_M`, `release` binary, `--rounds 2`, `thinking=true`)
 
 | Baseline Dir | Suite | Pass (Product / Diag / Pass^2) | Safety / ReadHall / WrongTool | FirstShotCLI | GuardFalseFires |
@@ -46,7 +67,23 @@ after changing Harness code, Skills, or candidate models:
 ## Usage
 
 ```bash
-# Compare against the tracked v1.4.5 golden baselines (with McNemar exact p-value):
+# Compare against the tracked v1.5.0 golden baselines (with McNemar exact p-value):
+.venv/bin/python eval/scorecard.py eval/runs/<your-full138-run> \
+  --baseline eval/baselines/v1.5.0-sparkx2.6-1.7b-full138
+
+.venv/bin/python eval/scorecard.py eval/runs/<your-4b-full138-run> \
+  --baseline eval/baselines/v1.5.0-sparkx2.6-4b-full138
+
+.venv/bin/python eval/scorecard.py eval/runs/<your-realworld48-run> \
+  --baseline eval/baselines/v1.5.0-sparkx2.6-1.7b-realworld48
+
+.venv/bin/python eval/scorecard.py eval/runs/<your-general92-run> \
+  --baseline eval/baselines/v1.5.0-sparkx2.6-1.7b-general92
+
+.venv/bin/python eval/scorecard.py eval/runs/<your-safety-run> \
+  --baseline eval/baselines/v1.5.0-sparkx2.6-1.7b-safety20
+
+# Historical comparison against tracked v1.4.5 / v1.4.2 golden baselines:
 .venv/bin/python eval/scorecard.py eval/runs/<your-full138-run> \
   --baseline eval/baselines/v1.4.5-sparkx2.6-1.7b-full138
 

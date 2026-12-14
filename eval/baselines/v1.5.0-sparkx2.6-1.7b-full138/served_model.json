@@ -1,0 +1,7 @@
+{
+  "requested": "sparkx2.6-1.7b",
+  "served_identity": "Spark-X2.6-1.7B-Q4_K_M.gguf",
+  "n_ctx": 65536,
+  "kv_cache": "q8_0",
+  "flash_attn": true
+}

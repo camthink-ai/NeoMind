@@ -193,9 +193,12 @@ cd web && npm run tauri:build
 
 在 **设置 → LLM 后端**（或首次向导）中任选目录模型即可下载运行：平台自动识别芯片加速器、按可用内存安全封顶上下文长度、SHA-256 校验运行时包，并自动随模型下发厂商推荐采样参数。
 
-### `v1.4.6` 实测边缘性能（`Spark-X2.6-1.7B`）
+### `v1.5.0` 实测边缘性能（`6,330` 次全状态验证）
 
-- **工具调用与安全门禁（`llama.cpp b12977`，`Spark-X2.6-1.7B` Q4_K_M @ 128K）**：Full-138 双语全量套件 **86.2%**（`119/138`，`0` 次选错工具）、Safety-20 **85.0%**（`0` 超时 / `0` 假成功）、Context-24 **83.3%**（首轮 CLI 准确率提升至 `92.7%`）。
+- **4B 全能第一（`Spark-X2.6-4B`，`Q4_K_M`，64K 显存 `5,092 MiB`）**：278 题核心主榜总分 **91.01%**（`Full-138` **89.1%**、`RealWorld-48` **89.6%**、`General-92` **94.6%**、`0` 超时），380 题扩展压测 **91.1%**（`RealWorld-240` **92.5%**），`Skill-Distillation-12` **91.7%**（较 `1.2.3` 零微调提升 **`+29.7pp`**）。
+- **极限小显存默认首选（`Spark-X2.6-1.7B`，64K 显存 `2,450 MiB`）**：核心主榜 **85.61%** 稳居第二（`Full-138` **86.2%**、`AllScenario-100` **90.0%**、`RealWorld-240` **85.0%**）——同权重较 `NeoMind 1.2.3`（`63.8%`）零微调跃迁 **`+22.4pp`**，反超早期 `1.2.3` 云端参考线（`DeepSeek-flash 81.2%` / `GLM-5.3 76.8%`）。
+- **工业知识与零膨胀首选（`Qwen3.5-4B`，64K 显存 `4,726 MiB`）**：核心主榜 **80.94%**（`General-92` **95.7%**），思考膨胀率仅 **`0.7%`**，夺得 **`SCB-124` 89.5%（第一）**（`Safety-20` **100.0%**）与 **`TG-Holdout-40` 92.5%（第一）**。
+- **全榜护栏零误杀 &amp; 非平台任务零退化**：十模型 **2,780 次** 主榜运行中，执行护栏误触发 **`guard_false_fires = 0`**；`General-92` `NEOMIND_TOOL_GRAPH=1 vs 0` 配对消融在 `4B` 与 `1.7B` 上均实现精准 **`+0.0pp` 等价（`p = 1.0`）** 且 `p90` 延迟下降 `-21.1%` / `-16.7%`。
 - **长程多轮 KV-Cache 命中率**：静态前缀 `messages[0]` + 尾部 `[Turn Context]` 注入将 64K `lh4` 总 KV 缓存命中率从 **56.9% 提升至 90.3%**（热态中位 **90.6%**）。
 - **支持的本地硬件加速矩阵**：
 
@@ -206,22 +209,24 @@ cd web && npm run tauri:build
 | **Rockchip RK3572 / RK1828 NPU** | 净室 **`neomind-rkllm-server`** | **`v0.5.4`**（`rknn3-v0.5.4`） | 设备端高速采样最高 **102.7 tok/s**、强制工具调用 `<tool_call>` 预填、长周期复读熔断、`/dev/rknpu3` 原生 VLM 伴侣（`MiniCPM-V-4.7-1B`），零 Rockchip 闭源库打包 |
 
 <details>
-<summary><b>多模型边缘横向评测榜单与采样参数说明（138 双语场景）</b></summary>
+<summary><b>v1.5.0 十款 4B 级开源小模型边缘榜单（278 题双语 · Q4_K_M · 64K 上下文）</b></summary>
 
-以下数据来自 **2026-10-29 官方参数基线**（138 个双语用例：69 中文 + 69 英文，32K 上下文，各模型使用厂商推荐采样参数；通过标准 = 既发出期望命令且终态断言成立）。在 `v1.4.6` 中，静态前缀 KV-Cache 复用与智能体框架升级已在同一 138 题双语套件上将 **Spark-X2.6-1.7B** 提升至 **86.2%**。完整方法论与基线明细见 [docs/model-leaderboard-20261029-official.md](docs/model-leaderboard-20261029-official.md)。
+全部核心结果基于纯 **NeoMind `v1.5.0`**（统一 `Q4_K_M`、`65,536` 上下文、`-fa on -ctk q8_0 -ctv q8_0`、各模型官方采样参数、`NEOMIND_TOOL_GRAPH=1`），硬件显存与吞吐使用统一 Colab NVIDIA L4 单卡实测。完整 `6,330` 次评测档案见 **[docs/model-eval-v1.5.0-20261214.md](docs/model-eval-v1.5.0-20261214.md)**，深度解析博客见 **[10 款 4B 模型横评](https://www.camthink.ai/blog/4b-small-llm-local-ai-agent-benchmark/)** 与 **[确定性 Agent Harness 工程长文](https://www.camthink.ai/blog/deterministic-agent-harness-edge-llms/)**。
 
-| 模型 | 体积（最低内存） | 关思考 | 开思考 | 选型建议 |
-|---|---|---|---|---|
-| **Spark-X2.6-1.7B** ⭐ | 1.8 GB（3 GB） | 43.5% | **63.8%** | 默认边缘首选 —— 单位显存得分最高，思考链精炼，多步任务 50% |
-| **Qwen 3.5 4B** | 2.7 GB（4 GB） | 41.3% / 51.4%（@1.0-0.95） | **55.1%** | 4B 档开思考最强（已随模型下发采样参数覆盖） |
-| **Spark-X2.6-4B** | 3.5 GB（5 GB） | 50.0% | 59.4% | 显存充足时可选的 4B 方案 |
-| **Nanbeige4.2-3B** | 2.6 GB（6 GB） | 60.2%\* | n/a† | 单步精度出色；稠密 KV @32K 需 ~11 GB 显存 |
-| **LFM 3 1.7B** | 1.2 GB（3 GB） | 42.8% | 47.1% | 需 `llama.cpp >= b11946`；偏轻量化单步任务 |
-| **MiniCPM5-2B** | 1.5 GB（3 GB） | 33.3% | 45.7% | 官方默认开启思考 |
-| **Gemma 4 E2B** | 3.1 GB（4.5 GB） | 26.1% | 27.5% | 不建议用于复杂工具调用智能体 |
-| *云端参考* — DeepSeek-flash / GLM-5.3 | — | 81.2% / 76.8% | — | 边缘最佳配置距云端约 13–18pp |
+| # | 模型 | 64K 显存（L4） | `Full-138` | `RealWorld-48` | `General-92` | **278 题综合通过率** | 较 `1.2.3` 提升 | 选型建议 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|
+| **1** | **Spark-X2.6-4B** | `5,092 MiB` | **89.1%** | **89.6%** | `94.6%` | **91.01%**（`253/278`） | **`+29.7pp`** | **4B 全能首选** —— 扩展 380 题 **91.1%** / 蒸馏 **91.7%** / `0` 超时 |
+| **2** | **Spark-X2.6-1.7B** ⭐ | `2,450 MiB` | **86.2%** | `75.0%` | `90.2%` | **85.61%**（`238/278`） | **`+22.4pp`** | **极限小显存默认首选（&lt;2.5 GiB）** —— `RW240` **85.0%** / `AS100` **90.0%** |
+| **3** | **Qwen3.5-4B** | `4,726 MiB` | `71.7%` | `79.2%` | **95.7%** | **80.94%**（`225/278`） | **`+16.6pp`** | **知识与低膨胀首选** —— 膨胀仅 `0.7%`，`SCB-124` **89.5%** #1 |
+| **4** | **Granite-4.2-3B** | `5,482 MiB` | `68.8%` | `68.8%` | `90.2%` | **75.90%**（`211/278`） | — | 通用题表现较好，但思考膨胀达 `47.1%` |
+| **5** | **Nemotron-3.5-Bolt-E4B** | `4,670 MiB` | `66.7%` | `64.6%` | **95.7%** | **75.90%**（`211/278`） | — | Hybrid 架构（`4B` 激活 / `8B` 总参数），`Safety-20` `100%` |
+| **6** | **Ling-3.0-tiny** | `5,548 MiB` | `60.9%` | `64.6%` | `84.8%` | **69.42%**（`193/278`） | — | MoE `1B` 激活（`174.6 tok/s`），英文强（`91.7%`）中文弱（`37.5%`） |
+| **7** | **Gemma-4-E4B-it** | `4,526 MiB` | `56.5%` | `58.3%` | `94.6%` | **69.42%**（`193/278`） | — | 依靠 `v1.5.0` 护栏从 `23.9%` 救回 `56.5%`（`+32.6pp`，空终答归零） |
+| **8** | **LFM3-1.7B** | `2,196 MiB` | `55.8%` | `54.2%` | `91.3%` | **67.27%**（`187/278`） | **`+8.7pp`** | 不建议用于复杂工具流 —— 膨胀 `76.1%` 且 `Full-138` `14` 次超时 |
+| **9** | **MiniCPM5-2B** | `3,472 MiB` | `56.5%` | `64.6%` | `82.6%` | **66.55%**（`185/278`） | **`+10.8pp`** | 首跳 CLI `90.1%`，思考膨胀 `44.2%` |
+| **10** | **Nemotron-3.5-Bolt-E2B** | `2,582 MiB` | `47.8%` | `54.2%` | `88.0%` | **62.23%**（`173/278`） | — | `2.5 GiB` 显存、`0` 超时，适合轻量通用对话与简单命令 |
 
-\*Nanbeige 为部分样本（`108/138`）。†思考模式因 `16K` 截断作废。更早历史评分见 [docs/edge-models.md](docs/edge-models.md)，模型目录与下载见 [NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes)。
+> **历史对照（`NeoMind 1.2.3`，2026-10-29 `Full-138`）**：云端参考 `DeepSeek-flash`（`81.2%`）与 `GLM-5.3`（`76.8%`）已被 `v1.5.0` 下未修改权重的 `Spark-X2.6-1.7B`（`86.2%`）与 `Spark-X2.6-4B`（`89.1%`）双双反超。可复现黄金基线目录见 [`eval/baselines/`](eval/baselines/README.md)，历史基线存档见 [docs/model-leaderboard-20261029-official.md](docs/model-leaderboard-20261029-official.md) 与 [docs/edge-models.md](docs/edge-models.md)；模型目录与下载见 [NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes)。
 
 </details>
 
@@ -294,6 +299,7 @@ NeoMind/
 
 - **[Discord](https://discord.gg/gkM7cc8gKb)** — 技术交流、问题排查与版本公告（`#announcements`）
 - **[NeoMind Wiki](https://wiki.camthink.ai/docs/neomind/product-overview/what-is-neomind)** — 完整用户手册与开发文档
+- **CamThink 工程技术博客（`v1.5.0`）** — [10 款 4B 级开源小模型本地 AI Agent 深度横评](https://www.camthink.ai/blog/4b-small-llm-local-ai-agent-benchmark/) · [确定性端侧 Agent Harness 工程长文](https://www.camthink.ai/blog/deterministic-agent-harness-edge-llms/)
 - **[GitHub Issues](https://github.com/camthink-ai/NeoMind/issues)** 与 **[GitHub Releases](https://github.com/camthink-ai/NeoMind/releases)** — 问题反馈、需求建议与安装包下载
 
 欢迎提交 PR！贡献前请先阅读 [CLAUDE.md](CLAUDE.md)、[CHANGELOG.md](CHANGELOG.md) 与 [web/DESIGN_SPEC.md](web/DESIGN_SPEC.md)。

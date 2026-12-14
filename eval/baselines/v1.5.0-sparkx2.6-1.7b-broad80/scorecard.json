@@ -1,0 +1,84 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.0-sparkx2.6-1.7b-broad80",
+    "total": 80,
+    "correctness": {
+      "product_pass": 53,
+      "product_asserted": 80,
+      "product_pass_pct": 66.2,
+      "diagnostic_pass": 53,
+      "diagnostic_asserted": 80,
+      "diagnostic_pass_pct": 66.2,
+      "sq_pass": 14,
+      "sq_total": 14,
+      "sq_pass_pct": 100.0,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 23,
+      "wrong_tool": 7
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 6031,
+      "peak_tokens_p90": 10044
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 2,
+      "thinking_bloat_pct": 2.5,
+      "thinking_chars_p50": 5192,
+      "thinking_chars_p90": 11477,
+      "cmd_streak_ge3_count": 0,
+      "duplicate_writes": 0,
+      "exploratory_calls": 7,
+      "repeated_failed_calls": 0,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 80,
+      "passed": 76,
+      "adherence_pct": 95.0,
+      "zh_pass_pct": 72.5,
+      "en_pass_pct": 60.0,
+      "bilingual_gap_pp": 12.5
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 65.1,
+      "latency_p90_s": 151.8
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 14,
+      "first_shot_cmd_total": 16,
+      "first_shot_cmd_rate_pct": 87.5,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 2,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind device types",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "neomind device history",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "python3 /tmp/neomind-eval-lv6gkk_4/calc_crc.py",
+          "reason": "business_or_runtime",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}
