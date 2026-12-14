@@ -34,12 +34,12 @@ import { useErrorHandler } from "@/hooks/useErrorHandler"
 import { showErrorToast } from "@/lib/error-messages"
 import { useIsMobile } from "@/hooks/useMobile"
 import {
-
-
-
-
-
-} from "@/components/ui/dropdown-menu"
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import type { TransformAutomation, Rule, Extension, ExtensionDataSourceInfo, TransformDataSourceInfo, UnifiedDataSourceInfo } from "@/types"
 
 // Import split-pane builder components
@@ -217,29 +217,40 @@ export function AutomationPage() {
     setTransformsPage(1)
   }, [transforms.length])
 
-  // List search — client-side over the full arrays (both lists are
+  // List search & status filter — client-side over the full arrays (both lists are
   // client-paginated, so the filter must sit BEFORE the pagination slice).
-  // Rules match name/description; transforms match name/description.
   const [ruleSearch, setRuleSearch] = useState('')
   const [transformSearch, setTransformSearch] = useState('')
+  const [ruleStatusFilter, setRuleStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
+  const [transformStatusFilter, setTransformStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
+
   const filteredRules = useMemo(() => {
     const q = ruleSearch.trim().toLowerCase()
-    if (!q) return rules
-    return rules.filter((r) =>
-      [r.name, r.description].some((field) => field?.toLowerCase().includes(q))
-    )
-  }, [rules, ruleSearch])
+    return rules.filter((r) => {
+      if (ruleStatusFilter === 'enabled' && !r.enabled) return false
+      if (ruleStatusFilter === 'disabled' && r.enabled) return false
+      if (!q) return true
+      return [r.name, r.description, r.dsl_preview].some((field) =>
+        field?.toLowerCase().includes(q),
+      )
+    })
+  }, [rules, ruleSearch, ruleStatusFilter])
+
   const filteredTransforms = useMemo(() => {
     const q = transformSearch.trim().toLowerCase()
-    if (!q) return transforms
-    return transforms.filter((tr) =>
-      [tr.name, tr.description].some((field) => field?.toLowerCase().includes(q))
-    )
-  }, [transforms, transformSearch])
+    return transforms.filter((tr) => {
+      if (transformStatusFilter === 'enabled' && !tr.enabled) return false
+      if (transformStatusFilter === 'disabled' && tr.enabled) return false
+      if (!q) return true
+      return [tr.name, tr.description, tr.intent, tr.output_prefix, tr.js_code].some((field) =>
+        field?.toLowerCase().includes(q),
+      )
+    })
+  }, [transforms, transformSearch, transformStatusFilter])
 
-  // Entering/leaving a query must land the user on page 1 of the result set.
-  useEffect(() => { setRulesPage(1) }, [ruleSearch])
-  useEffect(() => { setTransformsPage(1) }, [transformSearch])
+  // Entering/leaving a query or filter must land the user on page 1 of the result set.
+  useEffect(() => { setRulesPage(1) }, [ruleSearch, ruleStatusFilter])
+  useEffect(() => { setTransformsPage(1) }, [transformSearch, transformStatusFilter])
 
   // Compute paginated data
   // On mobile: show cumulative data (all pages up to current)
@@ -671,21 +682,51 @@ export function AutomationPage() {
             secondaryActions={secondaryActions}
             actionsExtra={
               activeTab === 'rules' ? (
-                <SearchInput
-                  value={ruleSearch}
-                  onChange={setRuleSearch}
-                  placeholder={tAuto('searchRules', { defaultValue: 'Search rules...' })}
-                  aria-label={tAuto('searchRules', { defaultValue: 'Search rules...' })}
-                  className="w-full sm:w-[min(16rem,calc(100vw-3rem))]"
-                />
+                <div className="flex w-full items-center gap-2 sm:w-auto">
+                  <Select
+                    value={ruleStatusFilter}
+                    onValueChange={(v) => setRuleStatusFilter(v as 'all' | 'enabled' | 'disabled')}
+                  >
+                    <SelectTrigger className="h-9 w-[112px] shrink-0 text-xs sm:w-[124px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{tAuto('allStatus')}</SelectItem>
+                      <SelectItem value="enabled">{tAuto('enabled')}</SelectItem>
+                      <SelectItem value="disabled">{tAuto('disabled')}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <SearchInput
+                    value={ruleSearch}
+                    onChange={setRuleSearch}
+                    placeholder={tAuto('searchRules', { defaultValue: 'Search rules...' })}
+                    aria-label={tAuto('searchRules', { defaultValue: 'Search rules...' })}
+                    className="min-w-0 flex-1 sm:w-[min(15rem,calc(100vw-3rem))] sm:flex-none"
+                  />
+                </div>
               ) : activeTab === 'transforms' ? (
-                <SearchInput
-                  value={transformSearch}
-                  onChange={setTransformSearch}
-                  placeholder={tAuto('searchTransforms', { defaultValue: 'Search transforms...' })}
-                  aria-label={tAuto('searchTransforms', { defaultValue: 'Search transforms...' })}
-                  className="w-full sm:w-[min(16rem,calc(100vw-3rem))]"
-                />
+                <div className="flex w-full items-center gap-2 sm:w-auto">
+                  <Select
+                    value={transformStatusFilter}
+                    onValueChange={(v) => setTransformStatusFilter(v as 'all' | 'enabled' | 'disabled')}
+                  >
+                    <SelectTrigger className="h-9 w-[112px] shrink-0 text-xs sm:w-[124px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{tAuto('allStatus')}</SelectItem>
+                      <SelectItem value="enabled">{tAuto('enabled')}</SelectItem>
+                      <SelectItem value="disabled">{tAuto('disabled')}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <SearchInput
+                    value={transformSearch}
+                    onChange={setTransformSearch}
+                    placeholder={tAuto('searchTransforms', { defaultValue: 'Search transforms...' })}
+                    aria-label={tAuto('searchTransforms', { defaultValue: 'Search transforms...' })}
+                    className="min-w-0 flex-1 sm:w-[min(15rem,calc(100vw-3rem))] sm:flex-none"
+                  />
+                </div>
               ) : undefined
             }
           />

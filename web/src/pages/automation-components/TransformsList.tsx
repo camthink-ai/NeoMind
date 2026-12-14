@@ -1,5 +1,5 @@
 /**
- * Transforms List - Using ResponsiveTable for consistent styling
+ * Transforms List - Monochrome two-line rows with scope, output, code summary & quick actions
  */
 
 import { useState } from "react"
@@ -15,7 +15,18 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { EmptyState, EmptyStateCard } from "@/components/shared"
-import { Edit, Trash2, Workflow, Globe, Cpu, HardDrive, Download, MoreVertical } from "lucide-react"
+import {
+  Edit,
+  Trash2,
+  Workflow,
+  Globe,
+  Cpu,
+  HardDrive,
+  Download,
+  MoreVertical,
+  ArrowRight,
+  Puzzle,
+} from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { cn } from "@/lib/utils"
 import { textMini } from "@/design-system/tokens/typography"
@@ -35,37 +46,32 @@ interface TransformsListProps {
   onExport?: (transform: TransformAutomation) => void
 }
 
-// Scope configuration
 const SCOPE_CONFIG: Record<string, { label: string; icon: typeof Globe }> = {
-  global: { label: 'automation:transformBuilder.scopes.global', icon: Globe },
-  device_type: { label: 'automation:transformBuilder.scopes.deviceType', icon: Cpu },
-  device: { label: 'automation:transformBuilder.scopes.device', icon: HardDrive },
+  global: { label: "automation:transformBuilder.scopes.global", icon: Globe },
+  device_type: { label: "automation:transformBuilder.scopes.deviceType", icon: Cpu },
+  device: { label: "automation:transformBuilder.scopes.device", icon: HardDrive },
 }
 
 function listSubtitle(value?: string | null): string | null {
   const text = value?.trim()
-  if (!text || text === '-') return null
+  if (!text || text === "-") return null
   return text
 }
 
 export const ITEMS_PER_PAGE = 10
 
-// Get code summary for display
-function _getCodeSummary(jsCode: string): string {
-  if (!jsCode) return '-'
+function getCodeSummary(jsCode?: string): string | null {
+  if (!jsCode?.trim()) return null
 
   const TRUNCATE_LEN = 45
-
-  // Try to extract return statement with balanced braces/brackets
-  const returnIdx = jsCode.indexOf('return ')
+  const returnIdx = jsCode.indexOf("return ")
   if (returnIdx !== -1) {
     const afterReturn = jsCode.slice(returnIdx + 7).trimStart()
     const firstChar = afterReturn[0]
 
-    if (firstChar === '{' || firstChar === '[') {
-      // Balanced bracket matching
+    if (firstChar === "{" || firstChar === "[") {
       const open = firstChar
-      const close = firstChar === '{' ? '}' : ']'
+      const close = firstChar === "{" ? "}" : "]"
       let depth = 0
       let inString: string | null = null
       let escaped = false
@@ -73,45 +79,62 @@ function _getCodeSummary(jsCode: string): string {
 
       for (let i = 0; i < afterReturn.length; i++) {
         const ch = afterReturn[i]
-
-        if (escaped) { escaped = false; continue }
-        if (ch === '\\') { escaped = true; continue }
-
+        if (escaped) {
+          escaped = false
+          continue
+        }
+        if (ch === "\\") {
+          escaped = true
+          continue
+        }
         if (inString) {
           if (ch === inString) inString = null
           continue
         }
-        if (ch === '"' || ch === "'" || ch === '`') { inString = ch; continue }
-
+        if (ch === '"' || ch === "'" || ch === "`") {
+          inString = ch
+          continue
+        }
         if (ch === open) depth++
         else if (ch === close) {
           depth--
-          if (depth === 0) { endIdx = i; break }
+          if (depth === 0) {
+            endIdx = i
+            break
+          }
         }
       }
 
       if (endIdx !== -1) {
-        const expr = afterReturn.slice(0, endIdx + 1).replace(/\s+/g, ' ').trim()
-        return expr.length > TRUNCATE_LEN ? expr.substring(0, TRUNCATE_LEN - 3) + '...' : expr
+        const expr = afterReturn.slice(0, endIdx + 1).replace(/\s+/g, " ").trim()
+        return expr.length > TRUNCATE_LEN
+          ? `${expr.substring(0, TRUNCATE_LEN - 3)}...`
+          : expr
       }
     } else {
-      // Simple return (variable, literal, etc.) — take until ; or newline
       const match = afterReturn.match(/^[^;{}\n]+/)
       if (match) {
         const expr = match[0].trim()
-        return expr.length > TRUNCATE_LEN ? expr.substring(0, TRUNCATE_LEN - 3) + '...' : expr
+        if (expr) {
+          return expr.length > TRUNCATE_LEN
+            ? `${expr.substring(0, TRUNCATE_LEN - 3)}...`
+            : expr
+        }
       }
     }
   }
 
-  // Show first non-comment line
-  const lines = jsCode.split('\n').filter(l => l.trim() && !l.trim().startsWith('//'))
+  const lines = jsCode
+    .split("\n")
+    .filter((l) => l.trim() && !l.trim().startsWith("//"))
   if (lines.length > 0) {
     const firstLine = lines[0].trim()
-    return firstLine.length > TRUNCATE_LEN ? firstLine.substring(0, TRUNCATE_LEN - 3) + '...' : firstLine
+    return firstLine.length > TRUNCATE_LEN
+      ? `${firstLine.substring(0, TRUNCATE_LEN - 3)}...`
+      : firstLine
   }
 
-  return jsCode.substring(0, TRUNCATE_LEN) + (jsCode.length > TRUNCATE_LEN ? '...' : '')
+  return `${jsCode.substring(0, TRUNCATE_LEN)}${jsCode.length > TRUNCATE_LEN ? "..." : ""}`
 }
 
 export function TransformsList({
@@ -125,221 +148,319 @@ export function TransformsList({
   onToggleStatus,
   onExport,
 }: TransformsListProps) {
-  const { t } = useTranslation(['common', 'automation'])
+  const { t } = useTranslation(["common", "automation"])
   const isMobile = useIsMobile()
   const [internalPage, setInternalPage] = useState(1)
 
-  // Use props if provided, otherwise use internal state (backward compatibility)
   const page = propsPage ?? internalPage
   const _setPage = onPageChange ?? setInternalPage
 
-  const _totalPages = Math.ceil(transforms.length / ITEMS_PER_PAGE) || 1
   const startIndex = (page - 1) * ITEMS_PER_PAGE
   const endIndex = startIndex + ITEMS_PER_PAGE
-  // Mobile infinite-scroll parents pass a cumulative window; if props are
-  // omitted, mirror that here so footer load-more cannot replace-slice.
-  const paginatedTransforms = propsPaginatedTransforms ?? (
-    isMobile
+  const paginatedTransforms =
+    propsPaginatedTransforms ??
+    (isMobile
       ? transforms.slice(0, page * ITEMS_PER_PAGE)
-      : transforms.slice(startIndex, endIndex)
-  )
+      : transforms.slice(startIndex, endIndex))
 
-  type ScopeInput = TransformScope | { device_type?: string; type?: string; device?: string } | string | null | undefined
+  type ScopeInput =
+    | TransformScope
+    | { device_type?: string; type?: string; device?: string }
+    | string
+    | null
+    | undefined
 
   function getScopeInfo(scope: ScopeInput): { label: string; icon: typeof Globe } {
-    if (!scope || scope === 'global') {
-      return SCOPE_CONFIG.global
-    }
-    if (typeof scope === 'object') {
-      if ('device_type' in scope && scope.device_type) {
-        return SCOPE_CONFIG.device_type
-      }
-      if ('device' in scope && scope.device) {
-        return SCOPE_CONFIG.device
-      }
+    if (!scope || scope === "global") return SCOPE_CONFIG.global
+    if (typeof scope === "object") {
+      if ("device_type" in scope && scope.device_type) return SCOPE_CONFIG.device_type
+      if ("device" in scope && scope.device) return SCOPE_CONFIG.device
     }
     return SCOPE_CONFIG.global
   }
 
   function getScopeLabel(scope: ScopeInput): string {
-    if (!scope || scope === 'global') {
-      return t('automation:transformBuilder.scopes.global')
+    if (!scope || scope === "global") {
+      return t("automation:transformBuilder.scopes.global")
     }
-    if (typeof scope === 'object') {
-      if ('device_type' in scope && scope.device_type) {
-        return `${t('automation:transformBuilder.scopes.deviceType')}: ${scope.device_type}`
+    if (typeof scope === "object") {
+      if ("device_type" in scope && scope.device_type) {
+        return `${t("automation:transformBuilder.scopes.deviceType")}: ${scope.device_type}`
       }
-      if ('type' in scope && scope.type) {
-        return `${t('automation:transformBuilder.scopes.deviceType')}: ${scope.type}`
+      if ("type" in scope && scope.type) {
+        return `${t("automation:transformBuilder.scopes.deviceType")}: ${scope.type}`
       }
-      if ('device' in scope && scope.device) {
-        return `${t('automation:transformBuilder.scopes.device')}: ${scope.device}`
+      if ("device" in scope && scope.device) {
+        return `${t("automation:transformBuilder.scopes.device")}: ${scope.device}`
       }
     }
-    return t('automation:transformBuilder.scopes.global')
+    return t("automation:transformBuilder.scopes.global")
   }
 
-  return (
-    isMobile ? (
-      <div className="space-y-2">
-        {/* Mobile has no ResponsiveTable — carry its own loading skeleton. */}
-        {loading && paginatedTransforms.length === 0 && (
-          [0, 1, 2].map((i) => (
-            <div key={i} className="rounded-2xl border border-border bg-card px-4 py-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-3">
-                <Skeleton className="h-4 w-36" />
-                <Skeleton className="h-5 w-9 rounded-full" />
-              </div>
-              <Skeleton className="h-3 w-48" />
-            </div>
-          ))
+  const emptyState = (
+    <EmptyStateCard>
+      <EmptyState
+        title={t("automation:emptyTransforms.title", "No transforms")}
+        description={t(
+          "automation:emptyTransforms.description",
+          "Create your first transform to process device data",
         )}
-        {paginatedTransforms.map((transform) => {
-          return (
-            <Card
-              key={transform.id}
-              className={cn(
-                "cursor-pointer overflow-hidden rounded-2xl border border-border bg-card shadow-none transition-colors active:bg-muted",
-                !transform.enabled && "opacity-50"
-              )}
-              onClick={() => onEdit(transform)}
-            >
-              <div className="px-4 py-3.5">
-                <div className="flex items-center gap-2">
-                  <div className="flex-1 min-w-0">
-                    <div className="truncate text-heading font-medium">{transform.name}</div>
-                    <p className="mt-1 truncate text-xs text-muted-foreground">
-                      {getScopeLabel(transform.scope)}
-                    </p>
-                  </div>
-                  <Switch
-                    checked={transform.enabled}
-                    onCheckedChange={() => onToggleStatus(transform)}
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                </div>
-              </div>
-            </Card>
-          )
-        })}
-      </div>
-    ) : loading && paginatedTransforms.length === 0 ? (
-      <div className="rounded-xl border border-border bg-card divide-y divide-glass-border overflow-hidden">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="flex items-center gap-4 px-5 py-3.5">
-            <Skeleton className="h-9 w-9 rounded-lg shrink-0" />
-            <div className="flex-1 space-y-2">
-              <Skeleton className="h-4 w-44" />
-              <Skeleton className="h-5 w-36 rounded-md" />
+      />
+    </EmptyStateCard>
+  )
+
+  return isMobile ? (
+    <div className="space-y-2">
+      {loading &&
+        paginatedTransforms.length === 0 &&
+        [0, 1, 2].map((i) => (
+          <div
+            key={i}
+            className="space-y-2 rounded-2xl border border-border bg-card px-4 py-3.5"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <Skeleton className="h-4 w-36" />
+              <Skeleton className="h-5 w-9 rounded-full" />
             </div>
-            <Skeleton className="h-4 w-24 hidden lg:block" />
-            <Skeleton className="h-5 w-9 rounded-full" />
+            <Skeleton className="h-3 w-48" />
           </div>
         ))}
-      </div>
-    ) : paginatedTransforms.length === 0 ? (
-      <EmptyStateCard>
-        <EmptyState
-          title={t('automation:emptyTransforms.title', 'No transforms')}
-          description={t('automation:emptyTransforms.description', 'Create your first transform to process device data')}
-        />
-      </EmptyStateCard>
-    ) : (
-      <div className="rounded-xl border border-border bg-card divide-y divide-glass-border overflow-hidden">
-        {paginatedTransforms.map((transform) => {
-          const subtitle = listSubtitle(transform.description)
-          const scopeInfo = getScopeInfo(transform.scope)
-          const ScopeIcon = scopeInfo.icon
-          const hasExecuted = transform.last_executed && transform.last_executed !== 0
-          const execCount = transform.execution_count || 0
-
-          return (
-            <div
-              key={transform.id}
-              role="button"
-              tabIndex={0}
-              onClick={() => onEdit(transform)}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onEdit(transform) } }}
-              className={cn(
-                "group/row flex items-center gap-4 px-5 py-3.5 transition-colors duration-fast hover:bg-muted-20 cursor-pointer",
-                !transform.enabled && "opacity-55"
-              )}
-            >
-              {/* Icon */}
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted-30 text-foreground">
-                <Workflow className="h-4 w-4" strokeWidth={1.75} />
-              </div>
-
-              {/* Main 2-line content: Name + Scope/Meta */}
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="flex items-baseline gap-2 min-w-0">
-                  <span className="truncate text-sm font-medium text-foreground">{transform.name}</span>
-                  {subtitle && (
-                    <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
+      {paginatedTransforms.length === 0 && !loading ? emptyState : null}
+      {paginatedTransforms.map((transform) => {
+        const outputTag = transform.output_prefix?.trim()
+        return (
+          <Card
+            key={transform.id}
+            className={cn(
+              "cursor-pointer overflow-hidden rounded-2xl border border-border bg-card shadow-none transition-colors active:bg-muted",
+              !transform.enabled && "opacity-75",
+            )}
+            onClick={() => onEdit(transform)}
+          >
+            <div className="px-4 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={cn(
+                    "h-2 w-2 shrink-0 rounded-full",
+                    transform.enabled ? "bg-emerald-500" : "bg-muted-foreground/40",
                   )}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-heading font-medium">{transform.name}</div>
+                  <p className="mt-1 truncate text-xs text-muted-foreground">
+                    {getScopeLabel(transform.scope)}
+                    {outputTag ? ` → ${outputTag}.*` : ""}
+                  </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <Badge variant="outline" className="max-w-full gap-1 text-xs font-normal bg-muted-20 border-glass-border text-muted-foreground">
-                    <ScopeIcon className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{getScopeLabel(transform.scope)}</span>
-                  </Badge>
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {formatTimestamp(transform.created_at)}
-                  </span>
-                </div>
-              </div>
-
-              {/* Quiet right meta: last executed + count */}
-              <div className="hidden lg:flex flex-col items-end gap-0.5 shrink-0 text-xs tabular-nums text-muted-foreground">
-                <span>
-                  {hasExecuted ? formatTimestamp(transform.last_executed ?? undefined) : '-'}
-                </span>
-                {hasExecuted && execCount > 1 && (
-                  <span className={cn(textMini, "text-muted-foreground")}>
-                    {execCount}x
-                  </span>
-                )}
-              </div>
-
-              {/* Switch + hover-reveal actions */}
-              <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
                 <Switch
                   checked={transform.enabled}
                   onCheckedChange={() => onToggleStatus(transform)}
-                  className="scale-90"
+                  onClick={(e) => e.stopPropagation()}
                 />
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <IconButton
-                      size="sm"
-                      aria-label={t('common:actions', { defaultValue: 'Actions' })}
-                      className="opacity-50 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
-                    >
-                      <MoreVertical className="h-4 w-4" />
-                    </IconButton>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-[160px]">
-                    <DropdownMenuItem onClick={() => onEdit(transform)} className="gap-2">
-                      <Edit className="h-4 w-4 shrink-0" />
-                      <span>{t('common:edit')}</span>
-                    </DropdownMenuItem>
-                    {onExport && (
-                      <DropdownMenuItem onClick={() => onExport(transform)} className="gap-2">
-                        <Download className="h-4 w-4 shrink-0" />
-                        <span>{t('common:export')}</span>
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem onClick={() => onDelete(transform)} className="gap-2 text-error focus:text-error">
-                      <Trash2 className="h-4 w-4 shrink-0" />
-                      <span>{t('common:delete')}</span>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
               </div>
             </div>
-          )
-        })}
-      </div>
-    )
+          </Card>
+        )
+      })}
+    </div>
+  ) : loading && paginatedTransforms.length === 0 ? (
+    <div className="divide-y divide-glass-border overflow-hidden rounded-xl border border-border bg-card">
+      {Array.from({ length: 6 }).map((_, i) => (
+        <div key={i} className="flex items-center gap-4 px-5 py-3.5">
+          <Skeleton className="h-9 w-9 shrink-0 rounded-lg" />
+          <div className="flex-1 space-y-2">
+            <Skeleton className="h-4 w-44" />
+            <Skeleton className="h-5 w-52 rounded-md" />
+          </div>
+          <Skeleton className="hidden h-4 w-36 lg:block" />
+          <Skeleton className="h-5 w-9 rounded-full" />
+        </div>
+      ))}
+    </div>
+  ) : paginatedTransforms.length === 0 ? (
+    emptyState
+  ) : (
+    <div className="divide-y divide-glass-border overflow-hidden rounded-xl border border-border bg-card">
+      {paginatedTransforms.map((transform) => {
+        const subtitle =
+          listSubtitle(transform.description) || listSubtitle(transform.intent)
+        const scopeInfo = getScopeInfo(transform.scope)
+        const ScopeIcon = scopeInfo.icon
+        const codeSummary = getCodeSummary(transform.js_code)
+        const extOp = transform.extension_operation
+        const outputPrefix = transform.output_prefix?.trim()
+        const hasExecuted = Boolean(transform.last_executed && transform.last_executed !== 0)
+        const execCount = transform.execution_count || 0
+
+        return (
+          <div
+            key={transform.id}
+            role="button"
+            tabIndex={0}
+            onClick={() => onEdit(transform)}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault()
+                onEdit(transform)
+              }
+            }}
+            className={cn(
+              "no-press-scale group/row flex cursor-pointer items-center gap-4 px-5 py-3.5 transition-colors duration-fast hover:bg-muted-20 active:bg-muted-30",
+              !transform.enabled && "opacity-75",
+            )}
+          >
+            {/* Icon */}
+            <div
+              className={cn(
+                "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border",
+                transform.enabled
+                  ? "bg-muted-30 text-foreground"
+                  : "bg-muted/30 text-muted-foreground",
+              )}
+            >
+              <Workflow className="h-4 w-4" strokeWidth={1.75} />
+            </div>
+
+            {/* Main 2-line content: Name + Scope -> Output / Code */}
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className={cn(
+                    "h-2 w-2 shrink-0 rounded-full",
+                    transform.enabled ? "bg-emerald-500" : "bg-muted-foreground/40",
+                  )}
+                />
+                <span className="truncate text-sm font-medium text-foreground">
+                  {transform.name}
+                </span>
+                {subtitle && (
+                  <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
+                )}
+              </div>
+
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <Badge
+                  variant="outline"
+                  className="max-w-full gap-1 border-glass-border bg-muted-20 text-xs font-normal text-muted-foreground"
+                >
+                  <ScopeIcon className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{getScopeLabel(transform.scope)}</span>
+                </Badge>
+
+                {(outputPrefix || codeSummary || extOp) && (
+                  <ArrowRight
+                    className="h-3 w-3 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                )}
+
+                {outputPrefix && (
+                  <code className="shrink-0 rounded-md border border-glass-border bg-muted-30 px-2 py-0.5 font-mono text-xs text-foreground">
+                    {outputPrefix}.*
+                  </code>
+                )}
+
+                {extOp && (
+                  <Badge
+                    variant="outline"
+                    className="max-w-[240px] gap-1 border-glass-border bg-muted-20 font-mono text-xs font-normal text-muted-foreground"
+                  >
+                    <Puzzle className="h-3 w-3 shrink-0" />
+                    <span className="truncate">
+                      {extOp.extension_id}:{extOp.command}
+                    </span>
+                  </Badge>
+                )}
+
+                {codeSummary && (
+                  <code
+                    className="max-w-[300px] truncate rounded-md border border-glass-border bg-muted-30 px-2 py-0.5 font-mono text-xs text-muted-foreground"
+                    title={transform.js_code}
+                  >
+                    {codeSummary}
+                  </code>
+                )}
+              </div>
+            </div>
+
+            {/* Aligned right meta column */}
+            <div className="hidden w-44 shrink-0 flex-col items-end gap-0.5 text-xs tabular-nums text-muted-foreground lg:flex">
+              <span className="truncate">
+                {hasExecuted
+                  ? formatTimestamp(transform.last_executed ?? undefined)
+                  : formatTimestamp(transform.created_at)}
+              </span>
+              <span className={cn(textMini, "truncate text-muted-foreground/80")}>
+                {hasExecuted
+                  ? `${t("automation:lastExecution")} · ${execCount}×`
+                  : t("common:createdAt")}
+              </span>
+            </div>
+
+            {/* Quick actions + Switch + overflow menu */}
+            <div
+              className="flex shrink-0 items-center gap-1.5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="hidden items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100 md:flex">
+                <IconButton
+                  size="sm"
+                  title={t("common:edit")}
+                  aria-label={t("common:edit")}
+                  onClick={() => onEdit(transform)}
+                >
+                  <Edit className="h-3.5 w-3.5" />
+                </IconButton>
+                {onExport && (
+                  <IconButton
+                    size="sm"
+                    title={t("common:export")}
+                    aria-label={t("common:export")}
+                    onClick={() => onExport(transform)}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </IconButton>
+                )}
+              </div>
+              <Switch
+                checked={transform.enabled}
+                onCheckedChange={() => onToggleStatus(transform)}
+              />
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton
+                    size="sm"
+                    aria-label={t("common:actions", { defaultValue: "Actions" })}
+                    className="opacity-50 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+                  >
+                    <MoreVertical className="h-4 w-4" />
+                  </IconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-[160px]">
+                  <DropdownMenuItem onClick={() => onEdit(transform)} className="gap-2">
+                    <Edit className="h-4 w-4 shrink-0" />
+                    <span>{t("common:edit")}</span>
+                  </DropdownMenuItem>
+                  {onExport && (
+                    <DropdownMenuItem onClick={() => onExport(transform)} className="gap-2">
+                      <Download className="h-4 w-4 shrink-0" />
+                      <span>{t("common:export")}</span>
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem
+                    onClick={() => onDelete(transform)}
+                    className="gap-2 text-error focus:text-error"
+                  >
+                    <Trash2 className="h-4 w-4 shrink-0" />
+                    <span>{t("common:delete")}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
+        )
+      })}
+    </div>
   )
 }

@@ -829,9 +829,11 @@ html {
 
   /* Subtle press feedback for clickable surfaces that don't define their own.
      Button component already has active:scale-[0.97]; this gives custom
-     role="button" cards/rows the same tactile response, lighter to stay calm. */
-  [role="button"]:active,
-  .clickable:active {
+     role="button" cards/rows the same tactile response, lighter to stay calm.
+     Exclude presses that originate on nested interactive controls so clicking
+     a card/row's More button, Switch, or action button never scales the parent. */
+  [role="button"]:active:not(:has(button:active, a:active, input:active, select:active, textarea:active, [role="switch"]:active, [role="checkbox"]:active, [role="menuitem"]:active, [role="button"]:active)),
+  .clickable:active:not(:has(button:active, a:active, input:active, select:active, textarea:active, [role="switch"]:active, [role="checkbox"]:active, [role="menuitem"]:active, [role="button"]:active)) {
     transform: scale(0.985);
   }
 
@@ -1499,6 +1501,24 @@ html {
    icons — on small icons the 3% press-and-release reads as jitter. */
 .no-press-scale:active {
   transform: none !important;
+}
+
+/* Prevent Tailwind active:scale-* utilities on clickable cards/rows from
+   firing when the pointer presses a nested interactive control inside them
+   (reset scale vars instead of transform so hover:-translate-y-* lifts stay smooth). */
+:where([role="button"], .clickable, .cursor-pointer):active:has(
+  button:active,
+  a:active,
+  input:active,
+  select:active,
+  textarea:active,
+  [role="switch"]:active,
+  [role="checkbox"]:active,
+  [role="menuitem"]:active,
+  [role="button"]:active
+) {
+  --tw-scale-x: 1 !important;
+  --tw-scale-y: 1 !important;
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
