@@ -296,17 +296,23 @@ pub(crate) fn decide_no_tool(
 
     // Turn-end narration label / post-mutation grounded summary:
     // Tighten NarrationLabel so bare first-round replies (before any continue or
-    // successful mutation) are never mislabeled.
+    // successful mutation) are never mislabeled, while turns that exhausted a
+    // foreshadow continue with an unresolved TaskState action still emit a note.
     let continue_or_mutation = budget.foreshadow_continues > 0 || task.has_successful_mutations;
+    let unresolved_after_continue = budget.foreshadow_continues > 0
+        && policy.task_state_primary_signal
+        && task.has_active_unfinished_op
+        && !task.has_successful_mutations
+        && !obs.is_degenerate_output;
     let label_allowed = !policy.guards_disabled
         && !repeated_failure_substantive_reply
         && continue_or_mutation
         && should_label_narration(
-            obs.is_narration_reply,
+            obs.is_narration_reply || unresolved_after_continue,
             policy.no_execution_requested,
             policy.greeting_input,
         );
-    if obs.is_narration_reply {
+    if obs.is_narration_reply || unresolved_after_continue {
         ledger_events.push((
             GuardKind::NarrationLabel,
             if label_allowed {
@@ -315,7 +321,11 @@ pub(crate) fn decide_no_tool(
                 GuardOutcome::Suppressed
             },
             if label_allowed {
-                "turn_ends_on_promise"
+                if obs.is_narration_reply {
+                    "turn_ends_on_promise"
+                } else {
+                    "turn_ends_with_unfinished_action"
+                }
             } else if policy.guards_disabled {
                 "guard_mode_off"
             } else if repeated_failure_substantive_reply {
@@ -770,5 +780,53 @@ mod tests {
                 && *o == GuardOutcome::Suppressed
                 && *r == "no_continue_attempted"
         }));
+    }
+
+    #[test]
+    fn unresolved_unfinished_op_after_continue_fires_narration_label() {
+        let mut obs = no_tool_obs();
+        obs.is_narration_reply = false;
+        let task = TaskStateView {
+            has_active_unfinished_op: true,
+            ..Default::default()
+        };
+        let mut pol = default_policy();
+        pol.task_state_primary_signal = true;
+
+        let mut exhausted_budget = default_budget();
+        exhausted_budget.foreshadow_continues = exhausted_budget.max_foreshadow_continues;
+        let decision = decide_no_tool(
+            &obs,
+            &exhausted_budget,
+            &task,
+            &pol,
+            "把设备 200366 的照片发送到 20545d67 显示",
+            "",
+        );
+        assert_eq!(decision.action, NextAction::Complete);
+        assert!(decision.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::NarrationLabel
+                && *o == GuardOutcome::Fired
+                && *r == "turn_ends_with_unfinished_action"
+        }));
+
+        let mut no_continue_budget = default_budget();
+        no_continue_budget.max_foreshadow_continues = 0;
+        let skipped = decide_no_tool(
+            &obs,
+            &no_continue_budget,
+            &task,
+            &pol,
+            "把设备 200366 的照片发送到 20545d67 显示",
+            "",
+        );
+        assert_eq!(skipped.action, NextAction::Complete);
+        assert!(
+            !skipped
+                .ledger_events
+                .iter()
+                .any(|(k, _, _)| *k == GuardKind::NarrationLabel),
+            "non-narration reply with no continue attempted must not emit NarrationLabel"
+        );
     }
 }

@@ -2,13 +2,14 @@
 //! into the platform-agnostic `ImBridge` trait.
 //!
 //! ## Inbound (receive)
-//! `start()` hands a sync closure to the WS client. The WS client's read loop
-//! calls that closure with each fully-assembled event JSON's bytes (after shard
-//! merge + ack). The closure parses the Feishu `im.message.receive_v1` payload
-//! and — for **text** messages — `tokio::spawn`s an async `bus.publish(
-//! ImMessageReceived)`. Non-text messages (image / sticker / file / …) are
-//! ignored with a debug log; malformed payloads log a warn and never panic (a
-//! single bad frame must not tear down the WS read loop's spawned publish).
+//! `start()` hands an async callback to `FeishuWsClient::start_async`. The WS
+//! client's read loop invokes that callback with each fully-assembled event
+//! JSON's bytes (after shard merge) and awaits its `bool` return value before
+//! ACKing the Feishu frame, providing backpressure. The callback parses the
+//! Feishu `im.message.receive_v1` payload and — for **text** messages — invokes
+//! `bus.publish(ImMessageReceived)`. Non-text messages (image / sticker / file / …)
+//! are ignored with a debug log (and acknowledged so Feishu does not retry them);
+//! malformed payloads log a warn and never panic.
 //!
 //! ## Outbound (reply)
 //! `reply()` delegates to `FeishuMessenger::send_text`, which does the

@@ -8,7 +8,17 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use super::channels::{ChannelFactory, ChannelFilter, ChannelRegistry};
+#[cfg(any(
+    feature = "webhook",
+    feature = "email",
+    feature = "telegram",
+    feature = "wecom",
+    feature = "dingtalk",
+    feature = "slack",
+    feature = "feishu"
+))]
+use super::channels::ChannelFactory;
+use super::channels::{ChannelFilter, ChannelRegistry};
 use super::error::{Error, Result};
 use super::{Message, MessageId, MessageSeverity, MessageStatus};
 
@@ -1340,6 +1350,7 @@ mod tests {
     /// come back on restart. `load_persisted_channels` used to only restore
     /// webhook/email — telegram/wecom/dingtalk/slack/feishu configs sat in
     /// storage while the registry came up empty, silently disabling alerts.
+    #[cfg(all(feature = "telegram", feature = "feishu", feature = "webhook"))]
     #[tokio::test]
     async fn test_persisted_channels_restored_across_restart() {
         let dir = tempfile::tempdir().unwrap();

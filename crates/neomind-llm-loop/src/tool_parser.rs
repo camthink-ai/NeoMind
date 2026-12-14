@@ -933,8 +933,8 @@ pub fn remove_tool_calls_from_response(response: &str) -> String {
 }
 
 /// Detect "degenerate" model output: a response whose every non-blank line is a
-/// markdown code-fence marker (```, optionally followed by a language tag like
-/// ```json) with no actual prose content anywhere.
+/// markdown code-fence marker (` ``` `, optionally followed by a language tag like
+/// ` ```json `) with no actual prose content anywhere.
 ///
 /// DeepSeek-class models occasionally emit just ` ``` ` (or an empty ` ```\n``` `
 /// pair) as their entire final answer when they intend to format a summary but

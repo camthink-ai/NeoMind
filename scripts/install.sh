@@ -996,7 +996,7 @@ install_llm_runtime() {
 # ids must match crates/neomind-core/src/builtin_llm/manifest.rs.
 install_builtin_model() {
     [ "$BUILTIN_MODEL" = "none" ] && return 0
-    local id="$BUILTIN_MODEL" repo file local sha quant dir
+    local id="$BUILTIN_MODEL" repo file local sha quant dir mmproj_file="" mmproj_local="" mmproj_sha=""
     case "$id" in
         sparkx2.6-1.7b)
             repo="XHToken/Spark-X2.6-1.7B-GGUF"; file="Spark-X2.6-1.7B-Q4_K_M.gguf"

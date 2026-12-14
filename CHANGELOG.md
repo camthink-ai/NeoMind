@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.5.0] - 2026-12-13 — Self-evolving Skill workflow, weekly telemetry sharding, zero-warning offline frontend & core modularization
+## [1.5.0] - 2026-12-14 — Self-evolving Skill workflow, weekly telemetry sharding, zero-warning offline frontend & core modularization
 
 Major quality, extensibility, and storage-hardening release following `v1.4.9`. Elevates in-chat Skill authoring, matching, and validation end-to-end across agent, API, and UI, introduces backward-compatible weekly `redb` telemetry sharding with compact binary encoding, removes legacy non-streaming and V1 dead code, splits oversized Rust and React monoliths, eliminates external CDN font dependencies, and clears all 471 legacy ESLint warnings. Version **1.5.0** across workspace/Web/Tauri/OpenAPI (Extension SDK stays **0.8.1**, `.nep` ABI stays **v3**).
 
@@ -39,21 +39,24 @@ Major quality, extensibility, and storage-hardening release following `v1.4.9`. 
   - Enforced `require_equals` on boolean CLI options (`--compress`, `--public`, `--tls`), indexed CLI commands in `OnceLock` with 15-skill ID fallback + safe relative path rewriting (`apply_shell_path_hint`), moved multimodal WS stream creation into `tokio::spawn`, closed session compaction/clearing TOCTOU races and `Agent::process_multimodal` lock gaps, gated `PreferKnown` resume side effects (`tool_commit.rs`), wired cancel interrupts and thinking-only recovery across tool-free summaries, suppressed leaked `[]` on nudge rounds, and unified `detect_model_context` between Ollama and API lookups.
 - **Builtin-LLM packaging, Skills editor round-trip & lazy i18n (`builtin_llm/`, `web/`, `Dockerfile`, `scripts/`)**:
   - Fixed single-quant `resolve_quant` overrides and `qwen3.5-4b` `mmproj` pre-bundling in `Dockerfile` and `scripts/install.sh`, made skill `.usage.json` writes collision-safe, extended `SECRET_LEAK` validation to frontmatter, updated skill export/editor round-tripping (`description`/`summary`/`aliases`/`not_for`/list `tool_target`, hiding edits for `builtin`, paginated `origin='user'` export, deduplicated `PARSE_ERROR`), cleared stale `LFM2.5-2.6B` UI strings with dot-safe `returnObjects` model lookups, and declared missing lazy i18n namespaces (enforced by `keys.test.ts`).
+- **Messages, Data Push & external channel delivery hardening (`neomind-messages`, `neomind-data-push`, `neomind-rules`, `neomind-ai-agent`, `neomind-api`, `web/`)**:
+  - Resolved P0/P1 delivery, SSRF/credential scrubbing, edit round-trip, and Data Push UI regressions; extracted shared channel formatting (`channels/format.rs`) with local-timezone timestamps, stripped `agent-exec:` source prefixes, UTF-8 safe truncation, GFM table-to-list conversion, Feishu Card 1.0 structured sections, Slack `mrkdwn`, Telegram HTML, and XSS-safe Email HTML.
+  - Hardened all 7 external notification channels (`feishu`, `slack`, `wecom`, `dingtalk`, `telegram`, `email`, `webhook`), added filter caching and smart 4xx retry skipping in `MessageManager`, cleaned outbound rule/AI-agent formatting (`Message::rule`, `agent_ports.rs`), hardened IM Bridge platform-scoped allowlists/invites, Feishu chunking/token refresh/sync ACK, and Telegram `send_replace` stop guard + offset persistence, and ensured `neomind-messages --no-default-features` compiles cleanly.
 - **Repository documentation & bilingual Wiki alignment (`CLAUDE.md`, `README.md`, `README.zh.md`, `wiki-documents`)**:
   - Updated workspace docs and bilingual user/developer Wiki guides for `neomind-ai-agent` V2, Phase 2 split paths, sharded telemetry, offline assets, Settings IA, and Skill workflow (`RKNN3` runtime pin updated to `v0.5.4`).
 
 ### Verification
 - **Rust / Tauri / Audit / Drift / Eval Schema Gate** (run under isolated `NEOMIND_STRICT_DATA_DIR=1` + temporary `NEOMIND_DATA_DIR`):
   - `cargo fmt --all -- --check`: passed
-  - `cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::nonminimal_bool` (Rust `1.92.0`): passed (0 warnings)
-  - `cargo test --workspace --locked --features neomind-agent/test-utils`: `5,385 passed, 0 failed, 86 ignored` (`#[ignore]` live-LLM/network/hardware suites skipped by default)
-  - `cargo test -p neomind-messages --all-features --locked`: `257 passed, 0 failed, 0 ignored`
+  - `cargo clippy --workspace --all-targets --locked -- -D warnings` (with global `RUSTFLAGS="-D warnings"`): passed (0 warnings)
+  - `cargo test --workspace --locked --features neomind-agent/test-utils`: `5,453 passed, 0 failed, 86 ignored` (`#[ignore]` live-LLM/network/hardware suites skipped by default)
+  - `cargo test -p neomind-messages --all-features --locked`: `308 passed, 0 failed, 0 ignored` (`--no-default-features --locked`: `195 passed, 0 failed, 0 ignored`)
   - `(cd web/src-tauri && cargo check --locked)`: passed
-  - `cargo audit` (with documented 6 `RUSTSEC-*` ignores): exited `0` (`20 allowed warnings`, 0 unignored vulnerabilities)
-  - `scripts/check_skill_cli_drift.py` (`157` commands / `15` skills) + `skill_cli_drift` (`2/2` ok), `scripts/check_skill_flag_syntax.py` (`788` commands, `0` problems), `scripts/check_cli_api_drift.py` (`0` orphans, `494` declared / `51` written), `scripts/check_llama_pin_sync.py` (`b12977`): passed
+  - `cargo audit` (with documented 6 `RUSTSEC-*` ignores): exited `0` (0 unignored vulnerabilities)
+  - `scripts/check_skill_cli_drift.py` (`176` leaf commands) + `skill_cli_drift`, `scripts/check_skill_flag_syntax.py` (`796` commands, `0` problems), `scripts/check_cli_api_drift.py` (`0` orphans, `490` declared / `51` written), `scripts/check_llama_pin_sync.py` (`b12977`), `cargo test -p neomind-agent --lib skills::` (`69 passed, 0 failed`): passed
   - `eval/run_eval.py validate-all --root eval/cases`: `validated 1248 cases, 0 failed`
 - **Web & Bilingual Wiki Gate**:
-  - `(cd web && npm run lint && npx tsc --noEmit && npx vitest run && npm run build:check)`: ESLint `0` errors / `0` warnings, `tsc` clean, Vitest `141` test files / `879` tests passed (including `keys.test.ts` `FROZEN = 0`), bundle check `entry 273 / 380 KB` gzip & `chat 572 / 720 KB` gzip
+  - `(cd web && npm run lint && npx tsc --noEmit && npx vitest run && npm run build:check)`: ESLint `0` errors / `0` warnings, `tsc` clean, Vitest `143` test files / `898` tests passed (including `keys.test.ts` `FROZEN = 0`), bundle check `entry 274 / 380 KB` gzip & `chat 573 / 720 KB` gzip
   - Built bundle audit: zero `fonts.googleapis` / `fonts.gstatic` links in `dist/`, `web/scripts/smoke-chunks.mjs`: `11/11` routes ok
   - `(cd ../Marketing/wiki-documents && yarn build)`: exited `0` (only pre-existing unrelated `neoeyes-ne301-series/quick-start` anchor warning)
 - **Live `v1.4.9 → v1.5.0` Upgrade Smoke & Local `sparkx2.6-1.7b` Eval (`llama.cpp`)**:

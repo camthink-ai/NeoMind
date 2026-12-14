@@ -774,18 +774,20 @@ async fn matrix_10_json_code_block_in_plain_answer_preserved() {
 }
 
 /// Matrix #11: Nudge prompt omits `[{"name":...}]` under native tools, and bare `[]`
-/// on the nudge round triggers `DegenerateRestore` preserving pre-nudge text.
+/// on the nudge round triggers tool-free no-thinking summary recovery instead of
+/// leaking `[]` or restoring stale promise text.
 #[tokio::test]
 async fn matrix_11_native_nudge_omits_text_json_and_restores_on_empty_array() {
     let rt = Arc::new(
         MockLlmRuntime::new(vec![
             MockResponse::text("我现在使用 shell 工具为您读取设备详情。"),
             MockResponse::text("[]"),
+            MockResponse::text("暂时无法读取设备 dev-1 的详情，请稍后重试。"),
         ])
         .with_function_calling(),
     );
     let (iface, state, registry, _) = setup_harness(rt.clone(), true);
-    let events = run_turn(iface, state, registry, "读取 dev-1 详情").await;
+    let events = run_turn(iface, state.clone(), registry, "读取 dev-1 详情").await;
 
     let msgs = rt.captured_messages();
     assert!(msgs.len() >= 2);
@@ -795,10 +797,14 @@ async fn matrix_11_native_nudge_omits_text_json_and_restores_on_empty_array() {
         "native-tools nudge must not inject text JSON-array instructions: {retry_req}"
     );
     let content = joined_content(&events);
-    assert!(content.contains("我现在使用 shell 工具为您读取设备详情"));
     assert!(
         !content.contains("[]"),
         "degenerate [] from nudge round must not leak live into content stream: {content}"
+    );
+    assert_eq!(
+        last_assistant_memory(&state),
+        "暂时无法读取设备 dev-1 的详情，请稍后重试。",
+        "recovered tool-free summary must replace degenerate `[]`"
     );
 }
 
@@ -1061,7 +1067,8 @@ async fn stream_error_sanitizes_partial_loop_and_does_not_double_save() {
     );
 }
 
-/// Fault-injection #4: `RestoreDegenerateNudge` must stream content after the
+/// Fault-injection #4: Degenerate `[]` on a nudge round recovers via the
+/// tool-free summary path and must stream content after the
 /// `TransientIntermediateEnd` barrier that matches the persisted assistant
 /// history so live UI bubbles and DB-reloaded history stay identical.
 #[tokio::test]
@@ -1070,6 +1077,7 @@ async fn restore_degenerate_nudge_yields_content_matching_persisted_history() {
         MockLlmRuntime::new(vec![
             MockResponse::text("我现在使用 shell 工具为您读取设备详情。"),
             MockResponse::text("[]"),
+            MockResponse::text("暂时无法读取设备 dev-1 的详情，请稍后重试。"),
         ])
         .with_function_calling(),
     );
@@ -1079,7 +1087,7 @@ async fn restore_degenerate_nudge_yields_content_matching_persisted_history() {
     let last_transient_idx = events
         .iter()
         .rposition(|e| matches!(e, AgentEvent::TransientIntermediateEnd))
-        .expect("nudge retry should emit TransientIntermediateEnd before RestoreDegenerateNudge");
+        .expect("nudge retry should emit TransientIntermediateEnd before summary recovery");
     let post_transient_content: String = events[last_transient_idx + 1..]
         .iter()
         .filter_map(|e| match e {
@@ -1088,9 +1096,10 @@ async fn restore_degenerate_nudge_yields_content_matching_persisted_history() {
         })
         .collect();
     let persisted = last_assistant_memory(&state);
-    assert!(
-        post_transient_content.contains("我现在使用 shell 工具为您读取设备详情"),
-        "restored content must be streamed after TransientIntermediateEnd: {post_transient_content:?}"
+    assert_eq!(
+        post_transient_content,
+        "暂时无法读取设备 dev-1 的详情，请稍后重试。",
+        "recovered summary content must be streamed after TransientIntermediateEnd: {post_transient_content:?}"
     );
     assert_eq!(
         post_transient_content, persisted,

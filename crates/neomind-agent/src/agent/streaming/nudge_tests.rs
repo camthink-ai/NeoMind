@@ -2220,8 +2220,8 @@ impl Tool for DeliveryShell {
 /// Section 6.4 Replay B: Pre-execution source check blocks `display_url`
 /// pointing to target device `20545d67`'s own `frame_preview` when recent user
 /// messages name source `200366`; scripted model retries with `/api/images/200366/...`
-/// which succeeds and produces an honest `adapter_accepted` delivery receipt note
-/// (never claiming "displayed", never prompting `Send "continue"`).
+/// which succeeds cleanly without forcing extra rounds or emitting `Send "continue"` /
+/// no-result notes (delivery honesty is tracked in TaskState receipts + system prompt).
 #[tokio::test]
 async fn section6_replay_b_blocks_self_preview_and_allows_corrected_source_retry() {
     let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2286,6 +2286,15 @@ async fn section6_replay_b_blocks_self_preview_and_allows_corrected_source_retry
         )),
         "first attempt must be blocked with actionable source hint"
     );
+    assert_eq!(
+        rt.call_count(),
+        3,
+        "blocked self-preview + corrected retry + final summary should take 3 calls"
+    );
+    assert!(
+        joined_content(&events).contains("平台适配器已接收"),
+        "final reply must preserve the honest adapter-accepted delivery status"
+    );
     let notes: Vec<String> = events
         .iter()
         .filter_map(|e| match e {
@@ -2294,10 +2303,10 @@ async fn section6_replay_b_blocks_self_preview_and_allows_corrected_source_retry
         })
         .collect();
     assert!(
-        notes.iter().any(|n| n.contains("adapter_accepted")
-            && n.contains("NOT yet confirmed")
-            && !n.contains("Send \"continue\"")),
-        "turn-end note must report adapter_accepted honestly without Send continue: {notes:?}"
+        notes
+            .iter()
+            .all(|n| !n.contains("Send \"continue\"") && !n.contains("本次未取得结果")),
+        "succeeded retry must not emit Send continue or no-result notes: {notes:?}"
     );
 }
 

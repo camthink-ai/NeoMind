@@ -1785,7 +1785,7 @@ async fn p1_3_single_copy_skill_keeps_system_prompt_byte_identical_across_rounds
     assert_eq!(r2["already_present"], true);
     assert_eq!(
         r2["hint"],
-        "Guide already in context — run the next CLI command now."
+        "Guide already in context — do not reload it. Proceed with the next command, or ask the user concisely if a required detail is missing."
     );
     assert!(r2.get("guide").is_none());
     assert_eq!(r3["section"], sample_section);
@@ -2495,12 +2495,13 @@ async fn summary_for_task_preserves_tools_and_thinking_with_tool_choice_none_on_
             inner: MockLlmRuntime::new(vec![
                 MockResponse::text("round1"),
                 MockResponse::text("summary"),
+                MockResponse::text("rescued summary"),
             ]),
             requests: requests.clone(),
         }))
         .await;
     iface
-        .set_backend_defaults(BackendRequestDefaults::from(&thinking_instance(true)))
+        .set_backend_defaults(BackendRequestDefaults::from(&thinking_instance(false)))
         .await;
     iface.set_tool_definitions(vec![tool("shell")]).await;
 

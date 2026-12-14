@@ -474,28 +474,6 @@ pub(super) fn run_no_tool_reply<'a>(
                     rt.stream_loop_aborted = false;
                 }
 
-                if rt.round_is_nudge && is_degenerate_final_output(&raw_response) {
-                    if let Some(restored) = rt.transient_guard_assistant.take() {
-                        if !restored.trim().is_empty() {
-                            {
-                                let mut state = rt.internal_state.write().await;
-                                state.pop_trailing_transient_assistant(&restored);
-                            }
-                            tracing::warn!(
-                                restored_chars = restored.chars().count(),
-                                degenerate_chars = raw_response.chars().count(),
-                                "Post-nudge round degenerated to an empty JSON container — restoring the pre-nudge narration as the final reply"
-                            );
-                            raw_response = restored.clone();
-                            if rt.yielded_up_to > 0 {
-                                yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
-                            }
-                            yield PhaseItem::Event(AgentEvent::content(restored));
-                            rt.yielded_up_to = rt.buffer.len();
-                        }
-                    }
-                }
-
                 // === RECOVERY: Retry without thinking when content is empty ===
                 // This handles the case where thinking models consume all generation
                 // budget on thinking tokens, producing no content. Retry once with
