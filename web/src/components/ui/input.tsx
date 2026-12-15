@@ -15,15 +15,10 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
     // browser handle type="password" natively.  IME intermediate
     // characters bypass ● masking and cause garbled display.
     const isPassword = type === 'password'
+    const isControlled = valueProp !== undefined
     const composingRef = React.useRef(false)
-    const [buffer, setBuffer] = React.useState(isPassword ? undefined : valueProp)
-
-    // Sync from parent when value changes externally (and not composing)
-    React.useEffect(() => {
-      if (!composingRef.current && !isPassword) {
-        setBuffer(valueProp)
-      }
-    }, [valueProp, isPassword])
+    const [composing, setComposing] = React.useState(false)
+    const [compositionBuffer, setCompositionBuffer] = React.useState('')
 
     if (isPassword) {
       return (
@@ -57,22 +52,30 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
           className
         )}
         ref={ref}
-        value={buffer}
+        value={isControlled ? (composing ? compositionBuffer : valueProp) : undefined}
         onChange={(e) => {
-          setBuffer(e.target.value)
-          if (!composingRef.current) {
-            onChangeProp?.(e)
+          if (isControlled && composingRef.current) {
+            setCompositionBuffer(e.target.value)
+            return
           }
+          onChangeProp?.(e)
         }}
         onCompositionStart={(e) => {
-          composingRef.current = true
+          if (isControlled) {
+            composingRef.current = true
+            setComposing(true)
+            setCompositionBuffer(String(valueProp ?? ''))
+          }
           compStartProp?.(e)
         }}
         onCompositionEnd={(e) => {
-          composingRef.current = false
-          const v = (e.target as HTMLInputElement).value
-          setBuffer(v)
-          onChangeProp?.({ target: { value: v } } as React.ChangeEvent<HTMLInputElement>)
+          if (isControlled) {
+            composingRef.current = false
+            const v = (e.target as HTMLInputElement).value
+            setComposing(false)
+            setCompositionBuffer(v)
+            onChangeProp?.({ target: { value: v } } as React.ChangeEvent<HTMLInputElement>)
+          }
           compEndProp?.(e)
         }}
         {...props}

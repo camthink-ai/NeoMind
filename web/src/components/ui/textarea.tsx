@@ -8,15 +8,10 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
   ({ className, value: valueProp, onChange: onChangeProp, onCompositionStart: compStartProp, onCompositionEnd: compEndProp, ...props }, ref) => {
     // IME-safe: buffer value locally during composition so the controlled
     // value doesn't interrupt CJK / pinyin input.
+    const isControlled = valueProp !== undefined
     const composingRef = React.useRef(false)
-    const [buffer, setBuffer] = React.useState(valueProp)
-
-    // Sync from parent when value changes externally (and not composing)
-    React.useEffect(() => {
-      if (!composingRef.current) {
-        setBuffer(valueProp)
-      }
-    }, [valueProp])
+    const [composing, setComposing] = React.useState(false)
+    const [compositionBuffer, setCompositionBuffer] = React.useState('')
 
     return (
       <textarea
@@ -25,22 +20,30 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           className
         )}
         ref={ref}
-        value={buffer}
+        value={isControlled ? (composing ? compositionBuffer : valueProp) : undefined}
         onChange={(e) => {
-          setBuffer(e.target.value)
-          if (!composingRef.current) {
-            onChangeProp?.(e)
+          if (isControlled && composingRef.current) {
+            setCompositionBuffer(e.target.value)
+            return
           }
+          onChangeProp?.(e)
         }}
         onCompositionStart={(e) => {
-          composingRef.current = true
+          if (isControlled) {
+            composingRef.current = true
+            setComposing(true)
+            setCompositionBuffer(String(valueProp ?? ''))
+          }
           compStartProp?.(e)
         }}
         onCompositionEnd={(e) => {
-          composingRef.current = false
-          const v = (e.target as HTMLTextAreaElement).value
-          setBuffer(v)
-          onChangeProp?.({ target: { value: v } } as React.ChangeEvent<HTMLTextAreaElement>)
+          if (isControlled) {
+            composingRef.current = false
+            const v = (e.target as HTMLTextAreaElement).value
+            setComposing(false)
+            setCompositionBuffer(v)
+            onChangeProp?.({ target: { value: v } } as React.ChangeEvent<HTMLTextAreaElement>)
+          }
           compEndProp?.(e)
         }}
         {...props}

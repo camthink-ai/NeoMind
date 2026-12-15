@@ -68,13 +68,13 @@ describe('LocalLlmConfigDialog', () => {
       />,
     )
 
+    // Auto-filled instance name from first fetched model
+    let nameInput!: HTMLInputElement
     await waitFor(() => {
       expect(screen.getByText(/localConnectedModels|Connected/)).toBeTruthy()
+      nameInput = screen.getByPlaceholderText(/instanceNamePlaceholder|My Instance/) as HTMLInputElement
+      expect(nameInput.value).toBe('qwen3.5:9b')
     })
-
-    // Auto-filled instance name from first fetched model
-    const nameInput = screen.getByPlaceholderText(/instanceNamePlaceholder|My Instance/) as HTMLInputElement
-    expect(nameInput.value).toBe('qwen3.5:9b')
 
     // Monochrome capability icons (none of the rainbow accent classes should appear)
     expect(document.querySelector('.text-accent-purple')).toBeNull()
