@@ -188,19 +188,32 @@ pub(crate) fn infer_metric_data_type(value: &MetricValue) -> &'static str {
     }
 }
 
+/// Single timestamped batch entry inside [`WriteMetricRequest::points`].
+#[derive(utoipa::ToSchema, Debug, Clone, Deserialize)]
+pub struct WriteMetricPoint {
+    /// Timestamp in milliseconds (or 10-digit Unix seconds; defaults to parent `timestamp` or now).
+    #[serde(default)]
+    pub timestamp: Option<i64>,
+    /// Batch metric map `{metric: value}` (or webhook envelope `{"data": {...}}`).
+    pub data: serde_json::Value,
+}
+
 /// Request body for writing one or a batch of metric data points.
 #[derive(utoipa::ToSchema, Debug, Deserialize)]
 pub struct WriteMetricRequest {
-    /// Metric name (required for single-metric writes; mutually exclusive with `data`).
+    /// Metric name (required for single-metric writes; mutually exclusive with `data` / `points`).
     #[serde(default)]
     pub metric: Option<String>,
     /// Value (number, string, boolean, or null) for single-metric writes.
     #[serde(default)]
     pub value: serde_json::Value,
-    /// Batch metric map `{metric: value}` (or webhook envelope `{"data": {...}}`); mutually exclusive with `metric`.
+    /// Batch metric map `{metric: value}` (or webhook envelope `{"data": {...}}`); mutually exclusive with `metric` / `points`.
     #[serde(default)]
     pub data: Option<serde_json::Value>,
-    /// Timestamp in milliseconds (defaults to now).
+    /// Multi-timestamp batch points for backfilling historical curves in one call; mutually exclusive with `metric` / `data`.
+    #[serde(default)]
+    pub points: Option<Vec<WriteMetricPoint>>,
+    /// Timestamp in milliseconds (or 10-digit Unix seconds; defaults to now).
     pub timestamp: Option<i64>,
     /// Mark as virtual/derived metric (does not refresh device liveness or re-trigger event agents).
     #[serde(default)]
@@ -217,6 +230,43 @@ pub struct WriteMetricRequest {
     /// Optional display unit for newly defined metrics.
     #[serde(default)]
     pub unit: Option<String>,
+}
+
+const MAX_WRITE_METRIC_POINTS: usize = 500;
+
+/// Normalize plausible 10-digit Unix second timestamps (`>= 1_000_000_000` and
+/// `< 10_000_000_000`, years 2001–2286) into milliseconds so callers that pass
+/// Unix seconds do not accidentally write timestamps in the year 1970.
+fn normalize_timestamp_ms(ts: i64) -> i64 {
+    if (1_000_000_000..10_000_000_000).contains(&ts) {
+        ts.saturating_mul(1000)
+    } else {
+        ts
+    }
+}
+
+fn validate_metric_value(
+    metric_name: &str,
+    val: &serde_json::Value,
+    template_type: Option<&neomind_devices::MetricDataType>,
+) -> Result<(), ErrorResponse> {
+    if let Some(dtype) = template_type
+        && matches!(
+            dtype,
+            neomind_devices::MetricDataType::Float
+                | neomind_devices::MetricDataType::Integer
+                | neomind_devices::MetricDataType::Boolean
+        )
+        && matches!(
+            val,
+            serde_json::Value::Array(_) | serde_json::Value::Object(_)
+        )
+    {
+        return Err(ErrorResponse::bad_request(format!(
+            "Metric '{metric_name}' expects a scalar value ({dtype:?}), got non-scalar JSON; pass one scalar value per timestamp point (for multi-point series, pass a 'points' array or a JSON array of timestamped objects to --data)."
+        )));
+    }
+    Ok(())
 }
 
 fn validate_metric_name(raw: &str) -> Result<String, ErrorResponse> {
@@ -267,23 +317,88 @@ fn extract_batch_entries(
     Ok(entries)
 }
 
-fn resolve_metric_entries(
+enum ResolvedMetricWrites {
+    Single {
+        metric: String,
+        value: serde_json::Value,
+        timestamp_ms: i64,
+    },
+    Batch {
+        entries: Vec<(String, serde_json::Value)>,
+        timestamp_ms: i64,
+    },
+    Points {
+        writes: Vec<(i64, String, serde_json::Value)>,
+        point_count: usize,
+        metrics: Vec<String>,
+        timestamps: Vec<i64>,
+    },
+}
+
+fn resolve_metric_writes(
     req: &WriteMetricRequest,
-) -> Result<(bool, Vec<(String, serde_json::Value)>), ErrorResponse> {
-    if let Some(ref batch) = req.data {
-        if req.metric.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+    default_now_ms: i64,
+) -> Result<ResolvedMetricWrites, ErrorResponse> {
+    let has_metric = req.metric.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_data = req.data.is_some();
+    let has_points = req.points.is_some();
+    let mode_count = usize::from(has_metric) + usize::from(has_data) + usize::from(has_points);
+    if mode_count > 1 {
+        return Err(ErrorResponse::bad_request(
+            "Specify only one of 'metric'+'value', 'data', or 'points'",
+        ));
+    }
+
+    if let Some(ref points) = req.points {
+        if points.is_empty() {
             return Err(ErrorResponse::bad_request(
-                "Specify either 'metric'+'value' or 'data', not both",
+                "Invalid 'points' payload: array must contain at least one point",
             ));
         }
-        return Ok((true, extract_batch_entries(batch)?));
+        if points.len() > MAX_WRITE_METRIC_POINTS {
+            return Err(ErrorResponse::bad_request(format!(
+                "Too many points ({} > max {})",
+                points.len(),
+                MAX_WRITE_METRIC_POINTS
+            )));
+        }
+        let mut writes = Vec::new();
+        let mut metric_set = std::collections::BTreeSet::new();
+        let mut ts_set = std::collections::BTreeSet::new();
+        for pt in points {
+            let ts_ms =
+                normalize_timestamp_ms(pt.timestamp.or(req.timestamp).unwrap_or(default_now_ms));
+            ts_set.insert(ts_ms);
+            for (m, v) in extract_batch_entries(&pt.data)? {
+                metric_set.insert(m.clone());
+                writes.push((ts_ms, m, v));
+            }
+        }
+        writes.sort_by_key(|(ts_ms, _, _)| *ts_ms);
+        return Ok(ResolvedMetricWrites::Points {
+            writes,
+            point_count: points.len(),
+            metrics: metric_set.into_iter().collect(),
+            timestamps: ts_set.into_iter().collect(),
+        });
     }
-    let metric = req
-        .metric
-        .as_deref()
-        .ok_or_else(|| ErrorResponse::bad_request("Provide either 'metric'+'value' or 'data'"))?;
+
+    let timestamp_ms = normalize_timestamp_ms(req.timestamp.unwrap_or(default_now_ms));
+    if let Some(ref batch) = req.data {
+        return Ok(ResolvedMetricWrites::Batch {
+            entries: extract_batch_entries(batch)?,
+            timestamp_ms,
+        });
+    }
+    let metric = req.metric.as_deref().ok_or_else(|| {
+        ErrorResponse::bad_request("Provide either 'metric'+'value', 'data', or 'points'")
+    })?;
     let metric_name = validate_metric_name(metric)?;
-    Ok((false, vec![(metric_name, req.value.clone())]))
+    Ok(ResolvedMetricWrites::Single {
+        metric: metric_name,
+        value: req.value.clone(),
+        timestamp_ms,
+    })
 }
 
 /// Write one or a batch of metric data points for a device.
@@ -296,8 +411,8 @@ fn resolve_metric_entries(
     params(("id" = String, Path, description = "Device id")),
     request_body = WriteMetricRequest,
     responses(
-        (status = 200, description = "Single ({metric, value}) or batch ({data: {...}}) point(s) written, flushed, and non-virtual writes sync device online status"),
-        (status = 400, description = "Invalid metric/value or conflicting metric/data fields"),
+        (status = 200, description = "Single ({metric, value}), batch ({data: {...}}), or multi-timestamp ({points: [...]}) point(s) written, flushed, and non-virtual writes sync device online status"),
+        (status = 400, description = "Invalid metric/value or conflicting metric/data/points fields"),
     )
 )]
 pub async fn write_metric_handler(
@@ -305,18 +420,85 @@ pub async fn write_metric_handler(
     State(state): State<ServerState>,
     Json(req): Json<WriteMetricRequest>,
 ) -> HandlerResult<serde_json::Value> {
-    let (is_batch, entries) = resolve_metric_entries(&req)?;
+    let default_now_ms = chrono::Utc::now().timestamp_millis();
+    let resolved = resolve_metric_writes(&req, default_now_ms)?;
 
-    // The API contract documents milliseconds, but telemetry storage is
-    // SECONDS (every other write path uses Utc::now().timestamp()) — the
-    // old default (timestamp_millis) wrote millis into the seconds store,
-    // making the point invisible to seconds-based range queries and
-    // rendering as year ~58000 on the frontend. Convert the millis
-    // contract to seconds at the boundary.
-    let timestamp_ms = req
-        .timestamp
-        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-    let timestamp_secs = timestamp_ms / 1000;
+    let template = state
+        .devices
+        .service
+        .get_device(&device_id)
+        .and_then(|cfg| state.devices.service.get_template(&cfg.device_type));
+
+    struct NormalizedMetricPlan {
+        is_batch: bool,
+        is_points_batch: bool,
+        point_count: usize,
+        response_metrics: Vec<String>,
+        response_timestamps: Vec<i64>,
+        writes: Vec<(i64, String, serde_json::Value)>,
+    }
+
+    let NormalizedMetricPlan {
+        is_batch,
+        is_points_batch,
+        point_count,
+        response_metrics,
+        response_timestamps,
+        writes,
+    } = match resolved {
+        ResolvedMetricWrites::Single {
+            metric,
+            value,
+            timestamp_ms,
+        } => NormalizedMetricPlan {
+            is_batch: false,
+            is_points_batch: false,
+            point_count: 1,
+            response_metrics: vec![metric.clone()],
+            response_timestamps: vec![timestamp_ms],
+            writes: vec![(timestamp_ms, metric, value)],
+        },
+        ResolvedMetricWrites::Batch {
+            entries,
+            timestamp_ms,
+        } => {
+            let metrics: Vec<String> = entries.iter().map(|(m, _)| m.clone()).collect();
+            let writes = entries
+                .into_iter()
+                .map(|(m, v)| (timestamp_ms, m, v))
+                .collect();
+            NormalizedMetricPlan {
+                is_batch: true,
+                is_points_batch: false,
+                point_count: 1,
+                response_metrics: metrics,
+                response_timestamps: vec![timestamp_ms],
+                writes,
+            }
+        }
+        ResolvedMetricWrites::Points {
+            writes,
+            point_count,
+            metrics,
+            timestamps,
+        } => NormalizedMetricPlan {
+            is_batch: true,
+            is_points_batch: true,
+            point_count,
+            response_metrics: metrics,
+            response_timestamps: timestamps,
+            writes,
+        },
+    };
+
+    for (_, metric_name, val) in &writes {
+        let dtype = template
+            .as_ref()
+            .and_then(|tpl| tpl.metrics.iter().find(|m| m.name == *metric_name))
+            .map(|m| &m.data_type);
+        validate_metric_value(metric_name, val, dtype)?;
+    }
+
     let source_id = format!("device:{}", device_id);
     let source_tag = match req
         .source
@@ -366,8 +548,11 @@ pub async fn write_metric_handler(
         }
         let meta_val = serde_json::Value::Object(meta);
 
-        let mut written_metrics = Vec::with_capacity(entries.len());
-        for (metric_name, val) in entries {
+        let total_written = writes.len();
+        for (ts_ms, metric_name, val) in writes {
+            // The API contract documents milliseconds, but telemetry storage uses
+            // SECONDS (every other write path uses Utc::now().timestamp()).
+            let timestamp_secs = ts_ms / 1000;
             let metric_value = json_to_metric_value(&val);
             let core_value = metric_publish::devices_to_core(&metric_value);
             if let Some(bus) = &state.core.event_bus {
@@ -402,7 +587,6 @@ pub async fn write_metric_handler(
                         ErrorResponse::internal(format!("Failed to write metric: {:?}", e))
                     })?;
             }
-            written_metrics.push(metric_name);
         }
 
         // Flush buffered writes immediately so follow-up range queries and current-metrics
@@ -411,12 +595,26 @@ pub async fn write_metric_handler(
         let _ = tokio::task::spawn_blocking(move || telemetry.flush()).await;
 
         let effective_source = source_tag.unwrap_or_else(|| "virtual".to_string());
+        if is_points_batch {
+            return ok(json!({
+                "device_id": device_id,
+                "written": true,
+                "point_count": point_count,
+                "written_count": total_written,
+                "metrics": response_metrics,
+                "timestamps": response_timestamps,
+                "is_virtual": true,
+                "source": effective_source,
+                "unit": req.unit,
+            }));
+        }
+        let timestamp_ms = response_timestamps[0];
         if is_batch {
             return ok(json!({
                 "device_id": device_id,
                 "written": true,
-                "written_count": written_metrics.len(),
-                "metrics": written_metrics,
+                "written_count": total_written,
+                "metrics": response_metrics,
                 "timestamp": timestamp_ms,
                 "is_virtual": true,
                 "source": effective_source,
@@ -425,7 +623,7 @@ pub async fn write_metric_handler(
         }
         return ok(json!({
             "device_id": device_id,
-            "metric": written_metrics.into_iter().next().unwrap_or_default(),
+            "metric": response_metrics.into_iter().next().unwrap_or_default(),
             "timestamp": timestamp_ms,
             "written": true,
             "is_virtual": true,
@@ -434,8 +632,9 @@ pub async fn write_metric_handler(
         }));
     }
 
-    let mut written_pairs = Vec::with_capacity(entries.len());
-    for (metric_name, val) in entries {
+    let mut written_events = Vec::with_capacity(writes.len());
+    for (ts_ms, metric_name, val) in writes {
+        let timestamp_secs = ts_ms / 1000;
         let metric_value = json_to_metric_value(&val);
         let point = DataPoint::new(timestamp_secs, metric_value.clone());
         state
@@ -444,7 +643,7 @@ pub async fn write_metric_handler(
             .write(&source_id, &metric_name, point)
             .await
             .map_err(|e| ErrorResponse::internal(format!("Failed to write metric: {:?}", e)))?;
-        written_pairs.push((metric_name, metric_value));
+        written_events.push((timestamp_secs, metric_name, metric_value));
     }
 
     // Flush buffered writes and synchronously mark the device online with fresh
@@ -474,14 +673,14 @@ pub async fn write_metric_handler(
     // device's last_seen never advanced (a REST-fed device showed offline
     // despite fresh data).
     if let Some(bus) = &state.core.event_bus {
-        for (metric_name, metric_value) in &written_pairs {
+        for (timestamp_secs, metric_name, metric_value) in &written_events {
             let core_value = metric_publish::devices_to_core(metric_value);
             let _ = bus
                 .publish(neomind_core::NeoMindEvent::DeviceMetric {
                     device_id: device_id.clone(),
                     metric: metric_name.clone(),
                     value: core_value,
-                    timestamp: timestamp_secs,
+                    timestamp: *timestamp_secs,
                     quality: None,
                     is_virtual: Some(false),
                 })
@@ -489,20 +688,31 @@ pub async fn write_metric_handler(
         }
     }
 
-    if is_batch {
-        let metric_names: Vec<String> = written_pairs.into_iter().map(|(m, _)| m).collect();
+    if is_points_batch {
         return ok(json!({
             "device_id": device_id,
             "written": true,
-            "written_count": metric_names.len(),
-            "metrics": metric_names,
+            "point_count": point_count,
+            "written_count": written_events.len(),
+            "metrics": response_metrics,
+            "timestamps": response_timestamps,
+        }));
+    }
+
+    let timestamp_ms = response_timestamps[0];
+    if is_batch {
+        return ok(json!({
+            "device_id": device_id,
+            "written": true,
+            "written_count": response_metrics.len(),
+            "metrics": response_metrics,
             "timestamp": timestamp_ms,
         }));
     }
 
     ok(json!({
         "device_id": device_id,
-        "metric": written_pairs.into_iter().next().map(|(m, _)| m).unwrap_or_default(),
+        "metric": response_metrics.into_iter().next().unwrap_or_default(),
         "timestamp": timestamp_ms,
         "written": true,
     }))
@@ -584,6 +794,7 @@ mod event_publish_tests {
                 metric: Some("temperature".to_string()),
                 value: serde_json::json!(42.5),
                 data: None,
+                points: None,
                 timestamp: Some(1786890000000i64), // millis per the API contract
                 is_virtual: None,
                 source: None,
@@ -636,6 +847,7 @@ mod event_publish_tests {
                 metric: Some("person_count".to_string()),
                 value: serde_json::json!(4),
                 data: None,
+                points: None,
                 timestamp: Some(1786890100000i64),
                 is_virtual: None,
                 source: Some("ai".to_string()),
@@ -692,6 +904,7 @@ mod event_publish_tests {
                 metric: Some("health_score".to_string()),
                 value: serde_json::json!(98.5),
                 data: None,
+                points: None,
                 timestamp: Some(1786890200000i64),
                 is_virtual: Some(true),
                 source: Some("virtual".to_string()),
@@ -789,6 +1002,7 @@ mod event_publish_tests {
                     metric: Some(metric.to_string()),
                     value,
                     data: None,
+                    points: None,
                     timestamp: None,
                     is_virtual: None,
                     source: None,
@@ -911,6 +1125,7 @@ mod event_publish_tests {
                 metric: Some("temperature".to_string()),
                 value: serde_json::json!(30.0),
                 data: Some(serde_json::json!({"temperature": 30.0})),
+                points: None,
                 timestamp: None,
                 is_virtual: None,
                 source: None,
@@ -929,6 +1144,7 @@ mod event_publish_tests {
                 metric: None,
                 value: serde_json::Value::Null,
                 data: Some(serde_json::json!({})),
+                points: None,
                 timestamp: None,
                 is_virtual: None,
                 source: None,
@@ -954,6 +1170,7 @@ mod event_publish_tests {
                         "wind": "Southeast 2"
                     }
                 })),
+                points: None,
                 timestamp: None,
                 is_virtual: None,
                 source: None,
@@ -1021,5 +1238,224 @@ mod event_publish_tests {
         assert!(metric_events.contains(&"humidity".to_string()));
         assert!(metric_events.contains(&"temperature".to_string()));
         assert!(metric_events.contains(&"wind".to_string()));
+    }
+
+    #[tokio::test]
+    async fn write_metric_points_batch_persists_multiple_timestamps_and_syncs_status() {
+        let state = ServerState::new_for_testing().await;
+        use neomind_devices::{
+            DeviceTypeTemplate, MdlMetricDefinition as MetricDefinition, MetricDataType,
+        };
+        let template = DeviceTypeTemplate::new("vth_type", "Virtual TH")
+            .with_metric(MetricDefinition {
+                name: "temperature".to_string(),
+                display_name: "Temperature".to_string(),
+                data_type: MetricDataType::Float,
+                unit: "°C".to_string(),
+                min: None,
+                max: None,
+                required: false,
+            })
+            .with_metric(MetricDefinition {
+                name: "humidity".to_string(),
+                display_name: "Humidity".to_string(),
+                data_type: MetricDataType::Float,
+                unit: "%".to_string(),
+                min: None,
+                max: None,
+                required: false,
+            });
+        let _ = state.devices.registry.register_template(template).await;
+        let _ = super::super::crud::add_device_handler(
+            State(state.clone()),
+            Json(super::super::models::AddDeviceRequest {
+                device_id: Some("vth_living_test".to_string()),
+                name: "Living TH".to_string(),
+                device_type: "vth_type".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: serde_json::json!({}),
+                adapter_id: None,
+                offline_timeout_secs: None,
+            }),
+        )
+        .await
+        .expect("create vth_living_test");
+
+        let resp = write_metric_handler(
+            Path("vth_living_test".to_string()),
+            State(state.clone()),
+            Json(WriteMetricRequest {
+                metric: None,
+                value: serde_json::Value::Null,
+                data: None,
+                points: Some(vec![
+                    WriteMetricPoint {
+                        timestamp: Some(1_797_400_000_000i64),
+                        data: serde_json::json!({"temperature": 21.5, "humidity": 52.0}),
+                    },
+                    WriteMetricPoint {
+                        timestamp: Some(1_797_403_600_000i64),
+                        data: serde_json::json!({"temperature": 22.8, "humidity": 55.0}),
+                    },
+                    WriteMetricPoint {
+                        timestamp: Some(1_797_407_200i64), // 10-digit seconds auto-normalized
+                        data: serde_json::json!({"temperature": 23.4, "humidity": 57.0}),
+                    },
+                ]),
+                timestamp: None,
+                is_virtual: None,
+                source: None,
+                source_id: None,
+                source_name: None,
+                unit: None,
+            }),
+        )
+        .await
+        .expect("points batch write succeeds");
+        let resp_data = resp.0.data.as_ref().expect("points response");
+        assert_eq!(resp_data["point_count"], serde_json::json!(3));
+        assert_eq!(resp_data["written_count"], serde_json::json!(6));
+
+        let pts = state
+            .devices
+            .telemetry
+            .query(
+                "device:vth_living_test",
+                "temperature",
+                1_797_399_000,
+                1_797_410_000,
+            )
+            .await
+            .expect("telemetry query");
+        assert_eq!(pts.len(), 3, "all 3 historical points must be stored");
+        assert_eq!(
+            pts[2].value,
+            neomind_devices::MetricValue::Float(23.4),
+            "newest point from 10-digit second timestamp must align cleanly"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_metric_enforces_template_scalar_type_and_allows_untyped_arrays() {
+        let state = ServerState::new_for_testing().await;
+        use neomind_devices::{
+            DeviceTypeTemplate, MdlMetricDefinition as MetricDefinition, MetricDataType,
+        };
+        let template =
+            DeviceTypeTemplate::new("vth_scalar_tpl", "Scalar TH").with_metric(MetricDefinition {
+                name: "temperature".to_string(),
+                display_name: "Temperature".to_string(),
+                data_type: MetricDataType::Float,
+                unit: "C".to_string(),
+                min: None,
+                max: None,
+                required: false,
+            });
+        let _ = state.devices.registry.register_template(template).await;
+        let _ = super::super::crud::add_device_handler(
+            State(state.clone()),
+            Json(super::super::models::AddDeviceRequest {
+                device_id: Some("vth_scalar_test".to_string()),
+                name: "Scalar TH".to_string(),
+                device_type: "vth_scalar_tpl".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: serde_json::json!({}),
+                adapter_id: None,
+                offline_timeout_secs: None,
+            }),
+        )
+        .await
+        .expect("create vth_scalar_test");
+
+        let err = write_metric_handler(
+            Path("vth_scalar_test".to_string()),
+            State(state.clone()),
+            Json(WriteMetricRequest {
+                metric: None,
+                value: serde_json::Value::Null,
+                data: Some(serde_json::json!({
+                    "temperature": [24.5, 25.2, 24.8]
+                })),
+                points: None,
+                timestamp: None,
+                is_virtual: None,
+                source: None,
+                source_id: None,
+                source_name: None,
+                unit: None,
+            }),
+        )
+        .await
+        .expect_err("template Float metric must reject array");
+        let body = format!("{err:?}");
+        assert!(
+            body.contains("expects a scalar value (Float)"),
+            "expected template scalar error, got {body}"
+        );
+
+        let untyped_resp = write_metric_handler(
+            Path("untyped_bbox_dev".to_string()),
+            State(state),
+            Json(WriteMetricRequest {
+                metric: None,
+                value: serde_json::Value::Null,
+                data: Some(serde_json::json!({
+                    "bbox": [10, 20, 30, 40]
+                })),
+                points: None,
+                timestamp: None,
+                is_virtual: None,
+                source: None,
+                source_id: None,
+                source_name: None,
+                unit: None,
+            }),
+        )
+        .await
+        .expect("untyped device must accept array values without false rejection");
+        assert_eq!(
+            untyped_resp.0.data.as_ref().expect("data")["written"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn write_metric_normalizes_unix_seconds_timestamp() {
+        let state = ServerState::new_for_testing().await;
+        let resp = write_metric_handler(
+            Path("vth_sec_ts".to_string()),
+            State(state.clone()),
+            Json(WriteMetricRequest {
+                metric: Some("temperature".to_string()),
+                value: serde_json::json!(24.0),
+                data: None,
+                points: None,
+                timestamp: Some(1_797_400_000i64),
+                is_virtual: None,
+                source: None,
+                source_id: None,
+                source_name: None,
+                unit: None,
+            }),
+        )
+        .await
+        .expect("unix seconds timestamp must succeed");
+        let resp_data = resp.0.data.as_ref().expect("response data");
+        assert_eq!(
+            resp_data["timestamp"],
+            serde_json::json!(1_797_400_000_000i64)
+        );
+        let pts = state
+            .devices
+            .telemetry
+            .query(
+                "device:vth_sec_ts",
+                "temperature",
+                1_797_399_900,
+                1_797_400_100,
+            )
+            .await
+            .expect("query normalized point");
+        assert_eq!(pts.len(), 1);
     }
 }

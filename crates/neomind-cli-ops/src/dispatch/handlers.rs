@@ -8,6 +8,28 @@
 use super::DispatchContext;
 use crate::types::{CliResponse, OutputFormat};
 use anyhow::Result;
+
+/// Parse `--ids` for `dashboard remove-components`, accepting a JSON array
+/// (`'["c1","c2"]'`), bare single ID (`w-legacy-f2`), or CSV (`w1,w2`).
+pub(crate) fn parse_component_ids_arg(raw: &str) -> Result<serde_json::Value> {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty()
+        && !trimmed.starts_with('[')
+        && !trimmed.starts_with('{')
+        && !trimmed.starts_with('"')
+    {
+        let items: Vec<serde_json::Value> = trimmed
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| serde_json::Value::String(s.to_string()))
+            .collect();
+        if !items.is_empty() {
+            return Ok(serde_json::Value::Array(items));
+        }
+    }
+    crate::json_arg::parse_json_arg(raw)
+}
 // Bring all clap command types into scope.
 #[allow(unused_imports)]
 use super::commands::*;
@@ -371,13 +393,17 @@ pub async fn run_device_cmd_with_context(
             let id = id
                 .or(id_flag)
                 .ok_or_else(|| anyhow::anyhow!("device ID is required"))?;
+            let timestamp_ms = timestamp
+                .as_deref()
+                .map(crate::device::parse_flexible_timestamp_ms)
+                .transpose()?;
             let resp = if let Some(raw_data) = data {
                 let payload = crate::json_arg::parse_json_arg(&raw_data)?;
                 write_metrics_batch(
                     &client,
                     &id,
                     payload,
-                    timestamp,
+                    timestamp_ms,
                     source.as_deref(),
                     unit.as_deref(),
                 )
@@ -400,7 +426,7 @@ pub async fn run_device_cmd_with_context(
                     &id,
                     &metric,
                     value_json,
-                    timestamp,
+                    timestamp_ms,
                     source.as_deref(),
                     unit.as_deref(),
                 )
@@ -661,7 +687,7 @@ pub async fn run_dashboard_cmd_with_context(
             (resp, output_format)
         }
         DashboardCommand::RemoveComponents { id, ids } => {
-            let ids_val = crate::json_arg::parse_json_arg(&ids)?;
+            let ids_val = parse_component_ids_arg(&ids)?;
             let resp = remove_components(&client, &id, ids_val).await?;
             (resp, output_format)
         }
@@ -740,6 +766,7 @@ pub async fn run_rule_cmd_with_context(
             notify,
             severity,
             cooldown,
+            for_duration,
         } => {
             let json_body = match body {
                 Some(b) => {
@@ -770,6 +797,7 @@ pub async fn run_rule_cmd_with_context(
                                         notify: notify.as_deref(),
                                         severity: severity.as_deref(),
                                         cooldown,
+                                        for_duration,
                                     };
                                     if let Ok(built) = crate::rule::build_rule_body(&fast)
                                         && let Some(cond) = built.get("condition")
@@ -802,6 +830,12 @@ pub async fn run_rule_cmd_with_context(
                                 {
                                     obj.insert("cooldown".to_string(), serde_json::json!(cd));
                                 }
+                                if !obj.contains_key("for_duration")
+                                    && !obj.contains_key("for_duration_ms")
+                                    && let Some(fd) = for_duration
+                                {
+                                    obj.insert("for_duration".to_string(), serde_json::json!(fd));
+                                }
                             }
                             val.to_string()
                         }
@@ -832,6 +866,7 @@ pub async fn run_rule_cmd_with_context(
                         notify: notify.as_deref(),
                         severity: severity.as_deref(),
                         cooldown,
+                        for_duration,
                     };
                     crate::rule::build_rule_body(&fast)?.to_string()
                 }
@@ -851,6 +886,7 @@ pub async fn run_rule_cmd_with_context(
             notify,
             severity,
             cooldown,
+            for_duration,
             enabled,
         } => {
             let rule_id = id.or(id_flag).ok_or_else(|| {
@@ -868,13 +904,14 @@ pub async fn run_rule_cmd_with_context(
                         || threshold.is_some()
                         || notify.is_some()
                         || severity.is_some()
-                        || cooldown.is_some();
+                        || cooldown.is_some()
+                        || for_duration.is_some();
                     if !has_any {
                         anyhow::bail!(
                             "nothing to update: pass a JSON body via shell params \
                              ({{command:\"neomind rule update <ID>\", params:{{...}}}}) \
                              or fast-path flags (--name / --enabled / --trigger-device + --metric + \
-                             --operator + --threshold / --notify / --cooldown)"
+                             --operator + --threshold / --notify / --for-duration / --cooldown)"
                         );
                     }
                     let patch = crate::rule::RuleFastPatchArgs {
@@ -888,6 +925,7 @@ pub async fn run_rule_cmd_with_context(
                         notify: notify.as_deref(),
                         severity: severity.as_deref(),
                         cooldown,
+                        for_duration,
                     };
                     update_rule_fast(&client, &rule_id, &patch).await?
                 }
@@ -2097,4 +2135,17 @@ pub async fn run_operation_cmd_with_context(
         }
     };
     Ok((resp, fmt))
+}
+
+#[cfg(test)]
+mod handler_helper_tests {
+    use super::parse_component_ids_arg;
+    use serde_json::json;
+
+    #[test]
+    fn parse_component_ids_arg_accepts_json_bare_and_csv() {
+        assert_eq!(parse_component_ids_arg(r#"["c1","c2"]"#).unwrap(), json!(["c1", "c2"]));
+        assert_eq!(parse_component_ids_arg("w-legacy-f2").unwrap(), json!(["w-legacy-f2"]));
+        assert_eq!(parse_component_ids_arg("w1, w2").unwrap(), json!(["w1", "w2"]));
+    }
 }

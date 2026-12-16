@@ -47,22 +47,47 @@ pub async fn list_devices(
     let truncated = returned < total;
 
     if total == 0 && returned == 0 {
-        return Ok(CliResponse::success(
-            json!({
-                "summary": {
-                    "total": 0,
-                    "returned": 0,
-                    "truncated": false,
-                    "enrichment_skipped": false,
-                    "online": 0,
-                    "offline": 0,
-                    "type_count": 0
-                },
-                "types": [],
-                "ungrouped": []
-            }),
-            "No devices found",
-        ));
+        let available_types = if let Some(filter_dt) = device_type {
+            let all_types = if let Ok(all_data) = client.get("/devices?limit=500").await {
+                extract_unique_device_types(&extract_device_array(&all_data))
+            } else {
+                Vec::new()
+            };
+            all_types
+                .into_iter()
+                .filter(|dt| !dt.eq_ignore_ascii_case(filter_dt))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let mut payload = json!({
+            "summary": {
+                "total": 0,
+                "returned": 0,
+                "truncated": false,
+                "enrichment_skipped": false,
+                "online": 0,
+                "offline": 0,
+                "type_count": 0
+            },
+            "types": [],
+            "ungrouped": []
+        });
+        let msg = if let Some(filter_dt) = device_type
+            && !available_types.is_empty()
+        {
+            payload["available_device_types"] = json!(available_types);
+            let hint = format!(
+                "No devices matched --device-type '{}'. Available device_type values: {}.",
+                filter_dt,
+                available_types.join(", ")
+            );
+            payload["hint"] = json!(hint);
+            hint
+        } else {
+            "No devices found".to_string()
+        };
+        return Ok(CliResponse::success(payload, msg));
     }
 
     // Single online口径: status == "online" (same as per-type group counts).
@@ -2149,16 +2174,164 @@ pub async fn write_metric_with_options(
     Ok(CliResponse::success(data, "Metric written"))
 }
 
+/// Normalize plausible 10-digit Unix seconds (`1e9..1e10`) to milliseconds.
+fn normalize_unix_ts_ms(ts: i64) -> i64 {
+    if (1_000_000_000..10_000_000_000).contains(&ts) {
+        ts.saturating_mul(1000)
+    } else {
+        ts
+    }
+}
+
+/// Parse flexible CLI timestamps (`-6h`, `-30m`, `-2d`, `-90s`, `+5m`, `now`,
+/// ISO-8601 / RFC 3339, or Unix seconds/milliseconds) into Unix milliseconds.
+pub fn parse_flexible_timestamp_ms(raw: &str) -> Result<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("timestamp cannot be empty");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "now" || lower == "0" || lower == "0s" {
+        return Ok(chrono::Utc::now().timestamp_millis());
+    }
+
+    // Relative offset: `-6h`, `-30m`, `-2d`, `-90s`, `+5m`
+    if let Some(unit_ch) = lower.chars().last()
+        && matches!(unit_ch, 's' | 'm' | 'h' | 'd')
+        && (lower.starts_with('-') || lower.starts_with('+'))
+    {
+        let num_part = &lower[..lower.len() - 1];
+        if let Ok(amount) = num_part.parse::<i64>() {
+            let unit_ms: i64 = match unit_ch {
+                's' => 1_000,
+                'm' => 60_000,
+                'h' => 3_600_000,
+                'd' => 86_400_000,
+                _ => unreachable!(),
+            };
+            let delta_ms = amount.saturating_mul(unit_ms);
+            return Ok(chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_add(delta_ms));
+        }
+    }
+
+    if let Ok(n) = trimmed.parse::<i64>() {
+        return Ok(normalize_unix_ts_ms(n));
+    }
+
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(dt.timestamp_millis());
+    }
+
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M",
+    ] {
+        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
+            use chrono::TimeZone as _;
+            let ts_ms = match chrono::Local.from_local_datetime(&ndt).earliest() {
+                Some(dt) => dt.timestamp_millis(),
+                None => chrono::Utc.from_utc_datetime(&ndt).timestamp_millis(),
+            };
+            return Ok(ts_ms);
+        }
+    }
+
+    anyhow::bail!(
+        "Unrecognized timestamp '{trimmed}'. Accepted formats: relative offsets ('-6h', '-30m', '-2d'), ISO-8601 ('2026-12-16T10:00:00Z' or '2026-12-16 10:00:00'), or Unix ms/s."
+    )
+}
+
+fn parse_timestamp_json_value(v: &serde_json::Value) -> Result<i64> {
+    if let Some(i) = v.as_i64() {
+        return Ok(normalize_unix_ts_ms(i));
+    }
+    if let Some(f) = v.as_f64()
+        && f.is_finite()
+    {
+        return Ok(normalize_unix_ts_ms(f.round() as i64));
+    }
+    if let Some(s) = v.as_str() {
+        return parse_flexible_timestamp_ms(s);
+    }
+    anyhow::bail!("Expected timestamp number or string, got {v}")
+}
+
+/// One timestamped multi-field batch point extracted from `--data`.
+pub type SeriesPointEntry = (Option<i64>, serde_json::Map<String, serde_json::Value>);
+
+/// Extract multi-timestamp batch points from `--data` when the caller supplies
+/// a canonical JSON array of timestamped metric objects:
+/// `[{"timestamp": "-2h", "temperature": 21.5, "humidity": 52}, ...]`
+///
+/// Raw metric values are preserved as JSON so API-side template schema validation
+/// can enforce scalar field types cleanly while untyped arrays/objects remain valid.
+/// Returns `Ok(None)` when `payload` is a single snapshot object.
+pub fn extract_series_points(
+    payload: serde_json::Value,
+    default_ts: Option<i64>,
+) -> Result<Option<Vec<SeriesPointEntry>>> {
+    let Some(arr) = payload.as_array() else {
+        return Ok(None);
+    };
+    if arr.is_empty() {
+        anyhow::bail!("Batch --data array must contain at least one point object");
+    }
+    let mut points = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let obj = item.as_object().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Batch --data array element #{idx} must be a JSON object with timestamp and metric fields"
+            )
+        })?;
+        let mut ts_opt: Option<i64> = None;
+        for ts_key in ["timestamp", "ts", "time"] {
+            if let Some(tv) = obj.get(ts_key)
+                && !tv.is_null()
+            {
+                ts_opt = Some(parse_timestamp_json_value(tv)?);
+                break;
+            }
+        }
+        let effective_ts = ts_opt.or(default_ts);
+
+        let source_map = if let Some(inner) = obj.get("data").and_then(|v| v.as_object()) {
+            inner
+        } else {
+            obj
+        };
+        let mut data_map = serde_json::Map::new();
+        for (k, v) in source_map {
+            let key = k.trim();
+            if key.is_empty() || matches!(key, "_raw" | "timestamp" | "ts" | "time" | "quality") {
+                continue;
+            }
+            data_map.insert(key.to_string(), v.clone());
+        }
+        if data_map.is_empty() {
+            anyhow::bail!(
+                "Batch --data array element #{idx} has no metric fields besides timestamp"
+            );
+        }
+        points.push((effective_ts, data_map));
+    }
+    Ok(Some(points))
+}
+
 /// Extract sorted `(metric_name, value)` pairs from a batch JSON telemetry object.
 /// Unwraps a webhook-style `{"data": {...}}` envelope when only envelope keys
-/// (`data`, `timestamp`, `quality`) are present at the top level. Nested objects
-/// and arrays are serialized to compact JSON strings for telemetry storage.
+/// (`data`, `timestamp`, `quality`) are present at the top level. Raw JSON values
+/// are passed through for API-side schema validation and storage normalization.
 pub fn extract_batch_metric_entries(
     payload: serde_json::Value,
 ) -> Result<Vec<(String, serde_json::Value)>> {
     let top = payload.as_object().ok_or_else(|| {
         anyhow::anyhow!(
-            "Batch --data must be a JSON object, e.g. '{{\"temperature\":30,\"humidity\":60}}'"
+            "Batch --data must be a JSON object (e.g. '{{\"temperature\":30,\"humidity\":60}}') or a JSON array of timestamped points (e.g. '[{{\"timestamp\":\"-2h\",\"temperature\":21.5}},{{\"timestamp\":\"-1h\",\"temperature\":22.5}}]')"
         )
     })?;
     let source_map = if let Some(inner) = top.get("data").and_then(|v| v.as_object()) {
@@ -2169,22 +2342,14 @@ pub fn extract_batch_metric_entries(
     } else {
         top
     };
-    let mut entries: Vec<(String, serde_json::Value)> = source_map
-        .iter()
-        .filter_map(|(k, v)| {
-            let key = k.trim();
-            if key.is_empty() || key == "_raw" {
-                return None;
-            }
-            let norm = match v {
-                serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
-                    serde_json::Value::String(v.to_string())
-                }
-                other => other.clone(),
-            };
-            Some((key.to_string(), norm))
-        })
-        .collect();
+    let mut entries: Vec<(String, serde_json::Value)> = Vec::with_capacity(source_map.len());
+    for (k, v) in source_map {
+        let key = k.trim();
+        if key.is_empty() || key == "_raw" {
+            continue;
+        }
+        entries.push((key.to_string(), v.clone()));
+    }
     if entries.is_empty() {
         anyhow::bail!(
             "Batch --data JSON object has no metric fields (example: '{{\"temperature\":30,\"humidity\":60}}')"
@@ -2194,7 +2359,7 @@ pub fn extract_batch_metric_entries(
     Ok(entries)
 }
 
-/// Write multiple metrics from a JSON object in a single CLI command and API request.
+/// Write multiple metrics (or a multi-timestamp series) from a JSON payload in one CLI command and API request.
 pub async fn write_metrics_batch(
     client: &ApiClient,
     id: &str,
@@ -2203,6 +2368,68 @@ pub async fn write_metrics_batch(
     source: Option<&str>,
     unit: Option<&str>,
 ) -> Result<CliResponse> {
+    if let Some(series_points) = extract_series_points(payload.clone(), timestamp)? {
+        let point_count = series_points.len();
+        let mut total_values = 0usize;
+        let mut metric_names = std::collections::BTreeSet::new();
+        let points_json: Vec<serde_json::Value> = series_points
+            .into_iter()
+            .map(|(ts_opt, data_map)| {
+                total_values += data_map.len();
+                for k in data_map.keys() {
+                    metric_names.insert(k.clone());
+                }
+                let mut pt = json!({
+                    "data": serde_json::Value::Object(data_map),
+                });
+                if let Some(ts) = ts_opt {
+                    pt["timestamp"] = json!(ts);
+                }
+                pt
+            })
+            .collect();
+        let mut body = json!({
+            "points": points_json,
+        });
+        if let Some(ts) = timestamp {
+            body["timestamp"] = json!(ts);
+        }
+        if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+            body["source"] = json!(src);
+            if matches!(src, "ai" | "virtual") {
+                body["is_virtual"] = json!(true);
+            }
+        }
+        if let Some(u) = unit.map(str::trim).filter(|s| !s.is_empty()) {
+            body["unit"] = json!(u);
+        }
+        let resp_data = client
+            .post(&format!("/devices/{}/metrics", id), &body)
+            .await?;
+        let metrics_joined: Vec<String> = metric_names.into_iter().collect();
+        return Ok(CliResponse::success(
+            resp_data,
+            format!(
+                "Wrote {} point(s) ({} metric value(s)) to device '{}' ({})",
+                point_count,
+                total_values,
+                id,
+                metrics_joined.join(", ")
+            ),
+        ));
+    }
+
+    let envelope_ts = if timestamp.is_none()
+        && let Some(top) = payload.as_object()
+        && top.get("data").and_then(|v| v.as_object()).is_some()
+        && let Some(tv) = top.get("timestamp")
+        && !tv.is_null()
+    {
+        Some(parse_timestamp_json_value(tv)?)
+    } else {
+        None
+    };
+
     let entries = extract_batch_metric_entries(payload)?;
     let count = entries.len();
     let mut metric_names: Vec<String> = Vec::with_capacity(count);
@@ -2214,7 +2441,7 @@ pub async fn write_metrics_batch(
     let mut body = json!({
         "data": serde_json::Value::Object(data_map),
     });
-    if let Some(ts) = timestamp {
+    if let Some(ts) = timestamp.or(envelope_ts) {
         body["timestamp"] = json!(ts);
     }
     if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
@@ -3522,7 +3749,7 @@ mod tests {
         assert_eq!(flat.len(), 4);
         assert_eq!(flat[0], ("condition".to_string(), json!("Sunny")));
         assert_eq!(flat[1], ("humidity".to_string(), json!(60)));
-        assert_eq!(flat[2], ("nested".to_string(), json!(r#"{"pm25":7}"#)));
+        assert_eq!(flat[2], ("nested".to_string(), json!({"pm25": 7})));
         assert_eq!(flat[3], ("temperature".to_string(), json!(30)));
 
         let wrapped = extract_batch_metric_entries(json!({
@@ -3534,6 +3761,47 @@ mod tests {
 
         assert!(extract_batch_metric_entries(json!({})).is_err());
         assert!(extract_batch_metric_entries(json!(42)).is_err());
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let rel = parse_flexible_timestamp_ms("-6h").expect("-6h must parse");
+        assert!(
+            (now_ms - rel - 6 * 3_600_000).abs() < 5_000,
+            "expected ~6h ago, diff={}",
+            now_ms - rel
+        );
+        assert_eq!(
+            parse_flexible_timestamp_ms("1700000000").expect("10-digit seconds"),
+            1_700_000_000_000
+        );
+        assert_eq!(
+            parse_flexible_timestamp_ms("1700000000000").expect("13-digit ms"),
+            1_700_000_000_000
+        );
+        assert_eq!(
+            parse_flexible_timestamp_ms("2026-12-16T10:00:00Z").expect("RFC3339"),
+            chrono::DateTime::parse_from_rfc3339("2026-12-16T10:00:00Z")
+                .unwrap()
+                .timestamp_millis()
+        );
+
+        let pts = extract_series_points(
+            json!([
+                {"timestamp": "2026-12-16T08:00:00Z", "temperature": 21.5, "humidity": 52},
+                {"timestamp": "2026-12-16T09:00:00Z", "temperature": 22.8, "humidity": 55}
+            ]),
+            None,
+        )
+        .expect("series array must parse")
+        .expect("series array returns Some");
+        assert_eq!(pts.len(), 2);
+        assert_eq!(pts[0].1.get("temperature"), Some(&json!(21.5)));
+
+        assert!(
+            extract_series_points(json!({"temperature": 22.5}), None)
+                .expect("object payload returns Ok")
+                .is_none(),
+            "non-array payload must fall back to snapshot mode"
+        );
     }
 
     #[test]
@@ -3698,4 +3966,33 @@ mod tests {
         );
         assert!(summary.get("frames_sampled").is_none());
     }
+
+    #[test]
+    fn extract_unique_device_types_sorts_and_dedups() {
+        let devs = vec![
+            json!({"id": "a", "device_type": "process_pump"}),
+            json!({"id": "b", "device_type": "cnc_spindle"}),
+            json!({"id": "c", "device_type": "cnc_spindle"}),
+            json!({"id": "d", "type": "coldroom_sensor"}),
+        ];
+        assert_eq!(
+            super::extract_unique_device_types(&devs),
+            vec!["cnc_spindle", "coldroom_sensor", "process_pump"]
+        );
+    }
+}
+
+fn extract_unique_device_types(devices: &[serde_json::Value]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for d in devices {
+        if let Some(dt) = d
+            .get("device_type")
+            .or_else(|| d.get("type"))
+            .and_then(|v| v.as_str())
+            && !dt.trim().is_empty()
+        {
+            set.insert(dt.trim().to_string());
+        }
+    }
+    set.into_iter().collect()
 }

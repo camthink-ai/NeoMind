@@ -191,6 +191,7 @@ pub struct RuleFastPathArgs<'a> {
     pub notify: Option<&'a str>,
     pub severity: Option<&'a str>,
     pub cooldown: Option<u64>,
+    pub for_duration: Option<u64>,
 }
 
 /// Canonical comparison operators accepted by the rule engine, plus the
@@ -340,7 +341,7 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
         .map(str::to_string)
         .unwrap_or_else(|| format!("{}: {{value}}", args.name));
 
-    Ok(json!({
+    let mut body = json!({
         "name": args.name,
         "condition": {
             "condition_type": "comparison",
@@ -354,7 +355,13 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
             "message": notify_msg,
             "severity": severity,
         }],
-    }))
+    });
+    if let Some(fd) = args.for_duration {
+        body.as_object_mut()
+            .expect("rule body is an object")
+            .insert("for_duration".into(), json!(fd));
+    }
+    Ok(body)
 }
 
 /// Fast-path PATCH arguments for `rule update` (all optional; any
@@ -370,6 +377,7 @@ pub struct RuleFastPatchArgs<'a> {
     pub notify: Option<&'a str>,
     pub severity: Option<&'a str>,
     pub cooldown: Option<u64>,
+    pub for_duration: Option<u64>,
 }
 
 /// Compose the FULL-definition update body from an existing rule plus
@@ -430,6 +438,11 @@ pub fn compose_rule_update_body(
         body.as_object_mut()
             .expect("projected body is an object")
             .insert("cooldown".into(), json!(cooldown));
+    }
+    if let Some(for_duration) = patch.for_duration {
+        body.as_object_mut()
+            .expect("projected body is an object")
+            .insert("for_duration".into(), json!(for_duration));
     }
 
     let retargeting = patch.trigger_device.is_some()
@@ -1037,6 +1050,7 @@ mod tests {
             notify,
             severity: None,
             cooldown: None,
+            for_duration: None,
         }
     }
 
@@ -1101,6 +1115,7 @@ mod tests {
             notify: None,
             severity: None,
             cooldown: None,
+            for_duration: None,
         };
         let body = build_rule_body(&args).unwrap();
         assert_eq!(body["condition"]["operator"], "greater_than");
@@ -1179,6 +1194,7 @@ mod tests {
             notify: Some("new msg"),
             severity: Some("info"),
             cooldown: None,
+            for_duration: None,
         };
         let body = compose_rule_update_body(&existing, &p).unwrap();
         assert_eq!(body["actions"][0]["severity"], "info");
@@ -1214,11 +1230,13 @@ mod tests {
             notify: None,
             severity: None,
             cooldown: Some(120000),
+            for_duration: Some(180000),
         };
         let body = compose_rule_update_body(&existing_rule(), &p).unwrap();
         assert_eq!(body["name"], "renamed");
         assert_eq!(body["enabled"], true);
         assert_eq!(body["cooldown"], 120000);
+        assert_eq!(body["for_duration"], 180000);
         assert_eq!(body["condition"]["threshold"], 25.0);
     }
 
@@ -1235,6 +1253,7 @@ mod tests {
             notify: Some("CO2 high: {value}"),
             severity: None,
             cooldown: None,
+            for_duration: None,
         }
     }
 
@@ -1485,10 +1504,16 @@ mod tests {
                 notify: None,
                 severity: None,
                 cooldown: Some(60_000),
+                for_duration: None,
             };
             let body = build_rule_body(&args).expect(source);
             assert_eq!(body["condition"]["source"], source);
         }
+
+        let mut for_dur_args = fast_args();
+        for_dur_args.for_duration = Some(180_000);
+        let for_dur_body = build_rule_body(&for_dur_args).unwrap();
+        assert_eq!(for_dur_body["for_duration"], 180_000);
 
         let transport_args = RuleFastPathArgs {
             name: "Transport Down",
@@ -1500,6 +1525,7 @@ mod tests {
             notify: None,
             severity: None,
             cooldown: Some(60_000),
+            for_duration: None,
         };
         let transport_body = build_rule_body(&transport_args).unwrap();
         assert_eq!(

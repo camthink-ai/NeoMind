@@ -162,6 +162,21 @@ pub async fn get_transform(client: &ApiClient, id: &str) -> Result<CliResponse> 
     Ok(CliResponse::success(data, "Transform retrieved"))
 }
 
+fn transform_executions_message(count: u64) -> String {
+    if count == 0 {
+        "0 execution record(s) (read-only log — transforms only run when matching devices report new telemetry; to ingest/simulate device telemetry use 'neomind device write-metric <id> --data ...')".to_string()
+    } else {
+        format!("{} execution record(s) (read-only log)", count)
+    }
+}
+
+fn transform_created_message(transform_id: &str) -> String {
+    format!(
+        "Transform created (passive — runs automatically only on new device telemetry; inspect past runs with read-only 'neomind transform executions {}'. For simulating/reporting device data, use 'neomind device write-metric').",
+        transform_id
+    )
+}
+
 /// Recent execution records of a transform (status / error / output summary).
 pub async fn get_transform_executions(
     client: &ApiClient,
@@ -181,7 +196,7 @@ pub async fn get_transform_executions(
         .unwrap_or(0);
     Ok(CliResponse::success(
         data,
-        format!("{} execution record(s)", count),
+        transform_executions_message(count),
     ))
 }
 
@@ -295,12 +310,9 @@ pub async fn create_transform(
         .to_string();
     Ok(CliResponse::success(
         data,
-        // Transforms only run when data flows — teach where to look instead
-        // of leaving the workflow at "created, now what".
-        format!(
-            "Transform created. It runs on new data points; check results with: neomind transform executions {}",
-            transform_id
-        ),
+        // Transforms only run passively when data flows — teach where to look
+        // and steer telemetry simulation away from transform create.
+        transform_created_message(&transform_id),
     ))
 }
 
@@ -532,5 +544,24 @@ mod tests {
         let empty_or_missing = json!({ "automation": { "definition": { "js_code": "   " } } });
         assert_eq!(extract_transform_js_code(&empty_or_missing), None);
         assert_eq!(extract_transform_js_code(&json!({})), None);
+    }
+
+    #[test]
+    fn transform_messages_clarify_passive_and_readonly_semantics() {
+        let zero = transform_executions_message(0);
+        assert!(zero.contains("read-only log"), "{zero}");
+        assert!(zero.contains("neomind device write-metric"), "{zero}");
+
+        let nonzero = transform_executions_message(3);
+        assert!(nonzero.contains("3 execution record(s)"), "{nonzero}");
+        assert!(nonzero.contains("read-only log"), "{nonzero}");
+
+        let created = transform_created_message("tf-123");
+        assert!(created.contains("passive"), "{created}");
+        assert!(
+            created.contains("read-only 'neomind transform executions tf-123'"),
+            "{created}"
+        );
+        assert!(created.contains("neomind device write-metric"), "{created}");
     }
 }

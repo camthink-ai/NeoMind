@@ -949,9 +949,11 @@ pub enum DeviceCommand {
     ///
     /// Workflow:
     ///   1. Batch telemetry report: `neomind device write-metric <ID> --data '{"temperature":30,"humidity":60}'`
-    ///   2. Single metric: `neomind device write-metric <ID> --metric temp --value 23.5`
-    ///   3. Derived AI metric: `neomind device write-metric <ID> --metric person_count --value 3 --source ai --unit 人`
-    ///   4. Verify: `neomind device get <ID>`
+    ///   2. Multi-point historical backfill (1 call): `neomind device write-metric <ID> --data '[{"timestamp":"-2h","temperature":21.5,"humidity":52},{"timestamp":"-1h","temperature":22.5,"humidity":55}]'`
+    ///   3. Single snapshot with past timestamp (`-6h`, ISO-8601, or Unix ms/s): `neomind device write-metric <ID> --data '{"temperature":24.5,"humidity":55}' --timestamp -1h`
+    ///   4. Single metric: `neomind device write-metric <ID> --metric temp --value 23.5`
+    ///   5. Derived AI metric: `neomind device write-metric <ID> --metric person_count --value 3 --source ai --unit 人`
+    ///   6. Verify: `neomind device get <ID>` / `neomind device history <ID> --metric temperature --time-range 24h`
     ///
     /// Example: `neomind device write-metric <ID> --data '{"temperature":30,"humidity":60}'`
     WriteMetric {
@@ -979,13 +981,14 @@ pub enum DeviceCommand {
             conflicts_with = "data"
         )]
         value: Option<String>,
-        /// Batch JSON telemetry object (e.g. `'{"temperature":30,"humidity":60}'` or
-        /// `'{"data":{"temperature":30}}'`). Writes every key in one call and marks device online.
+        /// Batch JSON telemetry object (`'{"temperature":30,"humidity":60}'` / webhook
+        /// `'{"data":{"temperature":30}}'`) or multi-point historical array
+        /// (`'[{"timestamp":"-2h","temperature":21.5,"humidity":52},...]'`).
         #[arg(long, alias = "payload", conflicts_with_all = ["metric", "value"])]
         data: Option<String>,
-        /// Timestamp in milliseconds (defaults to now).
-        #[arg(long)]
-        timestamp: Option<i64>,
+        /// Timestamp: relative offset (`-6h`, `-30m`, `-2d`), ISO-8601, or Unix ms/s (defaults to now).
+        #[arg(long, allow_hyphen_values = true)]
+        timestamp: Option<String>,
         /// Optional origin tag (`ai` or `virtual`) for AI-computed / derived device metrics.
         #[arg(long)]
         source: Option<String>,
@@ -1515,6 +1518,9 @@ pub enum RuleCommand {
         /// against alert storms).
         #[arg(long)]
         cooldown: Option<u64>,
+        /// Duration in ms that the condition must hold continuously before firing.
+        #[arg(long)]
+        for_duration: Option<u64>,
     },
     /// Update rule.
     ///
@@ -1545,7 +1551,7 @@ pub enum RuleCommand {
             long,
             conflicts_with_all = [
                 "name", "enabled", "trigger_device", "source", "metric", "operator", "threshold",
-                "notify", "severity", "cooldown",
+                "notify", "severity", "cooldown", "for_duration",
             ]
         )]
         body: Option<String>,
@@ -1581,6 +1587,9 @@ pub enum RuleCommand {
         /// New cooldown in ms between triggers.
         #[arg(long)]
         cooldown: Option<u64>,
+        /// New sustained duration in ms that the condition must hold before firing.
+        #[arg(long)]
+        for_duration: Option<u64>,
         /// Enable or disable the rule (`true` / `false`). Prefer `neomind rule enable <ID>` / `disable <ID>`.
         #[arg(long)]
         enabled: Option<bool>,
@@ -1685,11 +1694,12 @@ pub enum TransformCommand {
         #[arg(required = true)]
         id: String,
     },
-    /// Recent execution records of a transform.
+    /// Read-only inspection of recent execution records of a transform.
     ///
-    /// Every run (triggered by incoming device data) is recorded with
-    /// status/error/output summary — use this to debug a transform that
-    /// produces no metrics or fails. Records are kept for 30 days.
+    /// Does NOT execute or trigger the transform. Every past run (triggered
+    /// automatically by incoming device data) is recorded with status/error/output
+    /// summary — use this to debug a transform that produces no metrics or fails.
+    /// Records are kept for 30 days.
     ///
     /// Example: `neomind transform executions transform-001 --limit 20`
     Executions {
@@ -1700,8 +1710,11 @@ pub enum TransformCommand {
         #[arg(short, long)]
         limit: Option<usize>,
     },
-    /// Create a new transform.
+    /// Create a new passive transform.
     ///
+    /// Passive formula triggered automatically only when matching devices report
+    /// new telemetry — NOT for simulating/backfilling device data (use
+    /// `neomind device write-metric <id> --data '<JSON>' [--timestamp <unix_ms>]`).
     /// Code receives `input` object with metric data, must return transformed value.
     /// Example: --code 'return input * 1.8 + 32' (Celsius to Fahrenheit).
     Create {
@@ -2511,9 +2524,12 @@ pub enum PushCommand {
         #[arg(required = true)]
         id: String,
     },
-    /// Create a push target.
+    /// Create an OUTBOUND push target.
     ///
-    /// Forwards device metrics / extension outputs to an external system.
+    /// OUTBOUND only (NeoMind -> external system): forwards device metrics /
+    /// extension outputs out of NeoMind. NOT for inbound device onboarding or
+    /// simulating device telemetry (use `neomind device create --adapter-type webhook`
+    /// or `neomind device write-metric`).
     ///
     /// Target types & config:
     ///   webhook: '{"url":"https://example.com/api","headers":{"Authorization":"Bearer TOKEN"}}'
@@ -3480,6 +3496,28 @@ mod rule_threshold_hyphen_tests {
             } => assert_eq!(id_flag, "ne101-sensing-01"),
             other => panic!("expected WriteMetric with --device alias, got {other:?}"),
         }
+
+        let wm_ts = Args::try_parse_from([
+            "neomind",
+            "device",
+            "write-metric",
+            "vth_living",
+            "--data",
+            r#"[{"timestamp":"-2h","temperature":21.5},{"timestamp":"-1h","temperature":22.5}]"#,
+            "--timestamp",
+            "-6h",
+        ])
+        .expect("write-metric array --data and relative --timestamp must parse");
+        assert!(matches!(
+            wm_ts.command,
+            Command::Device {
+                device_cmd: DeviceCommand::WriteMetric {
+                    timestamp: Some(_),
+                    data: Some(_),
+                    ..
+                }
+            }
+        ));
 
         // 3. message channel-create --params alias
         let cc = Args::try_parse_from([

@@ -230,6 +230,8 @@ pub async fn get_target(client: &ApiClient, id: &str) -> Result<CliResponse> {
     Ok(CliResponse::success(data, "Push target retrieved"))
 }
 
+const PUSH_TARGET_CREATED_MSG: &str = "Push target created (OUTBOUND only — forwards NeoMind data to external destination; to simulate/report device telemetry into NeoMind, use 'neomind device write-metric').";
+
 /// Create a push target.
 pub async fn create_target(
     client: &ApiClient,
@@ -343,7 +345,7 @@ pub async fn create_target(
 
     let data = client.post("/data-push", &body).await?;
 
-    Ok(CliResponse::success(data, "Push target created"))
+    Ok(CliResponse::success(data, PUSH_TARGET_CREATED_MSG))
 }
 
 /// Update a push target.
@@ -614,5 +616,14 @@ mod honesty_tests {
         .unwrap();
         assert!(!out.success);
         assert_eq!(out.code.as_deref(), Some("MISSING_SOURCES"));
+    }
+
+    #[test]
+    fn push_created_message_clarifies_outbound_only_boundary() {
+        let data = json!({ "id": "p1" });
+        let resp = CliResponse::success(data, PUSH_TARGET_CREATED_MSG);
+        let msg = resp.message.as_deref().unwrap_or("");
+        assert!(msg.contains("OUTBOUND only"), "{msg}");
+        assert!(msg.contains("neomind device write-metric"), "{msg}");
     }
 }
