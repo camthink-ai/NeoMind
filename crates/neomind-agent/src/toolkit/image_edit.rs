@@ -613,7 +613,7 @@ impl Tool for ImageEditTool {
         let ops_applied = params.operations.len();
         for (idx, mut raw_op) in params.operations.into_iter().enumerate() {
             let normalized_coords =
-                resolve_operation_coordinates(&mut raw_op, img.width(), img.height());
+                resolve_operation_coordinates(&mut raw_op, img.width(), img.height(), idx)?;
             let op: Operation = serde_json::from_value(raw_op).map_err(|e| {
                 ToolError::InvalidArguments(format!(
                     "invalid image_edit operations[{}]: {}",
@@ -920,31 +920,44 @@ fn normalize_image_edit_args(args: &mut Value) {
         if matches!(
             obj.get("type").and_then(Value::as_str),
             Some("draw_rect" | "blur_rect" | "crop")
-        ) && !obj.contains_key("width")
+        ) && !obj.contains_key("x")
+            && !obj.contains_key("y")
+            && !obj.contains_key("width")
             && !obj.contains_key("height")
-            && let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
-                obj.get("x1")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite()),
-                obj.get("y1")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite()),
-                obj.get("x2")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite()),
-                obj.get("y2")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite()),
+            && let (Some(v_x1), Some(v_y1), Some(v_x2), Some(v_y2)) = (
+                obj.get("x1").cloned(),
+                obj.get("y1").cloned(),
+                obj.get("x2").cloned(),
+                obj.get("y2").cloned(),
             )
+            && let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                v_x1.as_f64().filter(|v| v.is_finite()),
+                v_y1.as_f64().filter(|v| v.is_finite()),
+                v_x2.as_f64().filter(|v| v.is_finite()),
+                v_y2.as_f64().filter(|v| v.is_finite()),
+            )
+            && (x2 - x1).abs().is_finite()
+            && (y2 - y1).abs().is_finite()
         {
+            let all_ints = [v_x1, v_y1, v_x2, v_y2]
+                .iter()
+                .all(|v| v.as_number().is_some_and(|n| n.is_i64() || n.is_u64()));
             obj.remove("x1");
             obj.remove("y1");
             obj.remove("x2");
             obj.remove("y2");
-            obj.insert("x".to_string(), serde_json::json!(x1.min(x2)));
-            obj.insert("y".to_string(), serde_json::json!(y1.min(y2)));
-            obj.insert("width".to_string(), serde_json::json!((x2 - x1).abs()));
-            obj.insert("height".to_string(), serde_json::json!((y2 - y1).abs()));
+            let (min_x, min_y, w, h) = (x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs());
+            if all_ints {
+                obj.insert("x".to_string(), Value::from(min_x.round() as i64));
+                obj.insert("y".to_string(), Value::from(min_y.round() as i64));
+                obj.insert("width".to_string(), Value::from(w.round() as u64));
+                obj.insert("height".to_string(), Value::from(h.round() as u64));
+            } else {
+                obj.insert("x".to_string(), serde_json::json!(min_x));
+                obj.insert("y".to_string(), serde_json::json!(min_y));
+                obj.insert("width".to_string(), serde_json::json!(w));
+                obj.insert("height".to_string(), serde_json::json!(h));
+            }
         }
         let fill_action = match obj.get("fill") {
             Some(Value::Bool(true)) => Some(true),
@@ -997,13 +1010,33 @@ fn is_supported_operation_type(op_type: &str) -> bool {
 }
 
 /// Returns `true` when every coordinate in `vals` is finite within `0.0..=1.0`
-/// and at least one is strictly fractional (`0.0 < v < 1.0`).
-fn is_unit_normalized(vals: &[f64]) -> bool {
-    !vals.is_empty()
-        && vals
-            .iter()
-            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
-        && vals.iter().any(|&v| v > 0.0 && v < 1.0)
+/// and either at least one is strictly fractional (`0.0 < v < 1.0`) or every
+/// coordinate was passed as an explicit float (`0.0` / `1.0`) with at least
+/// one positive value (e.g. full-frame `crop(0.0, 0.0, 1.0, 1.0)` vs pixel
+/// integer `draw_rect(0, 0, 1, 1)`).
+fn is_unit_normalized_json(vals: &[&Value]) -> bool {
+    if vals.is_empty() {
+        return false;
+    }
+    let mut nums = Vec::with_capacity(vals.len());
+    let mut all_explicit_floats = true;
+    for v in vals {
+        let Some(n) = v.as_number() else {
+            return false;
+        };
+        let Some(f) = n
+            .as_f64()
+            .filter(|f| f.is_finite() && (0.0..=1.0).contains(f))
+        else {
+            return false;
+        };
+        if n.is_i64() || n.is_u64() {
+            all_explicit_floats = false;
+        }
+        nums.push(f);
+    }
+    nums.iter().any(|&v| v > 0.0 && v < 1.0)
+        || (all_explicit_floats && nums.iter().any(|&v| v > 0.0))
 }
 
 /// Round any finite float JSON number under `obj[key]` to an integer JSON value
@@ -1019,6 +1052,9 @@ fn round_json_number_to_int(val: &mut Value, allow_negative: bool) {
     let Some(f) = n.as_f64().filter(|v| v.is_finite()) else {
         return;
     };
+    if !allow_negative && f < 0.0 {
+        return;
+    }
     let rounded = f.round();
     if allow_negative {
         if rounded >= i64::MIN as f64 && rounded <= i64::MAX as f64 {
@@ -1037,13 +1073,18 @@ fn round_obj_int_field(obj: &mut serde_json::Map<String, Value>, key: &str, allo
 
 /// Scale `0..1` normalized coordinates for one operation against live `(img_w, img_h)`
 /// canvas dimensions, or round non-normalized float pixels to integers.
-/// Returns `true` iff `0..1` normalized scaling was applied.
-fn resolve_operation_coordinates(op: &mut Value, img_w: u32, img_h: u32) -> bool {
+/// Returns `Ok(true)` iff `0..1` normalized scaling was applied.
+fn resolve_operation_coordinates(
+    op: &mut Value,
+    img_w: u32,
+    img_h: u32,
+    op_idx: usize,
+) -> Result<bool> {
     let Some(obj) = op.as_object_mut() else {
-        return false;
+        return Ok(false);
     };
     let Some(op_type) = obj.get("type").and_then(Value::as_str).map(str::to_string) else {
-        return false;
+        return Ok(false);
     };
 
     for style_key in [
@@ -1059,15 +1100,21 @@ fn resolve_operation_coordinates(op: &mut Value, img_w: u32, img_h: u32) -> bool
     match op_type.as_str() {
         "crop" | "draw_rect" | "blur_rect" => {
             let signed_origin = op_type != "crop";
-            if let (Some(x), Some(y), Some(w), Some(h)) = (
-                obj.get("x").and_then(Value::as_f64),
-                obj.get("y").and_then(Value::as_f64),
-                obj.get("width").and_then(Value::as_f64),
-                obj.get("height").and_then(Value::as_f64),
-            ) && is_unit_normalized(&[x, y, w, h])
+            if let (Some(vx), Some(vy), Some(vw), Some(vh)) = (
+                obj.get("x"),
+                obj.get("y"),
+                obj.get("width"),
+                obj.get("height"),
+            ) && is_unit_normalized_json(&[vx, vy, vw, vh])
             {
-                let x_px = (x * img_w as f64).round() as u64;
-                let y_px = (y * img_h as f64).round() as u64;
+                let (x, y, w, h) = (
+                    vx.as_f64().unwrap(),
+                    vy.as_f64().unwrap(),
+                    vw.as_f64().unwrap(),
+                    vh.as_f64().unwrap(),
+                );
+                let mut x_px = (x * img_w as f64).round() as u64;
+                let mut y_px = (y * img_h as f64).round() as u64;
                 let mut w_px = if w > 0.0 {
                     ((w * img_w as f64).round() as u64).max(1)
                 } else {
@@ -1079,6 +1126,12 @@ fn resolve_operation_coordinates(op: &mut Value, img_w: u32, img_h: u32) -> bool
                     0
                 };
                 if op_type == "crop" {
+                    if x < 1.0 && w > 0.0 {
+                        x_px = x_px.min((img_w as u64).saturating_sub(1));
+                    }
+                    if y < 1.0 && h > 0.0 {
+                        y_px = y_px.min((img_h as u64).saturating_sub(1));
+                    }
                     if x + w <= 1.0 + 1e-6 {
                         w_px = w_px.min((img_w as u64).saturating_sub(x_px));
                     }
@@ -1090,23 +1143,26 @@ fn resolve_operation_coordinates(op: &mut Value, img_w: u32, img_h: u32) -> bool
                 obj.insert("y".to_string(), Value::from(y_px));
                 obj.insert("width".to_string(), Value::from(w_px));
                 obj.insert("height".to_string(), Value::from(h_px));
-                return true;
+                return Ok(true);
             }
             round_obj_int_field(obj, "x", signed_origin);
             round_obj_int_field(obj, "y", signed_origin);
             round_obj_int_field(obj, "width", false);
             round_obj_int_field(obj, "height", false);
-            false
+            Ok(false)
         }
         "draw_circle" => {
             let cx_key = if obj.contains_key("cx") { "cx" } else { "x" };
             let cy_key = if obj.contains_key("cy") { "cy" } else { "y" };
-            if let (Some(cx), Some(cy), Some(r)) = (
-                obj.get(cx_key).and_then(Value::as_f64),
-                obj.get(cy_key).and_then(Value::as_f64),
-                obj.get("radius").and_then(Value::as_f64),
-            ) && is_unit_normalized(&[cx, cy, r])
+            if let (Some(vcx), Some(vcy), Some(vr)) =
+                (obj.get(cx_key), obj.get(cy_key), obj.get("radius"))
+                && is_unit_normalized_json(&[vcx, vcy, vr])
             {
+                let (cx, cy, r) = (
+                    vcx.as_f64().unwrap(),
+                    vcy.as_f64().unwrap(),
+                    vr.as_f64().unwrap(),
+                );
                 let cx_px = (cx * img_w as f64).round() as i64;
                 let cy_px = (cy * img_h as f64).round() as i64;
                 let r_px = if r > 0.0 {
@@ -1117,21 +1173,24 @@ fn resolve_operation_coordinates(op: &mut Value, img_w: u32, img_h: u32) -> bool
                 obj.insert(cx_key.to_string(), Value::from(cx_px));
                 obj.insert(cy_key.to_string(), Value::from(cy_px));
                 obj.insert("radius".to_string(), Value::from(r_px));
-                return true;
+                return Ok(true);
             }
             round_obj_int_field(obj, cx_key, true);
             round_obj_int_field(obj, cy_key, true);
             round_obj_int_field(obj, "radius", false);
-            false
+            Ok(false)
         }
         "draw_line" | "draw_arrow" => {
-            if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
-                obj.get("x1").and_then(Value::as_f64),
-                obj.get("y1").and_then(Value::as_f64),
-                obj.get("x2").and_then(Value::as_f64),
-                obj.get("y2").and_then(Value::as_f64),
-            ) && is_unit_normalized(&[x1, y1, x2, y2])
+            if let (Some(vx1), Some(vy1), Some(vx2), Some(vy2)) =
+                (obj.get("x1"), obj.get("y1"), obj.get("x2"), obj.get("y2"))
+                && is_unit_normalized_json(&[vx1, vy1, vx2, vy2])
             {
+                let (x1, y1, x2, y2) = (
+                    vx1.as_f64().unwrap(),
+                    vy1.as_f64().unwrap(),
+                    vx2.as_f64().unwrap(),
+                    vy2.as_f64().unwrap(),
+                );
                 obj.insert(
                     "x1".to_string(),
                     Value::from((x1 * img_w as f64).round() as i64),
@@ -1148,42 +1207,58 @@ fn resolve_operation_coordinates(op: &mut Value, img_w: u32, img_h: u32) -> bool
                     "y2".to_string(),
                     Value::from((y2 * img_h as f64).round() as i64),
                 );
-                return true;
+                return Ok(true);
             }
             round_obj_int_field(obj, "x1", true);
             round_obj_int_field(obj, "y1", true);
             round_obj_int_field(obj, "x2", true);
             round_obj_int_field(obj, "y2", true);
-            false
+            Ok(false)
         }
         "draw_polygon" => {
             let Some(pts) = obj.get_mut("points").and_then(Value::as_array_mut) else {
-                return false;
+                return Ok(false);
             };
-            let coords: Option<Vec<(f64, f64)>> = pts
-                .iter()
-                .map(|p| {
-                    let po = p.as_object()?;
-                    Some((po.get("x")?.as_f64()?, po.get("y")?.as_f64()?))
-                })
-                .collect();
-            if let Some(pairs) = coords {
-                let flat: Vec<f64> = pairs.iter().flat_map(|&(x, y)| [x, y]).collect();
-                if is_unit_normalized(&flat) {
-                    for (pt, (x, y)) in pts.iter_mut().zip(pairs) {
-                        if let Some(po) = pt.as_object_mut() {
-                            po.insert(
-                                "x".to_string(),
-                                Value::from((x * img_w as f64).round() as i64),
-                            );
-                            po.insert(
-                                "y".to_string(),
-                                Value::from((y * img_h as f64).round() as i64),
-                            );
+            let is_norm = {
+                let mut refs = Vec::with_capacity(pts.len() * 2);
+                let mut valid = true;
+                for p in pts.iter() {
+                    let Some(po) = p.as_object() else {
+                        valid = false;
+                        break;
+                    };
+                    match (po.get("x"), po.get("y")) {
+                        (Some(vx), Some(vy)) => {
+                            refs.push(vx);
+                            refs.push(vy);
+                        }
+                        _ => {
+                            valid = false;
+                            break;
                         }
                     }
-                    return true;
                 }
+                valid && is_unit_normalized_json(&refs)
+            };
+            if is_norm {
+                for pt in pts.iter_mut() {
+                    if let Some(po) = pt.as_object_mut()
+                        && let (Some(x), Some(y)) = (
+                            po.get("x").and_then(Value::as_f64),
+                            po.get("y").and_then(Value::as_f64),
+                        )
+                    {
+                        po.insert(
+                            "x".to_string(),
+                            Value::from((x * img_w as f64).round() as i64),
+                        );
+                        po.insert(
+                            "y".to_string(),
+                            Value::from((y * img_h as f64).round() as i64),
+                        );
+                    }
+                }
+                return Ok(true);
             }
             for pt in pts {
                 if let Some(po) = pt.as_object_mut() {
@@ -1191,21 +1266,18 @@ fn resolve_operation_coordinates(op: &mut Value, img_w: u32, img_h: u32) -> bool
                     round_obj_int_field(po, "y", true);
                 }
             }
-            false
+            Ok(false)
         }
         "draw_text" => {
-            let mut present_vals = Vec::with_capacity(2);
-            let mut all_present_numeric = true;
+            let mut present_vals: Vec<&Value> = Vec::with_capacity(2);
             for key in ["x", "y"] {
-                if let Some(val) = obj.get(key) {
-                    if let Some(f) = val.as_f64() {
-                        present_vals.push(f);
-                    } else {
-                        all_present_numeric = false;
-                    }
+                if let Some(val) = obj.get(key)
+                    && !val.is_null()
+                {
+                    present_vals.push(val);
                 }
             }
-            if all_present_numeric && is_unit_normalized(&present_vals) {
+            if is_unit_normalized_json(&present_vals) {
                 if let Some(x) = obj.get("x").and_then(Value::as_f64) {
                     obj.insert(
                         "x".to_string(),
@@ -1218,28 +1290,38 @@ fn resolve_operation_coordinates(op: &mut Value, img_w: u32, img_h: u32) -> bool
                         Value::from((y * img_h as f64).round() as i64),
                     );
                 }
-                return true;
+                return Ok(true);
             }
             round_obj_int_field(obj, "x", true);
             round_obj_int_field(obj, "y", true);
-            false
+            Ok(false)
         }
         "resize" => {
+            for dim_key in ["width", "height"] {
+                if let Some(v) = obj.get(dim_key).and_then(Value::as_f64)
+                    && v > 0.0
+                    && v < 1.0
+                {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "operations[{op_idx}] (type \"resize\") {dim_key} must be pixel dimensions >= 1, not 0..1 ratios (got {v})"
+                    )));
+                }
+            }
             round_obj_int_field(obj, "width", false);
             round_obj_int_field(obj, "height", false);
-            false
+            Ok(false)
         }
         "rotate" => {
             round_obj_int_field(obj, "angle", true);
-            false
+            Ok(false)
         }
         "adjust" => {
             round_obj_int_field(obj, "brightness", true);
             round_obj_int_field(obj, "contrast", true);
             round_obj_int_field(obj, "saturation", true);
-            false
+            Ok(false)
         }
-        _ => false,
+        _ => Ok(false),
     }
 }
 
@@ -1252,7 +1334,9 @@ fn validate_operations(args: &Value) -> Result<()> {
     };
     for (i, op) in ops.iter().enumerate() {
         let Some(obj) = op.as_object() else {
-            continue;
+            return Err(ToolError::InvalidArguments(format!(
+                "operations[{i}] must be a JSON object with a `type` field"
+            )));
         };
         let Some(op_type) = obj.get("type").and_then(|t| t.as_str()) else {
             return Err(ToolError::InvalidArguments(format!(
@@ -1266,7 +1350,10 @@ fn validate_operations(args: &Value) -> Result<()> {
                 i, op_type
             )));
         }
-        if op_type == "resize" && !obj.contains_key("width") && !obj.contains_key("height") {
+        if op_type == "resize"
+            && obj.get("width").is_none_or(Value::is_null)
+            && obj.get("height").is_none_or(Value::is_null)
+        {
             return Err(ToolError::InvalidArguments(format!(
                 "operations[{}] (type \"resize\") requires at least one of: width, height. Required fields per type: {}",
                 i, OPERATIONS_CHEAT_SHEET
@@ -1298,18 +1385,74 @@ fn validate_operations(args: &Value) -> Result<()> {
                 OPERATIONS_CHEAT_SHEET
             )));
         }
+        // Pre-validate numeric coordinate fields and enums before image I/O.
+        for coord_field in [
+            "x", "y", "width", "height", "cx", "cy", "radius", "x1", "y1", "x2", "y2",
+        ] {
+            if let Some(val) = obj.get(coord_field)
+                && !val.is_null()
+                && val.as_f64().is_none_or(|f| !f.is_finite())
+            {
+                return Err(ToolError::InvalidArguments(format!(
+                    "operations[{i}] (type \"{op_type}\") field \"{coord_field}\" must be a finite number"
+                )));
+            }
+        }
+        let enum_check: Option<(&str, &[&str])> = match op_type {
+            "flip" => Some(("direction", &["horizontal", "vertical"])),
+            "resize" => Some(("fit", &["contain", "cover", "stretch"])),
+            "blur_rect" => Some(("mode", &["pixelate", "gaussian"])),
+            "draw_text" => Some((
+                "position",
+                &[
+                    "top_left",
+                    "top_right",
+                    "bottom_left",
+                    "bottom_right",
+                    "center",
+                ],
+            )),
+            _ => None,
+        };
+        if let Some((field, valid)) = enum_check
+            && let Some(val) = obj.get(field)
+            && !val.is_null()
+        {
+            match val.as_str() {
+                Some(s) if valid.contains(&s) => {}
+                Some(s) => {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "operations[{i}] (type \"{op_type}\") field \"{field}\": invalid value '{s}', expected one of: {}",
+                        valid.join(", ")
+                    )));
+                }
+                None => {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "operations[{i}] (type \"{op_type}\") field \"{field}\" must be a string ({})",
+                        valid.join(", ")
+                    )));
+                }
+            }
+        }
         // Color-format pre-check: serde's raw failure ("invalid digit found
         // in string") names neither the field nor the accepted forms — the
         // model gets nothing to act on (observed: an `rgba(...)` background
         // produced four flailing retries after it).
         for field in ["color", "fill", "background"] {
-            if let Some(Value::String(raw)) = obj.get(field)
-                && parse_color(raw).is_none()
+            if let Some(val) = obj.get(field)
+                && !val.is_null()
             {
-                return Err(ToolError::InvalidArguments(format!(
-                    "operations[{}] (type \"{}\") field \"{}\": invalid color '{}'. Use #RRGGBB, #RRGGBBAA, rgb(r,g,b), rgba(r,g,b,a), or a named color (red, green, blue, yellow, white, black, ...).",
-                    i, op_type, field, raw
-                )));
+                let Some(raw) = val.as_str() else {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "operations[{i}] (type \"{op_type}\") field \"{field}\" must be a color string (#RRGGBB, rgba(...), or color name)"
+                    )));
+                };
+                if parse_color(raw).is_none() {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "operations[{}] (type \"{}\") field \"{}\": invalid color '{}'. Use #RRGGBB, #RRGGBBAA, rgb(r,g,b), rgba(r,g,b,a), or a named color (red, green, blue, yellow, white, black, ...).",
+                        i, op_type, field, raw
+                    )));
+                }
             }
         }
     }
@@ -4052,6 +4195,75 @@ mod color_tests {
             schema["properties"]["operations"]["items"]["properties"]["x"]["type"].as_str(),
             Some("number")
         );
+
+        // 5. Full-frame 0.0..=1.0 float crop preserves full canvas vs integer 1x1 pixel rect.
+        let full_crop = tool
+            .execute(serde_json::json!({
+                "image": make_test_png_data_url(80, 60),
+                "operations": [{ "type": "crop", "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 }]
+            }))
+            .await
+            .expect("full-frame 0.0..=1.0 crop succeeds");
+        assert_eq!(full_crop.data["width"].as_u64(), Some(80));
+        assert_eq!(full_crop.data["height"].as_u64(), Some(60));
+        assert_eq!(
+            full_crop.data["operations_detail"][0]["normalized_coords"].as_bool(),
+            Some(true)
+        );
+
+        // 6. Near-edge normalized crop clamps cleanly instead of ZeroAreaCrop.
+        let edge_crop = tool
+            .execute(serde_json::json!({
+                "image": make_test_png_data_url(521, 383),
+                "operations": [{ "type": "crop", "x": 0.9999, "y": 0.0, "width": 0.0001, "height": 0.5 }]
+            }))
+            .await
+            .expect("near-edge normalized crop clamps to 1px");
+        assert_eq!(edge_crop.data["width"].as_u64(), Some(1));
+
+        // 7. Reject 0..1 ratio on resize, negative float -0.4 on crop, invalid enum, and non-object op.
+        for bad_args in [
+            serde_json::json!({
+                "image": make_test_png_data_url(100, 100),
+                "operations": [{ "type": "resize", "width": 0.5, "height": 0.5 }]
+            }),
+            serde_json::json!({
+                "image": make_test_png_data_url(100, 100),
+                "operations": [{ "type": "crop", "x": -0.4, "y": 0, "width": 50, "height": 50 }]
+            }),
+            serde_json::json!({
+                "image": make_test_png_data_url(100, 100),
+                "operations": [{ "type": "flip", "direction": "diagonal" }]
+            }),
+            serde_json::json!({
+                "image": make_test_png_data_url(100, 100),
+                "operations": [123]
+            }),
+        ] {
+            let err = tool
+                .execute(bad_args)
+                .await
+                .expect_err("invalid op must return InvalidArguments");
+            assert!(
+                matches!(err, ToolError::InvalidArguments(_)),
+                "expected InvalidArguments, got {err:?}"
+            );
+        }
+
+        // 8. draw_text with normalized x and explicit null y scales x.
+        if probe_fonts_available() {
+            let text_null_y = tool
+                .execute(serde_json::json!({
+                    "image": make_test_png_data_url(200, 100),
+                    "operations": [{ "type": "draw_text", "text": "Hi", "x": 0.5, "y": null }]
+                }))
+                .await
+                .expect("draw_text x=0.5, y=null succeeds");
+            assert_eq!(
+                text_null_y.data["operations_detail"][0]["normalized_coords"].as_bool(),
+                Some(true)
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&test_root);
     }

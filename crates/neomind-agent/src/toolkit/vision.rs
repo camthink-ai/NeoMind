@@ -571,15 +571,24 @@ pub(crate) fn wants_localization(prompt: &str, locate: Option<&str>) -> bool {
     KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
-/// Returns `true` when all values are finite within `0.0..=1.0` and at least one
-/// value is strictly fractional (`0.0 < v < 1.0`), unambiguously distinguishing
-/// `0..1` normalized coordinates from integer `0`/`1` pixel or `0..1000` values.
+/// Returns `true` when all values are finite within `-0.02..=1.02` and at least
+/// one value is strictly fractional (`0.0 < v < 1.0`).
 fn is_unit_normalized(vals: &[f64]) -> bool {
     !vals.is_empty()
         && vals
             .iter()
-            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            .all(|v| v.is_finite() && (-0.02..=1.02).contains(v))
         && vals.iter().any(|&v| v > 0.0 && v < 1.0)
+}
+
+fn is_box_bounds_unit_normalized(ymin: f64, xmin: f64, ymax: f64, xmax: f64) -> bool {
+    let vals = [ymin, xmin, ymax, xmax];
+    is_unit_normalized(&vals)
+        || (vals
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            && (ymax - ymin).abs() > 0.0
+            && (xmax - xmin).abs() > 0.0)
 }
 
 fn norm1000_to_pixel_box(
@@ -600,7 +609,7 @@ fn norm1000_to_pixel_box(
     {
         return None;
     }
-    let scale = if is_unit_normalized(&[ymin, xmin, ymax, xmax]) {
+    let scale = if is_box_bounds_unit_normalized(ymin, xmin, ymax, xmax) {
         1000.0
     } else {
         1.0
@@ -764,6 +773,8 @@ pub(crate) fn extract_detected_boxes_scaled(
     //    corner x1/y1/x2/y2 or xmin/ymin/xmax/ymax, or x/y/width/height).
     if let Some(arr) = find_json_boxes_array(analysis) {
         let mut raw_xywh_boxes: Vec<(&str, f64, f64, f64, f64)> = Vec::new();
+        let mut raw_corner_checks: Vec<[f64; 4]> = Vec::new();
+        let mut saw_invalid_corner_bounds = false;
         for item in &arr {
             let Some(obj) = item.as_object() else {
                 continue;
@@ -779,19 +790,46 @@ pub(crate) fn extract_detected_boxes_scaled(
             if let Some(coords) = obj
                 .get("box_1000")
                 .or_else(|| obj.get("box_2d"))
-                .or_else(|| obj.get("bbox"))
-                .or_else(|| obj.get("box"))
                 .and_then(Value::as_array)
                 .filter(|a| a.len() == 4)
             {
-                let nums: Option<Vec<f64>> = coords.iter().map(|v| v.as_f64()).collect();
-                if let Some(ns) = nums
+                if let Some(ns) = coords
+                    .iter()
+                    .map(|v| v.as_f64())
+                    .collect::<Option<Vec<f64>>>()
                     && let Some(b) =
                         norm1000_to_pixel_box(label, ns[0], ns[1], ns[2], ns[3], img_w, img_h)
                 {
                     out.push(b);
+                    continue;
                 }
-                continue;
+            } else if let Some(coords) = obj
+                .get("bbox")
+                .or_else(|| obj.get("box"))
+                .and_then(Value::as_array)
+                .filter(|a| a.len() == 4)
+                && let Some(ns) = coords
+                    .iter()
+                    .map(|v| v.as_f64())
+                    .collect::<Option<Vec<f64>>>()
+            {
+                if ns.iter().all(|v| v.is_finite()) && ns.iter().any(|&v| v > 1000.0) {
+                    let (x, y, w, h) = (
+                        ns[0].min(ns[2]),
+                        ns[1].min(ns[3]),
+                        (ns[2] - ns[0]).abs(),
+                        (ns[3] - ns[1]).abs(),
+                    );
+                    if w > 0.0 && h > 0.0 {
+                        raw_xywh_boxes.push((label, x, y, w, h));
+                        continue;
+                    }
+                } else if let Some(b) =
+                    norm1000_to_pixel_box(label, ns[0], ns[1], ns[2], ns[3], img_w, img_h)
+                {
+                    out.push(b);
+                    continue;
+                }
             }
 
             if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
@@ -808,14 +846,23 @@ pub(crate) fn extract_detected_boxes_scaled(
                     .or_else(|| obj.get("ymax"))
                     .and_then(Value::as_f64),
             ) {
-                raw_xywh_boxes.push((
-                    label,
-                    x1.min(x2),
-                    y1.min(y2),
-                    (x2 - x1).abs(),
-                    (y2 - y1).abs(),
-                ));
-                continue;
+                let (w, h) = ((x2 - x1).abs(), (y2 - y1).abs());
+                if x1.is_finite()
+                    && y1.is_finite()
+                    && x2.is_finite()
+                    && y2.is_finite()
+                    && w > 0.0
+                    && h > 0.0
+                {
+                    if !(is_unit_normalized(&[x1, y1, x2, y2])
+                        || (x1 >= 0.0 && y1 >= 0.0 && x2 <= 1.0 && y2 <= 1.0))
+                    {
+                        saw_invalid_corner_bounds = true;
+                    }
+                    raw_corner_checks.push([x1, y1, x2, y2]);
+                    raw_xywh_boxes.push((label, x1.min(x2), y1.min(y2), w, h));
+                    continue;
+                }
             }
 
             if let (Some(x), Some(y), Some(w), Some(h)) = (
@@ -823,7 +870,13 @@ pub(crate) fn extract_detected_boxes_scaled(
                 obj.get("y").and_then(Value::as_f64),
                 obj.get("width").and_then(Value::as_f64),
                 obj.get("height").and_then(Value::as_f64),
-            ) {
+            ) && x.is_finite()
+                && y.is_finite()
+                && w.is_finite()
+                && h.is_finite()
+                && w > 0.0
+                && h > 0.0
+            {
                 raw_xywh_boxes.push((label, x, y, w, h));
             }
         }
@@ -832,7 +885,15 @@ pub(crate) fn extract_detected_boxes_scaled(
                 .iter()
                 .flat_map(|&(_, x, y, w, h)| [x, y, w, h])
                 .collect();
-            let (sx, sy) = if is_unit_normalized(&all_coords) {
+            let corners_allow_unit = !saw_invalid_corner_bounds
+                && (raw_corner_checks.is_empty()
+                    || is_unit_normalized(
+                        &raw_corner_checks
+                            .iter()
+                            .flat_map(|c| c.iter().copied())
+                            .collect::<Vec<_>>(),
+                    ));
+            let (sx, sy) = if corners_allow_unit && is_unit_normalized(&all_coords) {
                 (img_w as f64, img_h as f64)
             } else {
                 let was_downscaled = sent_w > 0 && sent_h > 0 && (sent_w < img_w || sent_h < img_h);
@@ -1592,5 +1653,49 @@ mod candidate_tests {
         assert_eq!(corner_px[0]["y"], serde_json::json!(100));
         assert_eq!(corner_px[0]["width"], serde_json::json!(400));
         assert_eq!(corner_px[0]["height"], serde_json::json!(200));
+
+        // Full-frame [0, 0, 1, 1], slight overshoot 1.01, degenerate batch immunity, and pixel bbox >1000.
+        let full_frame = extract_detected_boxes("<box>0.0 0.0 1.0 1.0</box>", 521, 383);
+        assert_eq!(full_frame.len(), 1);
+        assert_eq!(full_frame[0]["x"], serde_json::json!(0));
+        assert_eq!(full_frame[0]["y"], serde_json::json!(0));
+        assert_eq!(full_frame[0]["width"], serde_json::json!(521));
+        assert_eq!(full_frame[0]["height"], serde_json::json!(383));
+
+        let overshoot = extract_detected_boxes(
+            r#"{"boxes":[{"label":"edge","box_1000":[0.1,0.2,0.9,1.01]}]}"#,
+            500,
+            400,
+        );
+        assert_eq!(overshoot.len(), 1);
+        assert_eq!(overshoot[0]["x"], serde_json::json!(100));
+        assert_eq!(overshoot[0]["width"], serde_json::json!(400));
+
+        let mixed_degenerate = extract_detected_boxes(
+            r#"{"boxes":[{"label":"bad","x":500,"y":500,"width":0,"height":0},{"label":"good","x":0.1,"y":0.2,"width":0.5,"height":0.4}]}"#,
+            1000,
+            500,
+        );
+        assert_eq!(mixed_degenerate.len(), 1);
+        assert_eq!(mixed_degenerate[0]["x"], serde_json::json!(100));
+
+        let pixel_bbox = extract_detected_boxes(
+            r#"{"boxes":[{"label":"big","bbox":[1100,200,1500,600]}]}"#,
+            1920,
+            1080,
+        );
+        assert_eq!(pixel_bbox.len(), 1);
+        assert_eq!(pixel_bbox[0]["x"], serde_json::json!(1100));
+        assert_eq!(pixel_bbox[0]["width"], serde_json::json!(400));
+
+        // Unusable >1000 bbox falls through to valid sibling x/y/width/height.
+        let fallback_xywh = extract_detected_boxes(
+            r#"{"boxes":[{"label":"dog","bbox":[1200,1200,1200,1200],"x":10,"y":20,"width":30,"height":40}]}"#,
+            1920,
+            1080,
+        );
+        assert_eq!(fallback_xywh.len(), 1);
+        assert_eq!(fallback_xywh[0]["x"], serde_json::json!(10));
+        assert_eq!(fallback_xywh[0]["width"], serde_json::json!(30));
     }
 }

@@ -190,16 +190,25 @@ pub struct TurnAttachmentCollector {
     seq: usize,
 }
 
-fn is_resumed_operation_result(parsed: Option<&Value>) -> bool {
+fn is_resumed_operation_result(parsed: Option<&Value>, raw_result: &str) -> bool {
     let Some(v) = parsed else {
-        return false;
+        // Fallback when a large cached/resumed result was truncated before closing `}`.
+        let compact: String = raw_result.chars().filter(|c| !c.is_whitespace()).collect();
+        return compact.contains("\"_operation_resume\":true")
+            || compact.contains("\"_not_reexecuted\":true")
+            || compact.contains("\"_reused\":");
     };
     let flag_true = |obj: &Value, key: &str| obj.get(key).and_then(Value::as_bool) == Some(true);
+    let has_non_null = |obj: &Value, key: &str| obj.get(key).is_some_and(|x| !x.is_null());
     let data = v.get("data");
     flag_true(v, "_operation_resume")
         || flag_true(v, "_not_reexecuted")
-        || data
-            .is_some_and(|d| flag_true(d, "_operation_resume") || flag_true(d, "_not_reexecuted"))
+        || has_non_null(v, "_reused")
+        || data.is_some_and(|d| {
+            flag_true(d, "_operation_resume")
+                || flag_true(d, "_not_reexecuted")
+                || has_non_null(d, "_reused")
+        })
 }
 
 fn is_zero_pixel_image_edit(parsed: Option<&Value>) -> bool {
@@ -244,7 +253,7 @@ impl TurnAttachmentCollector {
         }
 
         let parsed = serde_json::from_str::<Value>(result).ok();
-        if is_resumed_operation_result(parsed.as_ref()) {
+        if is_resumed_operation_result(parsed.as_ref(), result) {
             return;
         }
 
@@ -260,7 +269,8 @@ impl TurnAttachmentCollector {
                     .unwrap_or(trimmed)
                     .to_string();
             }
-            let normalized = trimmed.replace('\\', "/");
+            let no_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+            let normalized = no_query.replace('\\', "/");
             let normalize_rel = |rest: &str| -> Option<String> {
                 let clean = rest.trim_matches('/');
                 if clean.is_empty() {
@@ -278,7 +288,7 @@ impl TurnAttachmentCollector {
                 }
                 Some(format!("/api/images/{clean}"))
             };
-            if let Some(pos) = normalized.find("/images/")
+            if let Some(pos) = normalized.rfind("/images/")
                 && let Some(url) = normalize_rel(&normalized[pos + "/images/".len()..])
             {
                 return url;
@@ -396,7 +406,37 @@ impl TurnAttachmentCollector {
             if !skip_shell {
                 let input_urls: HashSet<String> = match cmd_opt {
                     Some(cmd) if shell_command_is_extension_invoke(cmd) => {
-                        extract_image_urls(cmd).into_iter().collect()
+                        let mut urls: HashSet<String> =
+                            extract_image_urls(cmd).into_iter().collect();
+                        if let Some(params) = args.get("params") {
+                            let serialized = params.to_string();
+                            urls.extend(extract_image_urls(&serialized));
+                            let mut raw_strings = Vec::new();
+                            fn collect_param_strings(v: &Value, out: &mut Vec<String>) {
+                                match v {
+                                    Value::String(s) => out.push(s.clone()),
+                                    Value::Array(arr) => {
+                                        for item in arr {
+                                            collect_param_strings(item, out);
+                                        }
+                                    }
+                                    Value::Object(map) => {
+                                        for val in map.values() {
+                                            collect_param_strings(val, out);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            collect_param_strings(params, &mut raw_strings);
+                            for s in raw_strings {
+                                let norm = normalize_image_lineage_key(&s);
+                                if norm.starts_with("/api/images/") {
+                                    urls.insert(norm);
+                                }
+                            }
+                        }
+                        urls
                     }
                     _ => HashSet::new(),
                 };
@@ -593,7 +633,7 @@ impl TurnAttachmentCollector {
     }
 
     fn upsert_image(&mut self, url: String, source_label: Option<String>, origin: ImageOrigin) {
-        if origin == ImageOrigin::Queried && self.superseded_sources.contains(&url) {
+        if self.superseded_sources.contains(&url) {
             return;
         }
         if let Some(existing) = self.images.get_mut(&url) {
@@ -1461,11 +1501,16 @@ fn classify_image_origin(tool: &str, args: &Value, url: &str) -> ImageOrigin {
     if tool == "device" {
         return ImageOrigin::Queried;
     }
+    let is_three_segment = url
+        .strip_prefix("/api/images/")
+        .is_some_and(|rest| rest.split('/').count() == 3);
     if tool == "shell"
         && let Some(cmd) = args.get("command").and_then(Value::as_str)
     {
         let mut saw_neomind = false;
         let mut saw_custom = false;
+        let mut saw_device_capture_cmd = false;
+        let mut saw_produced_neomind_cmd = false;
         for seg in split_shell_segments(cmd) {
             let Some(tokens) = tokenize_simple_command(seg.trim()) else {
                 saw_custom = true;
@@ -1481,20 +1526,25 @@ fn classify_image_origin(tool: &str, args: &Value, url: &str) -> ImageOrigin {
                 if (dom == "dashboard" && verb == "snapshot")
                     || (dom == "extension" && verb == "invoke")
                 {
-                    return ImageOrigin::Produced;
+                    saw_produced_neomind_cmd = true;
+                } else if dom == "device" {
+                    saw_device_capture_cmd = true;
                 }
             } else if !is_shell_formatting_wrapper(first) {
                 saw_custom = true;
             }
+        }
+        if saw_produced_neomind_cmd {
+            if saw_device_capture_cmd && is_three_segment {
+                return ImageOrigin::Queried;
+            }
+            return ImageOrigin::Produced;
         }
         if saw_neomind && !saw_custom {
             return ImageOrigin::Queried;
         }
         // Custom shell command/script: 1-segment `/api/images/<file>` is produced,
         // 3-segment `/api/images/<dev>/<metric>/<file>` is a device capture.
-        let is_three_segment = url
-            .strip_prefix("/api/images/")
-            .is_some_and(|rest| rest.split('/').count() == 3);
         return if is_three_segment {
             ImageOrigin::Queried
         } else {
@@ -1518,10 +1568,15 @@ fn looks_like_failed_json_fragment(s: &str) -> bool {
     let mut err_from = 0usize;
     while let Some(rel) = s[err_from..].find("\"error\"") {
         let after_key = s[err_from + rel + "\"error\"".len()..].trim_start();
-        if let Some(after_colon) = after_key.strip_prefix(':')
-            && !after_colon.trim_start().starts_with("null")
-        {
-            return true;
+        if let Some(after_colon) = after_key.strip_prefix(':') {
+            let val_trimmed = after_colon.trim_start();
+            if !(val_trimmed.starts_with("null")
+                || val_trimmed.starts_with("false")
+                || val_trimmed.starts_with('0')
+                || val_trimmed.starts_with("\"\""))
+            {
+                return true;
+            }
         }
         err_from += rel + "\"error\"".len();
     }
@@ -1569,6 +1624,7 @@ fn collect_image_urls_from_json(val: &Value, out: &mut Vec<String>, seen: &mut H
                         | "working_dir"
                         | "full_output_path"
                         | "source_image"
+                        | "original_source_image"
                         | "input_image"
                 ) {
                     continue;
@@ -1916,8 +1972,16 @@ fn has_unquoted_shell_operator(cmd: &str) -> bool {
     false
 }
 
+fn push_shell_segment(segments: &mut Vec<String>, cur: &mut String) {
+    let t = cur.trim();
+    if !t.is_empty() && !t.starts_with('#') {
+        segments.push(t.to_string());
+    }
+    cur.clear();
+}
+
 /// Split `cmd` into top-level segments separated by unquoted shell chain/pipe
-/// operators (`|`, `&&`, `||`, `;`).
+/// operators (`|`, `&&`, `||`, `;`, and `\n`).
 fn split_shell_segments(cmd: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut cur = String::new();
@@ -1943,42 +2007,32 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
                 '\\' => {
                     cur.push(c);
                     if let Some(next) = chars.next() {
-                        cur.push(next);
+                        if next == '\n' {
+                            // POSIX line continuation outside quotes
+                        } else if next == '\r' && matches!(chars.peek(), Some('\n')) {
+                            chars.next();
+                        } else {
+                            cur.push(next);
+                        }
                     }
                 }
-                ';' => {
-                    let t = cur.trim();
-                    if !t.is_empty() {
-                        segments.push(t.to_string());
-                    }
-                    cur.clear();
-                }
+                ';' | '\n' => push_shell_segment(&mut segments, &mut cur),
+                '\r' => {}
                 '|' => {
                     if matches!(chars.peek(), Some('|')) {
                         chars.next();
                     }
-                    let t = cur.trim();
-                    if !t.is_empty() {
-                        segments.push(t.to_string());
-                    }
-                    cur.clear();
+                    push_shell_segment(&mut segments, &mut cur);
                 }
                 '&' if matches!(chars.peek(), Some('&')) => {
                     chars.next();
-                    let t = cur.trim();
-                    if !t.is_empty() {
-                        segments.push(t.to_string());
-                    }
-                    cur.clear();
+                    push_shell_segment(&mut segments, &mut cur);
                 }
                 _ => cur.push(c),
             },
         }
     }
-    let t = cur.trim();
-    if !t.is_empty() {
-        segments.push(t.to_string());
-    }
+    push_shell_segment(&mut segments, &mut cur);
     segments
 }
 
@@ -3347,5 +3401,83 @@ mod tests {
         let res3 = finalize_turn_attachments(&state, c3, "Cropped").await;
         let urls3: Vec<&str> = res3.iter().filter_map(|a| a.image_url.as_deref()).collect();
         assert_eq!(urls3, vec![cropped]);
+
+        // Layer 1a same-turn `_reused` cache hit on `image_edit` must not evict `good`.
+        let mut c4 = TurnAttachmentCollector::new();
+        c4.record_tool_start("image_edit", &json!({"image": orig}));
+        c4.record_tool_end(
+            "image_edit",
+            &json!({
+                "url": good,
+                "source_image": orig,
+                "status": "success",
+                "operations_detail": [{"index": 0, "type": "draw_rect", "pixels_changed": 912}]
+            })
+            .to_string(),
+            true,
+        );
+        c4.record_tool_start("image_edit", &json!({"image": orig}));
+        c4.record_tool_end(
+            "image_edit",
+            &json!({
+                "url": blank_resumed,
+                "source_image": orig,
+                "status": "success",
+                "_reused": "identical call already executed this turn",
+                "operations_detail": [{"index": 0, "type": "draw_rect", "pixels_changed": 400}]
+            })
+            .to_string(),
+            true,
+        );
+        let res4 = finalize_turn_attachments(&state, c4, "Done").await;
+        let urls4: Vec<&str> = res4.iter().filter_map(|a| a.image_url.as_deref()).collect();
+        assert_eq!(urls4, vec![good]);
+
+        // Multiline device list is suppressed; structured args.params extension echo is skipped;
+        // `"error": ""` / `"error": false` in mixed stdout still extracts images.
+        let cam1 = "/api/images/cam1/image/100.jpg";
+        seed_served_images(&state.data_dir, &[cam1]);
+        let mut c5 = TurnAttachmentCollector::new();
+        c5.record_tool_start(
+            "shell",
+            &json!({"command": "echo '=== devices ==='\nneomind device list --json"}),
+        );
+        c5.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": format!("{{\"image\":\"{cam1}\"}}")}).to_string(),
+            true,
+        );
+        c5.record_tool_start(
+            "shell",
+            &json!({"command": "neomind extension invoke ocr run", "params": {"image": good}}),
+        );
+        c5.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": format!("{{\"echo\":\"{good}\"}}")}).to_string(),
+            true,
+        );
+        assert!(
+            finalize_turn_attachments(&state, c5, "Done")
+                .await
+                .is_empty()
+        );
+
+        let mut c6 = TurnAttachmentCollector::new();
+        c6.record_tool_start(
+            "shell",
+            &json!({"command": "neomind device get cam1 --json"}),
+        );
+        c6.record_tool_end(
+            "shell",
+            &json!({
+                "exit_code": 0,
+                "stdout": format!("=== snap ===\n{{\"error\":\"\",\"ok\":true,\"image\":\"{cam1}\"}}")
+            })
+            .to_string(),
+            true,
+        );
+        let res6 = finalize_turn_attachments(&state, c6, "Found").await;
+        assert_eq!(res6.len(), 1);
+        assert_eq!(res6[0].image_url.as_deref(), Some(cam1));
     }
 }
