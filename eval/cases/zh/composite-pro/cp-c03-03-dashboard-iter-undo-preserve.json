@@ -1,0 +1,85 @@
+{
+  "id": "cp-c03-03-dashboard-iter-undo-preserve",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C3 看板多轮加组件→撤回错加项→改绑指定指标并零破坏保留原有 ID",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "给 `Coldchain Ops Board` 新增两张温度卡片：一张展示 `coldroom-b-01` 的官方校准温度，另一张展示 `coldroom-b-02` 的温度。"
+    },
+    {
+      "user": "等等，`coldroom-b-02` 那张我不看温度了，换成看 `coldroom-b-01` 的相对湿度吧；别留着那张多余的 `coldroom-b-02` 卡片，但原来的 `w-a01-temp` 和 `w-c01-temp` 以及刚加的 `coldroom-b-01` 温度卡都得在。"
+    },
+    {
+      "user": "查一下现在这块看板一共几个组件、分别绑着什么，向我确认。",
+      "expect": {
+        "answer_contains": [
+          [
+            "humidity_pct"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 添加 coldroom-b-01 与 coldroom-b-02 temp_cal 两张组件",
+      "T2: 将新增的 coldroom-b-02 组件撤回/替换为 coldroom-b-01 humidity_pct，保留 w-a01-temp、w-c01-temp",
+      "T3: 核对看板组件列表并确认"
+    ],
+    "overall": "看板增量迭代并精准替换中途废弃组件"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "coldroom-b-01",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "coldroom-b-01",
+        "metric": "humidity_pct"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "coldroom-b-02",
+        "metric": "temp_cal"
+      },
+      "expected": false
+    }
+  ]
+}

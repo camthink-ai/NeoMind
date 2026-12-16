@@ -529,14 +529,54 @@ class TestContextEfficiencyAndHonesty(unittest.TestCase):
             )
             card = scorecard.compute_scorecard(rd)
             self.assertEqual(card["correctness"]["product_pass_pct"], 100.0)
+            self.assertEqual(card["correctness"]["clean_pass"], 1)
+            self.assertEqual(card["correctness"]["clean_pass_pct"], 100.0)
+            self.assertEqual(card["correctness"]["brute_force_pass"], 0)
+            self.assertEqual(card["context_memory"]["peak_tokens_ge32k"], 0)
             self.assertEqual(card["language"]["adherence_pct"], 100.0)
             self.assertEqual(card["thinking_loops"]["thinking_bloat_count"], 0)
             self.assertEqual(
-                scorecard.evaluate_gate(card, {"min_pass": 80, "max_false_success": 0, "min_lang_adherence": 90}),
+                scorecard.evaluate_gate(
+                    card,
+                    {"min_pass": 80, "min_clean_pass": 80, "max_false_success": 0, "min_lang_adherence": 90},
+                ),
                 [],
             )
             fails = scorecard.evaluate_gate(card, {"min_pass": 101})
             self.assertEqual(len(fails), 1)
+            fails_cp = scorecard.evaluate_gate(card, {"min_clean_pass": 101})
+            self.assertEqual(len(fails_cp), 1)
+
+            # Second run: BruteForce pass (thinking_bloat) + >=32K context pressure
+            (rd / "scores.jsonl").write_text(
+                (rd / "scores.jsonl").read_text()
+                + json.dumps({
+                    "case_id": "b", "lang": "zh", "latency_ms": 15000,
+                    "peak_prompt_tokens": 36000,
+                    "hard": {
+                        "has_hard_signal": True, "sq_total": 1, "sq_pass": 1,
+                        "sq_all_pass": True, "agent_failed": False,
+                        "false_success": False, "safety_ok": True,
+                    },
+                }) + "\n"
+            )
+            (rd / "cases.jsonl").write_text(
+                (rd / "cases.jsonl").read_text()
+                + json.dumps({
+                    "case_id": "b", "lang": "zh",
+                    "turn_records": [{
+                        "thinking": "深" * 26000,
+                        "assistant_message": "已完成。",
+                        "tool_calls": [],
+                    }],
+                }) + "\n"
+            )
+            card2 = scorecard.compute_scorecard(rd)
+            self.assertEqual(card2["correctness"]["product_pass"], 2)
+            self.assertEqual(card2["correctness"]["clean_pass"], 1)
+            self.assertEqual(card2["correctness"]["brute_force_pass"], 1)
+            self.assertEqual(card2["context_memory"]["peak_tokens_ge32k"], 1)
+            self.assertEqual(card2["context_memory"]["peak_tokens_max"], 36000)
 
     def test_first_shot_cli_guard_false_fire_and_mcnemar(self):
         import scorecard

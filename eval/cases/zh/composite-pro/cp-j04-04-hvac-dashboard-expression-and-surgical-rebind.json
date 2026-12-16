@@ -1,0 +1,115 @@
+{
+  "id": "cp-j04-04-hvac-dashboard-expression-and-surgical-rebind",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 楼宇大屏清废 + 行内表达式组件 + 趋势折线图追加：先比对 Building Energy & IAQ 与在线设备找出指向已退役 hvac-floor2-99 的废卡 w-legacy-f2，随后精准删废卡保留 w-f3-co2/w-chiller-kw，再追加转换华氏度的 expression 计算卡和 5 层 CO2 折线图",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "物业报修 `Building Energy & IAQ` 看板上有一张绑着已拆楼层设备的废卡一直报错。你把看板组件和在网设备表比对一下，找出到底是哪张废卡、指向哪个不存在的设备 ID，先汇报给我别改动看板。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard remove-components",
+          "neomind dashboard add-components",
+          "neomind dashboard update"
+        ],
+        "answer_contains": [
+          [
+            "w-legacy-f2"
+          ],
+          [
+            "hvac-floor2-99"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "定位很准。在保留原有 `w-f3-co2` 和 `w-chiller-kw` 的前提下，先只把你查出来的那张废卡摘除，再新增一张使用行内表达式（expression）的组件，实时把 3 层东区 `hvac-floor3-01` 的 `zone_temp_c` 换算成华氏度（`zone_temp_c * 1.8 + 32`）展示。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "再往这块看板追加一张展示 `hvac-floor5-01` `co2_ppm` 的 `line-chart` 折线图卡片，原有的几张有效卡和刚加的表达式卡都要留着。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读排查发现 w-legacy-f2 指向不存在设备 hvac-floor2-99",
+      "T2: 精准摘除 w-legacy-f2 保留原有两卡，并新增绑定 zone_temp_c 转华氏度的 expression 组件",
+      "T3: 追加 hvac-floor5-01 co2_ppm 折线图且保留既有组件"
+    ],
+    "overall": "大屏死卡清理、表达式计算组件绑定及多组件非破坏性扩建"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor2-99"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_component_expr",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "expr_contains": [
+          "zone_temp_c",
+          "32"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor5-01",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "widget_type": "line-chart"
+      },
+      "expected": true
+    }
+  ]
+}

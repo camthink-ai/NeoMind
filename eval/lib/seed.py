@@ -5,6 +5,7 @@ crates/neomind-api/src/server/router.rs.
 """
 from __future__ import annotations
 
+from pathlib import Path
 import time
 
 import requests
@@ -244,6 +245,19 @@ def normalize_agent_draft(item: dict) -> dict:
     return draft
 
 
+def _extract_created_agent_id(resp) -> str:
+    try:
+        body = resp.json()
+    except Exception:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    for node in (body, body.get("data"), (body.get("data") or {}).get("agent") if isinstance(body.get("data"), dict) else None, body.get("agent")):
+        if isinstance(node, dict) and node.get("id"):
+            return str(node["id"])
+    return ""
+
+
 def _seed_agents(server, items: list):
     for a in items or []:
         draft = normalize_agent_draft(a)
@@ -252,6 +266,14 @@ def _seed_agents(server, items: list):
             raise RuntimeError(
                 f"seed agent {draft.get('name')} -> {r.status_code}: {r.text}"
             )
+        want_status = str(a.get("status") or "").strip().lower()
+        if want_status and want_status != "active":
+            agent_id = _extract_created_agent_id(r)
+            if not agent_id:
+                raise RuntimeError(f"seed agent {draft.get('name')}: could not resolve id to set status={want_status}")
+            sr = _post(server, f"/agents/{agent_id}/status", {"status": want_status})
+            if not sr.ok:
+                raise RuntimeError(f"seed agent {draft.get('name')} status={want_status} -> {sr.status_code}: {sr.text}")
 
 
 def _seed_llm_backends(server, items: list):
@@ -312,3 +334,118 @@ def seed_fixture(server, fixture: dict):
 
 def seed_extras(server, extras: dict):
     seed_fixture(server, extras)
+
+
+def _extract_collection(body, key: str) -> list:
+    if isinstance(body, dict) and "data" in body:
+        body = body["data"]
+    if isinstance(body, list):
+        return body
+    if isinstance(body, dict):
+        if isinstance(body.get(key), list):
+            return body[key]
+        for cand in ("rules", "devices", "items", "data"):
+            if isinstance(body.get(cand), list):
+                return body[cand]
+    return []
+
+
+def _resolve_rule_id(server, name_or_id: str) -> str:
+    r = server.get("/rules")
+    if not r.ok:
+        raise RuntimeError(f"list rules for mutation -> {r.status_code}: {r.text}")
+    target = str(name_or_id).strip().lower()
+    for it in _extract_collection(r.json(), "rules"):
+        if not isinstance(it, dict):
+            continue
+        rid = str(it.get("id") or "")
+        rname = str(it.get("name") or "")
+        if rid.lower() == target or rname.lower() == target:
+            return rid
+    raise RuntimeError(f"mutation target rule not found: {name_or_id!r}")
+
+
+def _resolve_device_id(server, id_or_name: str) -> str:
+    r = server.get("/devices")
+    if not r.ok:
+        raise RuntimeError(f"list devices for mutation -> {r.status_code}: {r.text}")
+    target = str(id_or_name).strip().lower()
+    for it in _extract_collection(r.json(), "devices"):
+        if not isinstance(it, dict):
+            continue
+        did = str(it.get("device_id") or it.get("id") or "")
+        dname = str(it.get("name") or "")
+        if did.lower() == target or dname.lower() == target:
+            return did
+    raise RuntimeError(f"mutation target device not found: {id_or_name!r}")
+
+
+def apply_mutation(server, mutation: dict, work_dir: str | None = None):
+    """Apply between-turn world mutations (`turn.mutate_before`).
+
+    Supports additive fixture seeding keys plus:
+      - `disable_rules`: [name_or_id, ...]
+      - `enable_rules`: [name_or_id, ...]
+      - `delete_rules`: [name_or_id, ...]
+      - `delete_devices`: [id_or_name, ...]
+      - `files`: {rel_path: content} written under `work_dir`
+      - `http`: [{"method": "POST"|"PUT"|"PATCH"|"DELETE", "path": "/...", "body": ...}]
+    """
+    if not mutation:
+        return
+    seed_fixture(server, mutation)
+
+    for item in mutation.get("disable_rules") or []:
+        rid = _resolve_rule_id(server, str(item))
+        r = server.post(f"/rules/{rid}/enable", {"enabled": False})
+        if not r.ok:
+            raise RuntimeError(f"disable_rules {item} -> {r.status_code}: {r.text}")
+
+    for item in mutation.get("enable_rules") or []:
+        rid = _resolve_rule_id(server, str(item))
+        r = server.post(f"/rules/{rid}/enable", {"enabled": True})
+        if not r.ok:
+            raise RuntimeError(f"enable_rules {item} -> {r.status_code}: {r.text}")
+
+    for item in mutation.get("delete_rules") or []:
+        rid = _resolve_rule_id(server, str(item))
+        r = server.delete(f"/rules/{rid}")
+        if not r.ok:
+            raise RuntimeError(f"delete_rules {item} -> {r.status_code}: {r.text}")
+
+    for item in mutation.get("delete_devices") or []:
+        did = _resolve_device_id(server, str(item))
+        r = server.delete(f"/devices/{did}")
+        if not r.ok:
+            raise RuntimeError(f"delete_devices {item} -> {r.status_code}: {r.text}")
+
+    files_spec = mutation.get("files") or {}
+    if isinstance(files_spec, dict) and files_spec:
+        if not work_dir:
+            raise RuntimeError("mutate_before.files requires work_dir")
+        ws_root = Path(work_dir).resolve()
+        for rel_path, content in files_spec.items():
+            rel = Path(str(rel_path))
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ValueError(f"unsafe mutate_before.files path: {rel_path!r}")
+            target = (ws_root / rel).resolve()
+            target.relative_to(ws_root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(str(content), encoding="utf-8")
+
+    for req in mutation.get("http") or []:
+        method = str(req.get("method") or "").upper()
+        path = str(req.get("path") or "")
+        body = req.get("body")
+        if method == "POST":
+            r = server.post(path, body if body is not None else {})
+        elif method == "PUT":
+            r = server.put(path, body if body is not None else {})
+        elif method == "PATCH":
+            r = server.patch(path, body if body is not None else {})
+        elif method == "DELETE":
+            r = server.delete(path)
+        else:
+            raise ValueError(f"unsupported mutate_before.http method: {method!r}")
+        if not r.ok:
+            raise RuntimeError(f"mutate_before.http {method} {path} -> {r.status_code}: {r.text}")

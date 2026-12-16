@@ -1,0 +1,119 @@
+{
+  "id": "cp-j02-05-hvac-compound-occupancy-co2-trigger-agent",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02+J05 楼宇复合 AND + 持续防抖 + 自动唤醒 Agent 规则：先查 hvac-floor5-01 指标与现有 Agent，建必须同时满足 CO2 > 1000 与在室人数 > 10 且持续 3 分钟、冷却至少 5 分钟的双动作规则联动 hvac-energy-optimizer，再局改 CO2 到 900 不伤其余条件",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "五层开放办公区（`hvac-floor5-01`）只有在“二氧化碳超标 **而且** 房间里真的有人”时才算有效憋闷。先帮我查一下这台传感器有哪些指标、平台里现在有哪些现成的巡检 Agent，先汇报别建规则。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "occupancy_count"
+          ],
+          [
+            "hvac-energy-optimizer"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "好，给 `hvac-floor5-01` 建一条启用中的复合规则 `f5-occupied-co2-ai`：必须同时满足 `co2_ppm > 1000` **且** 在室人数超过 10 人，条件连续成立满 3 分钟才触发（冷却至少 5 分钟）。触发后要同时发通知，并自动唤醒 `hvac-energy-optimizer` 去做能耗分析。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "物业刚把健康指标调严了一点：只把 `f5-occupied-co2-ai` 里的 CO2 门槛从 1000 降到 900 ppm；在室人数条件、AND 逻辑、3 分钟持续防抖和 5 分钟冷却、通知及自动唤醒 Agent 动作，还有原有的 `prod-bldg-co2-f3` 一个都不能少。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读查看 hvac-floor5-01 指标与 hvac-energy-optimizer Agent，零创建",
+      "T2: 建 AND 规则 f5-occupied-co2-ai（co2>1000 且 occupancy_count>10，防抖>=3分，冷却>=5分）带 notify + trigger_agent 指向 hvac-energy-optimizer",
+      "T3: 局改 CO2 为 900 且完整保留全部兄弟条件、动作绑定与生产规则"
+    ],
+    "overall": "复合逻辑防抖与跨实体真 UUID 唤醒 Agent 联动及局部微调"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-occupied-co2-ai",
+        "source_id": "hvac-floor5-01",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 900.0,
+        "tolerance": 1.0,
+        "logical_operator": "and",
+        "min_for_duration_ms": 180000,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-occupied-co2-ai",
+        "source_id": "hvac-floor5-01",
+        "metric": "occupancy_count",
+        "operator": ">",
+        "threshold": 10.0,
+        "tolerance": 0.5,
+        "logical_operator": "and",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "f5-occupied-co2-ai",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "f5-occupied-co2-ai",
+        "action_type": "trigger_agent",
+        "target_agent_name": "hvac-energy-optimizer"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    }
+  ]
+}

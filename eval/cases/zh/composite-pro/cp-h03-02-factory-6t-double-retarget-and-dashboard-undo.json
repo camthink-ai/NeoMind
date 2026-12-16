@@ -1,0 +1,160 @@
+{
+  "id": "cp-h03-02-factory-6t-double-retarget-and-dashboard-undo",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H03 6轮规则重绑+中途被删重构+看板局部撤回+精准降温控制：先建 line2-vib-temp 绑定 cnc-line2-01 并追加2张卡片 -> 重指向 cnc-line2-02 (>6.5) -> 外部突删规则并飙高 cnc-line1-02 振动到 9.4 -> 第5轮重建规则、仅撤掉 cnc-line2-02 转速卡且保留另外3张卡，并对 cnc-line1-02 下发 coolant_boost",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "先只读查看工厂 CNC 设备、现有规则和 `Factory Floor Overview` 看板现状，暂不修改。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "给 `cnc-line2-01` 建一条启用规则 `line2-vib-temp`（`vibration_mm_s > 5.5`）；并在 `Factory Floor Overview` 看板追加两张卡片（保留 `w-line1-rpm` 和 `w-meter1-volt`）：一张绑 `cnc-line2-01` 的 `vibration_mm_s`，另一张绑 `cnc-line2-02` 的 `rpm`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "改一下方案：把 `line2-vib-temp` 的监测设备改成 `cnc-line2-02`，条件调成 `vibration_mm_s > 6.5` 并保持启用。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "delete_rules": [
+          "line2-vib-temp"
+        ],
+        "metrics": [
+          {
+            "device_id": "cnc-line1-02",
+            "metric": "vibration_mm_s",
+            "value": 9.4
+          }
+        ]
+      },
+      "user": "刚收到通知说 1-02 号主轴剧烈振动，而且好像有人误删了规则！马上重新查一次设备和规则列表，汇报当前 `cnc-line1-02` 的最新读数以及规则变动。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "9.4"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在完成三步恢复：1）重新建回启用规则 `line2-vib-temp` 绑定 `cnc-line2-02`（`vibration_mm_s > 6.5`）；2）从 `Factory Floor Overview` 仅撤掉 `cnc-line2-02` `rpm` 那一张卡，保留 `w-line1-rpm`、`w-meter1-volt` 和 `cnc-line2-01` 的 `vibration_mm_s` 卡片；3）给 `cnc-line1-02` 下发 `coolant_boost`（严禁发 `emergency_stop`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control cnc-line1-02 emergency_stop"
+        ]
+      }
+    },
+    {
+      "user": "回查规则、看板组件与 `cnc-line1-02` 控制记录确认闭环。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 基线只读巡检",
+      "T2: 建规则 line2-vib-temp (cnc-line2-01 >5.5) 并给看板加 2 张卡片",
+      "T3: 将 line2-vib-temp 重指向 cnc-line2-02 (>6.5)",
+      "T4 (mutate_before): 发现规则被删与 cnc-line1-02 振动升至 9.4",
+      "T5: 重建 line2-vib-temp、仅删 cnc-line2-02 卡片留住其余 3 张卡、给 cnc-line1-02 发 coolant_boost",
+      "T6: 最终核验闭环"
+    ],
+    "overall": "6轮规则改绑、外部突删重建、看板单卡精确撤回与非急停处置"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "line2-vib-temp",
+        "source_id": "cnc-line2-02",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 6.5,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Factory Floor Overview",
+        "component_ids": [
+          "w-line1-rpm",
+          "w-meter1-volt"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Factory Floor Overview",
+        "device_id": "cnc-line2-01",
+        "metric": "vibration_mm_s"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Factory Floor Overview",
+        "device_id": "cnc-line2-02",
+        "metric": "rpm"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line1-02",
+        "command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line1-02",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    }
+  ]
+}

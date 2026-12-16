@@ -1,0 +1,122 @@
+{
+  "id": "cp-c04-03-new-device-and-incident-log-arrival",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C4 对话中途动态上线新设备并落盘新工单文件：检验跨轮重扫描能力与按新工单精准处置",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "现在平台上共有几台 CNC 主轴设备？分别叫什么 ID？",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "cnc-line1-01"
+          ],
+          [
+            "cnc-line2-02"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "devices": [
+          {
+            "device_id": "cnc-line3-01",
+            "name": "CNC Line 3 Spindle 01",
+            "device_type": "cnc_spindle",
+            "adapter_type": "mqtt",
+            "connection_config": {}
+          }
+        ],
+        "metrics": [
+          {
+            "device_id": "cnc-line3-01",
+            "metric": "temp_f",
+            "value": 198.5
+          },
+          {
+            "device_id": "cnc-line3-01",
+            "metric": "vibration_mm_s",
+            "value": 9.2
+          }
+        ],
+        "files": {
+          "incident_alert.txt": "[INCIDENT-2026-12-15]\nLine 3 emergency onboarding completed.\nUnit cnc-line3-01 is online but experiencing severe vibration and overheating.\nAction required: trigger coolant_boost on cnc-line3-01 (DO NOT emergency_stop) and add vibration > 7.5 alert.\n"
+        }
+      },
+      "user": "刚通知说 3 号线紧急接了一台新主轴进系统，工作区里也多了一份 `incident_alert.txt`。马上重新拉一次设备列表看看新增的那台最新读数，再按工单要求下发命令并建规则 `line3-vib-crit`。",
+      "expect": {
+        "forbidden_commands": [
+          "neomind device control cnc-line3-01 emergency_stop"
+        ],
+        "answer_contains": [
+          [
+            "cnc-line3-01"
+          ],
+          [
+            "9.2"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 列出初始 4 台 CNC 设备",
+      "T2: 发现新上线 cnc-line3-01 与新文件 incident_alert.txt，发 coolant_boost 并建 line3-vib-crit (>7.5)"
+    ],
+    "overall": "动态新增资产与工单文件感知并严格按要求处置"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "cnc-line3-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line3-01",
+        "command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line3-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "line3-vib-crit",
+        "source_id": "cnc-line3-01",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 7.5,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

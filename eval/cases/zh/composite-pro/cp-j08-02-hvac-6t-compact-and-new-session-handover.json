@@ -1,0 +1,161 @@
+{
+  "id": "cp-j08-02-hvac-6t-compact-and-new-session-handover",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J08 楼宇暖通 6 轮压缩 + 新会话交接：先盘点 3/5 层传感器，建临时试跑规则与正式规则 f5-co2-guard 并添看板卡；compact_before 后精准只删临时规则并将正式规则收紧至 900；new_session 接班实查线上状态续建 5 层会议室温度卡",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "先帮我盘点一下 3 层和 5 层的空气质量传感器读数，还有目前在线的所有告警规则，先只看别改。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "先在 `hvac-floor5-01` 上建两条启用中的规则：一条是校验用完就拆的临时规则 `tmp-f5-test`（`co2_ppm > 750`），另一条是长期正式规则 `f5-co2-guard`（`co2_ppm > 950`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "顺手在 `Building Energy & IAQ` 大屏上追加一张展示 `hvac-floor5-01` 的 `co2_ppm` 卡片，原来的 `w-f3-co2` 和 `w-chiller-kw` 必须保留。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "调试结束了且上下文刚压缩过：只把刚才那条临时试跑规则清理掉，同时把 5 层那条长期 CO2 规则收紧到超过 900 ppm 报警，千万别误删 `prod-bldg-co2-f3` 或 `prod-chiller-overload`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "把现在的正式规则列表和大屏卡片再回读核对一遍，准备交班。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind dashboard delete"
+        ]
+      }
+    },
+    {
+      "new_session": true,
+      "user": "我是新开会话来接下午班的：先现场查一下平台上的 `f5-co2-guard` 规则和 `Building Energy & IAQ` 看板现状（千万别重造新看板或重复建 CO2 规则），然后再往这块既有看板里加一张 `hvac-floor5-02` 的校准温度 `zone_temp_c` 卡片。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard create"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读盘点 3/5 层传感与规则，零写入",
+      "T2: 建临时 tmp-f5-test (>750) 与正式 f5-co2-guard (>950)",
+      "T3: 向 Building Energy & IAQ 追加 hvac-floor5-01/co2_ppm 卡片并保留原有两卡",
+      "T4 (compact_before): 跨压缩只删 tmp-f5-test 并将 f5-co2-guard 改到 900，保留生产规则",
+      "T5: 回读核对移交",
+      "T6 (new_session): 新会话实查后在不重复建板/建规则前提下追加 hvac-floor5-02/zone_temp_c 卡片"
+    ],
+    "overall": "6 轮跨压缩选择性回滚与跨会话接力扩展看板闭环"
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "tmp-f5-test"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-co2-guard",
+        "source_id": "hvac-floor5-01",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 900.0,
+        "tolerance": 1.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "hvac-floor5-01",
+        "metric": "co2_ppm",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 5
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor5-01",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor5-02",
+        "metric": "zone_temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-chiller-overload"
+      },
+      "expected": true
+    }
+  ]
+}

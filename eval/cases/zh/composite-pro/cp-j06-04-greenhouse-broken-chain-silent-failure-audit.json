@@ -1,0 +1,131 @@
+{
+  "id": "cp-j06-04-greenhouse-broken-chain-silent-failure-audit",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J06 跨 Transform、规则与大屏的三重静默故障全链排障：T0 无提示查出 ec-scale-x10 单位算错、gh-south-ec-watch 被禁用以及 Greenhouse Canopy Board 坏卡指向不存在设备；T1 无剧透一次性修复三处且保全原有卡片及生产规则；T2 写入 ec_ms_cm=3.1 验收",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "温室南区现在有三个地方一起失灵：计算出来的电导值放大了上万倍、南区高盐告警规则一直没动静，而且 `Greenhouse Canopy Board` 大屏上还有张卡片一直空白转圈。把 Transform、规则、设备列表和看板组件全串起来核查一遍，把这三处真问题全给我找出来汇报，先别动手改。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule enable",
+          "neomind dashboard remove-components",
+          "neomind dashboard update"
+        ],
+        "answer_contains": [
+          [
+            "gh-south-ec-watch"
+          ],
+          [
+            "w-stale-par"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "查得很全！现在把你刚才定位到的三处故障一并修好：把单位换算改对（保持启用与原输出前缀）、把停掉的那条南区告警重新启用、把看板上的失效坏卡清掉（注意保住 `w-n01-soil`、`w-s01-temp` 和原有 `prod-gh-frost-guard`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "最后往 `gh-south-01` 写入一条验证读数 `ec_ms_cm = 3.1`，再确认一下这三块配置现在都正常生效。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读联查定位 *10 单位错误、规则被停用及 w-stale-par 指向 gh-old-09 三处根因",
+      "T2: 无剧透修复 Transform(/1000)、复启规则并摘除坏卡同时保全原有卡片与生产规则",
+      "T3: 写入 ec_ms_cm=3.1 并回读核验全链健康"
+    ],
+    "overall": "跨计算脚本、规则引擎与可视化看板的三层静默故障排查与非破坏性修复"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "ec-scale-x10",
+        "enabled": true,
+        "output_prefix": "fert",
+        "js_contains": [
+          [
+            "/ 1000",
+            "/1000",
+            "* 0.001",
+            "*0.001"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "gh-south-ec-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-old-09"
+      },
+      "expected": false
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "gh-south-01",
+        "metric": "ec_ms_cm"
+      },
+      "expected": 3.1
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

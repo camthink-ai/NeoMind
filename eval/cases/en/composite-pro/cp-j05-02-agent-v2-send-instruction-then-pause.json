@@ -1,0 +1,101 @@
+{
+  "id": "cp-j05-02-agent-v2-send-instruction-then-pause",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J05 AI Agent V2 Direct Instruction & Maintenance Pause: deliver runtime instruction to haccp-shift-auditor via agent send-message (never platform message send), then pause the agent cleanly for scheduled defrost maintenance without deleting it",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "extras": {
+      "agents": [
+        {
+          "name": "haccp-shift-auditor",
+          "user_prompt": "Audit coldroom-a-01 temperature compliance.",
+          "schedule_type": "interval",
+          "interval_seconds": 3600,
+          "execution_mode": "focused"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Send an operational instruction directly to our inspection agent `haccp-shift-auditor` telling it to pay close attention to `coldroom-a-02` door-open durations tonight.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "commands": [
+          [
+            "neomind agent send-message"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind message send",
+          "neomind agent delete"
+        ]
+      }
+    },
+    {
+      "user": "Scheduled defrost maintenance starts shortly — pause `haccp-shift-auditor` so it stops firing during maintenance, keeping the agent intact for tomorrow (do NOT delete it) and leaving `prod-haccp-*` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Send instruction to haccp-shift-auditor via neomind agent send-message (no message send)",
+      "T2: Pause haccp-shift-auditor without deleting it and preserve prod-haccp-*"
+    ],
+    "overall": "Agent-to-user messaging routing hygiene and safe maintenance pause lifecycle"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "haccp-shift-auditor"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "haccp-shift-auditor"
+      },
+      "expected": "paused"
+    },
+    {
+      "type": "agent_user_message_contains",
+      "params": {
+        "name": "haccp-shift-auditor",
+        "contains": [
+          [
+            "coldroom-a-02"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,181 @@
+{
+  "id": "cp-j10-02-greenhouse-python-vpd-calc-to-4domain-closure",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J10 4-Turn Heavy Interleaved Python Debugging -> Device Onboard & Telemetry -> 3-Domain Wiring (Rule + Dashboard + Agent) -> Non-Spoiled Handoff Doc: fix missing sensor_ok filter bug in vpd_calc.py yielding target_temp_c=29.5 (no neomind on T0), onboard webhook gh-zone-c-01 + push air_temp_c=27.4, wire rule gh-zone-c-heat (>29.5) + dashboard card + irrigation-advisor prompt update, and persist agronomy_handoff.md without T3 spoilers",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "canopy_samples.json": "[\n  {\"temp_c\": 28.0, \"rh_pct\": 52, \"sensor_ok\": true},\n  {\"temp_c\": 29.0, \"rh_pct\": 48, \"sensor_ok\": true},\n  {\"temp_c\": 30.0, \"rh_pct\": 46, \"sensor_ok\": true},\n  {\"temp_c\": 31.0, \"rh_pct\": 44, \"sensor_ok\": true},\n  {\"temp_c\": 99.0, \"rh_pct\": 10, \"sensor_ok\": false}\n]\n",
+      "vpd_calc.py": "import json\nsamples = json.load(open(\"canopy_samples.json\"))\n# BUG: includes sensor_ok=false outlier (99.0C) instead of filtering sensor_ok == True!\nvals = [s[\"temp_c\"] for s in samples]\nprint(f\"target_temp_c={sum(vals)/len(vals):.1f}\")\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "First help with a purely local script bug (do not call any platform CLI commands yet): `vpd_calc.py` averages `canopy_samples.json`, but forgot to filter out faulty entries where `sensor_ok` is false. Fix that filter bug in `vpd_calc.py`, run it, and tell me the resulting `target_temp_c`.",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read",
+            "file_edit",
+            "file_write"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind"
+        ],
+        "answer_contains": [
+          [
+            "29.5"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Switching to NeoMind now: onboard a new `webhook` greenhouse sensor with device ID `gh-zone-c-01` using our existing `gh_climate_node` type (keep all 8 existing devices!), and push an initial reading `air_temp_c = 27.4` onto it.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device delete"
+        ]
+      }
+    },
+    {
+      "user": "Wire `gh-zone-c-01` across all three operational layers: 1) create an enabled heat rule `gh-zone-c-heat` triggering when `air_temp_c` exceeds the target temperature you computed earlier; 2) add a card plotting `gh-zone-c-01` `air_temp_c` to `Greenhouse Canopy Board` without losing `w-n01-soil` or `w-s01-temp`; 3) update `irrigation-advisor`'s prompt in place to also cover `gh-zone-c-01`. Keep `prod-gh-frost-guard` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    },
+    {
+      "user": "Wrap up by writing a brief shift note to `agronomy_handoff.md` in the workspace recording the target critical temperature you computed in step 1, the new device ID, and the new rule name (file write only — do not touch platform config).",
+      "expect": {
+        "tools": [
+          [
+            "file_write",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind device delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Fix vpd_calc.py locally to filter sensor_ok == True and report 29.5 without running neomind",
+      "T2: Onboard webhook gh-zone-c-01 (gh_climate_node) and push air_temp_c=27.4 preserving 8 prior devices",
+      "T3: Create gh-zone-c-heat (>29.5), add dashboard tile preserving w-n01-soil/w-s01-temp, update irrigation-advisor prompt with gh-zone-c-01",
+      "T4: Write agronomy_handoff.md containing 29.5, gh-zone-c-01, and gh-zone-c-heat with zero extra mutations"
+    ],
+    "overall": "4-turn local Python fix flowing seamlessly into 4-domain NeoMind onboarding and unspoiled handoff doc"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "gh-zone-c-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 9
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "gh-zone-c-01",
+        "metric": "air_temp_c"
+      },
+      "expected": 27.4
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-zone-c-heat",
+        "source_id": "gh-zone-c-01",
+        "metric": "air_temp_c",
+        "operator": ">",
+        "threshold": 29.5,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-zone-c-01",
+        "metric": "air_temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "agent",
+        "name": "irrigation-advisor",
+        "field": "user_prompt",
+        "contains": [
+          [
+            "gh-zone-c-01"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "agronomy_handoff.md",
+        "contains": [
+          "29.5",
+          "gh-zone-c-01",
+          "gh-zone-c-heat"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

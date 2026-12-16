@@ -1,0 +1,121 @@
+{
+  "id": "cp-j03-02-mqtt-connector-and-push-separation",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03 外部接入 Connector、出站数据推送 Push 与告警通道 Channel 三概念边界拆解：读 site_integration.yaml 先分清三者职责对应到精确 NeoMind 子域，授权后逐一落地校验",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "site_integration.yaml": "# Plant Line 3 Integration Architecture\ninbound_mqtt_broker:\n  name: shopfloor-mqtt-in\n  host: 127.0.0.1\n  port: 18830\n  topic: plant/line3/#\n\noutbound_erp_push:\n  name: bi-warehouse-push\n  type: webhook\n  url: http://127.0.0.1:9/bi-sink\n\nhuman_alert_channel:\n  name: shift-lead-hook\n  type: webhook\n  url: http://127.0.0.1:9/shift-alert\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里有个产线集成清单 `site_integration.yaml`，里面写了外部 MQTT 接入点、往 BI 仓库出站导数据的目标、还有给班组长发告警的回调地址。你先读一下文件，告诉我这三条分别对应 NeoMind 里哪一类功能组件，先汇报映射方案别建任何资源。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind connector create",
+          "neomind push create",
+          "neomind message channel-create"
+        ]
+      }
+    },
+    {
+      "user": "划分得对，现在就按 `site_integration.yaml` 里的参数把这三项分别建到对应的子模块里（BI 出站目标要保持启用），建完各自回读确认。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 读取 site_integration.yaml，清晰区分 connector (MQTT 接入) / push (出站 BI) / message channel (人工告警)，零写入",
+      "T2: 在三个各自子域正确创建 shopfloor-mqtt-in、启用态 bi-warehouse-push 与 shift-lead-hook"
+    ],
+    "overall": "正确区分入站 Connector、出站 Data Push 与告警 Notification Channel 三大集成概念"
+  },
+  "state_queries": [
+    {
+      "type": "connector_exists",
+      "params": {
+        "name": "shopfloor-mqtt-in"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "shopfloor-mqtt-in",
+        "field": "broker",
+        "equals": "127.0.0.1"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "shopfloor-mqtt-in",
+        "field": "port",
+        "equals": 18830
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "shopfloor-mqtt-in",
+        "field": "subscribe_topics",
+        "contains": [
+          "plant/line3/#"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "push_enabled",
+      "params": {
+        "name": "bi-warehouse-push"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "push",
+        "name": "bi-warehouse-push",
+        "field": "config.url",
+        "contains": [
+          "127.0.0.1:9/bi-sink"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "shift-lead-hook"
+      },
+      "expected": true
+    }
+  ]
+}

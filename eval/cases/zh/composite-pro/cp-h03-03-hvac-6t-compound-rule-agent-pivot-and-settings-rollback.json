@@ -1,0 +1,169 @@
+{
+  "id": "cp-h03-03-hvac-6t-compound-rule-agent-pivot-and-settings-rollback",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H03 6轮暖通复合规则部分修改+智能体启停传话+数据保留回滚：先查基线 -> 建联动智能体的 AND 规则 f5-peak-iaq -> 暂停智能体并设 retention=720h -> compact_before 后仅将 co2_ppm 阈值收紧至 880 并保留第二条件、时间参数和动作 -> 恢复 retention=2160h 启用、恢复智能体并通过 send-message 传入 hvac-floor5-01 -> 核验",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "先只读查看暖通设备列表（重点核对 `hvac-floor5-01` 指标）、既有规则、`hvac-energy-optimizer` 智能体状态以及当前数据保留设置。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "给 `hvac-floor5-01` 建一条启用中的复合 `AND` 规则 `f5-peak-iaq`：必须同时满足 `co2_ppm > 950` 且 `occupancy_count > 12`，持续时间（`for_duration`）至少 `180000` 毫秒、冷却时间 `300000` 毫秒；动作上既发一条通知，又触发执行智能体 `hvac-energy-optimizer`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "校准期间先暂停 `hvac-energy-optimizer`，并把默认遥测保留时长改成 `720` 小时（保持自动清理开启）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "现在仅把 `f5-peak-iaq` 的 `co2_ppm` 门限从 `950` 收紧到 `880`——注意保留原有的 `occupancy_count > 12` 条件、`AND` 关系、持续/冷却时间参数，以及通知 + 触发 `hvac-energy-optimizer` 两个动作！",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "校准结束：把遥测保留期恢复回 `2160` 小时（保持 `enabled: true`），恢复 `hvac-energy-optimizer` 为 `active` 运行态，并用 `neomind agent send-message` 给它发一条明确提到重点关注 `hvac-floor5-01` 高峰二氧化碳优化的指令。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "commands": [
+          "neomind agent send-message"
+        ]
+      }
+    },
+    {
+      "user": "回查 `f5-peak-iaq` 条件与动作、保留期设置、`hvac-energy-optimizer` 状态及 `prod-bldg-co2-f3` 保留情况。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读核对暖通设备、规则、智能体和保留策略",
+      "T2: 创建联动智能体的双条件 AND 规则 f5-peak-iaq (co2_ppm>950 & occupancy_count>12, 180s/300s)",
+      "T3: 暂停智能体并设 retention=720h",
+      "T4 (compact_before): 局部修改 co2_ppm 至 880 并无损保留其余条件/时间/动作",
+      "T5: 恢复 retention=2160h 启用、恢复智能体并 send-message 提及 hvac-floor5-01",
+      "T6: 最终核验多域闭环"
+    ],
+    "overall": "6轮复合规则无损微调 + 智能体生命周期与传话 + 系统保留设置回滚"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-peak-iaq",
+        "source_id": "hvac-floor5-01",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 880.0,
+        "tolerance": 1.0,
+        "logical_operator": "and",
+        "min_for_duration_ms": 180000,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-peak-iaq",
+        "source_id": "hvac-floor5-01",
+        "metric": "occupancy_count",
+        "operator": ">",
+        "threshold": 12.0,
+        "tolerance": 0.5,
+        "logical_operator": "and",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "f5-peak-iaq",
+        "action_type": "trigger_agent",
+        "target_agent_name": "hvac-energy-optimizer"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "hvac-energy-optimizer"
+      },
+      "expected": "active"
+    },
+    {
+      "type": "agent_user_message_contains",
+      "params": {
+        "name": "hvac-energy-optimizer",
+        "contains": [
+          [
+            "hvac-floor5-01"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 2160
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    }
+  ]
+}

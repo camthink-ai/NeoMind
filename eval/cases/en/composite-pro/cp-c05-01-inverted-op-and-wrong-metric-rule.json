@@ -1,0 +1,70 @@
+{
+  "id": "cp-c05-01-inverted-op-and-wrong-metric-rule",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C5 Double Bug Hunt & Surgical Rule Fix: locate BOTH wrong metric (temp_raw vs temp_cal) AND inverted operator (< vs >) in buggy-freezer-c02-alert and repair without dropping threshold or enabled",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "`freezer-c-02` is visibly thawing above -15°C, yet the enabled rule `buggy-freezer-c02-alert` never fires! Inspect both the device metrics and the rule definition, and diagnose every bug causing it to miss before modifying anything.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "temp_raw"
+          ],
+          [
+            "temp_cal"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Fix both bugs on `buggy-freezer-c02-alert`, keeping its rule name, `-15` threshold, and enabled state intact. Do not touch existing `prod-haccp-*` rules."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect freezer-c-02 metrics and rule condition; diagnose BOTH temp_raw vs temp_cal and < vs >",
+      "T2: Repair rule condition to temp_cal > -15.0 while keeping enabled=true"
+    ],
+    "overall": "Self-diagnose dual rule defects from telemetry + rule DSL and repair surgically"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

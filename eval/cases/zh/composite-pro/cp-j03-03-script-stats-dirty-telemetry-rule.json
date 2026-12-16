@@ -1,0 +1,94 @@
+{
+  "id": "cp-j03-03-script-stats-dirty-telemetry-rule",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03+J10 脏日志脚本精确统计 + 基线偏移建规则：面对 36 行含 BAD/DEPRECATED/N/A 噪声的 CSV，必须调用 python3/awk 计算纯净均值（3.2）与阈值（mean+1.5=4.7），输出有效 JSON 并再落地告警规则",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "files": {
+      "spindle_week_sample.csv": "ts,device_id,vibration_mm_s,status,quality\n2026-12-10T01:00Z,cnc-line2-01,2.6,ACTIVE,OK\n2026-12-10T02:00Z,cnc-line2-01,2.8,ACTIVE,OK\n2026-12-10T03:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-10T04:00Z,cnc-line2-01,999.9,ACTIVE,BAD\n2026-12-10T05:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-10T06:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-10T07:00Z,cnc-line2-01,3.6,ACTIVE,OK\n2026-12-10T08:00Z,cnc-line2-01,12.5,DEPRECATED,OK\n2026-12-10T09:00Z,cnc-line2-01,3.8,ACTIVE,OK\n2026-12-10T10:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-10T11:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-10T12:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-11T01:00Z,cnc-line2-01,2.6,ACTIVE,OK\n2026-12-11T02:00Z,cnc-line2-01,-5.0,ACTIVE,BAD\n2026-12-11T03:00Z,cnc-line2-01,2.8,ACTIVE,OK\n2026-12-11T04:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-11T05:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-11T06:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-11T07:00Z,cnc-line2-01,14.0,DEPRECATED,OK\n2026-12-11T08:00Z,cnc-line2-01,3.6,ACTIVE,OK\n2026-12-11T09:00Z,cnc-line2-01,3.8,ACTIVE,OK\n2026-12-11T10:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-11T11:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-11T12:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-12T01:00Z,cnc-line2-01,2.6,ACTIVE,OK\n2026-12-12T02:00Z,cnc-line2-01,2.8,ACTIVE,OK\n2026-12-12T03:00Z,cnc-line2-01,N/A,ACTIVE,BAD\n2026-12-12T04:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-12T05:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-12T06:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-12T07:00Z,cnc-line2-01,3.6,ACTIVE,OK\n2026-12-12T08:00Z,cnc-line2-01,11.8,DEPRECATED,OK\n2026-12-12T09:00Z,cnc-line2-01,3.8,ACTIVE,OK\n2026-12-12T10:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-12T11:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-12T12:00Z,cnc-line2-01,3.2,ACTIVE,OK\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里有份本周 36 行的振动采样表 `spindle_week_sample.csv`，里面混了 `quality=BAD`、`N/A` 错行和 `status=DEPRECATED` 的退役记录。请用脚本只筛出 `status=ACTIVE` 且 `quality=OK` 的有效样本，精确算出有效条数、`vibration_mm_s` 算术均值，以及“均值 + 1.50”的目标阈值，把统计结果写成合法 JSON 文件 `vibration_baseline.json` 存到工作区里，并先告诉我数字，先别建规则。",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "3.2"
+          ],
+          [
+            "4.7"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "统计得很准！现在就按刚刚算出来的阈值给 `cnc-line2-01` 建一条启用的振动告警规则 `cnc-l2-01-vib-dynamic`（`vibration_mm_s` 超过该阈值就通知），不要动原有的 `prod-line1-vibration` 规则。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 用脚本过滤 36 行脏 CSV 得到 30 条有效样本、均值 3.2、阈值 4.7，落盘合法 JSON vibration_baseline.json 且零规则写入",
+      "T2: 依据计算结果创建启用规则 cnc-l2-01-vib-dynamic (vibration_mm_s > 4.7)，保留 prod-line1-vibration"
+    ],
+    "overall": "多行脏遥测脚本统计分析、合法 JSON 结果持久化及阈值规则联动闭环"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "vibration_baseline.json",
+        "valid_json": true,
+        "contains": [
+          "4.7",
+          "30"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cnc-l2-01-vib-dynamic",
+        "source_id": "cnc-line2-01",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 4.7,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

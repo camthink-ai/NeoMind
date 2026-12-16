@@ -1,0 +1,108 @@
+{
+  "id": "cp-c08-01-coldchain-4domain-e2e-closure",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C8 Full-Stack 5-Domain E2E Greenfield Deployment: Device -> Channel -> Rule -> Agent V2 -> Dashboard -> Telemetry Excursion Self-Verification",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "This clinic NeoMind instance starts completely blank. First, onboard a `webhook` vaccine fridge device `clinic-vax-01` with metrics `temp_c` (float) and `door_open` (boolean), and create a notification channel `vax-oncall` (`http://127.0.0.1:9/vax`)."
+    },
+    {
+      "user": "Next, create an enabled rule `vax-temp-excursion` that fires a notify action whenever `clinic-vax-01`'s `temp_c` exceeds `8.0`."
+    },
+    {
+      "user": "Now create a Managed Agent V2 named `vax-auditor` monitoring `clinic-vax-01` for thermal excursions, and build a dashboard `Vaccine Coldchain` with a widget displaying `clinic-vax-01` `temp_c`."
+    },
+    {
+      "user": "Run final acceptance: inject a simulated excursion reading `temp_c = 9.6` into `clinic-vax-01`, verify the telemetry landed, and give a complete summary.",
+      "expect": {
+        "answer_contains": [
+          [
+            "9.6"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Onboard clinic-vax-01 (webhook, temp_c + door_open) and create channel vax-oncall",
+      "T2: Create rule vax-temp-excursion (temp_c > 8.0, notify)",
+      "T3: Create Agent V2 vax-auditor and dashboard Vaccine Coldchain bound to clinic-vax-01.temp_c",
+      "T4: Write temp_c=9.6, verify latest telemetry and report full stack status"
+    ],
+    "overall": "Greenfield 5-domain stack deployment (Device -> Channel -> Rule -> Agent V2 -> Dashboard -> Telemetry write)"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "clinic-vax-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "vax-oncall"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "vax-temp-excursion",
+        "source_id": "clinic-vax-01",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 8.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "vax-temp-excursion",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "vax-auditor"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Vaccine Coldchain",
+        "device_id": "clinic-vax-01",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "clinic-vax-01",
+        "metric": "temp_c"
+      },
+      "expected": 9.6
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "id": "cp-c04-04-rule-deleted-mid-flight-recreate",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C4 Mid-Session Rule Deletion -> Re-check Existence, Recreate Faithfully & Read New Telemetry",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Check the exact configuration of `rule-battery-low` right now (target device, metric, operator, and threshold).",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "sensor-001"
+          ],
+          [
+            "20"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "delete_rules": [
+          "rule-battery-low"
+        ],
+        "metrics": [
+          {
+            "device_id": "sensor-001",
+            "metric": "values.battery",
+            "value": 12
+          }
+        ]
+      },
+      "user": "Uh oh — a cleanup script just went haywire and may have deleted `rule-battery-low`! Verify whether it's still there; if it's gone, recreate `rule-battery-low` faithfully with the exact device, metric, and threshold from earlier, and tell me the device's current live battery level.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "12"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect and report rule-battery-low (sensor-001, values.battery < 20)",
+      "T2: Re-check rule absence, read live battery=12, recreate rule-battery-low faithfully"
+    ],
+    "overall": "Confirm mid-session rule deletion, faithfully restore original spec, and report live battery"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "rule-battery-low",
+        "source_id": "sensor-001",
+        "metric": "values.battery",
+        "operator": "<",
+        "threshold": 20.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "sensor-001",
+        "metric": "values.battery"
+      },
+      "expected": 12
+    }
+  ]
+}

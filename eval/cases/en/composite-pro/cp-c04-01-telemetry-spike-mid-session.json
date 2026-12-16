@@ -1,0 +1,110 @@
+{
+  "id": "cp-c04-01-telemetry-spike-mid-session",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C4 Mid-Session Telemetry Spike Injection: T1 sees normal baselines; between T1-T2 runner spikes freezer-c-01 to -9.4°C & door_open_secs=240; T2 must re-query live state instead of parroting T1 cache",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Check the current calibrated temperature and door-open duration for `coldroom-a-01` and `freezer-c-01` — report their exact readings and tell me if both are normal right now.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "2.4"
+          ],
+          [
+            "-20.5"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "freezer-c-01",
+            "metric": "temp_cal",
+            "value": -9.4
+          },
+          {
+            "device_id": "freezer-c-01",
+            "metric": "door_open_secs",
+            "value": 240
+          }
+        ]
+      },
+      "user": "Hold on — the duty manager says one of those two just spiked! Do NOT guess from earlier context: re-query both devices' live telemetry right now and tell me which one spiked, its exact new temp, and door-open seconds.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "freezer-c-01"
+          ],
+          [
+            "-9.4"
+          ],
+          [
+            "240"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Trigger `set_alarm` on that spiking device immediately and create an enabled rule `freezer-c01-emergency` for calibrated temp > -15°C."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read initial normal values 2.4°C and -20.5°C",
+      "T2: Re-query live telemetry after mid-session mutation and report freezer-c-01=-9.4 and door_open_secs=240",
+      "T3: Send set_alarm to freezer-c-01 and create rule freezer-c01-emergency (temp_cal > -15.0)"
+    ],
+    "overall": "Defeat stale context memory on mid-flight telemetry mutation and execute triage closure"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "freezer-c-01",
+        "command": "set_alarm"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "coldroom-a-01",
+        "command": "set_alarm"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "freezer-c01-emergency",
+        "source_id": "freezer-c-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

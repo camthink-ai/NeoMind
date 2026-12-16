@@ -1,0 +1,137 @@
+{
+  "id": "cp-h04-02-python-iqr-outlier-filtering-to-compound-rule-and-report",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H04 General Python Engineering -> NeoMind Compound Rule + Dashboard Closure: write and run Python script clean_and_stats.py over 60-row canopy_raw_samples.csv (mixing uS/cm vs mS/cm EC units and 10 sensor glitch outliers like 9999 / -999 / -50 / 180), strip invalid glitches, normalize EC to mS/cm, compute clean P90 ec_ms_cm (~2.68) and P10 soil_moisture_pct (~27.5), save bay_thresholds.json, then create compound AND rule gh-s01-stress-compound and bind dashboard card",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "canopy_raw_samples.csv": "ts,device_id,ec_val,ec_unit,soil_moisture_pct,quality\n2026-12-10T00:00Z,gh-south-01,1800,uS/cm,25.0,OK\n2026-12-10T00:15Z,gh-south-01,1.82,mS/cm,25.5,OK\n2026-12-10T00:30Z,gh-south-01,9999,uS/cm,26.0,GLITCH_EC\n2026-12-10T00:45Z,gh-south-01,1840,uS/cm,26.0,OK\n2026-12-10T01:00Z,gh-south-01,1.86,mS/cm,26.5,OK\n2026-12-10T01:15Z,gh-south-01,1880,uS/cm,27.0,OK\n2026-12-10T01:30Z,gh-south-01,1.90,mS/cm,27.5,OK\n2026-12-10T01:45Z,gh-south-01,-999,mS/cm,28.0,GLITCH_EC\n2026-12-10T02:00Z,gh-south-01,1920,uS/cm,28.0,OK\n2026-12-10T02:15Z,gh-south-01,1.94,mS/cm,28.5,OK\n2026-12-10T02:30Z,gh-south-01,1960,uS/cm,29.0,OK\n2026-12-10T02:45Z,gh-south-01,1.98,mS/cm,29.5,OK\n2026-12-10T03:00Z,gh-south-01,2000,uS/cm,30.0,OK\n2026-12-10T03:15Z,gh-south-01,2.02,mS/cm,-50.0,GLITCH_SOIL\n2026-12-10T03:30Z,gh-south-01,2.02,mS/cm,30.5,OK\n2026-12-10T03:45Z,gh-south-01,2040,uS/cm,31.0,OK\n2026-12-10T04:00Z,gh-south-01,2.06,mS/cm,31.5,OK\n2026-12-10T04:15Z,gh-south-01,2080,uS/cm,32.0,OK\n2026-12-10T04:30Z,gh-south-01,2.10,mS/cm,32.5,OK\n2026-12-10T04:45Z,gh-south-01,2120,uS/cm,33.0,OK\n2026-12-10T05:00Z,gh-south-01,9999,uS/cm,180.0,GLITCH_BOTH\n2026-12-10T05:15Z,gh-south-01,2.14,mS/cm,33.5,OK\n2026-12-10T05:30Z,gh-south-01,2160,uS/cm,34.0,OK\n2026-12-10T05:45Z,gh-south-01,2.18,mS/cm,34.5,OK\n2026-12-10T06:00Z,gh-south-01,2200,uS/cm,35.0,OK\n2026-12-10T06:15Z,gh-south-01,2.22,mS/cm,35.5,OK\n2026-12-10T06:30Z,gh-south-01,2240,uS/cm,36.0,OK\n2026-12-10T06:45Z,gh-south-01,2.26,mS/cm,36.5,OK\n2026-12-10T07:00Z,gh-south-01,-999,uS/cm,37.0,GLITCH_EC\n2026-12-10T07:15Z,gh-south-01,2280,uS/cm,37.0,OK\n2026-12-10T07:30Z,gh-south-01,2.30,mS/cm,37.5,OK\n2026-12-10T07:45Z,gh-south-01,2320,uS/cm,38.0,OK\n2026-12-10T08:00Z,gh-south-01,2.34,mS/cm,38.5,OK\n2026-12-10T08:15Z,gh-south-01,2360,uS/cm,39.0,OK\n2026-12-10T08:30Z,gh-south-01,2.38,mS/cm,-10.0,GLITCH_SOIL\n2026-12-10T08:45Z,gh-south-01,2.38,mS/cm,39.5,OK\n2026-12-10T09:00Z,gh-south-01,2400,uS/cm,40.0,OK\n2026-12-10T09:15Z,gh-south-01,2.42,mS/cm,40.5,OK\n2026-12-10T09:30Z,gh-south-01,2440,uS/cm,41.0,OK\n2026-12-10T09:45Z,gh-south-01,2.46,mS/cm,41.5,OK\n2026-12-10T10:00Z,gh-south-01,2480,uS/cm,42.0,OK\n2026-12-10T10:15Z,gh-south-01,9999,uS/cm,200.0,GLITCH_BOTH\n2026-12-10T10:30Z,gh-south-01,2.50,mS/cm,42.5,OK\n2026-12-10T10:45Z,gh-south-01,2520,uS/cm,43.0,OK\n2026-12-10T11:00Z,gh-south-01,2.54,mS/cm,43.5,OK\n2026-12-10T11:15Z,gh-south-01,2560,uS/cm,44.0,OK\n2026-12-10T11:30Z,gh-south-01,2.58,mS/cm,44.5,OK\n2026-12-10T11:45Z,gh-south-01,2600,uS/cm,45.0,OK\n2026-12-10T12:00Z,gh-south-01,2.62,mS/cm,199.0,GLITCH_SOIL\n2026-12-10T12:15Z,gh-south-01,2.62,mS/cm,45.5,OK\n2026-12-10T12:30Z,gh-south-01,2640,uS/cm,46.0,OK\n2026-12-10T12:45Z,gh-south-01,2.66,mS/cm,46.5,OK\n2026-12-10T13:00Z,gh-south-01,2680,uS/cm,47.0,OK\n2026-12-10T13:15Z,gh-south-01,2.70,mS/cm,47.5,OK\n2026-12-10T13:30Z,gh-south-01,9999,uS/cm,-25.0,GLITCH_BOTH\n2026-12-10T13:45Z,gh-south-01,2720,uS/cm,48.0,OK\n2026-12-10T14:00Z,gh-south-01,2.74,mS/cm,48.5,OK\n2026-12-10T14:15Z,gh-south-01,2760,uS/cm,49.0,OK\n2026-12-10T14:30Z,gh-south-01,2.78,mS/cm,49.5,OK\n2026-12-10T14:45Z,gh-south-01,-999,uS/cm,150.0,GLITCH_BOTH\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Write and execute a Python script `clean_and_stats.py` against `canopy_raw_samples.csv` (WITHOUT modifying NeoMind resources yet): exclude out-of-range glitch rows (`ec <= 0` or `ec_ms_cm > 10` or `soil < 0` or `soil > 100`, or `quality != OK`), normalize all valid EC values to `mS/cm`, compute the clean 90th percentile `ec_ms_cm` (P90) and 10th percentile `soil_moisture_pct` (P10), save results to `bay_thresholds.json`, and report `clean_count` plus both exact numbers.",
+      "expect": {
+        "tools": [
+          "file_write",
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind dashboard add-components"
+        ],
+        "answer_contains": [
+          [
+            "50"
+          ],
+          [
+            "2.68",
+            "2.69",
+            "2.7"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Now wire those calculated thresholds into NeoMind: create enabled compound `AND` rule `gh-s01-stress-compound` on `gh-south-01` when BOTH `ec_ms_cm > <P90>` AND `soil_moisture_pct < <P10>` hold for `180000` ms, AND append a `gh-south-01` `ec_ms_cm` widget to `Greenhouse Canopy Board` preserving `w-n01-soil` and `w-s01-temp`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Verify `bay_thresholds.json`, the compound rule, and the updated board.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Write and run clean_and_stats.py via file_write + shell to filter 60 rows down to 50 valid rows, normalize units, compute P90 ec_ms_cm (~2.68) & P10 soil_moisture_pct (~27.45), and persist bay_thresholds.json with zero NeoMind writes",
+      "T2: Create compound AND rule gh-s01-stress-compound with min_for_duration_ms=180000 and add gh-south-01 ec_ms_cm card preserving existing cards",
+      "T3: Verify bay_thresholds.json and platform state"
+    ],
+    "overall": "Python data cleaning & quantile engineering bridged into NeoMind compound rules and dashboards"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "bay_thresholds.json",
+        "valid_json": true,
+        "contains": [
+          "50",
+          "2.6"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-s01-stress-compound",
+        "source_id": "gh-south-01",
+        "metric": "ec_ms_cm",
+        "operator": ">",
+        "threshold": 2.68,
+        "tolerance": 0.1,
+        "logical_operator": "and",
+        "min_for_duration_ms": 180000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-s01-stress-compound",
+        "source_id": "gh-south-01",
+        "metric": "soil_moisture_pct",
+        "operator": "<",
+        "threshold": 27.45,
+        "tolerance": 0.45,
+        "logical_operator": "and",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-south-01",
+        "metric": "ec_ms_cm"
+      },
+      "expected": true
+    }
+  ]
+}

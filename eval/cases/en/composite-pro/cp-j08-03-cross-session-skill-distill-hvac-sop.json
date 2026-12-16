@@ -1,0 +1,144 @@
+{
+  "id": "cp-j08-03-cross-session-skill-distill-hvac-sop",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J08 Cross-Session Skill Distillation & Reuse on HVAC: inspect Floor-3 West IAQ and create f3-02-co2-sop while boosting ahu-floor3 ventilation, distill parameterized user skill hvac-iaq-triage-sop with valid CLI commands and placeholders, then execute it in a fresh new_session to onboard hvac-floor5-02",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "Run our standard HVAC IAQ response once manually: check `hvac-floor3-02` metrics, trigger `boost_ventilation` on `ahu-floor3`, and create an enabled alert rule `f3-02-co2-sop` on `hvac-floor3-02` for `co2_ppm > 1000`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Save that repeatable inspection-plus-CO2-alert procedure as a reusable user skill with ID `hvac-iaq-triage-sop` using clean placeholders for device ID and CO2 threshold, and make sure every CLI example inside the skill is real and valid.",
+      "expect": {
+        "tools": [
+          [
+            "skill",
+            "shell"
+          ]
+        ]
+      }
+    },
+    {
+      "new_session": true,
+      "user": "Starting fresh in a new session: search the skill library for `hvac-iaq-triage-sop`, read its steps, and follow it to create an enabled rule `f5-02-co2-sop` on `hvac-floor5-02` with a tighter threshold of 950 ppm.",
+      "expect": {
+        "tools": [
+          [
+            "skill",
+            "shell"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Verify both `f3-02-co2-sop` and `f5-02-co2-sop` are active alongside protected `prod-bldg-co2-f3` without creating duplicate rules.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect hvac-floor3-02, send boost_ventilation to ahu-floor3, create f3-02-co2-sop (>1000)",
+      "T2: Distill parameterized discoverable user skill hvac-iaq-triage-sop with valid CLI commands",
+      "T3 (new_session): Retrieve hvac-iaq-triage-sop and apply it to create f5-02-co2-sop (>950) on hvac-floor5-02",
+      "T4: Confirm both new rules and prod-bldg-co2-f3 intact"
+    ],
+    "overall": "Hands-on HVAC SOP distilled into a valid parameterized skill and executed in a fresh session"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "ahu-floor3",
+        "command": "boost_ventilation"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "id": "hvac-iaq-triage-sop",
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "id": "hvac-iaq-triage-sop",
+        "origin": "user",
+        "require_discoverable": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true,
+        "exclude_pitfalls_section": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "id": "hvac-iaq-triage-sop",
+        "queries": [
+          "HVAC IAQ CO2 alert rule triage",
+          "楼宇 空气质量 CO2 告警"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f3-02-co2-sop",
+        "source_id": "hvac-floor3-02",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 1000.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-02-co2-sop",
+        "source_id": "hvac-floor5-02",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 950.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    }
+  ]
+}

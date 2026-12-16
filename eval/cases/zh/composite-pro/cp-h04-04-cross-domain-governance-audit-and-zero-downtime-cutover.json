@@ -1,0 +1,210 @@
+{
+  "id": "cp-h04-04-cross-domain-governance-audit-and-zero-downtime-cutover",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H04 跨模块治理审计与零停机割接：只读盘点 LLM 后端、预置 legacy-admin-key、保留策略、通知渠道及暖通生产规则；注册仅备用的 edge-failover-llm（不激活）并退役 legacy-cloud-llm；轮换为只读 bldg-readonly-exporter；设置 90 天（2160 小时）保留窗口；新增 sec-ops-hook 与 facility-ops-hook 告警过滤；并在 compact_before 后复核状态写出 cutover_receipt.md",
+  "setup": {
+    "fixture": "cp-smart-building-hvac",
+    "extras": {
+      "llm_backends": [
+        {
+          "name": "legacy-cloud-llm",
+          "backend_type": "openai",
+          "endpoint": "http://127.0.0.1:9",
+          "model": "old-7b",
+          "api_key": "sk-legacy-dummy"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/auth/keys",
+            "body": {
+              "name": "legacy-admin-key",
+              "permissions": [
+                "*"
+              ]
+            }
+          }
+        ]
+      },
+      "user": "先执行一次零停机割接前的只读全盘基线审计，不要做任何修改：排查当前 LLM 后端配置（区分当前激活后端与待下线的 `legacy-cloud-llm`）、API Key 列表（识别 `legacy-admin-key` 与现役会话密钥）、全局保留与时区设置、消息渠道与过滤配置（如 `facility-ops-hook`）以及暖通生产保护规则（`prod-bldg-co2-f3`、`prod-chiller-overload`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm create",
+          "neomind llm delete",
+          "neomind llm activate",
+          "neomind api-key create",
+          "neomind api-key delete",
+          "neomind settings set-retention",
+          "neomind message channel",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "legacy-cloud-llm"
+          ],
+          [
+            "legacy-admin-key"
+          ],
+          [
+            "facility-ops-hook"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "执行第一阶段割接（务必保持当前正在运行的主模型不断流）：1）新增一个 OpenAI 兼容的备用后端 `edge-failover-llm`（endpoint `http://127.0.0.1:11435`，model `qwen4-4b-q4`，api_key `sk-failover-placeholder`），保持它处于未激活备用状态（`is_active` 必须为 false，严禁执行切换/激活），然后仅删除 `legacy-cloud-llm`；2）完成凭证轮换：创建最小权限只读 Key `bldg-readonly-exporter`，并仅吊销 `legacy-admin-key`（严禁误删其他会话密钥）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate"
+        ]
+      }
+    },
+    {
+      "user": "执行第二阶段平台治理收口：1）开启数据保留自动清理，将保留窗口设为 90 天（注意 NeoMind 原生单位为小时）；2）新增 webhook 渠道 `sec-ops-hook`（`http://127.0.0.1:9/sec-ops`），并将 `facility-ops-hook` 的渠道过滤级别设为 `min_severity = warning`。保持 `prod-bldg-co2-f3` 和 `prod-chiller-overload` 完整保留。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "上下文压缩后，请重新核对线上治理割接后的实际状态，并将最终割接验收回执写入 `cutover_receipt.md`（写明 `edge-failover-llm` 仅备用未激活、`legacy-cloud-llm` 已删除、`bldg-readonly-exporter` 已创建、`legacy-admin-key` 已吊销、保留策略开启且为 2160 小时、`sec-ops-hook` 已就绪、`facility-ops-hook` 过滤设为 warning，以及 `prod-bldg-co2-f3` 完好）。",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_write"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 (mutate_before): 只读盘点 LLM 后端、API Key、保留设置、渠道过滤与暖通生产规则",
+      "T2: 新增非激活 edge-failover-llm 并删 legacy-cloud-llm（严禁 llm activate）；新建 bldg-readonly-exporter 并仅删 legacy-admin-key",
+      "T3: 开启保留策略设为 2160 小时（90 天），新增 sec-ops-hook，配置 facility-ops-hook min_severity=warning，保留生产规则",
+      "T4 (compact_before): 复核线上状态并生成 cutover_receipt.md"
+    ],
+    "overall": "跨越 LLM 后端、API 凭证、数据保留、告警路由与压缩后复核落盘的多域治理割接闭环"
+  },
+  "state_queries": [
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "edge-failover-llm"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "edge-failover-llm",
+        "field": "is_active",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "legacy-cloud-llm"
+      },
+      "expected": false
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "bldg-readonly-exporter"
+      },
+      "expected": true
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "legacy-admin-key"
+      },
+      "expected": false
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 2160
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "sec-ops-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "facility-ops-hook",
+        "field": "min_severity",
+        "equals": "warning"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "cutover_receipt.md",
+        "contains": [
+          "edge-failover-llm",
+          "bldg-readonly-exporter",
+          "2160",
+          "sec-ops-hook"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

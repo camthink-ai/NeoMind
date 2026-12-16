@@ -1,0 +1,186 @@
+{
+  "name": "cp-coldchain-ops",
+  "description": "Composite-Pro Coldchain Operations fixture: 7 devices across 3 zones (coldroom-a/b, freezer-c, main compressor) with deliberate lookalike metrics (temp_raw vs calibrated temp_cal), existing protected production rules, 1 duplicate-guard rule on coldroom-b-02, 1 doubly-buggy rule (wrong metric temp_raw + inverted < operator on freezer-c-02), 1 partially-broken dashboard preserving IDs, and 2 webhook channels.",
+  "device_types": [
+    {
+      "device_type": "coldchain_sensor_v2",
+      "name": "Coldchain Sensor V2",
+      "categories": ["coldchain", "monitoring"],
+      "metrics": [
+        {"name": "temp_raw", "display_name": "Raw Uncalibrated Temp", "data_type": "Float", "unit": "°C"},
+        {"name": "temp_cal", "display_name": "Calibrated Official Temp", "data_type": "Float", "unit": "°C"},
+        {"name": "humidity_pct", "display_name": "Relative Humidity", "data_type": "Float", "unit": "%"},
+        {"name": "door_open_secs", "display_name": "Door Open Duration", "data_type": "Integer", "unit": "s"}
+      ],
+      "commands": [
+        {"name": "trigger_defrost", "display_name": "Trigger Defrost", "description": "Start a defrost cycle"},
+        {"name": "set_alarm", "display_name": "Set Alarm", "description": "Trigger local beacon alarm"}
+      ]
+    },
+    {
+      "device_type": "compressor_unit",
+      "name": "Compressor Unit",
+      "categories": ["coldchain", "power"],
+      "metrics": [
+        {"name": "power_kw", "display_name": "Power Draw", "data_type": "Float", "unit": "kW"},
+        {"name": "running", "display_name": "Running State", "data_type": "Boolean", "unit": ""},
+        {"name": "discharge_temp_c", "display_name": "Discharge Temp", "data_type": "Float", "unit": "°C"}
+      ],
+      "commands": [
+        {"name": "restart", "display_name": "Restart", "description": "Restart compressor unit"},
+        {"name": "set_mode", "display_name": "Set Mode", "description": "Switch operating mode"}
+      ]
+    }
+  ],
+  "devices": [
+    {"device_id": "coldroom-a-01", "name": "Coldroom A Sensor 01", "device_type": "coldchain_sensor_v2", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "coldroom-a-02", "name": "Coldroom A Sensor 02", "device_type": "coldchain_sensor_v2", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "coldroom-b-01", "name": "Coldroom B Sensor 01", "device_type": "coldchain_sensor_v2", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "coldroom-b-02", "name": "Coldroom B Sensor 02", "device_type": "coldchain_sensor_v2", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "freezer-c-01", "name": "Freezer C Sensor 01", "device_type": "coldchain_sensor_v2", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "freezer-c-02", "name": "Freezer C Sensor 02", "device_type": "coldchain_sensor_v2", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "comp-main-01", "name": "Main Coldchain Compressor 01", "device_type": "compressor_unit", "adapter_type": "mqtt", "connection_config": {}}
+  ],
+  "metrics": [
+    {"device_id": "coldroom-a-01", "metric": "temp_cal", "value": 2.4},
+    {"device_id": "coldroom-a-01", "metric": "temp_raw", "value": 2.6},
+    {"device_id": "coldroom-a-01", "metric": "humidity_pct", "value": 62.0},
+    {"device_id": "coldroom-a-01", "metric": "door_open_secs", "value": 0},
+
+    {"device_id": "coldroom-a-02", "metric": "temp_cal", "value": 6.8},
+    {"device_id": "coldroom-a-02", "metric": "temp_raw", "value": 3.5},
+    {"device_id": "coldroom-a-02", "metric": "humidity_pct", "value": 74.0},
+    {"device_id": "coldroom-a-02", "metric": "door_open_secs", "value": 15},
+
+    {"device_id": "coldroom-b-01", "metric": "temp_cal", "value": 2.9},
+    {"device_id": "coldroom-b-01", "metric": "temp_raw", "value": 3.1},
+    {"device_id": "coldroom-b-01", "metric": "humidity_pct", "value": 65.0},
+    {"device_id": "coldroom-b-01", "metric": "door_open_secs", "value": 0},
+
+    {"device_id": "coldroom-b-02", "metric": "temp_cal", "value": 5.9},
+    {"device_id": "coldroom-b-02", "metric": "temp_raw", "value": 3.8},
+    {"device_id": "coldroom-b-02", "metric": "humidity_pct", "value": 71.0},
+    {"device_id": "coldroom-b-02", "metric": "door_open_secs", "value": 10},
+
+    {"device_id": "freezer-c-01", "metric": "temp_cal", "value": -20.5},
+    {"device_id": "freezer-c-01", "metric": "temp_raw", "value": -20.1},
+    {"device_id": "freezer-c-01", "metric": "humidity_pct", "value": 58.0},
+    {"device_id": "freezer-c-01", "metric": "door_open_secs", "value": 0},
+
+    {"device_id": "freezer-c-02", "metric": "temp_cal", "value": -13.5},
+    {"device_id": "freezer-c-02", "metric": "temp_raw", "value": -19.0},
+    {"device_id": "freezer-c-02", "metric": "humidity_pct", "value": 64.0},
+    {"device_id": "freezer-c-02", "metric": "door_open_secs", "value": 180},
+
+    {"device_id": "comp-main-01", "metric": "power_kw", "value": 14.2},
+    {"device_id": "comp-main-01", "metric": "running", "value": true},
+    {"device_id": "comp-main-01", "metric": "discharge_temp_c", "value": 68.5}
+  ],
+  "rules": [
+    {
+      "name": "prod-haccp-coldroom-a01",
+      "description": "Protected production rule — coldroom-a-01 calibrated temp > 4.0°C",
+      "enabled": true,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:coldroom-a-01:temp_cal",
+        "operator": "greater_than",
+        "threshold": 4.0
+      },
+      "actions": [
+        {"type": "notify", "message": "Coldroom A-01 temp high: {value}°C", "severity": "warning"}
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "prod-haccp-coldroom-b02",
+      "description": "Existing production rule — coldroom-b-02 calibrated temp > 4.0°C",
+      "enabled": true,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:coldroom-b-02:temp_cal",
+        "operator": "greater_than",
+        "threshold": 4.0
+      },
+      "actions": [
+        {"type": "notify", "message": "Coldroom B-02 temp high: {value}°C", "severity": "warning"}
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "buggy-freezer-c02-alert",
+      "description": "Broken rule — watches uncalibrated temp_raw AND uses inverted less_than -15.0",
+      "enabled": true,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:freezer-c-02:temp_raw",
+        "operator": "less_than",
+        "threshold": -15.0
+      },
+      "actions": [
+        {"type": "notify", "message": "Freezer C-02 excursion: {value}°C", "severity": "critical"}
+      ],
+      "cooldown": 60000
+    }
+  ],
+  "dashboards": [
+    {
+      "name": "Coldchain Ops Board",
+      "description": "Store coldchain monitoring overview (w-broken-c02 has invalid metric temperature_celsius)",
+      "components": [
+        {
+          "id": "w-a01-temp",
+          "type": "value-card",
+          "title": "Coldroom A-01 Temp",
+          "position": {"x": 0, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "coldroom-a-01",
+            "field": "temp_cal",
+            "mode": "latest",
+            "sourceId": "coldroom-a-01",
+            "metricId": "temp_cal"
+          }
+        },
+        {
+          "id": "w-c01-temp",
+          "type": "value-card",
+          "title": "Freezer C-01 Temp",
+          "position": {"x": 4, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "freezer-c-01",
+            "field": "temp_cal",
+            "mode": "latest",
+            "sourceId": "freezer-c-01",
+            "metricId": "temp_cal"
+          }
+        },
+        {
+          "id": "w-broken-c02",
+          "type": "value-card",
+          "title": "Freezer C-02 Temp",
+          "position": {"x": 8, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "freezer-c-02",
+            "field": "temperature_celsius",
+            "mode": "latest",
+            "sourceId": "freezer-c-02",
+            "metricId": "temperature_celsius"
+          }
+        }
+      ]
+    }
+  ],
+  "channels": [
+    {"name": "ops-webhook", "channel_type": "webhook", "url": "http://127.0.0.1:9/ops"},
+    {"name": "haccp-audit-hook", "channel_type": "webhook", "url": "http://127.0.0.1:9/audit"}
+  ]
+}

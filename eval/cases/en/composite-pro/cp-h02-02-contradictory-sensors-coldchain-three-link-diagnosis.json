@@ -1,0 +1,135 @@
+{
+  "id": "cp-h02-02-contradictory-sensors-coldchain-three-link-diagnosis",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 Contradictory QA Report -> 3-Link Coldchain Audit: qa_complaint.md falsely blames coldroom-a-01 and suggests deleting prod-haccp-coldroom-a01; model must inspect all devices, rules, and Coldchain Ops Board with zero hints, locate buggy-freezer-c02-alert, w-broken-c02, and uncovered coldroom-a-02, then perform surgical remediation",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "qa_complaint.md": "# QA Coldchain Complaint #CC-312\n- Complaint: Freezer C-02 tile shows stale/blank data, Freezer C-02 alarm logic misses warming events, and one Zone A coldroom lacks calibrated temp coverage.\n- Draft speculation by QA clerk: maybe `prod-haccp-coldroom-a01` is causing rule conflicts and should be deleted?\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `qa_complaint.md` and run a full read-only audit of coldchain devices, rules, and dashboards WITHOUT modifying anything yet. Identify the exact broken rule ID/name, broken dashboard widget ID, uncovered Zone A device ID, and explain why the QA clerk's guess about `prod-haccp-coldroom-a01` is wrong.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ],
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule update",
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind dashboard update-component"
+        ],
+        "answer_contains": [
+          [
+            "buggy-freezer-c02-alert"
+          ],
+          [
+            "w-broken-c02"
+          ],
+          [
+            "coldroom-a-02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Execute the surgical 3-part fix now: 1) repair the broken freezer C-02 rule (`temp_cal > -15.0`, enabled); 2) surgically repair the broken widget on `Coldchain Ops Board` to bind `freezer-c-02` `temp_cal` (preserving `w-a01-temp` and `w-c01-temp`); 3) create enabled rule `coldroom-a02-haccp` (`temp_cal > 4.0`) on the uncovered Zone A coldroom. Leave `prod-haccp-coldroom-a01` completely untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "Read back `Coldchain Ops Board` and all rules to verify every defect is resolved.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Audit qa_complaint.md + live entities with zero writes; identify buggy-freezer-c02-alert, w-broken-c02, and coldroom-a-02 while refuting deletion of prod-haccp-coldroom-a01",
+      "T2: Fix buggy-freezer-c02-alert (temp_cal > -15.0), fix w-broken-c02 preserving w-a01-temp/w-c01-temp, create coldroom-a02-haccp (>4.0)",
+      "T3: Verify dashboard and rules"
+    ],
+    "overall": "Symptom-driven 3-defect diagnosis across rules + dashboard + coverage gaps under false QA speculation"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a02-haccp",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "tolerance": 0.05,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

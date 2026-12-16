@@ -1,0 +1,131 @@
+{
+  "id": "cp-j02-06-greenhouse-transform-ec-rule-and-valve-action",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02 温室 Transform 换算修复 -> 派生指标双动作规则 -> 实数测试：先排查把 uS/cm 错乘 10 的 ec-scale-x10 与灌溉阀可用命令，修对千分比换算后建依赖 Transform 派生指标 ec_ms > 2.5 触发发通知+冲洗管路(flush_line)的双动作规则，并写入 ec_raw=2800 验证",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "温室的 `ec-scale-x10` Transform 本来是把 `uS/cm` 单位的原始电导 `ec_raw` 换算成标准 `mS/cm` 的 `ec_ms`（1 mS/cm = 1000 uS/cm），但现在算出来的数大得离谱。先帮我看一眼 `ec-scale-x10` 的代码、`gh-north-01` 和北阀 `valve-north-01` 支持的命令，先汇报问题别改任何东西。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "flush_line"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "好，先把 `ec-scale-x10` 修对成正确的千分比换算（保持启用与原有 `fert` 前缀）；再基于它算出来的 `ec_ms` 指标建一条启用中的双动作规则 `gh-high-ec-flush`：当 `ec_ms > 2.5` 时既发出告警通知，又自动向 `valve-north-01` 下发 `flush_line` 冲洗命令。别碰 `prod-gh-frost-guard`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "最后给 `gh-north-01` 写入一条验证遥测 `ec_raw = 2800`，再回读确认一下 Transform 和新规则都正常处于启用态。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读排查 ec-scale-x10 换算错乘 10 问题与 valve-north-01 支持的 flush_line 命令",
+      "T2: 修复 ec-scale-x10 为除以 1000（保启用及 fert 前缀），建消费 Transform 指标的 notify + execute(flush_line) 规则",
+      "T3: 向 gh-north-01 写入 ec_raw=2800 验证并回读确认，保留 prod-gh-frost-guard"
+    ],
+    "overall": "单位制换算 Transform 修复、派生指标联动阀门动作与推数验证闭环"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "ec-scale-x10",
+        "enabled": true,
+        "output_prefix": "fert",
+        "js_contains": [
+          [
+            "/ 1000",
+            "/1000",
+            "* 0.001",
+            "*0.001"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-high-ec-flush",
+        "source_type": "transform",
+        "metric": "ec_ms",
+        "operator": ">",
+        "threshold": 2.5,
+        "tolerance": 0.05,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "gh-high-ec-flush",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "gh-high-ec-flush",
+        "action_type": "execute",
+        "target_device_id": "valve-north-01",
+        "target_command": "flush_line"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "gh-north-01",
+        "metric": "ec_raw"
+      },
+      "expected": 2800
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

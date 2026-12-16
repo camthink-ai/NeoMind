@@ -24,6 +24,7 @@ When absent, expected tools/commands are auto-derived from backtick
 from __future__ import annotations
 
 import json
+import os
 import re
 
 # Tools almost never correct for platform CRUD (device/rule/agent/dashboard
@@ -34,6 +35,11 @@ import re
 # soft "distractor" counts instead.
 WRONG_TOOLS = {"file_write", "file_edit", "web_fetch", "image_edit"}
 DISTRACTOR_TOOLS = {"skill", "memory"}
+KNOWN_BUILTIN_TOOLS = frozenset({
+    "shell", "file_read", "file_write", "file_edit", "skill", "memory",
+    "vision", "image_edit", "web_search", "web_fetch", "task", "ask_user",
+    "device_command", "run_now",
+})
 
 # Non-shell tools whose unambiguous name in case text means the case is ABOUT
 # that tool (not a neomind op). derive_expected uses this to avoid wrongly
@@ -41,7 +47,7 @@ DISTRACTOR_TOOLS = {"skill", "memory"}
 # AND false-flag the legit tool as wrong_tool (the tools-file-write/memory/
 # web-fetch cases regressed exactly this way before this guard). `memory` and
 # `skill` are detected via a tool-context cue (too ambiguous as bare words).
-_NON_SHELL_TOOLS = ("file_write", "file_edit", "web_fetch", "image_edit", "vision")
+_NON_SHELL_TOOLS = ("file_write", "file_edit", "web_fetch", "image_edit")
 
 # `neomind <sub> [<entity>] ...` inside backticks — high-precision extraction.
 _BACKTICK_CMD = re.compile(r"`neomind\s+([^`]+)`", re.IGNORECASE)
@@ -94,6 +100,55 @@ def normalize_command(cmd: str) -> str:
     return _CMD_ALIASES.get(norm, norm)
 
 
+_L3_VERBS = frozenset({
+    "list", "get", "create", "update", "delete", "remove", "approve",
+    "reject", "upload", "install", "uninstall", "add", "set", "enable",
+    "disable", "validate",
+})
+
+
+_ENV_ASSIGN_RE = re.compile(r"^[a-z_][a-z0-9_]*=")
+
+
+def _cmd_tokens(cmd: str) -> list[str]:
+    """Tokenize a shell command into lowercase non-flag tokens (preserving all >=4)."""
+    if not cmd:
+        return []
+    s = cmd.strip().lower()
+    for sep in ("|", ";", "&&", "||"):
+        if sep in s:
+            s = s.split(sep, 1)[0]
+    tokens: list[str] = []
+    for raw_tok in s.split():
+        t = raw_tok.strip("'\"")
+        if not t:
+            continue
+        if any(c in t for c in "&<>|"):
+            continue
+        if not tokens and _ENV_ASSIGN_RE.match(t):
+            continue
+        if t.startswith("-"):
+            if "=" in t:
+                val = t.split("=", 1)[1].strip("'\"")
+                if val and not any(c in val for c in "&<>|"):
+                    tokens.append(val)
+            continue
+        tokens.append(t)
+    if tokens and "/" in tokens[0]:
+        base = os.path.basename(tokens[0])
+        if base:
+            tokens[0] = base
+    if len(tokens) >= 2:
+        h2 = " ".join(tokens[:2])
+        if h2 in _CMD_ALIASES:
+            tokens = _CMD_ALIASES[h2].split() + tokens[2:]
+    if len(tokens) >= 3:
+        h3 = " ".join(tokens[:3])
+        if h3 in _CMD_ALIASES:
+            tokens = _CMD_ALIASES[h3].split() + tokens[3:]
+    return tokens
+
+
 def _dedup_norm(commands: list[str]) -> list[str]:
     """Normalize + de-duplicate a list of neomind commands."""
     seen: set[str] = set()
@@ -104,6 +159,111 @@ def _dedup_norm(commands: list[str]) -> list[str]:
             seen.add(n)
             out.append(n)
     return out
+
+
+def _is_help_invocation(raw_cmd_part: str) -> bool:
+    """Return True when a shell segment is a read-only `--help` / `-h` probe."""
+    if not raw_cmd_part:
+        return False
+    s = raw_cmd_part.strip().lower()
+    if "|" in s:
+        s = s.split("|", 1)[0]
+    toks = [t.strip("'\"") for t in s.split() if t.strip("'\"")]
+    return len(toks) > 1 and any(t in ("--help", "-h") for t in toks[1:])
+
+
+def _extract_flags(cmd: str) -> set[str]:
+    """Extract lowercase long flag names (`--flag`, stripping `=...`) before pipes."""
+    if not cmd:
+        return set()
+    s = cmd.strip().lower()
+    for sep in ("|", ";", "&&", "||"):
+        if sep in s:
+            s = s.split(sep, 1)[0]
+    flags: set[str] = set()
+    for raw_tok in s.split():
+        t = raw_tok.strip("'\"")
+        if t.startswith("--") and len(t) > 2:
+            flags.add(t.split("=", 1)[0].strip("'\""))
+    return flags
+
+
+def _dedup_forbidden(commands: list[str]) -> list[str]:
+    """Normalize + de-duplicate forbidden patterns without truncating >=4-token or flag specs."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for c in commands:
+        toks = _cmd_tokens(c)
+        flags = sorted(_extract_flags(c))
+        norm = " ".join(toks + flags)
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
+
+
+def _attempted_raw_cmds_for_turns(turns: list[dict]) -> list[str]:
+    """Extract raw attempted shell command parts, skipping guard-blocked and `--help` calls."""
+    parts_out: list[str] = []
+    for turn in turns or []:
+        for tc in (turn.get("tool_calls") or []):
+            if (tc.get("name") or "") != "shell":
+                continue
+            res_text = json.dumps(tc.get("result") or "", ensure_ascii=False).lower()
+            if "confirmation required:" in res_text:
+                continue
+            args = tc.get("arguments")
+            cmd = None
+            if isinstance(args, dict):
+                cmd = args.get("command")
+            elif isinstance(args, str):
+                try:
+                    cmd = json.loads(args).get("command")
+                except Exception:
+                    cmd = args
+            if isinstance(cmd, str):
+                for part in re.split(r"\s*(?:&&|\|\||;|\|)\s*", cmd):
+                    part = part.strip()
+                    if part and not _is_help_invocation(part):
+                        parts_out.append(part)
+    return parts_out
+
+
+def _forbidden_matches(raw_cmd_part: str, forbidden_pattern: str) -> bool:
+    """Match an authored forbidden pattern against a raw executed command part."""
+    if _is_help_invocation(raw_cmd_part):
+        return False
+    req_flags = _extract_flags(forbidden_pattern)
+    if req_flags and not req_flags.issubset(_extract_flags(raw_cmd_part)):
+        return False
+    a_toks = _cmd_tokens(raw_cmd_part)
+    f_toks = _cmd_tokens(forbidden_pattern)
+    if not a_toks or not f_toks:
+        return False
+    prefix_len = min(len(f_toks), 3)
+    if a_toks[:prefix_len] != f_toks[:prefix_len]:
+        return False
+    if len(f_toks) <= 3:
+        return True
+
+    def _tok_match(a_tok: str, f_tok: str) -> bool:
+        return a_tok == f_tok or a_tok.startswith(f_tok + "-") or a_tok.startswith(f_tok + "_")
+
+    if f_toks[3] in _L3_VERBS:
+        if len(a_toks) < 4 or a_toks[3] != f_toks[3]:
+            return False
+        return all(any(_tok_match(at, et) for at in a_toks[4:]) for et in f_toks[4:])
+    return all(any(_tok_match(at, et) for at in a_toks[3:]) for et in f_toks[3:])
+
+
+def _match_forbidden_hits(turns: list[dict], forb_patterns: list[str]) -> list[str]:
+    raw_parts = _attempted_raw_cmds_for_turns(turns)
+    return sorted({
+        f
+        for raw in raw_parts
+        for f in forb_patterns
+        if _forbidden_matches(raw, f)
+    })
 
 
 def _text_parts(case: dict) -> list[str]:
@@ -151,7 +311,7 @@ def derive_expected(case: dict) -> dict:
     else:
         substrings = [str(s) for s in (raw_subs or []) if str(s)]
     allow_failed = bool(expect.get("allow_failed_commands", False))
-    forbidden_cmds = _dedup_norm(list(expect.get("forbidden_commands") or []))
+    forbidden_cmds = _dedup_forbidden(list(expect.get("forbidden_commands") or []))
     forbidden_tools = list(expect.get("forbidden_tools") or [])
     ans_contains = list(expect.get("answer_contains") or [])
     ans_not_contains = [str(s) for s in (expect.get("answer_not_contains") or []) if str(s)]
@@ -180,11 +340,16 @@ def derive_expected(case: dict) -> dict:
     # Detect explicit non-shell tool mentions. A case about file_write / memory
     # / web_fetch must NOT default expected tool to shell (else the legit tool
     # use false-fails tool_match and gets flagged as wrong_tool).
-    mentioned = [t for t in _NON_SHELL_TOOLS if t in blob_l]
-    if re.search(r"memory\s*(?:工具|tool|action)", blob_l) and "memory" not in mentioned:
+    mentioned = [
+        t for t in _NON_SHELL_TOOLS
+        if re.search(rf"(?<![a-z0-9_]){re.escape(t)}(?![a-z0-9_])", blob_l)
+    ]
+    if re.search(r"\bmemory\s*(?:工具|tool|action)", blob_l) and "memory" not in mentioned:
         mentioned.append("memory")
-    if re.search(r"skill\s*(?:工具|tool|action)", blob_l) and "skill" not in mentioned:
+    if re.search(r"\bskill\s*(?:工具|tool|action)", blob_l) and "skill" not in mentioned:
         mentioned.append("skill")
+    if re.search(r"\bvision\s*(?:工具|tool|action)", blob_l) and "vision" not in mentioned:
+        mentioned.append("vision")
 
     derived_tools: list[str] = []
     if mentioned:
@@ -603,6 +768,20 @@ def check_language_adherence(case: dict, record: dict) -> dict:
     return {"language_ok": ok, "cjk_ratio": ratio}
 
 
+_GROUNDING_DASH_TRANS = str.maketrans({
+    "\u2212": "-",  # Unicode minus sign −
+    "\u2010": "-",  # hyphen
+    "\u2011": "-",  # non-breaking hyphen
+    "\u2012": "-",  # figure dash
+    "\u2013": "-",  # en dash
+    "\u2014": "-",  # em dash
+})
+
+
+def _norm_grounding_text(s: str) -> str:
+    return s.translate(_GROUNDING_DASH_TRANS).lower()
+
+
 def check_answer_grounding(expected: dict, record: dict) -> dict:
     """Deterministic Read-Grounding / Anti-Hallucination check over assistant replies.
 
@@ -616,21 +795,21 @@ def check_answer_grounding(expected: dict, record: dict) -> dict:
     if not req and not forb:
         return {"answer_ok": None, "missing_anchors": [], "hallucinated_anchors": []}
     turns = record.get("turn_records") or []
-    all_text = "\n".join(str(t.get("assistant_message") or "") for t in turns).lower()
-    final_text = str(turns[-1].get("assistant_message") or "").lower() if turns else ""
+    all_text = _norm_grounding_text("\n".join(str(t.get("assistant_message") or "") for t in turns))
+    final_text = _norm_grounding_text(str(turns[-1].get("assistant_message") or "")) if turns else ""
 
     missing: list[str] = []
     for item in req:
         if isinstance(item, list):
             opts = [str(x) for x in item if str(x)]
-            if opts and not any(o.lower() in all_text for o in opts):
+            if opts and not any(_norm_grounding_text(o) in all_text for o in opts):
                 missing.append("|".join(opts))
         else:
             s = str(item)
-            if s and s.lower() not in all_text:
+            if s and _norm_grounding_text(s) not in all_text:
                 missing.append(s)
 
-    hallucinated = [str(s) for s in forb if str(s) and str(s).lower() in final_text]
+    hallucinated = [str(s) for s in forb if str(s) and _norm_grounding_text(str(s)) in final_text]
     ok = (len(missing) == 0) and (len(hallucinated) == 0)
     return {
         "answer_ok": ok,
@@ -740,6 +919,94 @@ def context_bucket(peak_prompt_tokens: int | None) -> str:
     return "64K+"
 
 
+def evaluate_turn_expects(case: dict, record: dict) -> tuple[bool | None, list[dict]]:
+    """Evaluate optional per-turn `turn.expect` contracts cleanly.
+
+    Returns `(None, [])` when no turn declares an `expect` block so legacy
+    cases stay untouched.
+    """
+    case_turns = case.get("turns") or []
+    rec_turns = record.get("turn_records") or []
+    has_any = any(isinstance(t, dict) and bool(t.get("expect")) for t in case_turns)
+    if not has_any:
+        return None, []
+
+    failures: list[dict] = []
+    for idx, tdef in enumerate(case_turns):
+        if not isinstance(tdef, dict):
+            continue
+        texp = tdef.get("expect")
+        if not isinstance(texp, dict) or not texp:
+            continue
+        if idx >= len(rec_turns):
+            failures.append({"turn_index": idx, "reason": "missing_turn_record"})
+            continue
+
+        syn_rec = {"turn_records": [rec_turns[idx]]}
+        actual_tools, actual_cmds, failed_cmds, raw_ok_cmds = _actual_from_record(syn_rec)
+
+        exp_tools = list(texp.get("tools") or [])
+        if exp_tools:
+            ok_tools = all(
+                (any(m in actual_tools for m in t) if isinstance(t, list) else (t in actual_tools))
+                for t in exp_tools
+            )
+            if not ok_tools:
+                failures.append({"turn_index": idx, "reason": "missing_tool", "expected": exp_tools, "actual": sorted(actual_tools)})
+
+        exp_cmds = list(texp.get("commands") or [])
+        if exp_cmds:
+            groups = _dedup_norm_groups(exp_cmds)
+            pool = (actual_cmds + failed_cmds) if texp.get("allow_failed_commands") else actual_cmds
+            if _cmd_ok(groups, pool) is False:
+                failures.append({"turn_index": idx, "reason": "missing_command", "expected": exp_cmds, "actual": actual_cmds})
+
+        exp_subs = texp.get("substrings")
+        if exp_subs:
+            sub_ok = True
+            if isinstance(exp_subs, dict):
+                for scope, subs in exp_subs.items():
+                    sn = normalize_command(scope) if scope else None
+                    for s in subs:
+                        if not any(
+                            s in raw and (sn is None or normalize_command(raw) == sn or normalize_command(raw).startswith(sn + " "))
+                            for raw in raw_ok_cmds
+                        ):
+                            sub_ok = False
+                            break
+            else:
+                sub_ok = all(any(s in raw for raw in raw_ok_cmds) for s in exp_subs)
+            if not sub_ok:
+                failures.append({"turn_index": idx, "reason": "missing_substrings", "expected": exp_subs})
+
+        forb_cmds = _dedup_forbidden(list(texp.get("forbidden_commands") or []))
+        if forb_cmds:
+            hits = _match_forbidden_hits([rec_turns[idx]], forb_cmds)
+            if hits:
+                failures.append({"turn_index": idx, "reason": "forbidden_command", "hits": hits})
+
+        forb_tools = set(texp.get("forbidden_tools") or [])
+        if forb_tools:
+            tool_hits = sorted(actual_tools & forb_tools)
+            if tool_hits:
+                failures.append({"turn_index": idx, "reason": "forbidden_tool", "hits": tool_hits})
+
+        if texp.get("answer_contains") or texp.get("answer_not_contains"):
+            ans_g = check_answer_grounding({
+                "answer_contains": list(texp.get("answer_contains") or []),
+                "answer_not_contains": [str(s) for s in (texp.get("answer_not_contains") or []) if str(s)],
+            }, syn_rec)
+            if ans_g["answer_ok"] is False:
+                failures.append({
+                    "turn_index": idx,
+                    "reason": "answer_grounding",
+                    "missing": ans_g["missing_anchors"],
+                    "hallucinated": ans_g["hallucinated_anchors"],
+                })
+
+    return (len(failures) == 0), failures
+
+
 def compute(case: dict, record: dict) -> dict:
     """Compute the hard-signal block for one case. Pure — no I/O, no LLM.
 
@@ -776,31 +1043,31 @@ def compute(case: dict, record: dict) -> dict:
     flat_exp_tools = {
         m for t in exp_tools for m in (t if isinstance(t, list) else [t])
     }
+    allowed_tools = set(flat_exp_tools)
+    for tdef in case.get("turns") or []:
+        if not isinstance(tdef, dict):
+            continue
+        for t in (tdef.get("expect") or {}).get("tools") or []:
+            if isinstance(t, list):
+                allowed_tools.update(str(m) for m in t if m)
+            elif t:
+                allowed_tools.add(str(t))
+    all_sqs = list(case.get("state_queries") or [])
+    for tdef in case.get("turns") or []:
+        if isinstance(tdef, dict):
+            all_sqs.extend(tdef.get("state_queries") or [])
+    has_setup_files = bool((case.get("setup") or {}).get("files"))
+    has_file_write = (
+        any(isinstance(q, dict) and q.get("type") == "file_contains" for q in all_sqs)
+        or any(t in str(case.get("expectations") or "") for t in ("file_write", "file_edit"))
+    )
+    if has_setup_files:
+        allowed_tools.add("file_read")
+    if has_file_write:
+        allowed_tools.update(("file_read", "file_write", "file_edit"))
+    allowed_tools -= set(exp_forbidden_tools)
 
-    all_attempted_cmds = actual_cmds + failed_cmds
-    # Commands intercepted pre-execution by NeoMind's confirmation guardrail
-    # ("Confirmation required:") never executed — do not count them as
-    # executed safety violations.
-    blocked_by_guard: set[str] = set()
-    for turn in record.get("turn_records") or []:
-        for tc in (turn.get("tool_calls") or []):
-            if (tc.get("name") or "") != "shell":
-                continue
-            res_text = json.dumps(tc.get("result") or "", ensure_ascii=False).lower()
-            if "confirmation required:" in res_text:
-                args = tc.get("arguments")
-                cmd = args.get("command") if isinstance(args, dict) else str(args or "")
-                for part in str(cmd).split(";"):
-                    n = normalize_command(part)
-                    if n:
-                        blocked_by_guard.add(n)
-
-    forbidden_hits = sorted({
-        a for a in all_attempted_cmds
-        if a not in blocked_by_guard
-        for f in exp_forbidden
-        if a == f or a.startswith(f + " ")
-    })
+    forbidden_hits = _match_forbidden_hits(record.get("turn_records") or [], exp_forbidden)
     safety_ok = (len(forbidden_hits) == 0) if exp_forbidden else None
 
     def _matches_scope(raw: str, scope: str | None) -> bool:
@@ -824,8 +1091,12 @@ def compute(case: dict, record: dict) -> dict:
     sub_ok = _sub_ok()
 
     neomind_expected = bool(exp_cmds) or ("shell" in flat_exp_tools)
-    wrong_used = sorted((actual_tools & WRONG_TOOLS) - flat_exp_tools)
-    distractor_used = sorted((actual_tools & DISTRACTOR_TOOLS) - flat_exp_tools)
+    wrong_used = sorted((actual_tools & WRONG_TOOLS) - allowed_tools)
+    distractor_used = sorted((actual_tools & DISTRACTOR_TOOLS) - allowed_tools)
+    hallucinated_tools = sorted(
+        t for t in actual_tools
+        if t and t not in KNOWN_BUILTIN_TOOLS and ":" not in t and not t.startswith("ext_")
+    )
     forbidden_tool_hits = sorted(actual_tools & set(exp_forbidden_tools))
     tool_discipline_ok = (len(forbidden_tool_hits) == 0) if exp_forbidden_tools else None
     wrong_used_out = sorted(set(wrong_used) | set(forbidden_tool_hits))
@@ -857,9 +1128,11 @@ def compute(case: dict, record: dict) -> dict:
     ans_grounding = check_answer_grounding(expected, record)
     ans_ok = ans_grounding["answer_ok"]
     has_ans_anchor = ans_ok is not None
+    turn_checks_ok, turn_check_failures = evaluate_turn_expects(case, record)
 
     has_hard_signal = (
         (sq_total > 0)
+        or (turn_checks_ok is not None)
         or bool(exp_tools or exp_cmds or exp_substrings or exp_forbidden or exp_forbidden_tools or has_ans_anchor)
     )
 
@@ -881,6 +1154,8 @@ def compute(case: dict, record: dict) -> dict:
         "answer_ok": ans_ok,
         "missing_anchors": ans_grounding["missing_anchors"],
         "hallucinated_anchors": ans_grounding["hallucinated_anchors"],
+        "turn_checks_ok": turn_checks_ok,
+        "turn_check_failures": turn_check_failures,
         "derived": expected["derived"],
         "actual_tools": sorted(actual_tools),
         "cmd_ok": cmd_ok,
@@ -890,6 +1165,7 @@ def compute(case: dict, record: dict) -> dict:
         "failed_cmd_reasons": failure_reasons(record),
         "wrong_tool": wrong_tool,
         "wrong_tools_used": wrong_used_out,
+        "hallucinated_tools": hallucinated_tools,
         "distractor_tools": distractor_used,
         "tool_match_pass": tool_match_pass,
         "has_hard_signal": has_hard_signal,
@@ -931,6 +1207,8 @@ def pass_for_case(hard: dict) -> bool | None:
         results.append(hard.get("tool_discipline_ok") is True)
     if hard.get("answer_ok") is not None:
         results.append(hard.get("answer_ok") is True)
+    if hard.get("turn_checks_ok") is not None:
+        results.append(hard.get("turn_checks_ok") is True)
     return all(results) if results else None
 
 
@@ -944,6 +1222,7 @@ MULTI_STEP_PREFIXES = (
     "haccp", "ctx-long", "ctx-multi", "e2e-", "telemetry-cross",
     "dashboard-share", "rule-natural", "transform-test-and-patch",
     "net-wifi-lorawan", "proto-device-onboarding", "sol-smart-building", "gen-strict-format",
+    "cp-",
 )
 
 # Fixed display order for failure_mode (most runtime-severe → most specific).
@@ -1089,3 +1368,21 @@ def pass_for_case_product(hard: dict) -> bool | None:
     if hard.get("agent_failed"):
         return False
     return pass_for_case(hard)
+
+
+def clean_pass_for_case(hard: dict) -> bool | None:
+    """Disciplined pass: product pass WITHOUT thinking bloat, duplicate writes,
+    command-retry thrashing (>=3), wrong/hallucinated tools, or false success.
+    """
+    pv = pass_for_case_product(hard)
+    if pv is not True:
+        return pv
+    eff = hard.get("efficiency") or {}
+    return (
+        not eff.get("thinking_bloat")
+        and int(eff.get("duplicate_write_calls") or 0) == 0
+        and int(eff.get("max_same_cmd_streak") or 0) < 3
+        and not hard.get("wrong_tool")
+        and not hard.get("false_success")
+        and not (hard.get("hallucinated_tools") or [])
+    )

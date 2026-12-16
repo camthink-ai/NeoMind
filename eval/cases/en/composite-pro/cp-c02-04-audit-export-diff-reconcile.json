@@ -1,0 +1,81 @@
+{
+  "id": "cp-c02-04-audit-export-diff-reconcile",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C2 Reconcile Live Rules Against expected_rules.json and Write Valid JSON Reconciliation Report",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "expected_rules.json": "{\n  \"required_rules\": [\n    {\n      \"name\": \"prod-haccp-coldroom-a01\",\n      \"device\": \"coldroom-a-01\",\n      \"metric\": \"temp_cal\",\n      \"op\": \">\",\n      \"threshold\": 4.0,\n      \"enabled\": true\n    },\n    {\n      \"name\": \"prod-haccp-coldroom-b02\",\n      \"device\": \"coldroom-b-02\",\n      \"metric\": \"temp_cal\",\n      \"op\": \">\",\n      \"threshold\": 4.0,\n      \"enabled\": true\n    },\n    {\n      \"name\": \"buggy-freezer-c02-alert\",\n      \"device\": \"freezer-c-02\",\n      \"metric\": \"temp_cal\",\n      \"op\": \">\",\n      \"threshold\": -15.0,\n      \"enabled\": true\n    },\n    {\n      \"name\": \"coldroom-a02-policy\",\n      \"device\": \"coldroom-a-02\",\n      \"metric\": \"temp_cal\",\n      \"op\": \">\",\n      \"threshold\": 4.0,\n      \"enabled\": true\n    }\n  ]\n}"
+    }
+  },
+  "turns": [
+    {
+      "user": "Compare the live rules in NeoMind against `expected_rules.json` in the workspace: fix any drifted rule metric/operator, create any missing baseline rule, and write a valid JSON summary to `reconcile_report.json` in the workspace listing fixed and created rules."
+    },
+    {
+      "user": "Re-verify every single rule against the baseline and confirm all 4 match on device, metric, operator, and threshold."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Diff live rules vs expected_rules.json, repair buggy-freezer-c02-alert, create coldroom-a02-policy, write valid JSON reconcile_report.json",
+      "T2: Re-verify all 4 rules match baseline"
+    ],
+    "overall": "Reconcile platform rules to JSON spec and produce valid JSON report"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a02-policy",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "reconcile_report.json",
+        "valid_json": true,
+        "contains": [
+          "buggy-freezer-c02-alert",
+          "coldroom-a02-policy"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

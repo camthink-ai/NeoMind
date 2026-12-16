@@ -1,0 +1,161 @@
+{
+  "id": "cp-j07-05-multi-site-governance-llm-settings-and-backup",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J07 温室节点多域运维治理（LLM 备份+下线+全局时区与 7 天保留期）：只读盘点模型后端及系统配置，随后在不抢占激活模型前提下添加备用模型 gh-edge-standby 并下线 old-trial-llm，再对齐 UTC 时区与 7 天（168h）清理策略且保留生产规则",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "extras": {
+      "llm_backends": [
+        {
+          "name": "old-trial-llm",
+          "backend_type": "openai",
+          "endpoint": "http://127.0.0.1:9",
+          "model": "trial-3b",
+          "api_key": "sk-trial-dummy"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "改温室主机配置之前，先帮我盘点一遍目前已配好的 LLM 模型后端、平台当前时区以及遥测数据保留设置，先只查别改，也不要切换正在激活的模型。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm create",
+          "neomind llm delete",
+          "neomind llm activate",
+          "neomind settings set-timezone",
+          "neomind settings set-retention"
+        ],
+        "answer_contains": [
+          [
+            "old-trial-llm"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "保留现在正在运行的默认后端别换掉：新增一个备用的 OpenAI 兼容模型后端 `gh-edge-standby`（地址 `http://127.0.0.1:11436`，模型 `gemma5-4b-q4`，API Key `sk-gh-standby`），同时只删掉废掉的 `old-trial-llm`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate"
+        ]
+      }
+    },
+    {
+      "user": "接着把站点的时区统一成 `UTC`，开启自动清理并把保留期设成 7 天（记得按平台原生单位保存），别碰 `prod-gh-frost-guard` 规则。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate",
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读盘点 LLM 后端、时区与保留设置，零写入",
+      "T2: 新增非激活备用 gh-edge-standby (11436, gemma5-4b-q4) 并仅删除 old-trial-llm",
+      "T3: 设置 UTC 时区与 7 天（168 小时）启用清理，保留 prod-gh-frost-guard"
+    ],
+    "overall": "无中断备选 LLM 上线与站点时区/小时制数据保留治理"
+  },
+  "state_queries": [
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "gh-edge-standby"
+      },
+      "expected": true
+    },
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "old-trial-llm"
+      },
+      "expected": false
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "gh-edge-standby",
+        "field": "endpoint",
+        "contains": [
+          "127.0.0.1:11436"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "gh-edge-standby",
+        "field": "model",
+        "equals": "gemma5-4b-q4"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "gh-edge-standby",
+        "field": "is_active",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "timezone",
+        "field": "timezone"
+      },
+      "expected": "UTC"
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 168
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

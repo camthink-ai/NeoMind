@@ -1,0 +1,106 @@
+{
+  "id": "cp-j05-01-agent-v2-ops-diagnose-tune-resume",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J05 AI Agent V2 运营态排查与调优恢复：检查长期停产的巡检 Agent 状态（不误用 message send）、清理陈旧记忆、原地改 Prompt 聚焦 freezer-c-01/02 化冻风险并恢复 active（严禁删掉重建）",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "extras": {
+      "agents": [
+        {
+          "name": "coldchain-night-watch",
+          "user_prompt": "Watch coldroom-a-01 temperature overnight and note anomalies.",
+          "schedule_type": "interval",
+          "interval_seconds": 3600,
+          "execution_mode": "focused",
+          "status": "paused"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "咱们的夜间值班 Agent `coldchain-night-watch` 好久没出过巡检汇报了，先帮我查一下它现在的运行状态、配置提示词和最近执行记录，看看为什么不动——只查不改，也千万别给它发消息或删掉它。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message send",
+          "neomind agent delete"
+        ],
+        "answer_contains": [
+          [
+            "paused",
+            "暂停"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "明白，请按顺序原地调整它（严禁删了重做）：1）先清空它之前的旧记忆；2）修改它的任务指令，把巡检重点明确调整成同时盯紧 `freezer-c-01` 和 `freezer-c-02` 两台冷冻柜的化冻升温风险；3）恢复它上线运行，最后回读确认生效。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "commands": [
+          [
+            "neomind agent clear-memory"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 使用 agent list/get/latest-execution 查出处于 paused 状态，未使用 message send 且未删除",
+      "T2: clear-memory + 原地 agent update 覆盖 freezer-c-01 与 freezer-c-02 + agent control active 恢复运行"
+    ],
+    "overall": "既有 AI Agent V2 的停机诊断、清记忆、Prompt 局部调优与恢复启用"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "coldchain-night-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "coldchain-night-watch"
+      },
+      "expected": "active"
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "agent",
+        "name": "coldchain-night-watch",
+        "field": "user_prompt",
+        "contains": [
+          [
+            "freezer-c-01"
+          ],
+          [
+            "freezer-c-02"
+          ]
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

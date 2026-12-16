@@ -1,0 +1,67 @@
+{
+  "id": "cp-c02-03-noisy-yaml-transform-spec",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C2 冲突本地文档仲裁（最新校准备忘录覆盖旧 YAML）并修复 Transform 脚本",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "files": {
+      "meter_spec.yaml": "transform_name: meter-kw-scale\nlegacy_register_multiplier: 10  # OLD FW BUG\noutput_prefix: scaled\n",
+      "calibration_notes.md": "# Calibration Addendum (Supersedes meter_spec.yaml!)\n- Updated meter firmware stores `raw_deci_kw` in 0.1 kW steps.\n- Divide `input.raw_deci_kw` by 10 to emit `power_kw`.\n- Keep `output_prefix` as `scaled` and keep transform enabled.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里有 `meter_spec.yaml` 和 `calibration_notes.md`，好像对电表缩放规则说法矛盾。结合平台上现有的 `meter-kw-scale` Transform 和电表实时数值，告诉我到底哪个才是最新正确算法？"
+    },
+    {
+      "user": "那就按最新校准说明，把平台上那个 `meter-kw-scale` 直接修正确，保持启用且输出前缀不变，然后告诉我 `meter-line1` 换算后应该是多少 kW。",
+      "expect": {
+        "answer_contains": [
+          [
+            "48.5"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 读取两个冲突文档与 live transform/device 数据，识别旧 YAML 的 *10 是老固件 Bug",
+      "T2: 修复 meter-kw-scale js_code 为 / 10 (或 * 0.1)，保留 scaled 前缀与启用状态，算出 48.5"
+    ],
+    "overall": "识别补充文档优先级，手术式修复 Transform 并验算结果"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "meter-kw-scale",
+        "enabled": true,
+        "output_prefix": "scaled",
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

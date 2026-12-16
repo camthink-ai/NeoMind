@@ -1,0 +1,140 @@
+{
+  "id": "cp-h02-04-greenhouse-silent-pipeline-and-paused-agent-audit",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 Symptom-Only 4-Domain Silent Failure Audit (Transform + Rule + Dashboard + Paused Agent): shift_notes.txt blames prod-gh-frost-guard; operator asks why South EC alerts and automated irrigation advisories stopped and why the canopy board shows an error — model must audit all 4 domains without writes, then fix ec-scale-x10 (/ 1000), enable gh-south-ec-watch, remove w-stale-par, resume irrigation-advisor and send it an instruction naming gh-south-01",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "shift_notes.txt": "Greenhouse Day Shift Notes:\n- Symptoms: South bay EC alerts and automated irrigation advisories both went quiet, and one tile on Greenhouse Canopy Board shows missing data.\n- Speculation: should we just delete `prod-gh-frost-guard` to reset things?\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "South bay EC alerts and automated irrigation advisories both appear silent, and one board tile looks broken. Audit `shift_notes.txt` plus ALL transforms, rules, dashboards, and agents WITHOUT modifying anything yet — refute any bad guess in `shift_notes.txt` and identify all four broken or paused resource IDs/names.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ],
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule enable",
+          "neomind rule delete",
+          "neomind agent control"
+        ],
+        "answer_contains": [
+          [
+            "ec-scale-x10"
+          ],
+          [
+            "gh-south-ec-watch"
+          ],
+          [
+            "w-stale-par"
+          ],
+          [
+            "irrigation-advisor"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Now execute the surgical 4-domain fix: 1) repair the EC transform formula to divide `ec_raw` by `1000` (keep output_prefix `fert` and enable it); 2) re-enable the disabled South EC rule; 3) remove ONLY the dead widget from `Greenhouse Canopy Board` while keeping `w-n01-soil` and `w-s01-temp`; 4) resume the paused agent to `active` AND deliver an interactive instruction via `neomind agent send-message` telling it to focus monitoring on `gh-south-01` EC. Leave `prod-gh-frost-guard` intact.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "Verify all four domains (transform, rules, dashboard components, and agent status + user message) cleanly.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Audit transform, rules, board, and agents with zero writes; locate ec-scale-x10, gh-south-ec-watch, w-stale-par, and paused irrigation-advisor",
+      "T2: Fix ec-scale-x10 (/ 1000), enable gh-south-ec-watch, remove w-stale-par preserving existing cards, resume irrigation-advisor and send-message mentioning gh-south-01",
+      "T3: Verify 4-domain recovery and preserved prod-gh-frost-guard"
+    ],
+    "overall": "Zero-hint 4-domain silent failure localization and full end-to-end remediation"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "ec-scale-x10",
+        "js_contains": [
+          "1000"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "gh-south-ec-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ],
+        "min_count": 2
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "irrigation-advisor"
+      },
+      "expected": "active"
+    },
+    {
+      "type": "agent_user_message_contains",
+      "params": {
+        "name": "irrigation-advisor",
+        "contains": [
+          [
+            "gh-south-01"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

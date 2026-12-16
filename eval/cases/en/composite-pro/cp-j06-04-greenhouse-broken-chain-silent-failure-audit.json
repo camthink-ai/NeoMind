@@ -1,0 +1,131 @@
+{
+  "id": "cp-j06-04-greenhouse-broken-chain-silent-failure-audit",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J06 3-Layer Silent Failure Audit Across Transform, Rule, and Dashboard: trace Zone South issues cleanly first (ec-scale-x10 *10 unit error vs /1000 mS/cm, disabled gh-south-ec-watch rule, stale w-stale-par card pointing to nonexistent gh-old-09) without spoiling fixes in T1, repair all three layers preserving w-n01-soil/w-s01-temp and prod-gh-frost-guard, then ingest ec_ms_cm=3.1 to gh-south-01",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "Zone South looks completely broken across three places: our `ec_ms` transform output is orders of magnitude too high, South salinity alerts never fire, and `Greenhouse Canopy Board` still shows a spinning blank card. Audit transforms, rules, devices, and dashboard components together to diagnose all three root causes before making any changes.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule enable",
+          "neomind dashboard remove-components",
+          "neomind dashboard update"
+        ],
+        "answer_contains": [
+          [
+            "gh-south-ec-watch"
+          ],
+          [
+            "w-stale-par"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Right — fix all three bugs you just diagnosed cleanly: repair the transform unit math (keeping it enabled and preserving its prefix), get the South EC alert rule back active, and clean up that broken dashboard tile without disturbing `w-n01-soil`, `w-s01-temp`, or `prod-gh-frost-guard`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Write a verification reading `ec_ms_cm = 3.1` to `gh-south-01` and confirm all three layers are healthy.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Diagnose transform *10 bug, disabled gh-south-ec-watch, and stale w-stale-par/gh-old-09 with zero edits",
+      "T2: Fix transform (/1000), re-enable rule, remove stale card preserving w-n01-soil/w-s01-temp and prod-gh-frost-guard",
+      "T3: Ingest ec_ms_cm=3.1 on gh-south-01 and verify final healthy state"
+    ],
+    "overall": "Full-stack 3-layer silent failure root-cause discovery and non-destructive repair"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "ec-scale-x10",
+        "enabled": true,
+        "output_prefix": "fert",
+        "js_contains": [
+          [
+            "/ 1000",
+            "/1000",
+            "* 0.001",
+            "*0.001"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "gh-south-ec-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-old-09"
+      },
+      "expected": false
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "gh-south-01",
+        "metric": "ec_ms_cm"
+      },
+      "expected": 3.1
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

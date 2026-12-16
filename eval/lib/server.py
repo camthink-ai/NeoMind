@@ -336,6 +336,18 @@ class TestServer:
         url = f"{self.api_base}{path}" if path.startswith("/") else f"{self.api_base}/{path}"
         return requests.post(url, json=body, headers=self._headers(), timeout=60)
 
+    def put(self, path: str, body) -> requests.Response:
+        url = f"{self.api_base}{path}" if path.startswith("/") else f"{self.api_base}/{path}"
+        return requests.put(url, json=body, headers=self._headers(), timeout=60)
+
+    def patch(self, path: str, body) -> requests.Response:
+        url = f"{self.api_base}{path}" if path.startswith("/") else f"{self.api_base}/{path}"
+        return requests.patch(url, json=body, headers=self._headers(), timeout=60)
+
+    def delete(self, path: str) -> requests.Response:
+        url = f"{self.api_base}{path}" if path.startswith("/") else f"{self.api_base}/{path}"
+        return requests.delete(url, headers=self._headers(), timeout=60)
+
     def get(self, path: str, timeout: float = 30.0) -> requests.Response:
         url = f"{self.api_base}{path}" if path.startswith("/") else f"{self.api_base}/{path}"
         return requests.get(url, headers=self._headers(), timeout=timeout)

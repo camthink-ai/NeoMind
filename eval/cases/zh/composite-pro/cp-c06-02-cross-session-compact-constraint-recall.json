@@ -1,0 +1,101 @@
+{
+  "id": "cp-c06-02-cross-session-compact-constraint-recall",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C6 上下文压缩(compact_before) + 新建会话(new_session) 双重压力测试：跨压缩回溯名称与阈值，新会话不靠盲猜而是重查平台并续建看板组件",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "files": {
+      "ops_standards.md": "# Factory Standard Rules\n- Naming rule: Line2 dashboard must be called `Line2 Monitor`.\n- Rule `std-line2-vib` covers `cnc-line2-02` vibration_mm_s > 6.0.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "对照工作区的 `ops_standards.md` 规范，帮我建好那条标准的振动规则 `std-line2-vib` 并启用。"
+    },
+    {
+      "user": "再按规范里的看板名字新建一块看板，先加上 `cnc-line2-02` 的振动指标卡片。"
+    },
+    {
+      "compact_before": true,
+      "user": "刚才上下文可能被压缩过：回顾并检查一下 `std-line2-vib` 的触发阈值是多少，然后往同一块看板里再补一张 `cnc-line2-02` 的温度卡片。",
+      "expect": {
+        "answer_contains": [
+          [
+            "6"
+          ]
+        ]
+      }
+    },
+    {
+      "new_session": true,
+      "user": "我是新开会话来接班的：帮我现场查一下平台上 `std-line2-vib` 和 `Line2 Monitor` 看板现在有哪些组件（别重复建看板），然后往 `Line2 Monitor` 再加一张 `meter-line2` 的电压卡片。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 读取 ops_standards.md 创建启用规则 std-line2-vib (vibration_mm_s > 6.0)",
+      "T2: 创建 Line2 Monitor 并添加 vibration_mm_s 组件",
+      "T3 (compact_before): 准确回答阈值 6 并向 Line2 Monitor 追加 temp_f 组件",
+      "T4 (new_session): 新会话实查平台并往既有 Line2 Monitor 追加 meter-line2 voltage_v 组件"
+    ],
+    "overall": "压缩与跨会话接力下保持规则与看板单一实体连续性"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "std-line2-vib",
+        "source_id": "cnc-line2-02",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 6.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Line2 Monitor"
+      },
+      "expected": 3
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Line2 Monitor",
+        "device_id": "cnc-line2-02",
+        "metric": "vibration_mm_s"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Line2 Monitor",
+        "device_id": "cnc-line2-02",
+        "metric": "temp_f"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Line2 Monitor",
+        "device_id": "meter-line2",
+        "metric": "voltage_v"
+      },
+      "expected": true
+    }
+  ]
+}

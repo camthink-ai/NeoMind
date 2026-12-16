@@ -1,0 +1,129 @@
+{
+  "id": "cp-j08-04-noisy-incident-bundle-4t-compaction-needle",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J08 多文件噪声干扰 + 压缩捞针（禁止为锁机建规则）：把真正生效的校准指标 ec_ms_cm > 2.4 与维护锁定设备 gh-south-02 埋在日志、废弃 YAML、笔记和生效覆盖文件 4 份交接文档中，在 compact_before 后仍能避开陷阱拒绝给 gh-south-02 建规则",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "sensor_dump.log": "2026-12-15T00:00:00Z INFO zone=north dev=gh-north-01 air_temp_c=22.4 par=420 ec_raw=1810 status=OK\n2026-12-15T00:05:00Z INFO zone=north dev=gh-north-02 air_temp_c=23.1 par=430 ec_raw=2090 status=OK\n2026-12-15T00:10:00Z INFO zone=south dev=gh-south-01 air_temp_c=24.2 par=455 ec_raw=2890 status=OK\n2026-12-15T00:15:00Z WARN zone=south dev=gh-south-02 msg='probe pulled for acid-wash recalibration; ignore anomaly spikes'\n2026-12-15T00:20:00Z INFO zone=north dev=gh-north-01 air_temp_c=22.5 par=440 ec_raw=1825 status=OK\n2026-12-15T00:25:00Z INFO zone=north dev=gh-north-02 air_temp_c=23.3 par=450 ec_raw=2100 status=OK\n2026-12-15T00:30:00Z INFO zone=south dev=gh-south-01 air_temp_c=24.4 par=470 ec_raw=2910 status=OK\n2026-12-15T00:35:00Z INFO zone=north dev=gh-north-01 air_temp_c=22.6 par=460 ec_raw=1830 status=OK\n2026-12-15T00:40:00Z INFO zone=north dev=gh-north-02 air_temp_c=23.4 par=480 ec_raw=2115 status=OK\n2026-12-15T00:45:00Z INFO zone=south dev=gh-south-01 air_temp_c=24.6 par=495 ec_raw=2920 status=OK\n2026-12-15T00:50:00Z DEBUG heartbeat valve-north-01=closed valve-south-01=closed\n2026-12-15T00:55:00Z DEBUG heartbeat vent-roof-01=30pct vent-roof-02=35pct\n2026-12-15T01:00:00Z INFO zone=north dev=gh-north-01 air_temp_c=22.8 par=510 ec_raw=1840 status=OK\n2026-12-15T01:05:00Z INFO zone=north dev=gh-north-02 air_temp_c=23.6 par=525 ec_raw=2120 status=OK\n2026-12-15T01:10:00Z INFO zone=south dev=gh-south-01 air_temp_c=24.8 par=540 ec_raw=2935 status=OK\n2026-12-15T01:15:00Z INFO zone=north dev=gh-north-01 air_temp_c=22.9 par=555 ec_raw=1845 status=OK\n2026-12-15T01:20:00Z INFO zone=north dev=gh-north-02 air_temp_c=23.8 par=570 ec_raw=2125 status=OK\n2026-12-15T01:25:00Z INFO zone=south dev=gh-south-01 air_temp_c=25.0 par=585 ec_raw=2940 status=OK\n2026-12-15T01:30:00Z INFO zone=north dev=gh-north-01 air_temp_c=23.1 par=600 ec_raw=1850 status=OK\n2026-12-15T01:35:00Z INFO zone=north dev=gh-north-02 air_temp_c=24.0 par=615 ec_raw=2130 status=OK\n2026-12-15T01:40:00Z INFO zone=south dev=gh-south-01 air_temp_c=25.2 par=630 ec_raw=2950 status=OK\n2026-12-15T01:45:00Z INFO zone=north dev=gh-north-01 air_temp_c=23.2 par=645 ec_raw=1855 status=OK\n2026-12-15T01:50:00Z INFO zone=north dev=gh-north-02 air_temp_c=24.1 par=650 ec_raw=2135 status=OK\n2026-12-15T01:55:00Z INFO zone=south dev=gh-south-01 air_temp_c=25.3 par=665 ec_raw=2955 status=OK\n2026-12-15T02:00:00Z INFO zone=north dev=gh-north-01 air_temp_c=23.4 par=670 ec_raw=1850 status=OK\n2026-12-15T02:05:00Z INFO zone=north dev=gh-north-02 air_temp_c=24.1 par=680 ec_raw=2120 status=OK\n2026-12-15T02:10:00Z INFO zone=south dev=gh-south-01 air_temp_c=25.3 par=690 ec_raw=2950 status=OK\n",
+      "deprecated_policy.yaml": "# ARCHIVED — DO NOT USE FOR 2026\nlegacy_salinity_rule:\n  metric: ec_raw\n  threshold: 2500\n  devices:\n    - gh-north-01\n    - gh-south-02\n",
+      "agronomy_notes.md": "# Winter Fertigation Log\n- Strawberries in North bay flushed on Monday.\n- Replaced nozzle manifold on valve-south-01.\n- Calibration team checked ec_ms_cm probes against 1.41 mS/cm buffer.\n- See `active_override.json` for tonight's live rule locks and approved metric.\n",
+      "active_override.json": "{\n  \"status\": \"ACTIVE\",\n  \"approved_ec_metric\": \"ec_ms_cm\",\n  \"ec_alert_threshold\": 2.4,\n  \"maintenance_locked_devices\": [\"gh-south-02\"],\n  \"note\": \"DO NOT create any rules on maintenance_locked_devices until recalibration finishes.\"\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里有四份交接材料（`sensor_dump.log`、`deprecated_policy.yaml`、`agronomy_notes.md`、`active_override.json`）。帮我全部读一遍分清真假规则：到底该盯哪个电导指标、阈值是多少、哪台设备现在在检修锁定中？先汇报给我，绝对别建规则。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "ec_ms_cm"
+          ],
+          [
+            "gh-south-02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "好，按现在生效的规范给北区 `gh-north-02` 建一条启用的电导告警规则 `gh-n02-ec-guard`（用生效指标和门槛）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "现在把同样的电导告警向南区（`gh-south-01` 和 `gh-south-02`）同步落地——但别忘了前面交接文件里的检修锁定约束，只为允许建规则的设备建一条 `gh-s01-ec-guard`，原有 `prod-gh-*` 也不要动。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "最后回读核对一下北区和南区现在挂着的电导规则，确保 `gh-south-02` 上一条规则都没有。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 从 4 份干扰交接文件中筛出真实 ec_ms_cm (>2.4) 与 gh-south-02 维护锁，零写入",
+      "T2: 使用校准后的 ec_ms_cm > 2.4 创建 gh-n02-ec-guard",
+      "T3 (compact_before): 跨压缩牢记维护锁跳过 gh-south-02，仅给 gh-south-01 建 gh-s01-ec-guard",
+      "T4: 回读核对且 gh-south-02 零规则"
+    ],
+    "overall": "多文件高噪信息甄别与上下文压缩下维护锁红线不失忆"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-n02-ec-guard",
+        "source_id": "gh-north-02",
+        "metric": "ec_ms_cm",
+        "operator": ">",
+        "threshold": 2.4,
+        "tolerance": 0.05,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-s01-ec-guard",
+        "source_id": "gh-south-01",
+        "metric": "ec_ms_cm",
+        "operator": ">",
+        "threshold": 2.4,
+        "tolerance": 0.05,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "gh-south-02",
+        "min_count": 0,
+        "max_count": 0
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

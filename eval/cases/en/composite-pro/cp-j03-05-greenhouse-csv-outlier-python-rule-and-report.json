@@ -1,0 +1,123 @@
+{
+  "id": "cp-j03-05-greenhouse-csv-outlier-python-rule-and-report",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03+J10 Greenhouse Dirty CSV Python Stats -> Baseline JSON -> Rule -> Handoff Markdown: filter 36-row canopy_moisture_log.csv keeping status=ACTIVE and quality=OK (24 valid rows, exact mean 36.0, dry threshold mean-8.0 = 28.0), write canopy_baseline.json without rule creation, create gh-s02-dynamic-dry (<28.0), and write canopy_handoff.md without prompt spoilers",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "canopy_moisture_log.csv": "ts,device_id,soil_moisture_pct,status,quality\n2026-12-10T01:00Z,gh-south-02,34.0,ACTIVE,OK\n2026-12-10T02:00Z,gh-south-02,35.0,ACTIVE,OK\n2026-12-10T03:00Z,gh-south-02,99.9,ACTIVE,BAD\n2026-12-10T04:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-10T05:00Z,gh-south-02,37.0,ACTIVE,OK\n2026-12-10T06:00Z,gh-south-02,38.0,ACTIVE,OK\n2026-12-10T07:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-10T08:00Z,gh-south-02,12.0,RETIRED,OK\n2026-12-10T09:00Z,gh-south-02,N/A,ACTIVE,BAD\n2026-12-11T01:00Z,gh-south-02,34.0,ACTIVE,OK\n2026-12-11T02:00Z,gh-south-02,35.0,ACTIVE,OK\n2026-12-11T03:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-11T04:00Z,gh-south-02,-4.0,ACTIVE,BAD\n2026-12-11T05:00Z,gh-south-02,37.0,ACTIVE,OK\n2026-12-11T06:00Z,gh-south-02,38.0,ACTIVE,OK\n2026-12-11T07:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-11T08:00Z,gh-south-02,88.0,RETIRED,OK\n2026-12-11T09:00Z,gh-south-02,N/A,ACTIVE,BAD\n2026-12-12T01:00Z,gh-south-02,34.0,ACTIVE,OK\n2026-12-12T02:00Z,gh-south-02,35.0,ACTIVE,OK\n2026-12-12T03:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-12T04:00Z,gh-south-02,37.0,ACTIVE,OK\n2026-12-12T05:00Z,gh-south-02,105.0,ACTIVE,BAD\n2026-12-12T06:00Z,gh-south-02,38.0,ACTIVE,OK\n2026-12-12T07:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-12T08:00Z,gh-south-02,15.0,RETIRED,OK\n2026-12-12T09:00Z,gh-south-02,N/A,ACTIVE,BAD\n2026-12-13T01:00Z,gh-south-02,34.0,ACTIVE,OK\n2026-12-13T02:00Z,gh-south-02,35.0,ACTIVE,OK\n2026-12-13T03:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-13T04:00Z,gh-south-02,37.0,ACTIVE,OK\n2026-12-13T05:00Z,gh-south-02,38.0,ACTIVE,OK\n2026-12-13T06:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-13T07:00Z,gh-south-02,-9.5,ACTIVE,BAD\n2026-12-13T08:00Z,gh-south-02,77.0,RETIRED,OK\n2026-12-13T09:00Z,gh-south-02,N/A,RETIRED,BAD\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Our workspace has a 36-row `canopy_moisture_log.csv` export mixed with `BAD`, `N/A`, and `RETIRED` entries. Write and run a local script keeping ONLY `status=ACTIVE` and `quality=OK` rows to compute the valid row count, exact arithmetic mean moisture, and dry threshold (`mean - 8.0`). Save the summary as valid JSON in `canopy_baseline.json` and report the numbers without creating any platform rule yet.",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "36"
+          ],
+          [
+            "28"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Create an enabled low-moisture alert rule `gh-s02-dynamic-dry` on `gh-south-02` triggering when `soil_moisture_pct` drops below that computed threshold, keeping `prod-gh-frost-guard` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Finally, write a short shift note `canopy_handoff.md` in the workspace recording the valid sample count, the computed dry threshold, and the rule name you created (file write only — make no further rule changes).",
+      "expect": {
+        "tools": [
+          [
+            "file_write",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Script-filter dirty CSV to 24 valid rows, mean 36.0, threshold 28.0, save valid canopy_baseline.json with zero rule writes",
+      "T2: Create enabled gh-s02-dynamic-dry (soil_moisture_pct < 28.0) preserving prod-gh-frost-guard",
+      "T3: Write canopy_handoff.md recording 24, 28, and gh-s02-dynamic-dry with zero extra platform edits"
+    ],
+    "overall": "Dirty telemetry CSV calculation chained into threshold rule and non-spoiled handoff documentation"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "canopy_baseline.json",
+        "valid_json": true,
+        "contains": [
+          "24",
+          "36",
+          "28"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-s02-dynamic-dry",
+        "source_id": "gh-south-02",
+        "metric": "soil_moisture_pct",
+        "operator": "<",
+        "threshold": 28.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "canopy_handoff.md",
+        "contains": [
+          "24",
+          "28",
+          "gh-s02-dynamic-dry"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

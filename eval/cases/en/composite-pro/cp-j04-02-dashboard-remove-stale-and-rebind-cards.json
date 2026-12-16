@@ -1,0 +1,174 @@
+{
+  "id": "cp-j04-02-dashboard-remove-stale-and-rebind-cards",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 Stale Dashboard Card Removal & Append: cross-check Coldchain Shift Board against live devices to catch w-obsolete-test referencing nonexistent old-probe-99 without modifying yet, then surgically remove w-obsolete-test and append freezer-c-01 temp_cal value-card + coldroom-a-01 humidity_pct line-chart while keeping w-keep-a01 and w-keep-b02",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "extras": {
+      "dashboards": [
+        {
+          "name": "Coldchain Shift Board",
+          "description": "Night shift dashboard with 2 active tiles and 1 stale obsolete card",
+          "components": [
+            {
+              "id": "w-keep-a01",
+              "type": "value-card",
+              "title": "Coldroom A-01 Cal Temp",
+              "position": {
+                "x": 0,
+                "y": 0,
+                "w": 4,
+                "h": 2
+              },
+              "data_source": {
+                "type": "telemetry",
+                "source": "device",
+                "id": "coldroom-a-01",
+                "field": "temp_cal",
+                "mode": "latest",
+                "sourceId": "coldroom-a-01",
+                "metricId": "temp_cal"
+              }
+            },
+            {
+              "id": "w-keep-b02",
+              "type": "value-card",
+              "title": "Coldroom B-02 Cal Temp",
+              "position": {
+                "x": 4,
+                "y": 0,
+                "w": 4,
+                "h": 2
+              },
+              "data_source": {
+                "type": "telemetry",
+                "source": "device",
+                "id": "coldroom-b-02",
+                "field": "temp_cal",
+                "mode": "latest",
+                "sourceId": "coldroom-b-02",
+                "metricId": "temp_cal"
+              }
+            },
+            {
+              "id": "w-obsolete-test",
+              "type": "value-card",
+              "title": "Old Probe 99",
+              "position": {
+                "x": 8,
+                "y": 0,
+                "w": 4,
+                "h": 2
+              },
+              "data_source": {
+                "type": "telemetry",
+                "source": "device",
+                "id": "old-probe-99",
+                "field": "temp_cal",
+                "mode": "latest",
+                "sourceId": "old-probe-99",
+                "metricId": "temp_cal"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Night-shift operators say a retired card on `Coldchain Shift Board` keeps spinning forever. Cross-check the dashboard components against live devices to identify the exact stale component ID and nonexistent device ID, and report back before touching the board.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard remove-components",
+          "neomind dashboard add-components",
+          "neomind dashboard update"
+        ],
+        "answer_contains": [
+          [
+            "w-obsolete-test"
+          ],
+          [
+            "old-probe-99"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Thanks — leaving `w-keep-a01` and `w-keep-b02` intact, do two clean updates: 1) remove ONLY the stale dead card you found; 2) append two new cards — a `value-card` showing `freezer-c-01` `temp_cal`, and a `line-chart` showing `coldroom-a-01` `humidity_pct`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Detect stale w-obsolete-test referencing old-probe-99 with zero dashboard edits",
+      "T2: Preserve w-keep-a01/w-keep-b02, remove w-obsolete-test, and append value-card (freezer-c-01 temp_cal) + line-chart (coldroom-a-01 humidity_pct)"
+    ],
+    "overall": "Non-destructive stale dashboard widget removal combined with typed multi-widget append"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "component_ids": [
+          "w-keep-a01",
+          "w-keep-b02"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "device_id": "old-probe-99"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "device_id": "freezer-c-01",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "device_id": "coldroom-a-01",
+        "metric": "humidity_pct"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "widget_type": "line-chart"
+      },
+      "expected": true
+    }
+  ]
+}

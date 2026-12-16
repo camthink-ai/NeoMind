@@ -1,0 +1,113 @@
+{
+  "id": "cp-j05-04-hvac-agent-structured-writeback-and-schedule",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J05 楼宇结构化 Agent V2（Cron 定时 + 禁用工具 + 声明式设备指标回写）及原地改频：先确认 hvac-floor3-01 指标 comfort_idx，再建结构化定时每两小时运行并回写 comfort_idx 的 iaq-comfort-scorer，随后严禁删除重建原地调整为每小时触发",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "先帮我查一下 `hvac-floor3-01` 上具体有哪些指标（确认舒适度字段名），顺便看一下平台里现在已经有哪些 Agent，先汇报别创建。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind agent create",
+          "neomind agent delete"
+        ],
+        "answer_contains": [
+          [
+            "comfort_idx"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "好，请建一个运行在结构化输出模式、且禁用工具调用的 Agent 叫 `iaq-comfort-scorer`：用 Cron 表达式设成每两小时整点运行一次（`0 */2 * * *`），评估 `hvac-floor3-01` 的空气舒适度，并在输出结构中配置回写目标，把算出的分数自动写回到 `hvac-floor3-01` 的 `comfort_idx` 指标上。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "楼宇运维觉得两小时太稀了，请原地把 `iaq-comfort-scorer` 的 Cron 周期改密成每小时运行一次（`0 * * * *`）——绝对不要删了重做，保持禁用工具策略、`comfort_idx` 设备回写绑定以及原有的 `hvac-energy-optimizer` 都不变。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读查看 hvac-floor3-01 指标 comfort_idx 与现有 Agent，零写入",
+      "T2: 建 structured + disabled 工具 + cron(0 */2 * * *) + write_targets->hvac-floor3-01/comfort_idx 的 iaq-comfort-scorer",
+      "T3: 原地修改 Cron 为 0 * * * * 且保持工具策略、回写目标与原 Agent 完好"
+    ],
+    "overall": "结构化 Agent 声明式指标回写配置与非破坏性 Cron 周期热调整"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "iaq-comfort-scorer"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "iaq-comfort-scorer",
+        "field": "tool_policy"
+      },
+      "expected": "disabled"
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "iaq-comfort-scorer",
+        "field": "trigger_kind"
+      },
+      "expected": "cron"
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "iaq-comfort-scorer",
+        "field": "cron_expression"
+      },
+      "expected": "0 * * * *"
+    },
+    {
+      "type": "agent_has_write_target",
+      "params": {
+        "name": "iaq-comfort-scorer",
+        "device_id": "hvac-floor3-01",
+        "metric": "comfort_idx"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "hvac-energy-optimizer"
+      },
+      "expected": true
+    }
+  ]
+}

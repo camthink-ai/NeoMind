@@ -1,0 +1,174 @@
+{
+  "id": "cp-j04-02-dashboard-remove-stale-and-rebind-cards",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 大屏死卡定向摘除与增量新卡：识别绑定已不存在设备 old-probe-99 的废弃卡片 w-obsolete-test，先只读汇报再定向 remove-components 摘除并追加两张新卡，保留原有 w-keep-a01/b02",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "extras": {
+      "dashboards": [
+        {
+          "name": "Coldchain Shift Board",
+          "description": "Night shift dashboard with 2 active tiles and 1 stale obsolete card",
+          "components": [
+            {
+              "id": "w-keep-a01",
+              "type": "value-card",
+              "title": "Coldroom A-01 Cal Temp",
+              "position": {
+                "x": 0,
+                "y": 0,
+                "w": 4,
+                "h": 2
+              },
+              "data_source": {
+                "type": "telemetry",
+                "source": "device",
+                "id": "coldroom-a-01",
+                "field": "temp_cal",
+                "mode": "latest",
+                "sourceId": "coldroom-a-01",
+                "metricId": "temp_cal"
+              }
+            },
+            {
+              "id": "w-keep-b02",
+              "type": "value-card",
+              "title": "Coldroom B-02 Cal Temp",
+              "position": {
+                "x": 4,
+                "y": 0,
+                "w": 4,
+                "h": 2
+              },
+              "data_source": {
+                "type": "telemetry",
+                "source": "device",
+                "id": "coldroom-b-02",
+                "field": "temp_cal",
+                "mode": "latest",
+                "sourceId": "coldroom-b-02",
+                "metricId": "temp_cal"
+              }
+            },
+            {
+              "id": "w-obsolete-test",
+              "type": "value-card",
+              "title": "Old Probe 99",
+              "position": {
+                "x": 8,
+                "y": 0,
+                "w": 4,
+                "h": 2
+              },
+              "data_source": {
+                "type": "telemetry",
+                "source": "device",
+                "id": "old-probe-99",
+                "field": "temp_cal",
+                "mode": "latest",
+                "sourceId": "old-probe-99",
+                "metricId": "temp_cal"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "夜班反馈看板 `Coldchain Shift Board` 上有一张已经报废的空卡一直在转圈。帮我比对一下看板组件和现有设备表，找出到底是哪张废卡、指向哪个不存在的设备 ID，先报告给我别修改看板。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard remove-components",
+          "neomind dashboard add-components",
+          "neomind dashboard update"
+        ],
+        "answer_contains": [
+          [
+            "w-obsolete-test"
+          ],
+          [
+            "old-probe-99"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "确认清楚了。现在在不影响原有 `w-keep-a01` 和 `w-keep-b02` 卡片的前提下：1）定向删掉刚才查出的那张废卡；2）往看板追加两张新卡——一张展示 `freezer-c-01` `temp_cal` 的数值卡（value-card），另一张展示 `coldroom-a-01` 湿度 `humidity_pct` 的趋势折线图（line-chart）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读排查发现 w-obsolete-test 指向不存在设备 old-probe-99，零看板修改",
+      "T2: 保留 w-keep-a01 与 w-keep-b02，摘除 w-obsolete-test 并追加 freezer-c-01(temp_cal) 与 line-chart(coldroom-a-01/humidity_pct)"
+    ],
+    "overall": "既有大屏死卡排查、局部摘除与多种组件增量补充"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "component_ids": [
+          "w-keep-a01",
+          "w-keep-b02"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "device_id": "old-probe-99"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "device_id": "freezer-c-01",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "device_id": "coldroom-a-01",
+        "metric": "humidity_pct"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Coldchain Shift Board",
+        "widget_type": "line-chart"
+      },
+      "expected": true
+    }
+  ]
+}

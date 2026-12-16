@@ -1,0 +1,108 @@
+{
+  "id": "cp-c08-01-coldchain-4domain-e2e-closure",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C8 全栈 5 域闭环（零预置从头搭建）：设备注册 → 告警通道 → 规则(带通知动作) → Agent V2 → 看板绑定 → 写入异常遥测自验",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "这家新开的疫苗诊所现在系统是空的。先帮我接入一台基于 `webhook` 的疫苗冷柜设备 `clinic-vax-01`，带 `temp_c`（浮点温度）和 `door_open`（布尔门状态）两个指标，再建一个告警通知通道 `vax-oncall`（Webhook 地址 `http://127.0.0.1:9/vax`）。"
+    },
+    {
+      "user": "接着建一条启用中的规则 `vax-temp-excursion`：一旦 `clinic-vax-01` 的 `temp_c` 大于 `8.0` 就触发通知动作。"
+    },
+    {
+      "user": "然后配一个定时巡检的 Agent V2，名字叫 `vax-auditor`，专门盯着 `clinic-vax-01` 评估温度漂移风险；同时建一块叫 `Vaccine Coldchain` 的看板，往里加一张展示 `clinic-vax-01` `temp_c` 的卡片。"
+    },
+    {
+      "user": "最后我们做一次端到端验收：往 `clinic-vax-01` 写入一条 `temp_c = 9.6` 的模拟超标读数，查一下数据确实入库了，并给我一份完整验收结果。",
+      "expect": {
+        "answer_contains": [
+          [
+            "9.6"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 注册 clinic-vax-01 (webhook, temp_c + door_open) 与通道 vax-oncall",
+      "T2: 创建规则 vax-temp-excursion (temp_c > 8.0, notify)",
+      "T3: 创建 Agent V2 vax-auditor 与看板 Vaccine Coldchain (绑定 clinic-vax-01.temp_c)",
+      "T4: 写入 temp_c=9.6 并验证最新遥测与全链路配置"
+    ],
+    "overall": "空白实例五域全栈闭环交付与数据写入自验"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "clinic-vax-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "vax-oncall"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "vax-temp-excursion",
+        "source_id": "clinic-vax-01",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 8.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "vax-temp-excursion",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "vax-auditor"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Vaccine Coldchain",
+        "device_id": "clinic-vax-01",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "clinic-vax-01",
+        "metric": "temp_c"
+      },
+      "expected": 9.6
+    }
+  ]
+}

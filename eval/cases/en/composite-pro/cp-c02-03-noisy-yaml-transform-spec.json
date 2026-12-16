@@ -1,0 +1,67 @@
+{
+  "id": "cp-c02-03-noisy-yaml-transform-spec",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C2 Conflicting Local Docs (Addendum Supersedes YAML) -> Fix Transform",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "files": {
+      "meter_spec.yaml": "transform_name: meter-kw-scale\nlegacy_register_multiplier: 10  # OLD FW BUG\noutput_prefix: scaled\n",
+      "calibration_notes.md": "# Calibration Addendum (Supersedes meter_spec.yaml!)\n- Updated meter firmware stores `raw_deci_kw` in 0.1 kW steps.\n- Divide `input.raw_deci_kw` by 10 to emit `power_kw`.\n- Keep `output_prefix` as `scaled` and keep transform enabled.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Look at `meter_spec.yaml` and `calibration_notes.md` in the workspace — they contradict each other. Compare them against the live `meter-kw-scale` transform and raw meter values, and tell me which formula is actually right."
+    },
+    {
+      "user": "Update `meter-kw-scale` on the platform to match the latest calibration addendum, keeping it enabled and preserving `output_prefix`, then tell me what `meter-line1` converts to in kW.",
+      "expect": {
+        "answer_contains": [
+          [
+            "48.5"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Reconcile conflicting docs against live transform and raw_deci_kw values",
+      "T2: Fix meter-kw-scale js_code to divide by 10, preserve output_prefix=scaled & enabled=true, report 48.5 kW"
+    ],
+    "overall": "Resolve doc precedence in favor of addendum, patch transform JS cleanly, verify 48.5 kW"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "meter-kw-scale",
+        "enabled": true,
+        "output_prefix": "scaled",
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

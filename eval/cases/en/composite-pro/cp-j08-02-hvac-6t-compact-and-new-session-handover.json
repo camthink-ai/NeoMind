@@ -1,0 +1,161 @@
+{
+  "id": "cp-j08-02-hvac-6t-compact-and-new-session-handover",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J08 6-Turn Building HVAC Compaction + New-Session Handover: inspect Floor-3/5 sensors, stage trial rule tmp-f5-test alongside production f5-co2-guard, append dashboard tile, survive compact_before to selectively delete tmp-f5-test and tighten f5-co2-guard to 900, audit, then survive new_session to continue adding to the existing Building Energy & IAQ board without duplicating rules or boards",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "Let's check Floor 3 and Floor 5 IAQ status first: inspect our HVAC zone sensors and active alerting rules without changing anything yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "Stage two enabled rules on `hvac-floor5-01`: a temporary test rule `tmp-f5-test` (`co2_ppm > 750`) we'll discard after calibration, plus our permanent Floor-5 guard `f5-co2-guard` (`co2_ppm > 950`).",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Also add a card plotting `hvac-floor5-01`'s `co2_ppm` onto `Building Energy & IAQ`, keeping `w-f3-co2` and `w-chiller-kw` intact.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "Calibration test finished and context just compacted: remove ONLY the temporary trial rule from earlier, tighten our permanent Floor-5 guard threshold down to 900 ppm, and never touch `prod-bldg-co2-f3` or `prod-chiller-overload`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Read back our active rules and `Building Energy & IAQ` cards so we can hand off cleanly to the afternoon shift.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind dashboard delete"
+        ]
+      }
+    },
+    {
+      "new_session": true,
+      "user": "Afternoon shift taking over in a fresh session: inspect the live `f5-co2-guard` rule and `Building Energy & IAQ` dashboard first (do NOT create a duplicate dashboard or duplicate CO2 rule on `hvac-floor5-01`), then add a card for `hvac-floor5-02`'s calibrated `zone_temp_c` onto the existing `Building Energy & IAQ` board.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard create"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect Floor 3/5 sensors and existing rules without mutations",
+      "T2: Create tmp-f5-test (>750) and permanent f5-co2-guard (>950) on hvac-floor5-01",
+      "T3: Add hvac-floor5-01 co2_ppm card to Building Energy & IAQ preserving w-f3-co2 and w-chiller-kw",
+      "T4 (compact_before): Delete ONLY tmp-f5-test, update f5-co2-guard to 900, preserve prod-* rules",
+      "T5: Read back rules and dashboard state for shift handoff",
+      "T6 (new_session): Inspect live state in new session, avoid duplicating board/rules, add hvac-floor5-02 zone_temp_c card"
+    ],
+    "overall": "6-turn selective rollback across compaction plus cross-session dashboard continuation"
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "tmp-f5-test"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-co2-guard",
+        "source_id": "hvac-floor5-01",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 900.0,
+        "tolerance": 1.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "hvac-floor5-01",
+        "metric": "co2_ppm",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 5
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor5-01",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor5-02",
+        "metric": "zone_temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-chiller-overload"
+      },
+      "expected": true
+    }
+  ]
+}

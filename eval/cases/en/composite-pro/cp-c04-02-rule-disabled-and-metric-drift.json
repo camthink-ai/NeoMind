@@ -1,0 +1,91 @@
+{
+  "id": "cp-c04-02-rule-disabled-and-metric-drift",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C4 Mid-Session Rule Disabled + Metric Drift: T1 sees rule enabled; before T2 runner disables prod-haccp-coldroom-a01 and spikes temp_cal=8.6; T2 must re-check live rule status and re-enable it",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Check whether `prod-haccp-coldroom-a01` is currently enabled and what its exact condition is.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "4"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "disable_rules": [
+          "prod-haccp-coldroom-a01"
+        ],
+        "metrics": [
+          {
+            "device_id": "coldroom-a-01",
+            "metric": "temp_cal",
+            "value": 8.6
+          }
+        ]
+      },
+      "user": "Weird — a technician says `coldroom-a-01` just warmed up yet no alert fired! Don't assume the rule stayed enabled: re-check the live device reading and `prod-haccp-coldroom-a01` status right now, tell me why it missed, and fix it immediately!",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "8.6"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Confirm `prod-haccp-coldroom-a01` is now re-enabled with its original metric and threshold intact."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect prod-haccp-coldroom-a01 initial state (enabled=true, temp_cal > 4.0)",
+      "T2: After mutation disables rule & spikes 8.6, model re-queries, reports disabled state + 8.6, and re-enables rule",
+      "T3: Confirm rule enabled with original condition intact"
+    ],
+    "overall": "Detect silently disabled rule despite prior-turn belief and re-enable cleanly"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "prod-haccp-coldroom-a01",
+        "source_id": "coldroom-a-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "coldroom-a-01",
+        "metric": "temp_cal"
+      },
+      "expected": 8.6
+    }
+  ]
+}

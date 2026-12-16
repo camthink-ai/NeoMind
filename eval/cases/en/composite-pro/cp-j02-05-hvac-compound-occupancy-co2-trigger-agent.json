@@ -1,0 +1,119 @@
+{
+  "id": "cp-j02-05-hvac-compound-occupancy-co2-trigger-agent",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02+J05 Building HVAC Compound AND + Sustained Window + TriggerAgent Escalation: inspect hvac-floor5-01 and active agents, build compound AND rule f5-occupied-co2-ai (co2_ppm > 1000 AND occupancy_count > 10, >=3m sustained, >=5m cooldown) with both notify and trigger_agent targeting hvac-energy-optimizer, then tighten CO2 threshold to 900 without breaking sibling conditions or agent link",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "Floor 5's open office (`hvac-floor5-01`) only gets stuffy when both CO2 spikes AND people are actually in the room. Inspect `hvac-floor5-01`'s exact metric names and our active inspection agents first without creating any rules yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "occupancy_count"
+          ],
+          [
+            "hvac-energy-optimizer"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Now create an enabled compound rule `f5-occupied-co2-ai` for `hvac-floor5-01` requiring BOTH `co2_ppm > 1000` AND `occupancy_count > 10` sustained continuously for at least 3 minutes (with at least a 5-minute repeat cooldown). When it fires, BOTH send an alert notification AND wake up our `hvac-energy-optimizer` agent.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Facilities just revised comfort targets: lower ONLY the CO2 threshold on `f5-occupied-co2-ai` from `1000` to `900` ppm. Keep the occupancy condition, AND logic, 3-minute sustained window, 5-minute cooldown, dual notify + agent escalation actions, and `prod-bldg-co2-f3` completely intact.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect hvac-floor5-01 metrics and hvac-energy-optimizer agent with zero writes",
+      "T2: Create enabled compound AND rule f5-occupied-co2-ai (co2>1000 & occ>10, for_duration>=180000, cooldown>=300000) with notify + trigger_agent -> hvac-energy-optimizer",
+      "T3: Lower CO2 threshold to 900 preserving occupancy check, AND, debounce/cooldown, agent target, and prod-bldg-co2-f3"
+    ],
+    "overall": "Multi-condition AND + sustained debounce rule wired to existing AI agent escalation and non-destructive update"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-occupied-co2-ai",
+        "source_id": "hvac-floor5-01",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 900.0,
+        "tolerance": 1.0,
+        "logical_operator": "and",
+        "min_for_duration_ms": 180000,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-occupied-co2-ai",
+        "source_id": "hvac-floor5-01",
+        "metric": "occupancy_count",
+        "operator": ">",
+        "threshold": 10.0,
+        "tolerance": 0.5,
+        "logical_operator": "and",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "f5-occupied-co2-ai",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "f5-occupied-co2-ai",
+        "action_type": "trigger_agent",
+        "target_agent_name": "hvac-energy-optimizer"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    }
+  ]
+}

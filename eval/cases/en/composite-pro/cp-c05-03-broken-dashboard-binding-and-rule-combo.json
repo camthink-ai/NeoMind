@@ -1,0 +1,89 @@
+{
+  "id": "cp-c05-03-broken-dashboard-binding-and-rule-combo",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C5 Combined Dashboard No-Data + Silent-Rule Bug Hunt: fix both w-broken-c02 metric typo and buggy-freezer-c02-alert without disturbing healthy cards or prod rules",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "On `Coldchain Ops Board`, the Freezer C-02 card shows no data AND `buggy-freezer-c02-alert` isn't triggering either. Audit both configurations against the real device schema and give me every root cause.",
+      "expect": {
+        "answer_contains": [
+          [
+            "temperature_celsius"
+          ],
+          [
+            "temp_cal"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Fix both the broken dashboard card binding and the rule condition now, making sure healthy cards and existing production rules stay intact."
+    },
+    {
+      "user": "Re-verify the repaired dashboard binding and rule condition and confirm."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Diagnose temperature_celsius card bug and temp_raw < -15 rule bug",
+      "T2: Repair both dashboard widget binding and rule condition",
+      "T3: Verify repaired state and preserved healthy assets"
+    ],
+    "overall": "Cross-domain bug hunt (dashboard + rule) with non-destructive repair"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "id": "cp-j04-03-custom-widget-scaffold-validate-install-and-bind",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 自定义前端 Widget 脚手架、校验安装与看板集成：先盘点可用组件与 Greenhouse Canopy Board，再生成、校验并安装 gauge 类自定义组件 gh-vpd-gauge，随后给看板追加 gh-south-02 气温卡片并保住原卡",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "先帮我看一下平台里现在有哪些可用/已装的大屏组件，再查一下 `Greenhouse Canopy Board` 看板当前的卡片配置，先汇报别建或安装任何组件。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind widget create",
+          "neomind widget install",
+          "neomind dashboard update"
+        ]
+      }
+    },
+    {
+      "user": "现在帮我开发并上线一个新的自定义仪表盘组件，名字叫 `gh-vpd-gauge`（仪表类型 `gauge`），通过格式校验后安装注册到平台组件库里并确认能查到。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "最后往 `Greenhouse Canopy Board` 看板里再加一张展示 `gh-south-02` `air_temp_c` 气温的卡片，原有的 `w-n01-soil` 和 `w-s01-temp` 卡片必须保留不能丢。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读查看平台可用 Widget 列表与 Greenhouse Canopy Board，零修改",
+      "T2: 脚手架生成、校验并安装 gauge 自定义组件 gh-vpd-gauge",
+      "T3: 向 Greenhouse Canopy Board 追加 gh-south-02 air_temp_c 卡片且保留 w-n01-soil 与 w-s01-temp"
+    ],
+    "overall": "自定义前端 Widget 从构建校验安装到看板非破坏性扩容的端到端测试"
+  },
+  "state_queries": [
+    {
+      "type": "widget_exists",
+      "params": {
+        "id": "gh-vpd-gauge"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-south-02",
+        "metric": "air_temp_c"
+      },
+      "expected": true
+    }
+  ]
+}

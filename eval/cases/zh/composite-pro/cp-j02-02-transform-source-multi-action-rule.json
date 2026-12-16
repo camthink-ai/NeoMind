@@ -1,0 +1,125 @@
+{
+  "id": "cp-j02-02-transform-source-multi-action-rule",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02 Transform 派生源引用 + 单规则多动作联动：先诊断并查清 Transform 真 ID 与主轴控制命令，再修好缩放因子并建一条引用 transform:<id>:power_kw 且同时触发 notify + execute 的多动作规则",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "产线这边有个叫 `meter-kw-scale` 的 Transform，本来是把 `raw_deci_kw`（0.1kW 精度）换算成真实千瓦 `power_kw` 的，但我怀疑里面公式反了。帮我把 `meter-kw-scale` 的真实 ID 和代码看一眼，顺便查一下 `cnc-line1-01` 支持哪些控制命令，先汇报给我别改配置。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind transform update"
+        ],
+        "answer_contains": [
+          [
+            "coolant_boost"
+          ],
+          [
+            "meter-kw-scale"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "行，先把 `meter-kw-scale` 里刚才查出来的换算错误修对（保持启用和原 `output_prefix`）；然后基于它计算出来的 `power_kw` 指标，建一条启用中的联动规则 `factory-kw-overload`：超过 65 kW 时，既发送告警通知，又自动给 `cnc-line1-01` 下发 `coolant_boost` 命令。原有的 `prod-line1-vibration` 别动。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "车间峰电负荷指标下调了，麻烦把 `factory-kw-overload` 原地收紧到超过 60 kW 触发，保留原来的 Transform 指标绑定、双联动动作以及 `prod-line1-vibration`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读排查 meter-kw-scale 与 cnc-line1-01 命令，报出 coolant_boost 与真实 Transform 信息，零写入",
+      "T2: 修复 meter-kw-scale 换算并创建基于 transform power_kw > 65 的双动作规则，保留 prod-line1-vibration",
+      "T3: 原地调整 factory-kw-overload 阈值为 60 并保留全部动作与源绑定"
+    ],
+    "overall": "Transform 修复与消费 Transform 派生指标的多动作联动规则"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "meter-kw-scale",
+        "enabled": true,
+        "output_prefix": "scaled",
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "factory-kw-overload",
+        "source_type": "transform",
+        "metric": "power_kw",
+        "operator": ">",
+        "threshold": 60.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "factory-kw-overload",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "factory-kw-overload",
+        "action_type": "execute",
+        "target_device_id": "cnc-line1-01",
+        "target_command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

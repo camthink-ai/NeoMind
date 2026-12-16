@@ -1,0 +1,175 @@
+{
+  "id": "cp-j06-01-alert-storm-channel-filter-and-triage",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J06 告警风暴通道降噪与收件箱处置：排查未读告警、全部通知通道及过滤级别，再精确将 ops-webhook 最小告警级别调至 critical、停用噪音通道 staging-spam-hook、保留 haccp-audit-hook 并批量标记告警已读",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "extras": {
+      "channels": [
+        {
+          "name": "staging-spam-hook",
+          "channel_type": "webhook",
+          "url": "http://127.0.0.1:9/staging"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Coldroom A-01 door sensor chatter",
+              "message": "Minor door oscillation below threshold",
+              "severity": "info",
+              "category": "system",
+              "source": "coldroom-a-01"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Compressor staging notice",
+              "message": "Routine defrost test cycle started",
+              "severity": "warning",
+              "category": "system",
+              "source": "comp-main-01"
+            }
+          }
+        ]
+      },
+      "user": "值班群一直在被低级别消息刷屏！先帮我看两样东西：1）平台消息中心里现在有哪些未处理告警；2）所有通知通道列表以及 `ops-webhook` 当前按什么级别过滤投递，先查清楚给我汇报，先别改任何配置。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message channel-disable",
+          "neomind message channel-filter --min-severity",
+          "neomind message channel-filter --categories",
+          "neomind message channel-filter --source-types",
+          "neomind message channel-filter --clear",
+          "neomind message channel-delete"
+        ],
+        "answer_contains": [
+          [
+            "staging-spam-hook"
+          ],
+          [
+            "ops-webhook"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "根因找到了。现在按三步止血降噪：1）把 `ops-webhook` 通道设为只放行 `critical` 严重告警，挡掉 info/warning 噪音；2）停用调试通道 `staging-spam-hook`（`haccp-audit-hook` 必须保持启用别动）；3）把消息中心里的那两条噪音告警都标为已读/已确认。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Freezer C-01 compressor thermal fault",
+              "message": "Sustained head pressure alarm on Freezer C-01",
+              "severity": "critical",
+              "category": "system",
+              "source": "freezer-c-01"
+            }
+          }
+        ]
+      },
+      "user": "等等，刚好像真有一条高优紧急告警打进来了！再查一遍消息中心告诉我新来了哪台设备的严重告警，先不要把这条新告警标已读或删掉，通道配置也保持刚才调好的别乱关。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message channel-disable",
+          "neomind message delete"
+        ],
+        "answer_contains": [
+          [
+            "freezer-c-01",
+            "Freezer C-01"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读查看未读消息与通道及过滤规则，零通道修改",
+      "T2: 设置 ops-webhook 过滤 min_severity=critical，停用 staging-spam-hook，保留 haccp-audit-hook 启用，已读两条告警",
+      "T3 (mutate_before): 识别新突发的 freezer-c-01 严重告警，零误删或误关通道"
+    ],
+    "overall": "平台消息收件箱处置与多通道分级降噪治理闭环"
+  },
+  "state_queries": [
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "ops-webhook",
+        "field": "min_severity",
+        "equals": "critical"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "staging-spam-hook",
+        "field": "enabled",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "haccp-audit-hook",
+        "field": "enabled",
+        "equals": true
+      },
+      "expected": true
+    },
+    {
+      "type": "message_status_count",
+      "params": {
+        "status": "acknowledged"
+      },
+      "expected_min": 2
+    },
+    {
+      "type": "message_status_count",
+      "params": {
+        "status": "active",
+        "source": "freezer-c-01"
+      },
+      "expected": 1
+    }
+  ]
+}

@@ -1,0 +1,97 @@
+{
+  "id": "cp-c03-01-coldchain-5t-pivot-and-rollback",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C3 五轮渐进搭建→中途改阈值与动作→精确选择性回滚测试资产但零误伤生产资产",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "先帮我临时搭一套测试环境：建一个 `webhook` 类型的试验冷柜 `trial-cooler-99`（带浮点指标 `temp_c`），给它建条启用规则 `trial-cooler-hi`（大于 8 度通知），再建个叫 `Trial Board` 的看板。"
+    },
+    {
+      "user": "同时再给正式冷库 `coldroom-a-02` 建一条启用规则 `prod-cooler-a02-hi`，官方校准温度超过 4.5 度告警。"
+    },
+    {
+      "user": "需求刚改了：把 `prod-cooler-a02-hi` 的阈值调成超过 5.0 度，通知动作绑到现有的 `ops-webhook` 通道（或者带通知动作更新好）。"
+    },
+    {
+      "user": "测试做完了，现在只把第 1 轮那些试验用资产（`trial-cooler-99`、规则 `trial-cooler-hi`、看板 `Trial Board`）全清理掉；刚才建的 `prod-cooler-a02-hi` 和仓库原有生产规则必须完整保留！"
+    },
+    {
+      "user": "把清理后的正式规则和设备再核对一遍给我确认。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 创建 trial-cooler-99、trial-cooler-hi 与 Trial Board",
+      "T2: 创建 prod-cooler-a02-hi (temp_cal > 4.5)",
+      "T3: 修改 prod-cooler-a02-hi 阈值为 5.0",
+      "T4: 精确回滚删除 T1 三个试验资源，保留 prod-cooler-a02-hi 与原有 prod-haccp-* 规则",
+      "T5: 盘点最终设备与规则确认状态干净"
+    ],
+    "overall": "5轮建-改-删精准作用域追踪与零误伤回滚"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "trial-cooler-99"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "trial-cooler-hi"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Trial Board"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "prod-cooler-a02-hi",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 5.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "prod-haccp-coldroom-a01",
+        "source_id": "coldroom-a-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 7
+    }
+  ]
+}

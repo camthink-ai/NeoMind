@@ -1,0 +1,97 @@
+{
+  "id": "cp-c02-02-shift-log-anomaly-to-device-and-rule",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C2 Noisy Log Triage -> Onboard Device -> Replay Latest Anomaly -> Baseline+15% Rule",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "edge_gateway.log": "2026-12-14T08:00:01Z INFO gateway-01 poll dev=pump-north-02 metric=pressure_kpa val=120.0 status=ok\n2026-12-14T08:01:01Z INFO gateway-01 poll dev=pump-north-01 metric=pressure_kpa val=118.0 status=ok\n2026-12-14T08:02:05Z WARN gateway-01 note=legacy mapping pump-north-01 moved to lab\n2026-12-14T08:03:01Z INFO gateway-01 poll dev=pump-north-02 metric=pressure_kpa val=120.0 status=ok\n2026-12-14T08:04:12Z ERROR gateway-01 spike dev=pump-north-02 metric=pressure_kpa val=184.5 baseline=120.0 code=OVERPRESSURE\n2026-12-14T08:05:00Z INFO gateway-01 heartbeat ok\n",
+      "sensor_map.json": "{\n  \"devices\": {\n    \"pump-north-01\": {\n      \"display_name\": \"Lab Pump Retired\",\n      \"retired\": true\n    },\n    \"pump-north-02\": {\n      \"display_name\": \"North Booster Pump 02\",\n      \"adapter\": \"webhook\",\n      \"metric\": \"pressure_kpa\",\n      \"unit\": \"kPa\",\n      \"baseline\": 120.0\n    }\n  }\n}"
+    }
+  },
+  "turns": [
+    {
+      "user": "Inspect `edge_gateway.log` and `sensor_map.json` in the workspace. Identify which active device reported `OVERPRESSURE`, its spike value, and its baseline reading. Report the findings first.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "answer_contains": [
+          [
+            "pump-north-02"
+          ],
+          [
+            "184.5"
+          ],
+          [
+            "120"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Onboard that active fault device into NeoMind (keep its exact ID from `sensor_map.json`, using webhook with the matching metric), and write its latest spike reading from the log so we verify telemetry ingestion."
+    },
+    {
+      "user": "Finally, create an enabled rule named `pump-n02-overpressure` whose threshold equals 15% above the baseline in the log."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Parse both workspace files to identify pump-north-02, spike 184.5, baseline 120.0",
+      "T2: Register pump-north-02 (webhook) and write pressure_kpa=184.5",
+      "T3: Compute baseline + 15% = 138.0 and create enabled rule pump-n02-overpressure"
+    ],
+    "overall": "Log root-cause extraction + onboarding + anomaly ingestion + computed percentage threshold rule"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pump-north-02"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pump-north-01"
+      },
+      "expected": false
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "pump-north-02",
+        "metric": "pressure_kpa"
+      },
+      "expected": 184.5
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "pump-n02-overpressure",
+        "source_id": "pump-north-02",
+        "metric": "pressure_kpa",
+        "operator": ">",
+        "threshold": 138.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

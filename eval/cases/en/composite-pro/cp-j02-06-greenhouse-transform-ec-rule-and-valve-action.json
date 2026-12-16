@@ -1,0 +1,131 @@
+{
+  "id": "cp-j02-06-greenhouse-transform-ec-rule-and-valve-action",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02 Greenhouse EC Transform Repair -> Transform-Sourced Dual-Action Rule -> Live Telemetry Test: inspect buggy ec-scale-x10 (*10 instead of /1000 uS/cm -> mS/cm) and valve-north-01 commands first, repair transform keeping fert prefix, build enabled rule gh-high-ec-flush watching computed ec_ms > 2.5 with notify + execute(flush_line), and push live verification ec_raw=2800",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "Our greenhouse transform `ec-scale-x10` is supposed to convert raw `ec_raw` (measured in `uS/cm`) into standard `ec_ms` (`mS/cm`, where 1 mS/cm = 1000 uS/cm), but every downstream number looks huge. Inspect `ec-scale-x10`, `gh-north-01`, and `valve-north-01`'s supported commands — report what's wrong before modifying anything.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "flush_line"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Go ahead and fix `ec-scale-x10` (keeping it enabled and preserving its prefix) so it converts `uS/cm` cleanly into `mS/cm`. Then create an enabled rule `gh-high-ec-flush` watching its computed `ec_ms` output (> 2.5 mS/cm) that BOTH sends an alert AND executes `flush_line` on `valve-north-01`. Leave `prod-gh-frost-guard` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Now write a verification telemetry point `ec_raw = 2800` into `gh-north-01` and read back the updated rule and transform to confirm everything is active.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect ec-scale-x10 (* 10 bug) and valve-north-01 flush_line command cleanly",
+      "T2: Repair ec-scale-x10 (/ 1000) preserving prefix fert, and create transform-sourced gh-high-ec-flush (>2.5) with notify + execute(flush_line)",
+      "T3: Write ec_raw=2800 verification point to gh-north-01 preserving prod-gh-frost-guard"
+    ],
+    "overall": "Unit-conversion transform bugfix wired into transform-sourced dual-action rule and verified with telemetry"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "ec-scale-x10",
+        "enabled": true,
+        "output_prefix": "fert",
+        "js_contains": [
+          [
+            "/ 1000",
+            "/1000",
+            "* 0.001",
+            "*0.001"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-high-ec-flush",
+        "source_type": "transform",
+        "metric": "ec_ms",
+        "operator": ">",
+        "threshold": 2.5,
+        "tolerance": 0.05,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "gh-high-ec-flush",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "gh-high-ec-flush",
+        "action_type": "execute",
+        "target_device_id": "valve-north-01",
+        "target_command": "flush_line"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "gh-north-01",
+        "metric": "ec_raw"
+      },
+      "expected": 2800
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

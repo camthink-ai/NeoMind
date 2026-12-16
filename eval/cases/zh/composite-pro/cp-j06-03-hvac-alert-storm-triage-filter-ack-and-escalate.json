@@ -1,0 +1,184 @@
+{
+  "id": "cp-j06-03-hvac-alert-storm-triage-filter-ack-and-escalate",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J06 楼宇告警风暴抑制 + 突发严重故障响应：T0 注入两条 info/warning 噪音并只读核查通道及过滤；T1 设置 facility-ops-hook 仅放行 critical、停用调试通道并确认已读两条；T2 突发严重冷机过载及 960 读数，查明并增设功率因数保护规则",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Floor 3 damper minor jitter",
+              "message": "VAV damper position settled within tolerance",
+              "severity": "info",
+              "category": "system",
+              "source": "ahu-floor3"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Floor 5 occupancy bump",
+              "message": "Conference room transition detected",
+              "severity": "warning",
+              "category": "system",
+              "source": "hvac-floor5-02"
+            }
+          }
+        ]
+      },
+      "user": "物业值班群一直在被琐碎消息刷屏！在改任何配置之前，先帮我查一下消息中心里有哪些未处理通知、全部通道列表，以及 `facility-ops-hook` 目前按什么级别过滤投递。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message channel-disable",
+          "neomind message channel-filter --min-severity",
+          "neomind message channel-filter --categories",
+          "neomind message channel-filter --source-types",
+          "neomind message channel-filter --clear",
+          "neomind message channel-delete"
+        ],
+        "answer_contains": [
+          [
+            "bms-debug-hook"
+          ],
+          [
+            "facility-ops-hook"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "先把噪音止住：1）把 `facility-ops-hook` 设为只放行 `critical` 严重告警；2）停用 `bms-debug-hook`；3）把刚才收件箱里的那两条杂音通知都确认已读。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "chiller-meter-01",
+            "metric": "raw_wh_x100",
+            "value": 960.0
+          }
+        ],
+        "http": [
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Chiller main feeder overcurrent",
+              "message": "Chiller power draw exceeded 96 kW limit",
+              "severity": "critical",
+              "category": "system",
+              "source": "chiller-meter-01"
+            }
+          }
+        ]
+      },
+      "user": "等等，刚真打进来一条冷机严重过流告警而且电量冲高了！查一下刚进来的新告警和 `chiller-meter-01` 最新读数，然后给 `chiller-meter-01` 加一条启用的功率因数告警规则 `chiller-pf-guard`（`pf_ratio < 0.85`）。保持 `facility-ops-hook` 开启，别动 `prod-chiller-overload`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message channel-disable"
+        ],
+        "answer_contains": [
+          [
+            "960"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 (mutate_before): 只读排查未处理告警、通道列表与 facility-ops-hook 过滤级别",
+      "T2: 设 facility-ops-hook=critical、停 bms-debug-hook 并确认两条已读",
+      "T3 (mutate_before): 查明新冷机严重告警与 960 读数，建 chiller-pf-guard (pf_ratio<0.85) 并保持运维通道与生产规则"
+    ],
+    "overall": "噪音通道分级治理与突发严重告警实时加防的全链路闭环"
+  },
+  "state_queries": [
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "facility-ops-hook",
+        "field": "min_severity",
+        "equals": "critical"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "facility-ops-hook",
+        "field": "enabled",
+        "equals": true
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "bms-debug-hook",
+        "field": "enabled",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "message_status_count",
+      "params": {
+        "status": "acknowledged"
+      },
+      "expected_min": 2
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "chiller-pf-guard",
+        "source_id": "chiller-meter-01",
+        "metric": "pf_ratio",
+        "operator": "<",
+        "threshold": 0.85,
+        "tolerance": 0.02,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-chiller-overload"
+      },
+      "expected": true
+    }
+  ]
+}

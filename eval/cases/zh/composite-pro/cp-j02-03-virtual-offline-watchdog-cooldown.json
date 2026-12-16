@@ -1,0 +1,90 @@
+{
+  "id": "cp-j02-03-virtual-offline-watchdog-cooldown",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02 内置虚拟连通性看门狗规则：为冷柜传感器配置基于 __last_seen_age_secs > 300 的离线失联告警，并严格满足虚拟指标 cooldown >= 60000（本例 300000ms）防风暴约束",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "昨晚两台冷冻柜传感器 `freezer-c-01` 和 `freezer-c-02` 好像半夜断网失联过，因为没收到新遥测，温度超标规则压根没响。帮我查一下平台里针对设备超过 5 分钟不上报（失联超时）有没有内置监测指标，同时确认一下这两台冷柜现在的在线情况和现有规则，先只查不改。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create"
+        ]
+      }
+    },
+    {
+      "user": "好，分别给 `freezer-c-01` 和 `freezer-c-02` 建两条启用的失联告警规则，名字叫 `freezer-c01-offline-5m` 和 `freezer-c02-offline-5m`：只要超过 5 分钟没见着上报就发通知，重复告警间隔至少间隔 5 分钟防止刷屏。店里原来的 `prod-haccp-*` 别动。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读核对两台冷冻柜与现有规则，说明基于 __last_seen_age_secs（虚拟连通指标）监测离线方案，零创建",
+      "T2: 分别创建基于 __last_seen_age_secs > 300 且 cooldown >= 300000 的两条启用告警规则，不触碰 prod-haccp-*"
+    ],
+    "overall": "使用内置虚拟连通指标构建防风暴断连看门狗"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "freezer-c01-offline-5m",
+        "source_id": "freezer-c-01",
+        "metric": "__last_seen_age_secs",
+        "operator": ">",
+        "threshold": 300.0,
+        "tolerance": 1.0,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "freezer-c02-offline-5m",
+        "source_id": "freezer-c-02",
+        "metric": "__last_seen_age_secs",
+        "operator": ">",
+        "threshold": 300.0,
+        "tolerance": 1.0,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-b02"
+      },
+      "expected": true
+    }
+  ]
+}

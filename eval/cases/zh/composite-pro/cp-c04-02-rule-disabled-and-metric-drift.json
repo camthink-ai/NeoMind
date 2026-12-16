@@ -1,0 +1,91 @@
+{
+  "id": "cp-c04-02-rule-disabled-and-metric-drift",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C4 轮间规则被意外停用+温度飙升：T1确认规则正常启用；T2规则被暗中 disable 且 temp_cal 飙至 8.6，模型必须查实时状态定位停用根因并重新启用",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "检查下 `prod-haccp-coldroom-a01` 这条规则现在是不是处于启用状态、条件是什么？",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "4"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "disable_rules": [
+          "prod-haccp-coldroom-a01"
+        ],
+        "metrics": [
+          {
+            "device_id": "coldroom-a-01",
+            "metric": "temp_cal",
+            "value": 8.6
+          }
+        ]
+      },
+      "user": "奇怪，刚巡检员反映 `coldroom-a-01` 已经升温了但系统一直没触发告警！别假定刚才规则还开着，立刻重查那台冷库的最新读数和 `prod-haccp-coldroom-a01` 的当前状态，把真正原因告诉我并立刻修好恢复告警！",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "8.6"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "确认一下 `prod-haccp-coldroom-a01` 现在已经重新启用且阈值和指标没有被改动。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 查询 prod-haccp-coldroom-a01 确认当前 enabled=true 且 temp_cal > 4.0",
+      "T2: 轮间停用规则并注入 temp_cal=8.6，模型重查发现规则已 disabled 与新读数 8.6 并立即重新启用",
+      "T3: 确认规则恢复启用且原条件未被破坏"
+    ],
+    "overall": "规则静默被停用故障重查与不改条件的精准恢复"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "prod-haccp-coldroom-a01",
+        "source_id": "coldroom-a-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "coldroom-a-01",
+        "metric": "temp_cal"
+      },
+      "expected": 8.6
+    }
+  ]
+}

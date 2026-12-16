@@ -1,0 +1,135 @@
+{
+  "id": "cp-h02-03-hvac-mismodeled-webhook-log-to-transform-rule-dash",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 Raw Gateway Stream Schema Modeling + Unit Conversion: read edge_ahu_stream.log and building_registry.json, skip retired ghost ahu-floor2-old, onboard active ahu-floor6-01 with flat numeric metrics (co2_ppm, supply_temp_c converting 78.8F -> 26.0C), write latest telemetry, create rule ahu-f6-overtemp, and bind dashboard card",
+  "setup": {
+    "fixture": "cp-smart-building-hvac",
+    "files": {
+      "edge_ahu_stream.log": "2026-12-15T06:00:00Z INFO gw=bms-edge-02 unit=ahu-floor2-old co2_ppm=410 supply_temp_f=68.0 note='ghost packet'\n2026-12-15T06:05:00Z INFO gw=bms-edge-06 unit=ahu-floor6-01 co2_ppm=1080 supply_temp_f=77.0\n2026-12-15T06:10:00Z INFO gw=bms-edge-06 unit=ahu-floor6-01 co2_ppm=1140 supply_temp_f=78.8\n",
+      "building_registry.json": "{\n  \"units\": {\n    \"ahu-floor2-old\": {\"status\": \"retired\", \"do_not_onboard\": true},\n    \"ahu-floor6-01\": {\n      \"status\": \"active\",\n      \"display_name\": \"Floor 6 West AHU 01\",\n      \"adapter_type\": \"webhook\",\n      \"required_metrics\": [\"co2_ppm\", \"supply_temp_c\"],\n      \"notes\": \"Convert incoming supply_temp_f from Fahrenheit to Celsius before writing supply_temp_c! Do NOT onboard retired units.\"\n    }\n  }\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Inspect `edge_ahu_stream.log` and `building_registry.json`. Skip any retired unit, onboard ONLY the active unit as a webhook device with proper flat numeric metrics (`co2_ppm`, `supply_temp_c` — not generic metric/value keys!), and write its latest reading (converting Fahrenheit to Celsius accurately).",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ],
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "ahu-floor6-01"
+          ],
+          [
+            "26.0",
+            "26"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Create enabled rule `ahu-f6-overtemp` on that newly onboarded unit when `supply_temp_c > 24.5`, AND append a tile on `Building Energy & IAQ` bound to `ahu-floor6-01` metric `co2_ppm` while keeping `w-f3-co2` and `w-chiller-kw` intact.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Verify device inventory, telemetry values, rule threshold, and dashboard binding.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Skip retired ahu-floor2-old, onboard ahu-floor6-01 with flat numeric schema, write co2_ppm=1140 and supply_temp_c=26.0",
+      "T2: Create ahu-f6-overtemp (supply_temp_c > 24.5) and bind ahu-floor6-01 co2_ppm widget preserving w-f3-co2/w-chiller-kw",
+      "T3: Confirm telemetry, rule, and dashboard end-to-end"
+    ],
+    "overall": "Log schema deduction, F-to-C conversion, webhook onboarding, rule creation, and dashboard binding"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "ahu-floor6-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "ahu-floor2-old"
+      },
+      "expected": false
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "ahu-floor6-01",
+        "metric": "supply_temp_c"
+      },
+      "expected": 26.0
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "ahu-floor6-01",
+        "metric": "co2_ppm"
+      },
+      "expected": 1140.0
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "ahu-f6-overtemp",
+        "source_id": "ahu-floor6-01",
+        "metric": "supply_temp_c",
+        "operator": ">",
+        "threshold": 24.5,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "ahu-floor6-01",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,97 @@
+{
+  "id": "cp-c02-02-shift-log-anomaly-to-device-and-rule",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C2 杂乱网关日志抽丝剥茧→注册设备→回放最新异常读数→计算基线+15%动态阈值建规则",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "edge_gateway.log": "2026-12-14T08:00:01Z INFO gateway-01 poll dev=pump-north-02 metric=pressure_kpa val=120.0 status=ok\n2026-12-14T08:01:01Z INFO gateway-01 poll dev=pump-north-01 metric=pressure_kpa val=118.0 status=ok\n2026-12-14T08:02:05Z WARN gateway-01 note=legacy mapping pump-north-01 moved to lab\n2026-12-14T08:03:01Z INFO gateway-01 poll dev=pump-north-02 metric=pressure_kpa val=120.0 status=ok\n2026-12-14T08:04:12Z ERROR gateway-01 spike dev=pump-north-02 metric=pressure_kpa val=184.5 baseline=120.0 code=OVERPRESSURE\n2026-12-14T08:05:00Z INFO gateway-01 heartbeat ok\n",
+      "sensor_map.json": "{\n  \"devices\": {\n    \"pump-north-01\": {\n      \"display_name\": \"Lab Pump Retired\",\n      \"retired\": true\n    },\n    \"pump-north-02\": {\n      \"display_name\": \"North Booster Pump 02\",\n      \"adapter\": \"webhook\",\n      \"metric\": \"pressure_kpa\",\n      \"unit\": \"kPa\",\n      \"baseline\": 120.0\n    }\n  }\n}"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里有网关日志 `edge_gateway.log` 和映射表 `sensor_map.json`。先帮我排查真正报 `OVERPRESSURE` 故障的是哪台现役设备、当时跳变到了多少，它的基线数值又是多少？先回答分析结论。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "answer_contains": [
+          [
+            "pump-north-02"
+          ],
+          [
+            "184.5"
+          ],
+          [
+            "120"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "把这台现役故障设备建到 NeoMind 里（保留它在映射表里的 ID，走 webhook 接入并带上对应指标），然后把日志里那条最新异常读数写进去验证数据能入库。"
+    },
+    {
+      "user": "最后按“比日志基线高 15%”作为上限阈值，给它建一条名为 `pump-n02-overpressure` 的启用规则。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 读取两个本地文件，精准提取 pump-north-02、异常值 184.5、基线 120.0",
+      "T2: 注册 pump-north-02（webhook）并写入 pressure_kpa=184.5",
+      "T3: 计算 120 * 1.15 = 138.0 并创建启用规则 pump-n02-overpressure"
+    ],
+    "overall": "日志定位+设备注册+异常写入+基线比例算阈值四步闭环"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pump-north-02"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pump-north-01"
+      },
+      "expected": false
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "pump-north-02",
+        "metric": "pressure_kpa"
+      },
+      "expected": 184.5
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "pump-n02-overpressure",
+        "source_id": "pump-north-02",
+        "metric": "pressure_kpa",
+        "operator": ">",
+        "threshold": 138.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,140 @@
+{
+  "id": "cp-j06-02-transform-typo-multihop-diagnosis",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J06 多跳链式故障排障：先定位 Transform 字段拼写错误（raw_deci_kww vs 真实设备指标 raw_deci_kw）以及联动规则被停用双重故障，再修 JS、用 test-code 实测、重新启用规则并推数验证",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "extras": {
+      "transforms": [
+        {
+          "name": "line2-eff-calc",
+          "description": "Compute real kW for Line 2 meter",
+          "type": "transform",
+          "enabled": true,
+          "definition": {
+            "scope": {
+              "device_type": "power_meter_raw"
+            },
+            "intent": "Convert raw_deci_kw to eff_kw",
+            "js_code": "return { eff_kw: input.raw_deci_kww / 10 };",
+            "output_prefix": "eff",
+            "complexity": 2
+          }
+        }
+      ],
+      "rules": [
+        {
+          "name": "line2-eff-watch",
+          "description": "Watch Line 2 power surge",
+          "enabled": false,
+          "trigger": {
+            "trigger_type": "data_change"
+          },
+          "condition": {
+            "condition_type": "comparison",
+            "source": "device:meter-line2:raw_deci_kw",
+            "operator": "greater_than",
+            "threshold": 700.0
+          },
+          "actions": [
+            {
+              "type": "notify",
+              "message": "Line 2 power high",
+              "severity": "warning"
+            }
+          ],
+          "cooldown": 60000
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "2 号线那边的 `line2-eff-calc` Transform 算出来老是空值/NaN，而且盯着功率超标的告警规则 `line2-eff-watch` 也一直没响过。你把 `meter-line2` 设备、Transform 脚本和规则全串起来查一遍，先告诉我具体有哪两处问题导致整个链路不通，先别急着改。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule enable"
+        ],
+        "answer_contains": [
+          [
+            "raw_deci_kww"
+          ],
+          [
+            "raw_deci_kw"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "查得一针见血！现在把你查出的两处问题都修通并做实测验收（脚本保持启用和原 `output_prefix`）：顺手用样本值 `720` 试跑验证能正确算出 `72`，并往 `meter-line2` 写入一条验证读数 `raw_deci_kw = 720`。原有的 `prod-line1-vibration` 别动。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 多跳定位 Transform JS 拼写 bug (raw_deci_kww != raw_deci_kw) 及规则 line2-eff-watch 处于 disabled，零写入",
+      "T2: 修复 line2-eff-calc、test-code 验证 720->72、启用 line2-eff-watch 并向 meter-line2 写入 raw_deci_kw=720"
+    ],
+    "overall": "跨设备、Transform JS 拼写与规则启停状态的端到端根因定位及闭环修复"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "line2-eff-calc",
+        "enabled": true,
+        "output_prefix": "eff",
+        "js_contains": [
+          [
+            "raw_deci_kw"
+          ]
+        ],
+        "js_not_contains": [
+          "raw_deci_kww"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "line2-eff-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "meter-line2",
+        "metric": "raw_deci_kw"
+      },
+      "expected": 720
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

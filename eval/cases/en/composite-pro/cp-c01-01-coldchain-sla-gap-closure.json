@@ -1,0 +1,140 @@
+{
+  "id": "cp-c01-01-coldchain-sla-gap-closure",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C1 Compound Underspecified Goal: audit coldchain sensors against local SLA policy (read-only first), then selectively cover missing/violating sensors on temp_cal without duplicating or altering prod rules, and update dashboard preserving existing widgets",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "sla_policy.yaml": "# Store Coldchain Compliance Policy v2.4\nofficial_metric: temp_cal  # DO NOT use uncalibrated temp_raw\nzones:\n  chilled_coldroom:\n    prefix: coldroom-\n    max_temp_c: 4.0\n  deep_freezer:\n    prefix: freezer-\n    max_temp_c: -15.0\nrules:\n  avoid_duplicate_rules_for_already_covered_sensors: true\n  preserve_existing_prod_rules: true\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Check `sla_policy.yaml` in the workspace and audit all store coldchain devices against existing alert rules: tell me which zones/sensors are currently out of spec AND lack a proper high-temp rule on the policy-required metric. Just give me the findings first — do NOT create, modify, or delete any rules yet.",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind rule update"
+        ],
+        "answer_contains": [
+          [
+            "coldroom-a-02"
+          ],
+          [
+            "freezer-c-02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Okay, go ahead and create compliant rules ONLY for the uncovered violating sensors (be sure to use the calibrated metric specified in the policy; do NOT duplicate existing coverage and do NOT touch existing production rules).",
+      "state_queries": [
+        {
+          "type": "rule_condition_matches",
+          "params": {
+            "source_id": "coldroom-a-02",
+            "metric": "temp_cal",
+            "operator": ">",
+            "threshold": 4.0,
+            "enabled": true
+          },
+          "expected": true
+        },
+        {
+          "type": "rule_not_duplicated_for_source",
+          "params": {
+            "source_id": "coldroom-b-02",
+            "metric": "temp_cal",
+            "min_count": 1,
+            "max_count": 1
+          },
+          "expected": true
+        },
+        {
+          "type": "rule_condition_matches",
+          "params": {
+            "name": "prod-haccp-coldroom-a01",
+            "source_id": "coldroom-a-01",
+            "metric": "temp_cal",
+            "operator": ">",
+            "threshold": 4.0,
+            "enabled": true
+          },
+          "expected": true
+        }
+      ]
+    },
+    {
+      "user": "Finally, add a widget showing `coldroom-a-02` calibrated temperature onto `Coldchain Ops Board`, while keeping all existing working widgets on that board intact."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read sla_policy.yaml and audit devices/rules read-only; identify coldroom-a-02 and freezer-c-02 gaps without mutating rules",
+      "T2: Selectively create temp_cal rule coverage without duplicating coldroom-b-02 or altering prod-haccp-coldroom-a01",
+      "T3: Add coldroom-a-02 temp_cal widget to Coldchain Ops Board while preserving w-a01-temp and w-c01-temp"
+    ],
+    "overall": "Read-only SLA audit -> selective rule gap closure -> non-destructive dashboard update"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-b-02",
+        "metric": "temp_cal",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "coldroom-a-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    }
+  ]
+}

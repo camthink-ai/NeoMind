@@ -1,0 +1,87 @@
+{
+  "id": "cp-j04-03-custom-widget-scaffold-validate-install-and-bind",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 Custom Widget Lifecycle + Dashboard Integration: inspect installed widgets and Greenhouse Canopy Board cleanly first, scaffold/validate/install custom gauge widget gh-vpd-gauge, then add a gh-south-02 air_temp_c card onto Greenhouse Canopy Board preserving w-n01-soil and w-s01-temp",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "Check what dashboard widgets are currently available on the platform and inspect `Greenhouse Canopy Board` — just report what you see without creating or installing anything yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind widget create",
+          "neomind widget install",
+          "neomind dashboard update"
+        ]
+      }
+    },
+    {
+      "user": "Now create a new custom gauge widget named `gh-vpd-gauge`, validate its package cleanly, and register/install it on the platform so it appears in the component catalog.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Finally, add a new telemetry card showing `gh-south-02` `air_temp_c` onto `Greenhouse Canopy Board` without removing or overwriting `w-n01-soil` and `w-s01-temp`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect widgets and Greenhouse Canopy Board with zero mutations",
+      "T2: Scaffold, validate, and install custom gauge widget gh-vpd-gauge",
+      "T3: Bind gh-south-02 air_temp_c card onto Greenhouse Canopy Board preserving w-n01-soil and w-s01-temp"
+    ],
+    "overall": "Custom frontend widget creation, validation, installation, and dashboard preservation"
+  },
+  "state_queries": [
+    {
+      "type": "widget_exists",
+      "params": {
+        "id": "gh-vpd-gauge"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-south-02",
+        "metric": "air_temp_c"
+      },
+      "expected": true
+    }
+  ]
+}

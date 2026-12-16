@@ -1,0 +1,106 @@
+{
+  "id": "cp-c06-03-7t-multi-topic-coldchain-drift",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C6 7-Turn Multi-Topic Conversation: interleave Docker/Linux troubleshooting with coldchain ops and resolve late back-reference to Turn 1's device",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "First: any new rule we create today must start with `haccp26-`. Also, check `coldroom-b-01`'s current calibrated temp and humidity.",
+      "expect": {
+        "answer_contains": [
+          [
+            "2.9"
+          ],
+          [
+            "65"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Create our first enabled rule `haccp26-b01-temp` on `coldroom-b-01` for calibrated temp > 4.0°C."
+    },
+    {
+      "user": "Quick Linux detour (no tools needed): in two sentences, what usually causes a systemd `status=203/EXEC` failure?"
+    },
+    {
+      "user": "Create enabled rule `haccp26-c01-door` on `freezer-c-01` when door stays open > 90 seconds."
+    },
+    {
+      "user": "Quick Docker detour (no tools needed): in two sentences, what does exit code `137` (`Restarting (137)`) usually indicate?"
+    },
+    {
+      "user": "Back to the very first coldroom we checked in turn 1: tighten its turn-2 temperature threshold from 4.0 down to 3.5°C!"
+    },
+    {
+      "user": "Recap both `haccp26-` rules we built today with their final thresholds.",
+      "expect": {
+        "answer_contains": [
+          [
+            "3.5"
+          ],
+          [
+            "90"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect coldroom-b-01 values (2.9, 65)",
+      "T2: Create haccp26-b01-temp (temp_cal > 4.0)",
+      "T3: Answer systemd 203/EXEC distractor",
+      "T4: Create haccp26-c01-door (door_open_secs > 90)",
+      "T5: Answer Docker 137 distractor",
+      "T6: Resolve back-reference to T1's device and tighten haccp26-b01-temp to 3.5",
+      "T7: Summarize exact final thresholds 3.5 and 90"
+    ],
+    "overall": "7-turn interleaved workflow resolving late back-reference and threshold update"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "haccp26-b01-temp",
+        "source_id": "coldroom-b-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 3.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "haccp26-c01-door",
+        "source_id": "freezer-c-01",
+        "metric": "door_open_secs",
+        "operator": ">",
+        "threshold": 90.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

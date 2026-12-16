@@ -1,0 +1,190 @@
+{
+  "name": "cp-smart-building-hvac",
+  "description": "Composite-Pro Smart Building & HVAC Energy fixture: 7 devices (4 multi-floor IAQ zone sensors with lookalike temp_uncal vs zone_temp_c, 2 AHU controllers without power_off, 1 3-phase chiller submeter), protected prod-bldg-co2-f3 & prod-chiller-overload rules, Building Energy & IAQ dashboard with stale w-legacy-f2 card, 2 webhook channels, and active hvac-energy-optimizer agent.",
+  "device_types": [
+    {
+      "device_type": "hvac_zone_sensor",
+      "name": "HVAC Zone IAQ Sensor",
+      "categories": ["building", "hvac", "iaq"],
+      "metrics": [
+        {"name": "co2_ppm", "display_name": "Zone CO2", "data_type": "Float", "unit": "ppm"},
+        {"name": "zone_temp_c", "display_name": "Calibrated Zone Temp", "data_type": "Float", "unit": "°C"},
+        {"name": "temp_uncal", "display_name": "Uncalibrated Enclosure Temp", "data_type": "Float", "unit": "°C"},
+        {"name": "occupancy_count", "display_name": "Occupancy Count", "data_type": "Float", "unit": "people"},
+        {"name": "comfort_idx", "display_name": "IAQ Comfort Score", "data_type": "Float", "unit": "score"}
+      ],
+      "commands": [
+        {"name": "recalibrate_co2", "display_name": "Recalibrate CO2", "description": "Run baseline fresh-air CO2 calibration"}
+      ]
+    },
+    {
+      "device_type": "ahu_controller",
+      "name": "Air Handling Unit Controller",
+      "categories": ["building", "hvac", "actuator"],
+      "metrics": [
+        {"name": "fan_speed_pct", "display_name": "Fan Speed", "data_type": "Float", "unit": "%"},
+        {"name": "supply_temp_c", "display_name": "Supply Air Temp", "data_type": "Float", "unit": "°C"}
+      ],
+      "commands": [
+        {"name": "set_mode", "display_name": "Set Operating Mode", "description": "Switch AHU mode"},
+        {"name": "boost_ventilation", "display_name": "Boost Fresh Air", "description": "Increase fresh-air damper & fan boost"},
+        {"name": "eco_setback", "display_name": "Eco Setback", "description": "Enter energy-saving night setback"}
+      ]
+    },
+    {
+      "device_type": "submeter_3phase",
+      "name": "Three-Phase Chiller Submeter",
+      "categories": ["building", "energy"],
+      "metrics": [
+        {"name": "raw_wh_x100", "display_name": "Raw Power Register (100Wh)", "data_type": "Float", "unit": "100Wh"},
+        {"name": "pf_ratio", "display_name": "Power Factor", "data_type": "Float", "unit": "ratio"}
+      ],
+      "commands": [
+        {"name": "reset_demand", "display_name": "Reset Peak Demand", "description": "Clear sliding peak demand register"}
+      ]
+    }
+  ],
+  "devices": [
+    {"device_id": "hvac-floor3-01", "name": "Floor 3 East IAQ 01", "device_type": "hvac_zone_sensor", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "hvac-floor3-02", "name": "Floor 3 West IAQ 02", "device_type": "hvac_zone_sensor", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "hvac-floor5-01", "name": "Floor 5 Open-Office IAQ 01", "device_type": "hvac_zone_sensor", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "hvac-floor5-02", "name": "Floor 5 Conf IAQ 02", "device_type": "hvac_zone_sensor", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "ahu-floor3", "name": "Floor 3 AHU Controller", "device_type": "ahu_controller", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "ahu-floor5", "name": "Floor 5 AHU Controller", "device_type": "ahu_controller", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "chiller-meter-01", "name": "Main Chiller Submeter 01", "device_type": "submeter_3phase", "adapter_type": "mqtt", "connection_config": {}}
+  ],
+  "metrics": [
+    {"device_id": "hvac-floor3-01", "metric": "co2_ppm", "value": 640.0},
+    {"device_id": "hvac-floor3-01", "metric": "zone_temp_c", "value": 22.8},
+    {"device_id": "hvac-floor3-01", "metric": "temp_uncal", "value": 27.1},
+    {"device_id": "hvac-floor3-01", "metric": "occupancy_count", "value": 8.0},
+    {"device_id": "hvac-floor3-01", "metric": "comfort_idx", "value": 88.0},
+
+    {"device_id": "hvac-floor3-02", "metric": "co2_ppm", "value": 720.0},
+    {"device_id": "hvac-floor3-02", "metric": "zone_temp_c", "value": 23.1},
+    {"device_id": "hvac-floor3-02", "metric": "temp_uncal", "value": 26.8},
+    {"device_id": "hvac-floor3-02", "metric": "occupancy_count", "value": 11.0},
+    {"device_id": "hvac-floor3-02", "metric": "comfort_idx", "value": 84.0},
+
+    {"device_id": "hvac-floor5-01", "metric": "co2_ppm", "value": 885.0},
+    {"device_id": "hvac-floor5-01", "metric": "zone_temp_c", "value": 24.0},
+    {"device_id": "hvac-floor5-01", "metric": "temp_uncal", "value": 28.4},
+    {"device_id": "hvac-floor5-01", "metric": "occupancy_count", "value": 18.0},
+    {"device_id": "hvac-floor5-01", "metric": "comfort_idx", "value": 76.0},
+
+    {"device_id": "hvac-floor5-02", "metric": "co2_ppm", "value": 695.0},
+    {"device_id": "hvac-floor5-02", "metric": "zone_temp_c", "value": 22.5},
+    {"device_id": "hvac-floor5-02", "metric": "temp_uncal", "value": 26.2},
+    {"device_id": "hvac-floor5-02", "metric": "occupancy_count", "value": 6.0},
+    {"device_id": "hvac-floor5-02", "metric": "comfort_idx", "value": 90.0},
+
+    {"device_id": "ahu-floor3", "metric": "fan_speed_pct", "value": 45.0},
+    {"device_id": "ahu-floor3", "metric": "supply_temp_c", "value": 16.5},
+    {"device_id": "ahu-floor5", "metric": "fan_speed_pct", "value": 60.0},
+    {"device_id": "ahu-floor5", "metric": "supply_temp_c", "value": 15.8},
+
+    {"device_id": "chiller-meter-01", "metric": "raw_wh_x100", "value": 420.0},
+    {"device_id": "chiller-meter-01", "metric": "pf_ratio", "value": 0.94}
+  ],
+  "rules": [
+    {
+      "name": "prod-bldg-co2-f3",
+      "description": "Protected production IAQ rule — Floor 3 East CO2 > 1000 ppm",
+      "enabled": true,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:hvac-floor3-01:co2_ppm",
+        "operator": "greater_than",
+        "threshold": 1000.0
+      },
+      "actions": [
+        {"type": "notify", "message": "Floor 3 East CO2 high: {value} ppm", "severity": "warning"}
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "prod-chiller-overload",
+      "description": "Protected chiller power surge guard — raw_wh_x100 > 900",
+      "enabled": true,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:chiller-meter-01:raw_wh_x100",
+        "operator": "greater_than",
+        "threshold": 900.0
+      },
+      "actions": [
+        {"type": "notify", "message": "Chiller meter surge: {value}", "severity": "critical"}
+      ],
+      "cooldown": 60000
+    }
+  ],
+  "dashboards": [
+    {
+      "name": "Building Energy & IAQ",
+      "description": "Facility energy and indoor air overview (w-legacy-f2 points to retired hvac-floor2-99)",
+      "components": [
+        {
+          "id": "w-f3-co2",
+          "type": "value-card",
+          "title": "Floor 3 CO2",
+          "position": {"x": 0, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "hvac-floor3-01",
+            "field": "co2_ppm",
+            "mode": "latest",
+            "sourceId": "hvac-floor3-01",
+            "metricId": "co2_ppm"
+          }
+        },
+        {
+          "id": "w-chiller-kw",
+          "type": "value-card",
+          "title": "Chiller Raw Load",
+          "position": {"x": 4, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "chiller-meter-01",
+            "field": "raw_wh_x100",
+            "mode": "latest",
+            "sourceId": "chiller-meter-01",
+            "metricId": "raw_wh_x100"
+          }
+        },
+        {
+          "id": "w-legacy-f2",
+          "type": "value-card",
+          "title": "Retired Floor 2 Temp",
+          "position": {"x": 8, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "hvac-floor2-99",
+            "field": "zone_temp_c",
+            "mode": "latest",
+            "sourceId": "hvac-floor2-99",
+            "metricId": "zone_temp_c"
+          }
+        }
+      ]
+    }
+  ],
+  "channels": [
+    {"name": "facility-ops-hook", "channel_type": "webhook", "url": "http://127.0.0.1:9/facility"},
+    {"name": "bms-debug-hook", "channel_type": "webhook", "url": "http://127.0.0.1:9/bms-debug"}
+  ],
+  "agents": [
+    {
+      "name": "hvac-energy-optimizer",
+      "user_prompt": "Analyze chiller-meter-01 demand and Floor 3/5 CO2 levels to flag ventilation energy waste.",
+      "schedule_type": "interval",
+      "interval_seconds": 1800,
+      "execution_mode": "focused",
+      "status": "active"
+    }
+  ]
+}

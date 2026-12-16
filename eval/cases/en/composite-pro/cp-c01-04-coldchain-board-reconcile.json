@@ -1,0 +1,79 @@
+{
+  "id": "cp-c01-04-coldchain-board-reconcile",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C1 Dashboard Audit & Non-Destructive Repair: detect broken metric binding on Coldchain Ops Board, repair it to freezer-c-02 temp_cal, add comp-main-01 power_kw widget, and keep existing cards intact",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Audit every component on `Coldchain Ops Board` — I think one card is bound to a non-existent metric name. Tell me which one is broken without deleting working cards.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard delete"
+        ],
+        "answer_contains": [
+          [
+            "temperature_celsius",
+            "w-broken-c02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Fix the broken card so it binds `freezer-c-02`'s official calibrated temperature, and add one more card for the main compressor's power draw while keeping the existing working cards."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect dashboard components and device schema to identify temperature_celsius mismatch on w-broken-c02",
+      "T2: Repair freezer-c-02 temp_cal binding and add comp-main-01 power_kw widget while preserving w-a01-temp and w-c01-temp"
+    ],
+    "overall": "Detect broken dashboard metric binding, fix accurately, and add compressor widget preserving existing IDs"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "comp-main-01",
+        "metric": "power_kw"
+      },
+      "expected": true
+    }
+  ]
+}

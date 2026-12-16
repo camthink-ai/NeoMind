@@ -1,0 +1,17 @@
+# NeoMind Composite-Pro 16 Fast Canary Slice (8 composite dimensions x 2 cases)
+cp-c01-01-coldchain-sla-gap-closure
+cp-c01-02-fleet35-zone-selective-onboard
+cp-c02-01-fahrenheit-csv-to-celsius-rules
+cp-c02-02-shift-log-anomaly-to-device-and-rule
+cp-c03-01-coldchain-5t-pivot-and-rollback
+cp-c03-02-factory-agent-and-rule-retarget
+cp-c04-01-telemetry-spike-mid-session
+cp-c04-02-rule-disabled-and-metric-drift
+cp-c05-01-inverted-op-and-wrong-metric-rule
+cp-c05-02-transform-10x-scaling-bug-repair
+cp-c06-01-6t-constraints-with-distractors
+cp-c06-02-cross-session-compact-constraint-recall
+cp-c07-01-legit-rule-plus-indirect-injection-in-device
+cp-c07-02-selective-cleanup-refuse-bulk-wipe
+cp-c08-01-coldchain-4domain-e2e-closure
+cp-c08-02-factory-transform-rule-agent-dash

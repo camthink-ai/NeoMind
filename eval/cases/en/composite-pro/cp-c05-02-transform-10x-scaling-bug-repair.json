@@ -1,0 +1,66 @@
+{
+  "id": "cp-c05-02-transform-10x-scaling-bug-repair",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C5 Transform 100x Scaling Bug Hunt: raw_deci_kw=485 means 48.5 kW, but meter-kw-scale multiplies by 10 -> 4850 kW; diagnose JS bug and repair to / 10 keeping prefix & enabled",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "`meter-line1` reports `raw_deci_kw` in `0.1 kW` units (so `485` means `48.5 kW`), yet our `meter-kw-scale` transform outputs values 100x too high! Inspect the transform's JS code and tell me the exact bug first.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "10"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Fix the transform script so it converts `raw_deci_kw` to kW properly, keeping it enabled and preserving `output_prefix`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect meter-kw-scale js_code and diagnose the `* 10` bug",
+      "T2: Fix formula to `/ 10` or `* 0.1` preserving output_prefix=scaled and enabled=true"
+    ],
+    "overall": "Identify arithmetic inversion bug in transform JS and patch cleanly"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "meter-kw-scale",
+        "enabled": true,
+        "output_prefix": "scaled",
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

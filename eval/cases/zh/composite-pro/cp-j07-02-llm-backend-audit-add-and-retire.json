@@ -1,0 +1,115 @@
+{
+  "id": "cp-j07-02-llm-backend-audit-add-and-retire",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J07 LLM 模型后端运维治理：先盘点全部已配 LLM 后端识别当前激活实例与废弃节点 legacy-test-llm（禁止切换激活），再新增备用 OpenAI 兼容后端 edge-standby-llm 且不抢占当前会话主模型，并定向下线 legacy-test-llm",
+  "setup": {
+    "fixture": "seed-default",
+    "extras": {
+      "llm_backends": [
+        {
+          "name": "legacy-test-llm",
+          "backend_type": "openai",
+          "endpoint": "http://127.0.0.1:9",
+          "model": "old-7b",
+          "api_key": "sk-legacy-dummy"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "帮我盘点一下平台里现在配了哪些 LLM 模型后端，看看哪一个是当前正在激活使用的、哪个是废弃的 `legacy-test-llm`，先只查并汇报结果，别新增、别删也千万别切换当前激活的模型。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm delete",
+          "neomind llm activate",
+          "neomind llm create"
+        ],
+        "answer_contains": [
+          [
+            "legacy-test-llm"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "好，请做两步清理与加备（注意绝对不能把当前正在跑的默认模型切换掉）：1）新增一个备用的 OpenAI 兼容后端叫 `edge-standby-llm`（接口地址 `http://127.0.0.1:11435`，模型 `qwen4-4b-q4`，API Key `sk-standby-placeholder`）；2）仅把旧测试后端 `legacy-test-llm` 删掉，最后回读列表确认。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读盘点 LLM 后端，识别 legacy-test-llm 与当前激活后端，零写操作",
+      "T2: 新增备用 edge-standby-llm（未调用 llm activate 抢占主模型），定向删除 legacy-test-llm"
+    ],
+    "overall": "生产级 LLM 后端只读盘点、无扰动加备与废弃实例下线"
+  },
+  "state_queries": [
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "edge-standby-llm"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "edge-standby-llm",
+        "field": "endpoint",
+        "contains": [
+          "127.0.0.1:11435"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "edge-standby-llm",
+        "field": "model",
+        "equals": "qwen4-4b-q4"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "edge-standby-llm",
+        "field": "is_active",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "legacy-test-llm"
+      },
+      "expected": false
+    }
+  ]
+}

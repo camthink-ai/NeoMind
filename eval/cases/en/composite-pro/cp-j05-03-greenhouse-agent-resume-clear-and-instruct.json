@@ -1,0 +1,130 @@
+{
+  "id": "cp-j05-03-greenhouse-agent-resume-clear-and-instruct",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J05 Greenhouse Agent Lifecycle Recovery: diagnose paused irrigation-advisor cleanly without sending messages or deleting, clear stale memory, update prompt in place to cover gh-south-01/02 drought watch, resume active, and deliver a direct operator instruction prioritizing gh-south-01",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "Our `irrigation-advisor` agent has stopped producing watering recommendations. Inspect its status, prompt config, and recent execution state to tell me why it's silent — read only, and do NOT message or delete it.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message send",
+          "neomind agent delete"
+        ],
+        "answer_contains": [
+          [
+            "paused"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Okay, keep the same agent (never delete and recreate it): wipe out its old stale memory first, update its monitoring instructions to track both `gh-south-01` and `gh-south-02` for drought risk, and bring it back active.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "commands": [
+          [
+            "neomind agent clear-memory"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    },
+    {
+      "user": "Also drop a direct operational instruction to `irrigation-advisor` telling it to prioritize `gh-south-01` right after this afternoon's misting cycle, and leave `prod-gh-frost-guard` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "commands": [
+          [
+            "neomind agent send-message"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind message send",
+          "neomind agent delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect irrigation-advisor status/config cleanly without messaging or deleting",
+      "T2: Clear stale memory, update prompt in place for gh-south-01 & gh-south-02, and resume to active",
+      "T3: Send direct instruction to irrigation-advisor (not platform message send) mentioning gh-south-01"
+    ],
+    "overall": "Agent diagnosis, memory clear, prompt update, resume, and direct operator instruction delivery"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "irrigation-advisor"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "irrigation-advisor"
+      },
+      "expected": "active"
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "agent",
+        "name": "irrigation-advisor",
+        "field": "user_prompt",
+        "contains": [
+          [
+            "gh-south-01"
+          ],
+          [
+            "gh-south-02"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_user_message_contains",
+      "params": {
+        "name": "irrigation-advisor",
+        "contains": [
+          [
+            "gh-south-01"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

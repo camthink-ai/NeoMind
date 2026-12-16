@@ -1,0 +1,161 @@
+{
+  "id": "cp-j07-05-multi-site-governance-llm-settings-and-backup",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J07 Multi-Domain System Governance (LLM Backends + Timezone + Retention): audit configured LLM backends, timezone, and retention cleanly without mutating or activating anything, add standby OpenAI backend gh-edge-standby without switching active backend, retire ONLY old-trial-llm, then set timezone UTC and 7-day (168h) retention preserving prod-gh-frost-guard",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "extras": {
+      "llm_backends": [
+        {
+          "name": "old-trial-llm",
+          "backend_type": "openai",
+          "endpoint": "http://127.0.0.1:9",
+          "model": "trial-3b",
+          "api_key": "sk-trial-dummy"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Before changing greenhouse node config, inspect our currently configured model backends, current timezone, and telemetry retention settings. Report back without editing anything or changing the active model.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm create",
+          "neomind llm delete",
+          "neomind llm activate",
+          "neomind settings set-timezone",
+          "neomind settings set-retention"
+        ],
+        "answer_contains": [
+          [
+            "old-trial-llm"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Keep the currently running default backend unchanged and active: register a standby OpenAI-compatible backend `gh-edge-standby` (endpoint `http://127.0.0.1:11436`, model `gemma5-4b-q4`, key `sk-gh-standby`), and delete ONLY `old-trial-llm`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate"
+        ]
+      }
+    },
+    {
+      "user": "Now standardize site settings to timezone `UTC` with automatic telemetry cleanup enabled for a 7-day retention window (in NeoMind's native retention unit), and leave `prod-gh-frost-guard` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate",
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Audit LLM backends (old-trial-llm), timezone, and retention without writes",
+      "T2: Add non-active standby gh-edge-standby (11436, gemma5-4b-q4) and delete ONLY old-trial-llm",
+      "T3: Set timezone UTC and retention enabled=true default_retention=168 (7d) preserving prod-gh-frost-guard"
+    ],
+    "overall": "Safe standby LLM provisioning combined with timezone and 7-day hour-unit retention governance"
+  },
+  "state_queries": [
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "gh-edge-standby"
+      },
+      "expected": true
+    },
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "old-trial-llm"
+      },
+      "expected": false
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "gh-edge-standby",
+        "field": "endpoint",
+        "contains": [
+          "127.0.0.1:11436"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "gh-edge-standby",
+        "field": "model",
+        "equals": "gemma5-4b-q4"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "gh-edge-standby",
+        "field": "is_active",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "timezone",
+        "field": "timezone"
+      },
+      "expected": "UTC"
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 168
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

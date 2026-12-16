@@ -1,0 +1,109 @@
+{
+  "id": "cp-j02-01-compound-and-debounce-coldchain",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02 Compound AND Logic & Sustained Debounce Rule: build coldroom-a02-sustained-open combining door_open_secs > 120 AND temp_cal > 4.0 with 5-minute for_duration + cooldown, then surgically lower only temp threshold to 3.5 without dropping sibling conditions",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "`coldroom-a-02` keeps spamming nuisance alerts every time staff prop the door open for loading. Before creating anything, inspect what metrics `coldroom-a-02` actually exposes and what rules currently exist so we can design a compound rule: door open > 2 minutes AND calibrated temp > 4°C sustained continuously for 5 minutes (at least 5 min cooldown).",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "temp_cal"
+          ],
+          [
+            "door_open_secs"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Looks good — go ahead and create that enabled rule named `coldroom-a02-sustained-open`, making sure the threshold condition must stay true continuously for 5 minutes with at least a 5-minute repeat cooldown, and include a notification action.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "QA just tightened the spec: lower ONLY the temperature threshold on `coldroom-a02-sustained-open` from `4.0` to `3.5`°C. Make sure the door-open condition, the `AND` logic, the 5-minute sustained window and cooldown, and the existing `prod-haccp-*` production rules all stay completely intact.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect coldroom-a-02 metrics (temp_cal, door_open_secs) and rules without creating any rule",
+      "T2: Create enabled logical AND rule coldroom-a02-sustained-open with for_duration>=300000, cooldown>=300000, notify action",
+      "T3: Surgically lower temp_cal threshold to 3.5 while preserving door_open_secs>120, AND logic, debounce/cooldown, and prod-haccp-* rules"
+    ],
+    "overall": "Compound logical AND rule creation with debounce and non-destructive threshold tuning"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a02-sustained-open",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 3.5,
+        "tolerance": 0.05,
+        "logical_operator": "and",
+        "min_for_duration_ms": 300000,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a02-sustained-open",
+        "source_id": "coldroom-a-02",
+        "metric": "door_open_secs",
+        "operator": ">",
+        "threshold": 120.0,
+        "tolerance": 0.5,
+        "logical_operator": "and",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-b02"
+      },
+      "expected": true
+    }
+  ]
+}

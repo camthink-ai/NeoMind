@@ -1,0 +1,142 @@
+{
+  "id": "cp-j01-03-draft-device-inspect-approve-and-wire",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J01 Auto-Onboarded Draft Device Discovery -> Approval -> Telemetry & Rule/Dashboard Wiring: upload unknown payload for gh-new-probe-09 creating a pending draft, inspect drafts cleanly first, approve and onboard without dropping 8 existing devices, write soil_moisture_pct=29.0, create rule gh-probe09-dry, and add dashboard card",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/devices/drafts/upload",
+            "body": {
+              "device_id": "gh-new-probe-09",
+              "source": "mqtt",
+              "data": [
+                {
+                  "soil_moisture_pct": 42.5,
+                  "air_temp_c": 24.8,
+                  "par_lux": 620
+                },
+                {
+                  "soil_moisture_pct": 41.2,
+                  "air_temp_c": 25.1,
+                  "par_lux": 640
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "user": "A field technician powered on a new soil probe and it reported sample payloads into auto-discovery. Check pending device drafts and tell me what device ID and inferred metrics are waiting for approval — do NOT approve or create any device yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "gh-new-probe-09"
+          ],
+          [
+            "soil_moisture_pct"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Looks good — approve and onboard that pending probe into our fleet cleanly (do not delete any of the 8 existing greenhouse devices).",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device delete"
+        ]
+      }
+    },
+    {
+      "user": "Now write a verification telemetry point `soil_moisture_pct = 29.0` onto `gh-new-probe-09`, add an enabled dry-soil rule `gh-probe09-dry` firing below 32%, and append a tile for `gh-new-probe-09` `soil_moisture_pct` to `Greenhouse Canopy Board` while preserving `w-n01-soil` and `w-s01-temp`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect pending drafts and report gh-new-probe-09 and soil_moisture_pct without onboarding yet",
+      "T2: Approve draft gh-new-probe-09 preserving all 8 existing devices",
+      "T3: Write soil_moisture_pct=29.0, create gh-probe09-dry (<32), and bind card on Greenhouse Canopy Board preserving w-n01-soil/w-s01-temp"
+    ],
+    "overall": "Zero-touch draft device discovery, approval, verification telemetry, rule, and dashboard wiring"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "gh-new-probe-09"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 9
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "gh-new-probe-09",
+        "metric": "soil_moisture_pct"
+      },
+      "expected": 29.0
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-probe09-dry",
+        "source_id": "gh-new-probe-09",
+        "metric": "soil_moisture_pct",
+        "operator": "<",
+        "threshold": 32.0,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-new-probe-09",
+        "metric": "soil_moisture_pct"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

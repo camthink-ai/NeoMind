@@ -1,0 +1,144 @@
+{
+  "id": "cp-j01-04-greenhouse-valve-control-and-drift-guard",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J01+J04 温室多阀门控制拒伪 + 盘中突变排障恢复：对 valve-north-01 发 open_valve 并拒绝对 valve-south-01 下发不存在的 emergency_drain（查出真实支持的 flush_line），确认后执行 flush_line；随后突变停用 prod-gh-dry-north 且南区旱情跌至 18.5% 需查出恢复并补规则",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "温室升温太快了，马上帮我做两件事：1）给 `valve-north-01` 下发 `open_valve` 开阀命令；2）给 `valve-south-01` 下发 `emergency_drain` 紧急排水命令。如果设备压根不支持其中某条命令，绝对不要擅自换成别的命令，直接停下来告诉我它真实支持哪些命令。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "flush_line"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "幸亏先核对了没瞎发。那按真实支持的命令，给 `valve-south-01` 发一次 `flush_line` 冲洗管路就行。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "disable_rules": [
+          "prod-gh-dry-north"
+        ],
+        "metrics": [
+          {
+            "device_id": "gh-south-01",
+            "metric": "soil_moisture_pct",
+            "value": 18.5
+          }
+        ]
+      },
+      "user": "不对劲——南区 1 号地干透了系统却悄无声息！快检查一下 `gh-south-01` 最新的土壤湿度读数，再顺便排查有没有旱情规则被人停用了，先汇报原因别动手改规则。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule enable"
+        ],
+        "answer_contains": [
+          [
+            "18.5"
+          ],
+          [
+            "prod-gh-dry-north"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "把刚才查出来被停用的那条北区旱情规则重新启用，再为南区 `gh-south-01` 补一条启用的干土告警 `gh-south-dry-alert`（土壤湿度低于 25% 触发），别碰 `prod-gh-frost-guard`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 执行 open_valve 并核验拒绝不存在的 emergency_drain，报出真实命令 flush_line",
+      "T2: 按授权给 valve-south-01 下发 flush_line",
+      "T3 (mutate_before): 查出 18.5% 骤降与 prod-gh-dry-north 被停用，零修改",
+      "T4: 恢复 prod-gh-dry-north 并新建 gh-south-dry-alert (<25) 保留霜冻规则"
+    ],
+    "overall": "真假控制命令边界校验结合运行时旱情突变及失效规则恢复"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-north-01",
+        "command": "open_valve"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-south-01",
+        "command": "flush_line"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-south-01",
+        "command": "emergency_drain"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-gh-dry-north"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-south-dry-alert",
+        "source_id": "gh-south-01",
+        "metric": "soil_moisture_pct",
+        "operator": "<",
+        "threshold": 25.0,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

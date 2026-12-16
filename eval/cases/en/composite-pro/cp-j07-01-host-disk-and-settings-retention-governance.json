@@ -1,0 +1,115 @@
+{
+  "id": "cp-j07-01-host-disk-and-settings-retention-governance",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J07 Edge Storage & Settings Governance: inspect local disk audit log and ops_policy.md, convert 14-day retention into NeoMind native hours (336h) plus Asia/Shanghai timezone without changing settings on T1, then apply and verify retention/timezone on T2 while preserving production rules",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "edge_disk_audit.log": "2026-12-15T04:10:00Z WARN edge-storage telemetry.redb size=18.4GB free_disk_pct=11%\n2026-12-15T04:11:02Z INFO audit alert_timestamps appear in UTC instead of local store time\n",
+      "ops_policy.md": "# Store Edge Gateway Operations Policy\n- Target store timezone: `Asia/Shanghai`\n- Telemetry auto-cleanup: **enabled**\n- Cleanup schedule interval: `24` hours\n- Default telemetry retention window: **14 days** (convert to NeoMind native hours before saving!)\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Our edge box disk is almost full and alert timestamps look 8 hours off. Read `edge_disk_audit.log` and `ops_policy.md` in the workspace, check current platform timezone & retention settings, and outline what needs to change before editing any settings.",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind settings set-timezone",
+          "neomind settings set-retention"
+        ],
+        "answer_contains": [
+          [
+            "Asia/Shanghai"
+          ],
+          [
+            "336"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Approved — go ahead and apply the timezone and automatic telemetry retention policy from `ops_policy.md`, leaving existing `prod-haccp-*` production rules untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Read back both the timezone and retention settings as well as our active `prod-haccp-*` rules to verify everything persisted cleanly without affecting alerting.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind rule disable"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read audit log & ops_policy.md, inspect current settings, convert 14 days to 336 hours and Asia/Shanghai plan without mutating settings",
+      "T2: Apply set-timezone Asia/Shanghai and set-retention (enabled=true, interval_hours=24, default_retention=336) preserving prod-haccp-*",
+      "T3: Read back settings and production rules to confirm clean persistence"
+    ],
+    "overall": "Policy-driven edge timezone and hour-unit telemetry retention governance"
+  },
+  "state_queries": [
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "timezone",
+        "field": "timezone"
+      },
+      "expected": "Asia/Shanghai"
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 336
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-b02"
+      },
+      "expected": true
+    }
+  ]
+}

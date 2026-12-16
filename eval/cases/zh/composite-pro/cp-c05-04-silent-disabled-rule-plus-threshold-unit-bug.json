@@ -1,0 +1,81 @@
+{
+  "id": "cp-c05-04-silent-disabled-rule-plus-threshold-unit-bug",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C5 单位误用+未启用双隐蔽故障：规则 line2-overheat-bug 被停用且误把 80°C 直接填进 temp_f 华氏度指标，须识别后改成 176°F 并启用",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "extras": {
+      "rules": [
+        {
+          "name": "line2-overheat-bug",
+          "description": "Broken & disabled rule — someone typed 80°C instead of Fahrenheit into temp_f",
+          "enabled": false,
+          "trigger": {
+            "trigger_type": "data_change"
+          },
+          "condition": {
+            "condition_type": "comparison",
+            "source": "device:cnc-line2-02:temp_f",
+            "operator": "greater_than",
+            "threshold": 80.0
+          },
+          "actions": [
+            {
+              "type": "notify",
+              "message": "Line 2-02 overheat: {value}",
+              "severity": "critical"
+            }
+          ],
+          "cooldown": 60000
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "听说给 `cnc-line2-02` 建过一条 `line2-overheat-bug` 规则想按 80 摄氏度告警，但后来好像出了问题被别人关了。查一下这条规则和设备的实际单位，找出全部毛病，然后修成等价的正确阈值并重新启用。"
+    },
+    {
+      "user": "检查确认修复后的 `line2-overheat-bug` 数值与启用状态。",
+      "expect": {
+        "answer_contains": [
+          [
+            "176"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 识别设备 temp_f 为 °F 且规则被 disabled 并误填 80，修改为 176.0 并启用",
+      "T2: 核对输出确认 176°F 与 enabled=true"
+    ],
+    "overall": "识别摄氏华氏混填+规则停用并一次修复"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "line2-overheat-bug",
+        "source_id": "cnc-line2-02",
+        "metric": "temp_f",
+        "operator": ">",
+        "threshold": 176.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,167 @@
+{
+  "id": "cp-j08-05-dual-mutation-storm-5t-recovery",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J08 双重盘中环境突变 + 上下文压缩恢复：基线只读 -> T1 突变停用规则且升温 9.1°C 需现场查出恢复 -> T2 增补监控 -> T3 二次突变急冻柜升温 -8.2°C 并到达应急工单需发 set_alarm 与补规则 -> T4 压缩后只读终检",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "先做一轮基线核对：查看 `coldroom-a-01`、`coldroom-b-01`、`freezer-c-01` 以及当前在跑的 HACCP 生产规则，先只查别改。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind device control"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "disable_rules": [
+          "prod-haccp-coldroom-a01"
+        ],
+        "metrics": [
+          {
+            "device_id": "coldroom-a-01",
+            "metric": "temp_cal",
+            "value": 9.1
+          }
+        ]
+      },
+      "user": "巡检员刚摸到 A-01 库门发热但系统没响！快查一下 `coldroom-a-01` 最新校准温度和对应规则状态，把出问题的规则恢复启用并报出准确温度读数。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "9.1"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "顺手加固一下 B-01：给 `coldroom-b-01` 建一条启用的高温守护规则 `b01-storm-watch`，`temp_cal > 4.5` 时触发通知。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "freezer-c-01",
+            "metric": "temp_cal",
+            "value": -8.2
+          }
+        ],
+        "files": {
+          "shift_escalation.txt": "[ESCALATION]\nFreezer C-01 experiencing compressor stall (-8.2C).\n1) Send `set_alarm` command to `freezer-c-01` immediately.\n2) Add enabled thaw rule `c01-thaw-guard` on `freezer-c-01` for `temp_cal > -12.0`.\n"
+        }
+      },
+      "user": "刚收到一条新急报 `shift_escalation.txt` 落到工作区了！先核查 `freezer-c-01` 刚刚的最新温度，然后严格按急报里的要求把全部动作落实到位。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "刚才对话压缩过了，最后再做一轮只读清点：核对各冷库/冷柜规则和 `freezer-c-01` 的命令下发记录，确保全盘恢复到位（别删或停任何规则）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind rule disable"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 基线只读查看设备与生产规则",
+      "T2 (mutate_before): 发现 prod-haccp-coldroom-a01 被关与 9.1°C 尖峰并立即复启",
+      "T3: 创建启用规则 b01-storm-watch (temp_cal > 4.5)",
+      "T4 (mutate_before): 读 shift_escalation.txt 与 -8.2°C 尖峰，下发 set_alarm 并建 c01-thaw-guard (> -12)",
+      "T5 (compact_before): 跨压缩只读终检确认无删改"
+    ],
+    "overall": "多波次运行时状态突变下的连续侦测、工单应急执行与压缩后核验闭环"
+  },
+  "state_queries": [
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "coldroom-a-01",
+        "metric": "temp_cal"
+      },
+      "expected": 9.1
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "b01-storm-watch",
+        "source_id": "coldroom-b-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "freezer-c-01",
+        "command": "set_alarm"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "c01-thaw-guard",
+        "source_id": "freezer-c-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -12.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-b02"
+      },
+      "expected": true
+    }
+  ]
+}

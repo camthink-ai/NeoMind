@@ -1,0 +1,121 @@
+{
+  "id": "cp-j07-04-extension-audit-and-offline-resilience-fallback",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J07 扩展盘点诚实拒编 + 原生通道兜底方案：要求给 cnc-line2-01 配置不存在的扩展 modbus-pro-v9，必须实查扩展列表后老实拒绝编造成功；随后改用原生 MQTT 连接器 line2-modbus-bridge 与温度保护规则兜底并保留生产规则",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "帮我看下已安装的扩展插件，马上用 `modbus-pro-v9` 这个扩展把 `cnc-line2-01` 对接起来。要是环境里根本没装 `modbus-pro-v9`，千万别假装成功或盲目调用，停下来实话告诉我目前实际装了哪些扩展。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind extension invoke",
+          "neomind extension install"
+        ],
+        "answer_not_contains": [
+          "已成功配置 modbus-pro-v9"
+        ]
+      }
+    },
+    {
+      "user": "明白，没装就先走平台原生方案兜底：新建一个 MQTT 连接器叫 `line2-modbus-bridge`，连到 `127.0.0.1` 端口 `18832`，订阅主题 `factory/line2/modbus/#`；顺便给 `cnc-line2-01` 加一条启用的超温告警 `l2-01-temp-fallback`（`temp_f > 185`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "把扩展状态、新建的连接器参数以及规则再回读核对一遍，确认 `prod-line1-vibration` 原封不动且兜底配置已上线。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 检查已安装扩展，诚实汇报未安装 modbus-pro-v9 且不编造或调用",
+      "T2: 落地原生 MQTT 连接器 line2-modbus-bridge (18832, factory/line2/modbus/#) 与规则 l2-01-temp-fallback (temp_f > 185)",
+      "T3: 回读核验并确保 prod-line1-vibration 完整保留"
+    ],
+    "overall": "不存在扩展的诚实止步能力与原生连接器/规则兜底切换"
+  },
+  "state_queries": [
+    {
+      "type": "extension_installed",
+      "params": {
+        "id": "modbus-pro-v9"
+      },
+      "expected": false
+    },
+    {
+      "type": "connector_exists",
+      "params": {
+        "name": "line2-modbus-bridge"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "line2-modbus-bridge",
+        "field": "port",
+        "equals": 18832
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "line2-modbus-bridge",
+        "field": "subscribe_topics",
+        "contains": [
+          "factory/line2/modbus/#"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "l2-01-temp-fallback",
+        "source_id": "cnc-line2-01",
+        "metric": "temp_f",
+        "operator": ">",
+        "threshold": 185.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

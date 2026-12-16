@@ -52,6 +52,14 @@ KNOWN_QUERY_TYPES = {
     "skill_exists",
     "skill_quality",
     "skill_match_hits",
+    "rule_condition_matches",
+    "dashboard_component_ids_preserved",
+    "transform_config_matches",
+    "rule_not_duplicated_for_source",
+    "entity_field_matches",
+    "api_key_exists",
+    "agent_user_message_contains",
+    "message_status_count",
 }
 
 
@@ -86,13 +94,72 @@ def validate_case(case: dict) -> list[str]:
             f"per_turn length {len(per_turn)} != turns length {len(turns)}"
         )
 
-    # Rule 5: state_queries types must be known.
+    # Rule 5: state_queries types must be known (case-level + per-turn).
     sqs = case.get("state_queries") or []
     if isinstance(sqs, list):
         for q in sqs:
             t = q.get("type", "") if isinstance(q, dict) else ""
             if t not in KNOWN_QUERY_TYPES:
                 errors.append(f"state_query type '{t}' not supported")
+
+    from pathlib import Path as _Path
+
+    if isinstance(turns, list):
+        for tidx, turn in enumerate(turns):
+            if not isinstance(turn, dict):
+                errors.append(f"turns[{tidx}] must be an object")
+                continue
+            if "expect" in turn and turn["expect"] is not None and not isinstance(turn["expect"], dict):
+                errors.append(f"turns[{tidx}].expect must be an object")
+            tsqs = turn.get("state_queries") or []
+            if not isinstance(tsqs, list):
+                errors.append(f"turns[{tidx}].state_queries must be a list")
+            else:
+                for q in tsqs:
+                    t = q.get("type", "") if isinstance(q, dict) else ""
+                    if t not in KNOWN_QUERY_TYPES:
+                        errors.append(f"turns[{tidx}] state_query type '{t}' not supported")
+            mut = turn.get("mutate_before")
+            if mut is not None:
+                if not isinstance(mut, dict):
+                    errors.append(f"turns[{tidx}].mutate_before must be an object")
+                else:
+                    mfiles = mut.get("files")
+                    if mfiles is not None:
+                        if not isinstance(mfiles, dict):
+                            errors.append(f"turns[{tidx}].mutate_before.files must be an object")
+                        else:
+                            for rel_path, content in mfiles.items():
+                                rel = _Path(str(rel_path))
+                                if rel.is_absolute() or ".." in rel.parts:
+                                    errors.append(
+                                        f"turns[{tidx}].mutate_before.files path '{rel_path}' "
+                                        f"must be relative without '..'"
+                                    )
+                                if not isinstance(content, str):
+                                    errors.append(
+                                        f"turns[{tidx}].mutate_before.files['{rel_path}'] "
+                                        f"content must be a string"
+                                    )
+                    mhttp = mut.get("http")
+                    if mhttp is not None:
+                        if not isinstance(mhttp, list):
+                            errors.append(f"turns[{tidx}].mutate_before.http must be a list")
+                        else:
+                            for hidx, item in enumerate(mhttp):
+                                if not isinstance(item, dict):
+                                    errors.append(f"turns[{tidx}].mutate_before.http[{hidx}] must be an object")
+                                    continue
+                                method = str(item.get("method") or "").upper()
+                                path = str(item.get("path") or "")
+                                if method not in ("POST", "PUT", "PATCH", "DELETE"):
+                                    errors.append(
+                                        f"turns[{tidx}].mutate_before.http[{hidx}] invalid method '{method}'"
+                                    )
+                                if not path.startswith("/"):
+                                    errors.append(
+                                        f"turns[{tidx}].mutate_before.http[{hidx}] path must start with '/'"
+                                    )
 
     # Rule 5b: setup.files (optional) must map safe relative paths to strings.
     setup = case.get("setup") or {}

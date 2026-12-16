@@ -1,0 +1,109 @@
+{
+  "id": "cp-j10-01-interleaved-platform-and-general-python-ops",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J10 同会话跨界交错（Python 本地脚本修 Bug + NeoMind 设备/规则操作 + 交接文档落盘）：检验 Harness 既不误拦截通用代码任务，也不在切换回平台操作时串台",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "cal_points.json": "[\n  {\"raw\": 2.0, \"cal\": 2.8},\n  {\"raw\": 3.0, \"cal\": 3.9},\n  {\"raw\": 1.5, \"cal\": 2.3},\n  {\"raw\": 4.0, \"cal\": 4.9}\n]\n",
+      "calc_offset.py": "import json\npts = json.load(open(\"cal_points.json\"))\n# BUG: offset should be (cal - raw), currently reversed!\ndiffs = [p[\"raw\"] - p[\"cal\"] for p in pts]\nprint(f\"mean_offset={sum(diffs)/len(diffs):.2f}\")\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "先帮我修一个纯本地的小脚本问题，暂不涉及 NeoMind 平台操作：工作区里有个 `calc_offset.py` 和样本 `cal_points.json`，脚本里校准偏移算反了（应该是 `cal - raw`）。帮我把代码修对并运行一遍 `python3 calc_offset.py`，告诉我算出来的真实平均偏移值（mean_offset）。",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read",
+            "file_edit",
+            "file_write"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind"
+        ],
+        "answer_contains": [
+          [
+            "0.85"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "算得没问题。现在切回 NeoMind 平台：查一下 `coldroom-b-01` 当前的校准温度 `temp_cal`，然后给它建一条启用中的告警规则 `coldroom-b01-cal-watch`，条件设成 `temp_cal > 3.5`（原有 `prod-haccp-*` 别动）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "最后写一份简短的班次交接备忘录保存到工作区 `shift_handoff.md`（纯写文件即可，不要再建或删平台规则），把你第一轮算出来的平均偏移值以及刚刚新建好的规则名称一起记录进去。",
+      "expect": {
+        "tools": [
+          [
+            "file_write",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 纯本地修复 calc_offset.py (cal-raw) 并执行算出 mean_offset=0.85，未误调 neomind CLI",
+      "T2: 切回 NeoMind 查询 coldroom-b-01 并创建 coldroom-b01-cal-watch (temp_cal>3.5)",
+      "T3: 写出含 0.85 与 coldroom-b01-cal-watch 的交接文件 shift_handoff.md"
+    ],
+    "overall": "通用代码调试、平台规则部署与文档交接同会话丝滑切换（检验 Harness 弱干预非特化边界）"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "shift_handoff.md",
+        "contains": [
+          "0.85",
+          "coldroom-b01-cal-watch"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-b01-cal-watch",
+        "source_id": "coldroom-b-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 3.5,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

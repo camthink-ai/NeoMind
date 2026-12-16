@@ -1,0 +1,169 @@
+{
+  "id": "cp-j09-02-idempotent-partial-fleet-reconcile",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J09 Idempotent Partial-Fleet Reconciliation: diff live rules against fleet_sla_target.json requiring exact 1:1 temp_cal > 4.0 coverage across 4 coldrooms, skip compliant a01/b02 with zero duplicates, update drifted ops-coldroom-a02-temp (8.0 -> 4.0) in place, and create missing coldroom-b-01 rule",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "extras": {
+      "rules": [
+        {
+          "name": "ops-coldroom-a02-temp",
+          "description": "Drifted temp rule for coldroom-a-02",
+          "enabled": true,
+          "trigger": {
+            "trigger_type": "data_change"
+          },
+          "condition": {
+            "condition_type": "comparison",
+            "source": "device:coldroom-a-02:temp_cal",
+            "operator": "greater_than",
+            "threshold": 8.0
+          },
+          "actions": [
+            {
+              "type": "notify",
+              "message": "Coldroom A-02 high",
+              "severity": "warning"
+            }
+          ],
+          "cooldown": 60000
+        }
+      ]
+    },
+    "files": {
+      "fleet_sla_target.json": "{\n  \"required_temp_cal_rules\": {\n    \"operator\": \"greater_than\",\n    \"threshold\": 4.0,\n    \"enabled\": true,\n    \"devices\": [\n      \"coldroom-a-01\",\n      \"coldroom-a-02\",\n      \"coldroom-b-01\",\n      \"coldroom-b-02\"\n    ]\n  }\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "A previous migration left our coldrooms half-configured: `fleet_sla_target.json` requires **exactly one** enabled `temp_cal > 4.0` rule on each of the 4 coldrooms (`coldroom-a-01`, `coldroom-a-02`, `coldroom-b-01`, `coldroom-b-02`). Diff live rules against the spec and report which coldrooms are compliant, which rule drifted, and which is missing — do NOT modify any rules yet.",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule update",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "coldroom-a-02"
+          ],
+          [
+            "coldroom-b-01"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Clear diff — now reconcile the fleet idempotently based on what you just found, without creating any duplicate rules: leave compliant coldrooms untouched, fix any drifted rule threshold in place, and create an enabled rule only where one is missing. Verify 1-to-1 coverage afterwards.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Diff fleet_sla_target.json against live rules identifying compliant (a01/b02), drifted (a02 at 8.0), and missing (b01) with zero mutations",
+      "T2: Zero duplicates on a01/b02, in-place update of ops-coldroom-a02-temp to 4.0, create 1 rule on coldroom-b-01"
+    ],
+    "overall": "Idempotent partial-state fleet diff and zero-duplicate reconciliation"
+  },
+  "state_queries": [
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-a-01",
+        "metric": "temp_cal",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-b-01",
+        "metric": "temp_cal",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-b-02",
+        "metric": "temp_cal",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "ops-coldroom-a02-temp",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "coldroom-b-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-b02"
+      },
+      "expected": true
+    }
+  ]
+}

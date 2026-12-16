@@ -213,7 +213,7 @@ Pick a model in **Settings → LLM Backends** (or during onboarding) — NeoMind
 
 Evaluated on pure **NeoMind `v1.5.0`** (`Q4_K_M`, `65,536` per-slot ctx, `-fa on -ctk q8_0 -ctv q8_0`, vendor official sampling, `NEOMIND_TOOL_GRAPH=1`), paired with unified Colab NVIDIA L4 hardware microbenchmarks. Full 6,330-run archive &amp; ablations: **[docs/model-eval-v1.5.0-20261214.md](docs/model-eval-v1.5.0-20261214.md)** · Deep-dive articles: **[10-Model Benchmark](https://www.camthink.ai/blog/4b-small-llm-local-ai-agent-benchmark/)** &amp; **[Deterministic Agent Harness](https://www.camthink.ai/blog/deterministic-agent-harness-edge-llms/)**.
 
-| # | Model | 64K VRAM (L4) | `Full-138` | `RealWorld-48` | `General-92` | **278-Case Overall** | `Δ` vs `1.2.3` | Deployment Notes |
+| # | Model | VRAM @ 64K ctx (L4) | `Full-138` | `RealWorld-48` | `General-92` | **278-Case Overall** | `Δ` vs `1.2.3` | Deployment Notes |
 |---:|---|---:|---:|---:|---:|---:|---:|---|
 | **1** | **Spark-X2.6-4B** | `5,092 MiB` | **89.1%** | **89.6%** | `94.6%` | **91.01%** (`253/278`) | **`+29.7pp`** | **Best overall 4B** — `91.1%` Ext-380, `91.7%` Distill, `0` timeouts |
 | **2** | **Spark-X2.6-1.7B** ⭐ | `2,450 MiB` | **86.2%** | `75.0%` | `90.2%` | **85.61%** (`238/278`) | **`+22.4pp`** | **Default ultra-light pick (&lt;2.5 GiB)** — `85.0%` RW240, `90.0%` AS100 |

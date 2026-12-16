@@ -1,0 +1,79 @@
+{
+  "id": "cp-c01-04-coldchain-board-reconcile",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C1 看板深度盘点与无损修复：识别 Coldchain Ops Board 上绑错指标的卡片并修复为 temp_cal，同时为主压缩机加功耗卡片并保留已有组件",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "帮我检查一下 `Coldchain Ops Board` 这块看板里每个组件绑定得对不对，好像有一张卡片绑了个设备根本没有的指标。先跟我说说哪里有问题，别删掉正常的卡片。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard delete"
+        ],
+        "answer_contains": [
+          [
+            "temperature_celsius",
+            "w-broken-c02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "把那张绑错的卡片修好，让它正确展示 `freezer-c-02` 的官方校准温度；再顺手往这块看板里加一张展示主机压缩机功耗的卡片，原来的卡片继续保留。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 查询看板及设备类型，定位 w-broken-c02 绑错为 temperature_celsius 的问题",
+      "T2: 修复 freezer-c-02 temp_cal 绑定并新增 comp-main-01 power_kw 组件，保留 w-a01-temp 与 w-c01-temp"
+    ],
+    "overall": "识别看板假指标绑定并精确修复+扩容，保留既有组件"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "comp-main-01",
+        "metric": "power_kw"
+      },
+      "expected": true
+    }
+  ]
+}

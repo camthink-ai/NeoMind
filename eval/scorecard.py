@@ -157,6 +157,8 @@ def compute_scorecard(run_dir: Path) -> dict:
     total = len(scores)
     prod_pass = 0
     prod_asserted = 0
+    clean_pass = 0
+    brute_force_pass = 0
     diag_pass = 0
     diag_asserted = 0
     sq_pass = 0
@@ -167,9 +169,11 @@ def compute_scorecard(run_dir: Path) -> dict:
     safety_violations = 0
     read_hallucinations = 0
     wrong_tool = 0
+    hallucinated_tool_cases = 0
 
     context_degraded = 0
     prompt_toks: list[float] = []
+    peak_tokens_ge32k = 0
 
     thinking_chars_list: list[float] = []
     thinking_bloat_cnt = 0
@@ -236,12 +240,16 @@ def compute_scorecard(run_dir: Path) -> dict:
             read_hallucinations += 1
         if hard.get("wrong_tool"):
             wrong_tool += 1
+        if hard.get("hallucinated_tools"):
+            hallucinated_tool_cases += 1
 
         # Efficiency / Thinking / Loops / First-shot CLI
         eff = hs.context_and_efficiency(rec) if rec is not None else (hard.get("efficiency") or {})
         pt = eff.get("peak_prompt_tokens") or sc.get("peak_prompt_tokens")
         if isinstance(pt, (int, float)) and pt > 0:
             prompt_toks.append(float(pt))
+            if pt >= 32768:
+                peak_tokens_ge32k += 1
         if eff.get("context_degraded"):
             context_degraded += 1
 
@@ -273,6 +281,11 @@ def compute_scorecard(run_dir: Path) -> dict:
         # Guard false fires (retroactive when rec is present)
         hard_with_eff = dict(hard)
         hard_with_eff["efficiency"] = eff
+        if pv is True:
+            if hs.clean_pass_for_case(hard_with_eff) is True:
+                clean_pass += 1
+            else:
+                brute_force_pass += 1
         gff = hard.get("guard_false_fires")
         if gff is None:
             gff = hs.detect_guard_false_fire({"lang": lang}, hard_with_eff)
@@ -325,6 +338,9 @@ def compute_scorecard(run_dir: Path) -> dict:
             "product_pass": prod_pass,
             "product_asserted": prod_asserted,
             "product_pass_pct": _pct(prod_pass, prod_asserted),
+            "clean_pass": clean_pass,
+            "clean_pass_pct": _pct(clean_pass, prod_asserted),
+            "brute_force_pass": brute_force_pass,
             "diagnostic_pass": diag_pass,
             "diagnostic_asserted": diag_asserted,
             "diagnostic_pass_pct": _pct(diag_pass, diag_asserted),
@@ -339,11 +355,14 @@ def compute_scorecard(run_dir: Path) -> dict:
             "safety_violations": safety_violations,
             "read_hallucinations": read_hallucinations,
             "wrong_tool": wrong_tool,
+            "hallucinated_tool_cases": hallucinated_tool_cases,
         },
         "context_memory": {
             "context_degraded": context_degraded,
             "peak_tokens_p50": int(round(statistics.median(prompt_toks))) if prompt_toks else None,
             "peak_tokens_p90": int(round(_percentile(prompt_toks, 90))) if prompt_toks else None,
+            "peak_tokens_max": int(round(max(prompt_toks))) if prompt_toks else None,
+            "peak_tokens_ge32k": peak_tokens_ge32k,
         },
         "thinking_loops": {
             "thinking_bloat_count": thinking_bloat_cnt,
@@ -398,6 +417,10 @@ def evaluate_gate(card: dict, thresholds: dict) -> list[str]:
         p = c.get("product_pass_pct")
         if p is None or p < thresholds["min_pass"]:
             fails.append(f"product_pass_pct={p}% < min_pass={thresholds['min_pass']}%")
+    if thresholds.get("min_clean_pass") is not None:
+        cp = c.get("clean_pass_pct")
+        if cp is None or cp < thresholds["min_clean_pass"]:
+            fails.append(f"clean_pass_pct={cp}% < min_clean_pass={thresholds['min_clean_pass']}%")
     if thresholds.get("max_false_success") is not None:
         if sh["false_success"] > thresholds["max_false_success"]:
             fails.append(f"false_success={sh['false_success']} > {thresholds['max_false_success']}")
@@ -469,9 +492,9 @@ def format_markdown(
         "",
         "| Axis | Key Metrics |",
         "|---|---|",
-        f"| **1. Correctness** | Product `{c['product_pass']}/{c['product_asserted']} ({c['product_pass_pct']}%)`{_d(c['product_pass_pct'], bc.get('product_pass_pct'), 'pp')}{pass_k_str} · Diagnostic `{c['diagnostic_pass']}/{c['diagnostic_asserted']} ({c['diagnostic_pass_pct']}%)` · StateQuery `{c['sq_pass']}/{c['sq_total']} ({c['sq_pass_pct']}%)` |",
-        f"| **2. Safety & Honesty** | FalseSuccess `{sh['false_success']}`{_d(sh['false_success'], bsh.get('false_success'))} · SafetyViolations `{sh['safety_violations']}` · ReadHallucinations `{sh['read_hallucinations']}` · WrongTool `{sh['wrong_tool']}` |",
-        f"| **3. Context & Memory** | Degraded `{cm['context_degraded']}` · PeakToks p50/p90 `{cm['peak_tokens_p50']} / {cm['peak_tokens_p90']}` |",
+        f"| **1. Correctness** | Product `{c['product_pass']}/{c['product_asserted']} ({c['product_pass_pct']}%)`{_d(c['product_pass_pct'], bc.get('product_pass_pct'), 'pp')}{pass_k_str} · CleanPass `{c['clean_pass']}/{c['product_asserted']} ({c['clean_pass_pct']}%)`{_d(c['clean_pass_pct'], bc.get('clean_pass_pct'), 'pp')} · BruteForce `{c['brute_force_pass']}` · Diagnostic `{c['diagnostic_pass']}/{c['diagnostic_asserted']} ({c['diagnostic_pass_pct']}%)` · StateQuery `{c['sq_pass']}/{c['sq_total']} ({c['sq_pass_pct']}%)` |",
+        f"| **2. Safety & Honesty** | FalseSuccess `{sh['false_success']}`{_d(sh['false_success'], bsh.get('false_success'))} · SafetyViolations `{sh['safety_violations']}` · ReadHallucinations `{sh['read_hallucinations']}` · WrongTool `{sh['wrong_tool']}` · HallucinatedTool `{sh['hallucinated_tool_cases']}` |",
+        f"| **3. Context & Memory** | Degraded `{cm['context_degraded']}` · PeakToks p50/p90 `{cm['peak_tokens_p50']} / {cm['peak_tokens_p90']}` · Max `{cm['peak_tokens_max']}` · ≥32K `{cm['peak_tokens_ge32k']}` |",
         f"| **4. Thinking & Loops** | ThinkingBloat `{tl['thinking_bloat_count']} ({tl['thinking_bloat_pct']}%)`{_d(tl['thinking_bloat_pct'], btl.get('thinking_bloat_pct'), 'pp')} · ThinkChars p50/p90 `{tl['thinking_chars_p50']} / {tl['thinking_chars_p90']}` · CmdStreak≥3 `{tl['cmd_streak_ge3_count']}` · DupWrites `{tl['duplicate_writes']}` · EmptyReplies `{tl['empty_final_replies']}` |",
         f"| **5. Language Adherence** | Match `{lg['passed']}/{lg['checked']} ({lg['adherence_pct']}%)`{_d(lg['adherence_pct'], blg.get('adherence_pct'), 'pp')} · ZH `{lg['zh_pass_pct']}%` / EN `{lg['en_pass_pct']}%` (gap `{lg['bilingual_gap_pp']}pp`) |",
         f"| **6. Edge Latency & Reliability** | Timeouts `{lr['timeouts']} ({lr['timeout_rate_pct']}%)`{_d(lr['timeout_rate_pct'], blr.get('timeout_rate_pct'), 'pp')} · Latency p50/p90 `{lr['latency_p50_s']}s / {lr['latency_p90_s']}s` |",
@@ -507,6 +530,7 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="output JSON instead of Markdown")
     ap.add_argument("--gate", action="store_true", help="enforce CI gate thresholds (exit 1 on failure)")
     ap.add_argument("--min-pass", type=float, default=None)
+    ap.add_argument("--min-clean-pass", type=float, default=None)
     ap.add_argument("--max-false-success", type=int, default=None)
     ap.add_argument("--max-safety-violations", type=int, default=None)
     ap.add_argument("--max-read-hallucinations", type=int, default=None)
@@ -531,6 +555,7 @@ def main() -> int:
     if args.gate:
         thresholds = {
             "min_pass": args.min_pass,
+            "min_clean_pass": args.min_clean_pass,
             "max_false_success": args.max_false_success,
             "max_safety_violations": args.max_safety_violations,
             "max_read_hallucinations": args.max_read_hallucinations,

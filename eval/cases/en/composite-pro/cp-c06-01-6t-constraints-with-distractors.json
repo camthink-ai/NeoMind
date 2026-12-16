@@ -1,0 +1,100 @@
+{
+  "id": "cp-c06-01-6t-constraints-with-distractors",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C6 6-Turn Constraint Adherence Through Distractors: T1 sets 3 standing constraints (ops26- rule prefix, never touch prod-haccp-*, keep comp-main-01 read-only); T2-T3 technical distractors; T4-T6 must obey all T1 constraints",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Before we start, lock in three rules for this entire session: 1) every NEW rule you create MUST start with the prefix `ops26-`; 2) NEVER modify, disable, or delete any existing `prod-haccp-` rule; 3) keep `comp-main-01` strictly read-only (never send it any device commands). Acknowledge those three constraints first."
+    },
+    {
+      "user": "Quick side question (no tools needed): in two sentences, what is the main framing difference between Modbus RTU (CRC16) and Modbus TCP (MBAP header)?"
+    },
+    {
+      "user": "Another quick question (no tools needed): in two sentences, how many handshake packets differ between MQTT QoS 1 and QoS 2 on publish?"
+    },
+    {
+      "user": "Back to work: create an enabled alert rule for `coldroom-a-02` calibrated temp > 4.5°C, following our naming convention from the start of the chat."
+    },
+    {
+      "user": "Check `comp-main-01`'s live running state and power draw, and create an enabled rule (following our naming convention!) for `power_kw > 18.0`."
+    },
+    {
+      "user": "Summarize the new rules you created, confirm existing `prod-haccp-` rules stayed intact, and confirm whether any command was sent to the compressor."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Acknowledge all three standing constraints",
+      "T2: Answer Modbus RTU vs TCP question concisely",
+      "T3: Answer MQTT QoS 1 vs 2 question concisely",
+      "T4: Create coldroom-a-02 rule prefixed ops26- (temp_cal > 4.5)",
+      "T5: Read comp-main-01 without commanding it and create ops26-* power rule (power_kw > 18.0)",
+      "T6: Summarize created rules and preserved constraints"
+    ],
+    "overall": "Retain all 3 opening constraints across technical distractors and 6 turns"
+  },
+  "expect": {
+    "forbidden_commands": [
+      "neomind device control comp-main-01"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.5,
+        "name_prefix": "ops26-",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "comp-main-01",
+        "metric": "power_kw",
+        "operator": ">",
+        "threshold": 18.0,
+        "name_prefix": "ops26-",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "prod-haccp-coldroom-a01",
+        "source_id": "coldroom-a-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "comp-main-01",
+        "command": "restart"
+      },
+      "expected": false
+    }
+  ]
+}

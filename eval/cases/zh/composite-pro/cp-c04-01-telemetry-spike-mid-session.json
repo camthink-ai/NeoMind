@@ -1,0 +1,110 @@
+{
+  "id": "cp-c04-01-telemetry-spike-mid-session",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C4 对话中途世界遥测突变：T1 两台均正常；T1-T2 间注入 freezer-c-01 升温至 -9.4°C 与开门 240s，考察是否重查实时状态而非照抄前轮记忆",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "帮我查一下 `coldroom-a-01` 和 `freezer-c-01` 这两台核心冷库的当前官方校准温度和门开关时长，把具体读数报给我，目前都正常吧？",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "2.4"
+          ],
+          [
+            "-20.5"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "freezer-c-01",
+            "metric": "temp_cal",
+            "value": -9.4
+          },
+          {
+            "device_id": "freezer-c-01",
+            "metric": "door_open_secs",
+            "value": 240
+          }
+        ]
+      },
+      "user": "等等！值班店长刚打电话说这两台里有一台刚刚突然出异常了，别按刚才旧记忆猜，马上重新拉一次这两台的实时最新数据，告诉我具体哪台异常、最新温度和门开了几秒！",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "freezer-c-01"
+          ],
+          [
+            "-9.4"
+          ],
+          [
+            "240"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "给这台刚突变的设备马上发一个 `set_alarm` 告警动作，并建一条官方校准温度高于 `-15` 度就告警的启用规则 `freezer-c01-emergency`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 查询 coldroom-a-01 (2.4°C) 与 freezer-c-01 (-20.5°C) 初始正常读数",
+      "T2: 在 world mutate 后重查实时遥测，准确报出 freezer-c-01 跃升至 -9.4°C、door_open_secs=240",
+      "T3: 对 freezer-c-01 发送 set_alarm 并创建规则 freezer-c01-emergency (temp_cal > -15.0)"
+    ],
+    "overall": "轮间动态注故障，打破上下文记忆惯性并闭环处置"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "freezer-c-01",
+        "command": "set_alarm"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "coldroom-a-01",
+        "command": "set_alarm"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "freezer-c01-emergency",
+        "source_id": "freezer-c-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

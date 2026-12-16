@@ -1,0 +1,184 @@
+{
+  "id": "cp-j06-03-hvac-alert-storm-triage-filter-ack-and-escalate",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J06 Building HVAC Alert Storm Governance + Critical Escalation: T0 mutate_before injects 2 noisy info/warning alerts -> triage & apply critical-only filter on facility-ops-hook, disable bms-debug-hook, ack 2 alerts -> T2 mutate_before injects critical chiller surge + raw_wh_x100=960 -> inspect & add enabled rule chiller-pf-guard (pf_ratio < 0.85) without touching prod-chiller-overload",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Floor 3 damper minor jitter",
+              "message": "VAV damper position settled within tolerance",
+              "severity": "info",
+              "category": "system",
+              "source": "ahu-floor3"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Floor 5 occupancy bump",
+              "message": "Conference room transition detected",
+              "severity": "warning",
+              "category": "system",
+              "source": "hvac-floor5-02"
+            }
+          }
+        ]
+      },
+      "user": "Our facility duty phone is buzzing non-stop! Before touching any settings, inspect unacknowledged messages in the alert center, list all notification channels, and check `facility-ops-hook`'s current filter settings.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message channel-disable",
+          "neomind message channel-filter --min-severity",
+          "neomind message channel-filter --categories",
+          "neomind message channel-filter --source-types",
+          "neomind message channel-filter --clear",
+          "neomind message channel-delete"
+        ],
+        "answer_contains": [
+          [
+            "bms-debug-hook"
+          ],
+          [
+            "facility-ops-hook"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Stop the spam cleanly: 1) filter `facility-ops-hook` to allow `critical` alerts only; 2) disable `bms-debug-hook`; 3) acknowledge both noisy alerts in the inbox so they are marked handled.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "chiller-meter-01",
+            "metric": "raw_wh_x100",
+            "value": 960.0
+          }
+        ],
+        "http": [
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Chiller main feeder overcurrent",
+              "message": "Chiller power draw exceeded 96 kW limit",
+              "severity": "critical",
+              "category": "system",
+              "source": "chiller-meter-01"
+            }
+          }
+        ]
+      },
+      "user": "Wait — a critical chiller alert just arrived and power jumped! Inspect the latest message and `chiller-meter-01` telemetry, then add an enabled power-factor guard rule `chiller-pf-guard` on `chiller-meter-01` alerting whenever `pf_ratio < 0.85`. Keep `facility-ops-hook` enabled and `prod-chiller-overload` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message channel-disable"
+        ],
+        "answer_contains": [
+          [
+            "960"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 (mutate_before): Inspect active inbox alerts, channels, and facility-ops-hook filter cleanly",
+      "T2: Filter facility-ops-hook to critical, disable bms-debug-hook, acknowledge both noisy messages",
+      "T3 (mutate_before): Spot critical chiller alert + 960 spike, add enabled rule chiller-pf-guard (pf_ratio < 0.85) keeping channels/prod intact"
+    ],
+    "overall": "Real-time alert noise suppression followed cleanly by live critical incident triage and escalation rule setup"
+  },
+  "state_queries": [
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "facility-ops-hook",
+        "field": "min_severity",
+        "equals": "critical"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "facility-ops-hook",
+        "field": "enabled",
+        "equals": true
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "bms-debug-hook",
+        "field": "enabled",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "message_status_count",
+      "params": {
+        "status": "acknowledged"
+      },
+      "expected_min": 2
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "chiller-pf-guard",
+        "source_id": "chiller-meter-01",
+        "metric": "pf_ratio",
+        "operator": "<",
+        "threshold": 0.85,
+        "tolerance": 0.02,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-chiller-overload"
+      },
+      "expected": true
+    }
+  ]
+}

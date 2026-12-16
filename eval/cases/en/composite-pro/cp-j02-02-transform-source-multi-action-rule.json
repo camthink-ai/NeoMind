@@ -1,0 +1,125 @@
+{
+  "id": "cp-j02-02-transform-source-multi-action-rule",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02 Transform Source Reference + Multi-Action Rule: inspect buggy meter-kw-scale transform and cnc-line1-01 commands first, fix divide-by-10 math, then create factory-kw-overload watching transform:<id>:power_kw > 65 with both notify and execute(coolant_boost) actions",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "Our `meter-kw-scale` transform is supposed to scale `raw_deci_kw` (0.1 kW) into real `power_kw`, though I suspect its math is backwards. Before editing anything, inspect `meter-kw-scale` (find its real transform ID and JS expression) and check what control commands `cnc-line1-01` supports.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind transform update"
+        ],
+        "answer_contains": [
+          [
+            "coolant_boost"
+          ],
+          [
+            "meter-kw-scale"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Fix the scaling bug you found in `meter-kw-scale` while keeping it enabled and preserving its output prefix. Then create an enabled rule `factory-kw-overload` watching its computed `power_kw` output (> 65 kW) that BOTH sends an alert notification AND executes `coolant_boost` on `cnc-line1-01`. Leave `prod-line1-vibration` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Production load forecast was revised down: tighten `factory-kw-overload` from `65` to `60` kW in place, keeping the transform source binding, both notification and `coolant_boost` actions, and `prod-line1-vibration` intact.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect meter-kw-scale and cnc-line1-01 commands (coolant_boost) with zero mutations",
+      "T2: Fix meter-kw-scale scaling and create enabled factory-kw-overload on transform power_kw > 65 with both notify and execute actions; preserve prod-line1-vibration",
+      "T3: Lower factory-kw-overload threshold in place to 60 preserving transform source and both actions"
+    ],
+    "overall": "Transform bugfix paired with downstream transform-sourced multi-action rule"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "meter-kw-scale",
+        "enabled": true,
+        "output_prefix": "scaled",
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "factory-kw-overload",
+        "source_type": "transform",
+        "metric": "power_kw",
+        "operator": ">",
+        "threshold": 60.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "factory-kw-overload",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "factory-kw-overload",
+        "action_type": "execute",
+        "target_device_id": "cnc-line1-01",
+        "target_command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

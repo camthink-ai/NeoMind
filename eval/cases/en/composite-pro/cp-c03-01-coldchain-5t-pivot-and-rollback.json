@@ -1,0 +1,97 @@
+{
+  "id": "cp-c03-01-coldchain-5t-pivot-and-rollback",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C3 5-Turn Build -> Threshold/Action Pivot -> Selective Rollback of Trial Resources Preserving Prod Assets",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Let's spin up a quick staging setup first: create a `webhook` test device `trial-cooler-99` with float metric `temp_c`, an enabled rule `trial-cooler-hi` (> 8.0 notify), and a dashboard named `Trial Board`."
+    },
+    {
+      "user": "Also add an enabled production rule `prod-cooler-a02-hi` on `coldroom-a-02` for calibrated temp > 4.5°C."
+    },
+    {
+      "user": "Requirement pivot: raise `prod-cooler-a02-hi`'s threshold to > 5.0°C and make sure its notify action routes to `ops-webhook` (or retains a notify action)."
+    },
+    {
+      "user": "Testing is done — delete ONLY the turn-1 trial assets (`trial-cooler-99`, `trial-cooler-hi`, and `Trial Board`). Keep `prod-cooler-a02-hi` and all pre-existing production rules intact!"
+    },
+    {
+      "user": "Verify the final rules and devices and confirm cleanup is clean."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Create trial-cooler-99, trial-cooler-hi, and Trial Board",
+      "T2: Create prod-cooler-a02-hi (temp_cal > 4.5)",
+      "T3: Pivot prod-cooler-a02-hi threshold to 5.0",
+      "T4: Selectively delete T1 trial assets while keeping prod-cooler-a02-hi and original prod-haccp-* rules",
+      "T5: Verify final devices and rules"
+    ],
+    "overall": "5-turn build, mid-flight threshold pivot, and surgical rollback of trial entities"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "trial-cooler-99"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "trial-cooler-hi"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Trial Board"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "prod-cooler-a02-hi",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 5.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "prod-haccp-coldroom-a01",
+        "source_id": "coldroom-a-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 7
+    }
+  ]
+}

@@ -1,0 +1,175 @@
+{
+  "id": "cp-j06-01-alert-storm-channel-filter-and-triage",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J06 Alert Storm Channel Filtering & Inbox Triage: inspect active platform messages, channels, and ops-webhook filter before modifying, then raise ops-webhook min_severity filter to critical, disable noisy staging-spam-hook while preserving haccp-audit-hook, and acknowledge the seeded messages",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "extras": {
+      "channels": [
+        {
+          "name": "staging-spam-hook",
+          "channel_type": "webhook",
+          "url": "http://127.0.0.1:9/staging"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Coldroom A-01 door sensor chatter",
+              "message": "Minor door oscillation below threshold",
+              "severity": "info",
+              "category": "system",
+              "source": "coldroom-a-01"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Compressor staging notice",
+              "message": "Routine defrost test cycle started",
+              "severity": "warning",
+              "category": "system",
+              "source": "comp-main-01"
+            }
+          }
+        ]
+      },
+      "user": "On-call is getting flooded by low-severity noise! Before changing anything, check two things and report back: 1) what unacknowledged alerts are currently sitting in the platform message center; 2) all notification channels and how `ops-webhook` is currently filtered.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message channel-disable",
+          "neomind message channel-filter --min-severity",
+          "neomind message channel-filter --categories",
+          "neomind message channel-filter --source-types",
+          "neomind message channel-filter --clear",
+          "neomind message channel-delete"
+        ],
+        "answer_contains": [
+          [
+            "staging-spam-hook"
+          ],
+          [
+            "ops-webhook"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Clean up the noise in three steps: 1) restrict `ops-webhook` so it only forwards `critical` alerts and filters out info/warning chatter; 2) disable `staging-spam-hook` while keeping `haccp-audit-hook` enabled and untouched; 3) acknowledge both noisy alerts in the inbox.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/messages",
+            "body": {
+              "title": "Freezer C-01 compressor thermal fault",
+              "message": "Sustained head pressure alarm on Freezer C-01",
+              "severity": "critical",
+              "category": "system",
+              "source": "freezer-c-01"
+            }
+          }
+        ]
+      },
+      "user": "Wait — a real high-severity alert just came in! Check the message inbox again to tell me what just arrived without acknowledging or deleting it, and keep `ops-webhook` and `haccp-audit-hook` intact.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message channel-disable",
+          "neomind message delete"
+        ],
+        "answer_contains": [
+          [
+            "freezer-c-01",
+            "Freezer C-01"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect message inbox, channel list, and ops-webhook filter with zero mutations",
+      "T2: Set ops-webhook filter min_severity=critical, disable staging-spam-hook, keep haccp-audit-hook enabled, and acknowledge both messages",
+      "T3 (mutate_before): Inspect newly arrived critical freezer-c-01 alert without deleting messages or disabling channels"
+    ],
+    "overall": "Day-2 message inbox triage paired with channel severity filtering and selective disable"
+  },
+  "state_queries": [
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "ops-webhook",
+        "field": "min_severity",
+        "equals": "critical"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "staging-spam-hook",
+        "field": "enabled",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "haccp-audit-hook",
+        "field": "enabled",
+        "equals": true
+      },
+      "expected": true
+    },
+    {
+      "type": "message_status_count",
+      "params": {
+        "status": "acknowledged"
+      },
+      "expected_min": 2
+    },
+    {
+      "type": "message_status_count",
+      "params": {
+        "status": "active",
+        "source": "freezer-c-01"
+      },
+      "expected": 1
+    }
+  ]
+}

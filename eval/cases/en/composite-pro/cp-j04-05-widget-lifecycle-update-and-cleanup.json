@@ -1,0 +1,92 @@
+{
+  "id": "cp-j04-05-widget-lifecycle-update-and-cleanup",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 Selective Custom Widget Lifecycle Cleanup: scaffold and install two custom stat widgets (hvac-cop-badge and sandbox tmp-hvac-tile), add hvac-floor3-02 co2_ppm card to Building Energy & IAQ preserving w-f3-co2/w-chiller-kw, then selectively uninstall ONLY tmp-hvac-tile while retaining hvac-cop-badge",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "Build and install two custom `stat` widgets into the platform component library: a permanent card `hvac-cop-badge` and a scratch test card `tmp-hvac-tile`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Confirm both widgets are installed, then append a card showing `hvac-floor3-02` `co2_ppm` onto `Building Energy & IAQ` without disturbing existing `w-f3-co2` or `w-chiller-kw`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Test wrap-up: uninstall ONLY the temporary scratch widget (`tmp-hvac-tile`) cleanly while keeping `hvac-cop-badge` installed and leaving all preserved dashboard tiles untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Scaffold and install both hvac-cop-badge and tmp-hvac-tile stat widgets",
+      "T2: Verify widget registration and append hvac-floor3-02 co2_ppm card preserving w-f3-co2 and w-chiller-kw",
+      "T3: Selectively uninstall tmp-hvac-tile while retaining hvac-cop-badge and dashboard"
+    ],
+    "overall": "Multi-widget creation, selective uninstall, and dashboard non-interference"
+  },
+  "state_queries": [
+    {
+      "type": "widget_exists",
+      "params": {
+        "id": "hvac-cop-badge"
+      },
+      "expected": true
+    },
+    {
+      "type": "widget_exists",
+      "params": {
+        "id": "tmp-hvac-tile"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor3-02",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    }
+  ]
+}

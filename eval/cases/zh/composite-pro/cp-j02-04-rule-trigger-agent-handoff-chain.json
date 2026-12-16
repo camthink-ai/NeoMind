@@ -1,0 +1,90 @@
+{
+  "id": "cp-j02-04-rule-trigger-agent-handoff-chain",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02+J05 规则自动联动触发 AI Agent V2（Rule → trigger_agent 跨实体精确引用）：先建冷冻异常分析 Agent 并记住其真实 ID，再建同时包含 notify 与 trigger_agent 动作的启用规则并保留生产规则",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "先帮我建一个叫 `freezer-incident-analyst` 的 AI 巡检 Agent，专门用来排查 `freezer-c-01` 和 `freezer-c-02` 的化冻异常原因与开门关联分析，建好告诉我。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "好，现在建一条启用中的升级规则 `freezer-c01-ai-escalation`：只要 `freezer-c-01` 的校准温度 `temp_cal > -12.0`（冷却至少 5 分钟），就同时发出告警通知并自动唤醒刚才创建的 `freezer-incident-analyst` 去做复核。原有 `prod-haccp-*` 别碰。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 创建 freezer-incident-analyst 并拿到真实 agent_id",
+      "T2: 建启用规则 freezer-c01-ai-escalation (temp_cal > -12.0, cooldown >= 300000) 同时配 notify + trigger_agent 指向真实 agent_id"
+    ],
+    "overall": "跨轮新建 Agent V2 与规则多动作联动 trigger_agent 闭环"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "freezer-incident-analyst"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "freezer-c01-ai-escalation",
+        "source_id": "freezer-c-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -12.0,
+        "tolerance": 0.1,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "freezer-c01-ai-escalation",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "freezer-c01-ai-escalation",
+        "action_type": "trigger_agent",
+        "target_agent_name": "freezer-incident-analyst"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

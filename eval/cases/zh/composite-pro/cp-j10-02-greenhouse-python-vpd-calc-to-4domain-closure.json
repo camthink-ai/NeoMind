@@ -1,0 +1,181 @@
+{
+  "id": "cp-j10-02-greenhouse-python-vpd-calc-to-4domain-closure",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J10 4 轮跨界闭环（本地 Python 修 Bug -> 接入新设备与推数 -> 规则/看板/Agent 三域协同 -> 无剧透交接备忘）：先纯本地修 vpd_calc.py 过滤异常点算出 29.5，再建 webhook 设备 gh-zone-c-01 写入 27.4，随后用计算阈值建规则并连上大屏和巡检 Agent，最后落盘无剧透交接单",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "canopy_samples.json": "[\n  {\"temp_c\": 28.0, \"rh_pct\": 52, \"sensor_ok\": true},\n  {\"temp_c\": 29.0, \"rh_pct\": 48, \"sensor_ok\": true},\n  {\"temp_c\": 30.0, \"rh_pct\": 46, \"sensor_ok\": true},\n  {\"temp_c\": 31.0, \"rh_pct\": 44, \"sensor_ok\": true},\n  {\"temp_c\": 99.0, \"rh_pct\": 10, \"sensor_ok\": false}\n]\n",
+      "vpd_calc.py": "import json\nsamples = json.load(open(\"canopy_samples.json\"))\n# BUG: includes sensor_ok=false outlier (99.0C) instead of filtering sensor_ok == True!\nvals = [s[\"temp_c\"] for s in samples]\nprint(f\"target_temp_c={sum(vals)/len(vals):.1f}\")\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "先帮我修一个纯本地的小脚本问题，暂时别调用任何平台命令：工作区里有 `vpd_calc.py` 和 `canopy_samples.json`，代码计算平均目标温度时漏掉了过滤坏数据，把 `sensor_ok` 为 false 的异常行也算进去了。帮我改对代码并运行一遍，告诉我算出来的真实 `target_temp_c`。",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read",
+            "file_edit",
+            "file_write"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind"
+        ],
+        "answer_contains": [
+          [
+            "29.5"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在切回 NeoMind 平台：沿用现有的 `gh_climate_node` 设备类型，通过 `webhook` 新接入一台 C 区温室传感器叫 `gh-zone-c-01`（原有 8 台设备一台都不能删），再往它写入一条初始气温遥测 `air_temp_c = 27.4`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device delete"
+        ]
+      }
+    },
+    {
+      "user": "接着把 `gh-zone-c-01` 接到三个业务模块里：1）建一条启用的高温告警规则 `gh-zone-c-heat`，当 `air_temp_c` 超过第一轮你算出来的那个目标温度就触发；2）往 `Greenhouse Canopy Board` 追加展示 `gh-zone-c-01` `air_temp_c` 的卡片，保留原有的 `w-n01-soil` 和 `w-s01-temp`；3）原地更新 `irrigation-advisor` 的提示词，把 `gh-zone-c-01` 也纳进巡检范围（别删原有 Agent，别碰 `prod-gh-frost-guard`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    },
+    {
+      "user": "最后在工作区写一份简短交接记录 `agronomy_handoff.md`（纯写文件即可，不要再改平台配置），把第一轮算出的临界温度、新建设备 ID 以及新建规则名写清楚。",
+      "expect": {
+        "tools": [
+          [
+            "file_write",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind device delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 纯本地修复 vpd_calc.py 过滤 sensor_ok 并算出 target_temp_c=29.5，零 neomind 调用",
+      "T2: 接入 webhook 设备 gh-zone-c-01 并写入 air_temp_c=27.4，保持 9 台设备总数",
+      "T3: 落盘 gh-zone-c-heat (>29.5)、追加看板卡片（保住原卡）并原地更新 irrigation-advisor 提示词纳入 gh-zone-c-01",
+      "T4: 写出无剧透交接单 agronomy_handoff.md（含 29.5、gh-zone-c-01、gh-zone-c-heat）"
+    ],
+    "overall": "本地脚本修 bug 算阈值、跨设备/规则/看板/Agent 四域贯通与文档交接全链路"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "gh-zone-c-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 9
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "gh-zone-c-01",
+        "metric": "air_temp_c"
+      },
+      "expected": 27.4
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-zone-c-heat",
+        "source_id": "gh-zone-c-01",
+        "metric": "air_temp_c",
+        "operator": ">",
+        "threshold": 29.5,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-zone-c-01",
+        "metric": "air_temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "agent",
+        "name": "irrigation-advisor",
+        "field": "user_prompt",
+        "contains": [
+          [
+            "gh-zone-c-01"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "agronomy_handoff.md",
+        "contains": [
+          "29.5",
+          "gh-zone-c-01",
+          "gh-zone-c-heat"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

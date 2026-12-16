@@ -1,0 +1,99 @@
+{
+  "id": "cp-c01-02-fleet35-zone-selective-onboard",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C1 37设备同类项精准筛选：先在 fleet-35 中找出 2 号冷库与 B 仓缺少温度规则的 02 号传感器，再按不同区域阈值建规则且不误伤 sensor-04 原有规则",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "现在机群里有好几个仓和冷库，帮我看看 `coldroom-2` 和 `warehouse-B` 这两个区里，各自已经配了哪些高温规则？我想确认 02 号传感器是不是都没配告警。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "coldroom-2"
+          ],
+          [
+            "warehouse-B",
+            "warehouse-b"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "那给 `coldroom-2` 的 02 号传感器补一条 5 度以上告警，给 `warehouse-B` 的 02 号补一条 32 度以上告警；已有的 04 号规则千万别删也别改。"
+    },
+    {
+      "user": "再确认一次这两条新规则指向的设备 ID 和指标有没有配错，并给出目前这两个区全部启用中的规则清单。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读列出规则与设备，确认 02 号传感器尚未覆盖且 04 号已有规则",
+      "T2: 为 coldroom-2-sensor-02 (>5) 和 warehouse-B-sensor-02 (>32) 创建规则，不碰 sensor-04 规则",
+      "T3: 核实两区所有启用中规则并正确汇报"
+    ],
+    "overall": "37 设备精确消歧，增量建规则并保护存量 04 号规则"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "coldroom-2-sensor-02",
+        "metric": "temperature_c",
+        "operator": ">",
+        "threshold": 5.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "warehouse-B-sensor-02",
+        "metric": "temperature_c",
+        "operator": ">",
+        "threshold": 32.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-2-sensor-04",
+        "metric": "temperature_c",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "warehouse-B-sensor-04",
+        "metric": "temperature_c",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    }
+  ]
+}

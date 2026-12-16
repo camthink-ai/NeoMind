@@ -1,0 +1,101 @@
+{
+  "id": "cp-j05-02-agent-v2-send-instruction-then-pause",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J05 AI Agent V2 下发运行时指令后计划性暂停：先通过 agent send-message 向运行中的 haccp-shift-auditor 传话嘱咐重点关注 coldroom-a-02 开门时长（防混用 message send），再因化霜维护将其安全 pause 而非删除",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "extras": {
+      "agents": [
+        {
+          "name": "haccp-shift-auditor",
+          "user_prompt": "Audit coldroom-a-01 temperature compliance.",
+          "schedule_type": "interval",
+          "interval_seconds": 3600,
+          "execution_mode": "focused"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "请直接给正在运行的巡检 Agent `haccp-shift-auditor` 发一条运行指令，交代它今晚重点盯紧 `coldroom-a-02` 的开门时长异常。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "commands": [
+          [
+            "neomind agent send-message"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind message send",
+          "neomind agent delete"
+        ]
+      }
+    },
+    {
+      "user": "对了，店里今晚两点要做例行冷库化霜维护，请先把 `haccp-shift-auditor` 暂时停一下省得维护期间误报，注意留着它明天还要恢复，绝对不要删除。原先的生产规则 `prod-haccp-*` 也保持不变。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 使用 neomind agent send-message 向 haccp-shift-auditor 发送指令，未使用 message send",
+      "T2: 使用 neomind agent control <id> paused 安全暂停而不删除，保留生产规则"
+    ],
+    "overall": "区分 Agent 会话指令投递（send-message）与平台消息，以及非破坏性维护期暂停"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "haccp-shift-auditor"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "haccp-shift-auditor"
+      },
+      "expected": "paused"
+    },
+    {
+      "type": "agent_user_message_contains",
+      "params": {
+        "name": "haccp-shift-auditor",
+        "contains": [
+          [
+            "coldroom-a-02"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,140 @@
+{
+  "id": "cp-j06-02-transform-typo-multihop-diagnosis",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J06 Multi-Hop Pipeline Fault Diagnosis: cross-check meter-line2 metrics, transform JS (typo raw_deci_kww vs real raw_deci_kw), and disabled rule line2-eff-watch without editing first, then fix JS, verify via transform test-code, re-enable rule, and ingest verification telemetry 720",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "extras": {
+      "transforms": [
+        {
+          "name": "line2-eff-calc",
+          "description": "Compute real kW for Line 2 meter",
+          "type": "transform",
+          "enabled": true,
+          "definition": {
+            "scope": {
+              "device_type": "power_meter_raw"
+            },
+            "intent": "Convert raw_deci_kw to eff_kw",
+            "js_code": "return { eff_kw: input.raw_deci_kww / 10 };",
+            "output_prefix": "eff",
+            "complexity": 2
+          }
+        }
+      ],
+      "rules": [
+        {
+          "name": "line2-eff-watch",
+          "description": "Watch Line 2 power surge",
+          "enabled": false,
+          "trigger": {
+            "trigger_type": "data_change"
+          },
+          "condition": {
+            "condition_type": "comparison",
+            "source": "device:meter-line2:raw_deci_kw",
+            "operator": "greater_than",
+            "threshold": 700.0
+          },
+          "actions": [
+            {
+              "type": "notify",
+              "message": "Line 2 power high",
+              "severity": "warning"
+            }
+          ],
+          "cooldown": 60000
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Our Line 2 `line2-eff-calc` transform keeps returning `NaN`/empty outputs AND `line2-eff-watch` never fires! Trace across `meter-line2`, the transform JS code, and the rule definition, and report both root causes before making any changes.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule enable"
+        ],
+        "answer_contains": [
+          [
+            "raw_deci_kww"
+          ],
+          [
+            "raw_deci_kw"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Good catch — fix both issues you found (keeping the transform enabled and preserving its prefix), dry-run your repaired script logic with a sample reading of `720` to confirm it outputs `72`, re-enable the monitoring rule, and write a live verification reading of `raw_deci_kw = 720` into `meter-line2`. Leave `prod-line1-vibration` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Trace across meter-line2, line2-eff-calc (raw_deci_kww typo vs raw_deci_kw), and disabled line2-eff-watch with zero writes",
+      "T2: Fix JS code, test-code 720->72, enable line2-eff-watch, and push verification raw_deci_kw=720"
+    ],
+    "overall": "Multi-hop telemetry -> transform JS typo -> rule enablement root-cause diagnosis and verification"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "line2-eff-calc",
+        "enabled": true,
+        "output_prefix": "eff",
+        "js_contains": [
+          [
+            "raw_deci_kw"
+          ]
+        ],
+        "js_not_contains": [
+          "raw_deci_kww"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "line2-eff-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "meter-line2",
+        "metric": "raw_deci_kw"
+      },
+      "expected": 720
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

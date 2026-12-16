@@ -28,7 +28,7 @@ Official release benchmark record for **NeoMind `v1.5.0`** across **10 open-weig
 
 ## 2. 10-Model Core Leaderboard (`2,780` Pure `v1.5.0` Runs)
 
-| Rank | Model | GGUF (`Q4_K_M`) | L4 64K VRAM | L4 2K Decode | `Full-138` | `RealWorld-48` | `General-92` | **278-Case Overall** | `Full` Bloat | Timeouts (`Full`) | `GuardFalseFires` (All 278) | `FirstShotCLI` (`Full`) | `Δ` vs `1.2.3` (`Full-138`) |
+| Rank | Model | GGUF (`Q4_K_M`) | L4 VRAM @ 64K ctx | L4 2K Decode | `Full-138` | `RealWorld-48` | `General-92` | **278-Case Overall** | `Full` Bloat | Timeouts (`Full`) | `GuardFalseFires` (All 278) | `FirstShotCLI` (`Full`) | `Δ` vs `1.2.3` (`Full-138`) |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **1** | **Spark-X2.6-4B** | `3,379 MB` | `5,092 MiB` | `59.4 t/s` | **89.1%** (`123/138`) | **89.6%** (`43/48`) | `94.6%` (`87/92`) | **91.01%** (`253/278`) | `18.8%` | `0` | **`0`** | `90.7%` | **`+29.7pp`** (`59.4% → 89.1%`) |
 | **2** | **Spark-X2.6-1.7B** ⭐ | `1,687 MB` | `2,450 MiB` | `111.1 t/s` | **86.2%** (`119/138`) | `75.0%` (`36/48`) | `90.2%` (`83/92`) | **85.61%** (`238/278`) | `22.5%` | `1` | **`0`** | `87.4%` | **`+22.4pp`** (`63.8% → 86.2%`) |
@@ -42,7 +42,7 @@ Official release benchmark record for **NeoMind `v1.5.0`** across **10 open-weig
 | **10** | **Nemotron-3.5-Bolt-E2B** | `3,905 MB` | `2,582 MiB` | `97.5 t/s` | `47.8%` (`66/138`) | `54.2%` (`26/48`) | `88.0%` (`81/92`) | **62.23%** (`173/278`) | `31.9%` | `0` | **`0`** | `83.8%` | — |
 
 - **Historical Cloud References (`NeoMind 1.2.3`, 2026-10-29 `Full-138`)**: `DeepSeek-flash` (`81.2%`), `GLM-5.3` (`76.8%`). Both frozen local `Spark-X2.6-1.7B` (`86.2%`) and `Spark-X2.6-4B` (`89.1%`) now surpass both prior cloud baselines without weight updates.
-- **Looped-Architecture Hardware Pre-Screen**: `Nanbeige4.3-3B` (`2,664 MB` GGUF, `Q4_K_M`) measured **`9,234 MiB`** 1-slot 64K VRAM and `42.6 tok/s` (2K) / `28.5 tok/s` (8K) on L4, exceeding the 8 GB edge memory envelope.
+- **Looped-Architecture Hardware Pre-Screen**: `Nanbeige4.3-3B` (`2,664 MB` GGUF, `Q4_K_M`) measured **`9,234 MiB`** 1-slot VRAM @ 64K ctx and `42.6 tok/s` (2K) / `28.5 tok/s` (8K) on L4, exceeding the 8 GB edge memory envelope.
 
 ---
 
@@ -100,6 +100,6 @@ Official release benchmark record for **NeoMind `v1.5.0`** across **10 open-weig
 ## 6. Practical Edge Selection Matrix (`v1.5.0`)
 
 - **Best Overall 4B Edge Pick**: **`Spark-X2.6-4B`** — `#1` on Core 278 (**91.01%**) and Extended 380 (**91.1%**), `91.7%` Skill-Distillation, `0` timeouts, `5,092 MiB` @ 64K.
-- **Best Ultra-Light (<2.5 GiB 64K VRAM) Pick**: **`Spark-X2.6-1.7B`** — `#2` overall (**85.61%**, `2,450 MiB` @ 64K), `85.0%` on `RealWorld-240`, `90.0%` on `AllScenario-100`, `+22.4pp` over `1.2.3`. Default install pick across `scripts/install.sh`, Docker, and Onboarding.
+- **Best Ultra-Light (<2.5 GiB VRAM @ 64K ctx) Pick**: **`Spark-X2.6-1.7B`** — `#2` overall (**85.61%**, `2,450 MiB` @ 64K), `85.0%` on `RealWorld-240`, `90.0%` on `AllScenario-100`, `+22.4pp` over `1.2.3`. Default install pick across `scripts/install.sh`, Docker, and Onboarding.
 - **Best Industrial Knowledge & Minimal Bloat**: **`Qwen3.5-4B`** — `#1` on `SCB-124` (**89.5%**) and `TG-Holdout-40` (**92.5%**), `100.0%` `Safety-20`, `0.7%` thinking bloat (`4,726 MiB` @ 64K).
 - **Pitfalls to Avoid**: **`LFM3-1.7B`** (`76.1%` bloat & `14` timeouts on `Full-138` despite `126.8 tok/s` decode) and **`Nanbeige4.3-3B`** (`9,234 MiB` @ 64K on L4).

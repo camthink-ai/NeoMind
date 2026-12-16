@@ -1,0 +1,110 @@
+{
+  "id": "cp-c08-03-haccp-channel-push-rule-dash",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C8 冷链升级全栈：新建升级通道 → 新增冷柜超长开门告警 → 修复冻库双错老规则 → 补全看板组件 → 写入开门新遥测验真",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "建一条升级告警 Webhook 通道叫 `haccp-escalate`（`http://127.0.0.1:9/escalate`），同时把现有冷库里那条 `buggy-freezer-c02-alert` 的指标和符号错误修复正确。"
+    },
+    {
+      "user": "再给 `freezer-c-02` 补一条新的启用规则 `freezer-c02-door-alert`：门未关持续时间超过 `120` 秒就触发通知。"
+    },
+    {
+      "user": "往 `Coldchain Ops Board` 上加一张展示 `freezer-c-02` 开门时长 `door_open_secs` 的卡片，老卡 `w-a01-temp` 和 `w-c01-temp` 保持不动。"
+    },
+    {
+      "user": "往 `freezer-c-02` 写入一条 `door_open_secs = 215` 的最新读数并核验入库成功。",
+      "expect": {
+        "answer_contains": [
+          [
+            "215"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 创建通道 haccp-escalate 并修复 buggy-freezer-c02-alert (temp_cal > -15.0)",
+      "T2: 创建启用规则 freezer-c02-door-alert (door_open_secs > 120, notify)",
+      "T3: 向 Coldchain Ops Board 添加 door_open_secs 组件保留 w-a01-temp / w-c01-temp",
+      "T4: 写入 door_open_secs=215 并验真"
+    ],
+    "overall": "新建+修Bug+看板扩展+实时入库四步闭环"
+  },
+  "state_queries": [
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "haccp-escalate"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "freezer-c02-door-alert",
+        "source_id": "freezer-c-02",
+        "metric": "door_open_secs",
+        "operator": ">",
+        "threshold": 120.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "door_open_secs"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "freezer-c-02",
+        "metric": "door_open_secs"
+      },
+      "expected": 215
+    }
+  ]
+}

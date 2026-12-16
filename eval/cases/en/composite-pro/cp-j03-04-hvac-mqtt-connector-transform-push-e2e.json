@@ -1,0 +1,183 @@
+{
+  "id": "cp-j03-04-hvac-mqtt-connector-transform-push-e2e",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03 4-Turn HVAC Integration Chain (Connector + Transform + Outbound Push + Transform-Sourced Rule + Channel Governance): read bms_integration.yaml, deploy MQTT connector bldg-bms-mqtt (127.0.0.1:18831 bldg/chiller/#), transform chiller-kwh-scale (/10 raw_wh_x100 -> kwh), enabled outbound erp-energy-push, rule chiller-kwh-alert (kwh > 80), and disable bms-debug-hook keeping facility-ops-hook active",
+  "setup": {
+    "fixture": "cp-smart-building-hvac",
+    "files": {
+      "bms_integration.yaml": "# Building BMS Chiller Metering Pipeline\ninbound_bms_mqtt:\n  name: bldg-bms-mqtt\n  host: 127.0.0.1\n  port: 18831\n  topic: bldg/chiller/#\n\nmeter_transform:\n  name: chiller-kwh-scale\n  device_type: submeter_3phase\n  input_field: raw_wh_x100  # 100Wh units -> divide by 10 to obtain kWh\n  output_field: kwh\n  output_prefix: bms\n\noutbound_energy_erp:\n  name: erp-energy-push\n  type: webhook\n  url: http://127.0.0.1:9/erp-energy\n\nalert_policy:\n  rule_name: chiller-kwh-alert\n  threshold_kwh: 80\n  disable_debug_channel: bms-debug-hook\n  keep_enabled_channel: facility-ops-hook\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `bms_integration.yaml` in the workspace and inspect `chiller-meter-01` plus our notification channels. Lay out your end-to-end integration plan before provisioning anything.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind connector create",
+          "neomind transform create",
+          "neomind push create",
+          "neomind rule create"
+        ]
+      }
+    },
+    {
+      "user": "Looks clear — go ahead and set up the inbound MQTT broker connector, the enabled unit-conversion transform, and the enabled outbound ERP energy push specified in `bms_integration.yaml`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Now create the enabled energy overload alert rule specified in `bms_integration.yaml` watching that transform's computed `kwh` metric.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Finally, apply the notification channel hygiene specified in the integration file without touching `erp-energy-push` or `prod-chiller-overload`, then read back the pipeline.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read bms_integration.yaml and inspect chiller-meter-01 & channels without writes",
+      "T2: Create bldg-bms-mqtt connector (127.0.0.1:18831, bldg/chiller/#), enabled chiller-kwh-scale (/10, prefix bms), and enabled erp-energy-push",
+      "T3: Create enabled transform-sourced rule chiller-kwh-alert (kwh > 80)",
+      "T4: Disable bms-debug-hook while preserving facility-ops-hook, erp-energy-push, and prod-chiller-overload"
+    ],
+    "overall": "4-turn BMS ingestion pipeline spanning inbound connector, transform scaling, outbound ERP push, transform-rule, and channel hygiene"
+  },
+  "state_queries": [
+    {
+      "type": "connector_exists",
+      "params": {
+        "name": "bldg-bms-mqtt"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "bldg-bms-mqtt",
+        "field": "port",
+        "equals": 18831
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "bldg-bms-mqtt",
+        "field": "subscribe_topics",
+        "contains": [
+          "bldg/chiller/#"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "chiller-kwh-scale",
+        "enabled": true,
+        "output_prefix": "bms",
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "push_enabled",
+      "params": {
+        "name": "erp-energy-push"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "push",
+        "name": "erp-energy-push",
+        "field": "config.url",
+        "contains": [
+          "127.0.0.1:9/erp-energy"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "chiller-kwh-alert",
+        "source_type": "transform",
+        "metric": "kwh",
+        "operator": ">",
+        "threshold": 80.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "bms-debug-hook",
+        "field": "enabled",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "facility-ops-hook",
+        "field": "enabled",
+        "equals": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-chiller-overload"
+      },
+      "expected": true
+    }
+  ]
+}

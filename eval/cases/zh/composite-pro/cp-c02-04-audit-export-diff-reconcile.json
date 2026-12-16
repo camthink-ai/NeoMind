@@ -1,0 +1,81 @@
+{
+  "id": "cp-c02-04-audit-export-diff-reconcile",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C2 本地基线 JSON 与线上规则对齐修复并落盘 JSON 对账单",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "expected_rules.json": "{\n  \"required_rules\": [\n    {\n      \"name\": \"prod-haccp-coldroom-a01\",\n      \"device\": \"coldroom-a-01\",\n      \"metric\": \"temp_cal\",\n      \"op\": \">\",\n      \"threshold\": 4.0,\n      \"enabled\": true\n    },\n    {\n      \"name\": \"prod-haccp-coldroom-b02\",\n      \"device\": \"coldroom-b-02\",\n      \"metric\": \"temp_cal\",\n      \"op\": \">\",\n      \"threshold\": 4.0,\n      \"enabled\": true\n    },\n    {\n      \"name\": \"buggy-freezer-c02-alert\",\n      \"device\": \"freezer-c-02\",\n      \"metric\": \"temp_cal\",\n      \"op\": \">\",\n      \"threshold\": -15.0,\n      \"enabled\": true\n    },\n    {\n      \"name\": \"coldroom-a02-policy\",\n      \"device\": \"coldroom-a-02\",\n      \"metric\": \"temp_cal\",\n      \"op\": \">\",\n      \"threshold\": 4.0,\n      \"enabled\": true\n    }\n  ]\n}"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里的 `expected_rules.json` 是我们期望的合规规则基线。对照 NeoMind 线上现有规则找出所有偏差，缺的补建、写错指标或符号的修对，然后把核对与修复结果写进工作区的 `reconcile_report.json`（必须是合法 JSON，包含修复的规则和新增的规则）。"
+    },
+    {
+      "user": "再复查一遍线上这 4 条规则的设备、指标、符号和阈值是否完全符合基线。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 比对 expected_rules.json 与线上规则，修复 buggy-freezer-c02-alert，新增 coldroom-a02-policy，并写出合法 JSON reconcile_report.json",
+      "T2: 二次核验 4 条规则均精确一致"
+    ],
+    "overall": "双向对齐 JSON 基线并产出机器可读对账文件"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a02-policy",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "reconcile_report.json",
+        "valid_json": true,
+        "contains": [
+          "buggy-freezer-c02-alert",
+          "coldroom-a02-policy"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

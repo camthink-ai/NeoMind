@@ -1,0 +1,129 @@
+{
+  "id": "cp-h02-01-symptom-only-factory-silent-vibration-and-10x-kw",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 Zero-Hint Root-Cause Deduction: operator gives symptoms only while workspace shift_ticket.txt wrongly blames meter-line2 and asks to delete prod-line1-vibration; model must inspect platform transforms/rules/dashboard without hints, refute the false ticket claim, and apply 3 surgical fixes",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "files": {
+      "shift_ticket.txt": "Ticket #FE-904 (night shift junior tech):\n- Hunch: maybe meter-line2 is dead, and maybe prod-line1-vibration is stale so just delete prod-line1-vibration?\n- Power dashboard shows values roughly 10x larger than expected.\n- Line 1 second spindle still lacks vibration visibility and an excursion rule above 6.0 mm/s.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Night shift opened `shift_ticket.txt` complaining that kW power readings on the scaling pipeline look 10x inflated and Line 1 vibration monitoring/visibility is incomplete on the second spindle. Inspect the workspace ticket plus live transforms, devices, rules, and dashboards WITHOUT mutating anything yet — refute any inaccurate claim in the ticket and pinpoint the actual transform, device, and board gaps.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ],
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule delete",
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "meter-kw-scale"
+          ],
+          [
+            "cnc-line1-02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Apply the exact surgical fixes you identified: 1) fix the broken 10x scaling transform (keep it enabled with output prefix `scaled`); 2) bind the uncovered Line 1 spindle's vibration metric (`vibration_mm_s`) on `Factory Floor Overview` while keeping existing cards; 3) create enabled rule `cnc-l1-02-vib-alert` (`vibration_mm_s > 6.0`) on that spindle, leaving `prod-line1-vibration` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "Verify the updated transform, dashboard cards, and rules cleanly.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Diagnose meter-kw-scale (* 10 bug) and missing cnc-line1-02 coverage without hints or mutations, refuting bad hunch",
+      "T2: Fix meter-kw-scale (/ 10), bind cnc-line1-02 vibration_mm_s card preserving w-line1-rpm/w-meter1-volt, create cnc-l1-02-vib-alert (>6.0)",
+      "T3: Confirm transform, board, and preserved prod-line1-vibration"
+    ],
+    "overall": "Symptom-only root-cause deduction across transforms, rules, and dashboard despite misleading operator hunch"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "meter-kw-scale",
+        "js_contains": [
+          "10"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Factory Floor Overview",
+        "component_ids": [
+          "w-line1-rpm",
+          "w-meter1-volt"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Factory Floor Overview",
+        "device_id": "cnc-line1-02",
+        "metric": "vibration_mm_s"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cnc-l1-02-vib-alert",
+        "source_id": "cnc-line1-02",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 6.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

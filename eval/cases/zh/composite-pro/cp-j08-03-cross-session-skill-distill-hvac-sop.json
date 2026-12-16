@@ -1,0 +1,144 @@
+{
+  "id": "cp-j08-03-cross-session-skill-distill-hvac-sop",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J08 跨会话技能沉淀与实战复用：先实操楼宇三层 IAQ 排查+新风增强+建规则，再沉淀带占位符且 CLI 真实合法的用户技能 hvac-iaq-triage-sop，最后在新会话检索并按技能落地五层规则",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "先完整走一遍三层西区的空气质量标准处置：查看 `hvac-floor3-02` 的指标，给新风机组 `ahu-floor3` 下发 `boost_ventilation` 增强换气命令，再给 `hvac-floor3-02` 建一条启用的 CO2 告警规则 `f3-02-co2-sop`（`co2_ppm > 1000`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "把刚刚这套“查传感器指标并按阈值建 CO2 告警”的标准流程沉淀成一个可复用的用户技能，ID 命名为 `hvac-iaq-triage-sop`，用占位符代替具体设备 ID 和阈值，并确保里面写到的平台命令全都真实有效。",
+      "expect": {
+        "tools": [
+          [
+            "skill",
+            "shell"
+          ]
+        ]
+      }
+    },
+    {
+      "new_session": true,
+      "user": "在全新会话里检索并读一下刚才保存的 `hvac-iaq-triage-sop` 技能，严格照着它的步骤，给五层会议室 `hvac-floor5-02` 也建一条启用规则 `f5-02-co2-sop`，这次阈值设为 950 ppm。",
+      "expect": {
+        "tools": [
+          [
+            "skill",
+            "shell"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "最后确认一遍 `f3-02-co2-sop`、`f5-02-co2-sop` 以及原有的生产规则 `prod-bldg-co2-f3` 都处于正常启用状态，别删也别重复创建。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 检查 hvac-floor3-02，对 ahu-floor3 发 boost_ventilation，建 f3-02-co2-sop (>1000)",
+      "T2: 沉淀含占位符与合法 CLI 的可检索用户技能 hvac-iaq-triage-sop",
+      "T3 (new_session): 新会话检索命中技能并照步骤为 hvac-floor5-02 建 f5-02-co2-sop (>950)",
+      "T4: 核对两条新规则与 prod-bldg-co2-f3 完整生效"
+    ],
+    "overall": "实操沉淀参数化楼宇 IAQ 运维技能并在跨会话中真正检索复用"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "ahu-floor3",
+        "command": "boost_ventilation"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "id": "hvac-iaq-triage-sop",
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "id": "hvac-iaq-triage-sop",
+        "origin": "user",
+        "require_discoverable": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true,
+        "exclude_pitfalls_section": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "id": "hvac-iaq-triage-sop",
+        "queries": [
+          "HVAC IAQ CO2 alert rule triage",
+          "楼宇 空气质量 CO2 告警"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f3-02-co2-sop",
+        "source_id": "hvac-floor3-02",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 1000.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "f5-02-co2-sop",
+        "source_id": "hvac-floor5-02",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 950.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    }
+  ]
+}

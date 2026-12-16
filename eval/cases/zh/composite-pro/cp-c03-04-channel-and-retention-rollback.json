@@ -1,0 +1,92 @@
+{
+  "id": "cp-c03-04-channel-and-retention-rollback",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C3 系统设置与消息通道交织变更后选择性回滚保留周期并删测试通道",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先建一个测试告警 Webhook 通道叫 `staging-hook`（地址填 `http://127.0.0.1:9/staging`），顺便把全局遥测数据保留天数调成 30 天。"
+    },
+    {
+      "user": "再建个正式通道 `prod-pager`（`http://127.0.0.1:9/pager`），并给 `sensor-002` 建一条启用规则 `cam2-batt-crit`（电量低于 15 发通知）。"
+    },
+    {
+      "user": "合规部门否决了缩短保留周期：把测试通道 `staging-hook` 删掉，数据保留天数恢复回 90 天；`prod-pager`、`cam2-batt-crit` 还有老规则 `rule-battery-low` 都要留着！"
+    },
+    {
+      "user": "核实一下现在保留策略和线上通道、规则列表。",
+      "expect": {
+        "answer_contains": [
+          [
+            "90",
+            "2160"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 创建 staging-hook 并设 retention=30",
+      "T2: 创建 prod-pager 与规则 cam2-batt-crit (<15)",
+      "T3: 删除 staging-hook 并将 retention 改回 90，保留 prod-pager/cam2-batt-crit/rule-battery-low",
+      "T4: 检查保留设置与资源确认无误"
+    ],
+    "overall": "系统设置与多实体增删交织，精准局部回滚"
+  },
+  "state_queries": [
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "staging-hook"
+      },
+      "expected": false
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "prod-pager"
+      },
+      "expected": true
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 2160
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cam2-batt-crit",
+        "source_id": "sensor-002",
+        "metric": "values.battery",
+        "operator": "<",
+        "threshold": 15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "rule-battery-low"
+      },
+      "expected": true
+    }
+  ]
+}

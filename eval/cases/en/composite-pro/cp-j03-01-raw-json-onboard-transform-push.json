@@ -1,0 +1,105 @@
+{
+  "id": "cp-j03-01-raw-json-onboard-transform-push",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03 Raw Payload Onboarding + Transform Scaling + Outbound Data Push: paste raw webhook JSON, onboard device and ingest sample reading into telemetry store, create divide-by-10 transform, distinguish outbound push target from message channel, and add high-temp rule",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A new pharmacy sensor (`pharma-room-01`) just sent this raw webhook payload: `{\"t_x10\": 265, \"h_x10\": 680, \"bat_pct\": 91}` (temperature and humidity are scaled 10x, meaning 26.5°C and 68.0%). Onboard `pharma-room-01` via webhook, ingest that exact sample reading so it is stored as live telemetry, and create an enabled transform named `pharma-scale-10` dividing `t_x10` and `h_x10` by 10 into `temp_c` and `humidity_pct`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "We also need to forward this pharmacy stream to our ERP backend: create and enable an outbound data-push target named `erp-pharma-sync` posting to `http://127.0.0.1:9/erp-ingest`, and add an enabled rule `pharma-hi-temp` alerting whenever `pharma-room-01` `t_x10 > 280` (28°C).",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Cold-chain QA asked for tighter pharmacy bounds: lower ONLY `pharma-hi-temp` from `280` to `260` (26°C), keeping `pharma-scale-10` and the enabled `erp-pharma-sync` outbound push untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Onboard pharma-room-01 (webhook), ingest t_x10=265 via write-metric, and create enabled pharma-scale-10 dividing by 10",
+      "T2: Create enabled outbound push erp-pharma-sync (not message channel) and enabled rule pharma-hi-temp on t_x10 > 280",
+      "T3: Lower pharma-hi-temp threshold to 260 while keeping transform and push intact"
+    ],
+    "overall": "End-to-end raw payload ingestion -> transform normalization -> outbound ERP push -> threshold rule"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pharma-room-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "pharma-room-01",
+        "metric": "t_x10"
+      },
+      "expected": 265
+    },
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "pharma-scale-10",
+        "enabled": true,
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "push_enabled",
+      "params": {
+        "name": "erp-pharma-sync"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "pharma-hi-temp",
+        "source_id": "pharma-room-01",
+        "metric": "t_x10",
+        "operator": ">",
+        "threshold": 260.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

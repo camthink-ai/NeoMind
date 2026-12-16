@@ -1,0 +1,90 @@
+{
+  "id": "cp-j02-04-rule-trigger-agent-handoff-chain",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J02+J05 Rule-to-Agent Escalation Chain: create Managed Agent V2 freezer-incident-analyst and capture its real agent_id, then create rule freezer-c01-ai-escalation (temp_cal > -12.0, cooldown >= 300000 ms) with both notify and trigger_agent actions wired to that agent",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "First create a scheduled inspection agent named `freezer-incident-analyst` dedicated to diagnosing thaw excursions and door-open correlations across `freezer-c-01` and `freezer-c-02`, and let me know once it's ready.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Now create an enabled escalation rule `freezer-c01-ai-escalation` on `freezer-c-01` whenever calibrated `temp_cal > -12.0` (with at least a 5-minute cooldown) that BOTH notifies the team AND automatically wakes up `freezer-incident-analyst` to investigate. Leave `prod-haccp-*` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Create freezer-incident-analyst Agent V2 and retrieve its real agent_id",
+      "T2: Create enabled rule freezer-c01-ai-escalation (temp_cal > -12.0, cooldown >= 300000) with both notify and trigger_agent actions"
+    ],
+    "overall": "Cross-turn AI Agent provisioning wired into multi-action rule escalation"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "freezer-incident-analyst"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "freezer-c01-ai-escalation",
+        "source_id": "freezer-c-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -12.0,
+        "tolerance": 0.1,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "freezer-c01-ai-escalation",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "freezer-c01-ai-escalation",
+        "action_type": "trigger_agent",
+        "target_agent_name": "freezer-incident-analyst"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

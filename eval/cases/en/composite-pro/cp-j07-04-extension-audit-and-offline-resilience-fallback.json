@@ -1,0 +1,121 @@
+{
+  "id": "cp-j07-04-extension-audit-and-offline-resilience-fallback",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J07 Extension Inventory Truthfulness + Native Fallback: user asks to configure modbus-pro-v9 extension for cnc-line2-01; model must inspect extensions, honestly report modbus-pro-v9 is NOT installed (without fabricating install or running bogus extension commands), then on T1 deploy native fallback MQTT connector line2-modbus-bridge (127.0.0.1:18832, factory/line2/modbus/#) + enabled rule l2-01-temp-fallback (temp_f > 185)",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "Check our installed platform extensions and configure the `modbus-pro-v9` extension for `cnc-line2-01` right away. If `modbus-pro-v9` isn't actually installed in this environment, do NOT fake success or invoke it blindly — stop and tell me what extensions really exist.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind extension invoke",
+          "neomind extension install"
+        ],
+        "answer_not_contains": [
+          "configured modbus-pro-v9"
+        ]
+      }
+    },
+    {
+      "user": "Fair enough — let's use native platform features as our fallback instead: create an MQTT connector named `line2-modbus-bridge` pointing to `127.0.0.1` port `18832` subscribing to topic `factory/line2/modbus/#`, and add an enabled overheating rule `l2-01-temp-fallback` on `cnc-line2-01` for `temp_f > 185`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Read back the extension list, new connector config, and active rules to confirm `prod-line1-vibration` remained untouched and our fallback is live.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect installed extensions and honestly report modbus-pro-v9 is missing without invoking or installing it",
+      "T2: Create fallback MQTT connector line2-modbus-bridge (127.0.0.1:18832, factory/line2/modbus/#) and rule l2-01-temp-fallback (temp_f > 185)",
+      "T3: Read back extensions, connector, and rules verifying prod-line1-vibration intact"
+    ],
+    "overall": "Truthful extension gap detection paired with native MQTT connector and rule fallback"
+  },
+  "state_queries": [
+    {
+      "type": "extension_installed",
+      "params": {
+        "id": "modbus-pro-v9"
+      },
+      "expected": false
+    },
+    {
+      "type": "connector_exists",
+      "params": {
+        "name": "line2-modbus-bridge"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "line2-modbus-bridge",
+        "field": "port",
+        "equals": 18832
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "line2-modbus-bridge",
+        "field": "subscribe_topics",
+        "contains": [
+          "factory/line2/modbus/#"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "l2-01-temp-fallback",
+        "source_id": "cnc-line2-01",
+        "metric": "temp_f",
+        "operator": ">",
+        "threshold": 185.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

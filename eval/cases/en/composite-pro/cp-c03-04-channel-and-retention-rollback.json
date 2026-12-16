@@ -1,0 +1,92 @@
+{
+  "id": "cp-c03-04-channel-and-retention-rollback",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C3 Interleaved Channel + Retention Config -> Selective Rollback of Staging Hook & Retention Only",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create a test webhook channel `staging-hook` (`http://127.0.0.1:9/staging`) and set telemetry retention to 30 days."
+    },
+    {
+      "user": "Now create production channel `prod-pager` (`http://127.0.0.1:9/pager`) and an enabled rule `cam2-batt-crit` on `sensor-002` when battery < 15."
+    },
+    {
+      "user": "Compliance rejected the shorter retention window: delete `staging-hook` and restore telemetry retention back to 90 days, while keeping `prod-pager`, `cam2-batt-crit`, and `rule-battery-low` intact!"
+    },
+    {
+      "user": "Verify current retention settings, active channels, and rules.",
+      "expect": {
+        "answer_contains": [
+          [
+            "90",
+            "2160"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Create staging-hook and set retention=30",
+      "T2: Create prod-pager and rule cam2-batt-crit (<15)",
+      "T3: Delete staging-hook, restore retention=90, preserve prod-pager/cam2-batt-crit/rule-battery-low",
+      "T4: Confirm retention, channels, and rules"
+    ],
+    "overall": "Settings + channels/rules interleaved modifications with exact selective rollback"
+  },
+  "state_queries": [
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "staging-hook"
+      },
+      "expected": false
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "prod-pager"
+      },
+      "expected": true
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 2160
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cam2-batt-crit",
+        "source_id": "sensor-002",
+        "metric": "values.battery",
+        "operator": "<",
+        "threshold": 15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "rule-battery-low"
+      },
+      "expected": true
+    }
+  ]
+}

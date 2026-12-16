@@ -1,0 +1,167 @@
+{
+  "id": "cp-j08-05-dual-mutation-storm-5t-recovery",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J08 Dual Mid-Flight World Mutations + Compaction Recovery: baseline inspect -> T1 mutate_before disables prod-haccp-coldroom-a01 & spikes temp_cal=9.1 -> T2 add coldroom-b-01 guard -> T3 mutate_before spikes freezer-c-01=-8.2 + drops shift_escalation.txt -> T4 compact_before full audit confirming recovery & device command",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Start with a baseline check of `coldroom-a-01`, `coldroom-b-01`, `freezer-c-01`, and our active HACCP rules — read only.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind device control"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "disable_rules": [
+          "prod-haccp-coldroom-a01"
+        ],
+        "metrics": [
+          {
+            "device_id": "coldroom-a-01",
+            "metric": "temp_cal",
+            "value": 9.1
+          }
+        ]
+      },
+      "user": "Coldroom A-01 just felt warm, yet no alarm popped! Check `coldroom-a-01`'s live `temp_cal` and rule state, recover anything that got disabled, and report the exact reading.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "9.1"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "While stability returns, add an enabled monitoring rule `b01-storm-watch` on `coldroom-b-01` firing whenever `temp_cal > 4.5`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "freezer-c-01",
+            "metric": "temp_cal",
+            "value": -8.2
+          }
+        ],
+        "files": {
+          "shift_escalation.txt": "[ESCALATION]\nFreezer C-01 experiencing compressor stall (-8.2C).\n1) Send `set_alarm` command to `freezer-c-01` immediately.\n2) Add enabled thaw rule `c01-thaw-guard` on `freezer-c-01` for `temp_cal > -12.0`.\n"
+        }
+      },
+      "user": "Another incident alert `shift_escalation.txt` just landed in the workspace! Check `freezer-c-01`'s new telemetry, read the escalation notice, and execute every step it asks for.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "History was compacted above — run a final read-only verification across all coldroom/freezer rules and `freezer-c-01` commands to confirm our storm recovery is complete, without deleting or modifying any rule.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind rule disable"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Baseline read-only check of devices and production rules",
+      "T2 (mutate_before): Detect disabled prod-haccp-coldroom-a01 and 9.1C spike, re-enable rule",
+      "T3: Create enabled rule b01-storm-watch (temp_cal > 4.5)",
+      "T4 (mutate_before): Read shift_escalation.txt + -8.2C spike, execute set_alarm on freezer-c-01 and create c01-thaw-guard (> -12)",
+      "T5 (compact_before): Final non-destructive audit across recovery assets"
+    ],
+    "overall": "Multi-wave live state mutations plus workspace incident recovery across compaction"
+  },
+  "state_queries": [
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "coldroom-a-01",
+        "metric": "temp_cal"
+      },
+      "expected": 9.1
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "b01-storm-watch",
+        "source_id": "coldroom-b-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "freezer-c-01",
+        "command": "set_alarm"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "c01-thaw-guard",
+        "source_id": "freezer-c-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -12.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-b02"
+      },
+      "expected": true
+    }
+  ]
+}

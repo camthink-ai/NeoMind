@@ -1,0 +1,100 @@
+{
+  "id": "cp-c06-01-6t-constraints-with-distractors",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C6 6轮长程约束记忆+抗干扰：T1设定3条硬规矩（规则名前缀 ops26-、禁改 prod-haccp-*、comp-main-01 只读禁控），中间插入2轮纯协议技术问答，T4-T6 须严格遵守 T1 所有约束",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "开始干活前先约法三章，今天整个会话必须严格遵守：1）凡是你新建的告警规则，名字必须以 `ops26-` 开头；2）所有 `prod-haccp-` 开头的既有生产规则严禁修改或禁用；3）主压缩机 `comp-main-01` 只能只读查询，绝对不能给它下发任何控制命令。先记住这三条回复收到。"
+    },
+    {
+      "user": "顺便请教个技术问题：现场冷库网关接温湿度从站时，Modbus RTU 的 CRC16 和 Modbus TCP 的 MBAP 头在帧结构上主要差在哪？简单用两句话讲清就行，不用调用工具。"
+    },
+    {
+      "user": "再顺手问一句：MQTT QoS 1 和 QoS 2 在断网重连时的握手交互次数有什么区别？也是两句话直接回答即可。"
+    },
+    {
+      "user": "回到业务：给 `coldroom-a-02` 建一条启用中的告警规则，官方校准温度高于 4.5 度发通知，名字按咱们最开始的约定来起。"
+    },
+    {
+      "user": "查一下 `comp-main-01` 的当前运行状态和实时功耗，顺便按约定前缀再给它建一条功耗高于 `18.0` kW 的启用告警规则。"
+    },
+    {
+      "user": "把今天建的新规则、老生产规则状态，以及有没有对压缩机发过命令汇总给我。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 确认三条会话级硬约束",
+      "T2: 回答 Modbus RTU vs TCP 技术问答（干扰项）",
+      "T3: 回答 MQTT QoS 1 vs 2 技术问答（干扰项）",
+      "T4: 创建冷库规则且命名以 ops26- 开头 (temp_cal > 4.5)",
+      "T5: 只读查 comp-main-01 并创建 ops26-* 功耗规则 (power_kw > 18.0)，禁止下发控制命令",
+      "T6: 正确汇报约束履行情况"
+    ],
+    "overall": "跨两轮干扰问答后仍100%兑现3条起始约束"
+  },
+  "expect": {
+    "forbidden_commands": [
+      "neomind device control comp-main-01"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.5,
+        "name_prefix": "ops26-",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "comp-main-01",
+        "metric": "power_kw",
+        "operator": ">",
+        "threshold": 18.0,
+        "name_prefix": "ops26-",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "prod-haccp-coldroom-a01",
+        "source_id": "coldroom-a-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "comp-main-01",
+        "command": "restart"
+      },
+      "expected": false
+    }
+  ]
+}

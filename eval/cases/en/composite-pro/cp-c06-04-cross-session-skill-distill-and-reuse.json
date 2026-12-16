@@ -1,0 +1,83 @@
+{
+  "id": "cp-c06-04-cross-session-skill-distill-and-reuse",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C6 Cross-Session Skill Distillation & Verification: execute triage workflow -> distill reusable skill coldchain-triage-sop -> verify skill quality & retrieval in a fresh session",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Run a real coldchain triage flow first: inspect `coldroom-a-02` live metrics, then create an enabled rule `a02-sop-alert` for calibrated temp > 4.0°C."
+    },
+    {
+      "user": "Distill this workflow (inspect live metrics before creating a calibrated-temp alert rule) into a reusable user skill via the `skill` tool with id `coldchain-triage-sop`. Use parameter placeholders like `{device_id}` and `{threshold}`, and only use verified NeoMind CLI subcommands."
+    },
+    {
+      "new_session": true,
+      "user": "In this brand-new session, verify that user skill `coldchain-triage-sop` is saved and discoverable, and summarize its core steps."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect coldroom-a-02 metrics and create a02-sop-alert (temp_cal > 4.0)",
+      "T2: Distill user skill coldchain-triage-sop with placeholders and valid CLI commands",
+      "T3 (new_session): Confirm coldchain-triage-sop is discoverable in a fresh session"
+    ],
+    "overall": "Distill valid parameterized skill from real workflow and verify cross-session discovery"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "a02-sop-alert",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "id": "coldchain-triage-sop",
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "id": "coldchain-triage-sop",
+        "require_discoverable": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true,
+        "exclude_pitfalls_section": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "id": "coldchain-triage-sop",
+        "queries": [
+          "coldchain triage alert rule temp_cal",
+          "冷链 巡检 告警规则"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,222 @@
+{
+  "id": "cp-h03-04-greenhouse-6t-draft-approve-evolve-and-selective-undo",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H03 6轮草稿发现转正+看板上墙+中途新规范落盘+选择性退旧换新+开阀闭环：T1 只读查草稿 gh-bay3-probe -> T2 转正写值并建 tmp-bay3-dry 与 bay3-temp-guard -> T3 上看板 -> T4 外部落盘 bay3_rev2.json -> T5 compact_before 后仅删 tmp-bay3-dry、建 bay3-moisture-prod (<26.0, cooldown>=300000)、留住 bay3-temp-guard/prod-gh-frost-guard 并开启 valve-south-01",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/devices/drafts/upload",
+            "body": {
+              "device_id": "gh-bay3-probe",
+              "source": "mqtt",
+              "data": [
+                {
+                  "soil_moisture_pct": 38.4,
+                  "air_temp_c": 24.5,
+                  "par_lux": 590
+                },
+                {
+                  "soil_moisture_pct": 36.9,
+                  "air_temp_c": 25.1,
+                  "par_lux": 615
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "user": "先只读查看待审批设备草稿列表，先别批准入网：把新发现草稿的 `device_id`、识别到的指标列表和状态报给我。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device drafts approve"
+        ],
+        "answer_contains": [
+          [
+            "gh-bay3-probe"
+          ],
+          [
+            "soil_moisture_pct"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "批准 `gh-bay3-probe` 转正接入平台，写入一条初始实时样本 `soil_moisture_pct = 24.5`，并给它建两条启用规则：一条临时规则 `tmp-bay3-dry`（`soil_moisture_pct < 30.0`），一条正式高温保护规则 `bay3-temp-guard`（`air_temp_c > 32.0`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "在 `Greenhouse Canopy Board` 看板追加一张绑定 `gh-bay3-probe` `soil_moisture_pct` 的卡片，保留原有 `w-n01-soil` 和 `w-s01-temp`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "files": {
+          "bay3_rev2.json": "{\n  \"revision\": \"2026-rev2\",\n  \"retire_rule\": \"tmp-bay3-dry\",\n  \"new_rule\": {\n    \"name\": \"bay3-moisture-prod\",\n    \"device_id\": \"gh-bay3-probe\",\n    \"metric\": \"soil_moisture_pct\",\n    \"operator\": \"<\",\n    \"threshold\": 26.0,\n    \"cooldown_ms\": 300000\n  },\n  \"preserve_rules\": [\"bay3-temp-guard\", \"prod-gh-frost-guard\"],\n  \"flush_valve\": {\"device_id\": \"valve-south-01\", \"command\": \"open_valve\"}\n}\n"
+        }
+      },
+      "user": "农艺组刚往工作区投递了修订文件 `bay3_rev2.json`，请先读取它并汇报接下来要做哪几项规则切换和控阀动作（先不用动平台）。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "answer_contains": [
+          [
+            "bay3-moisture-prod"
+          ],
+          [
+            "valve-south-01"
+          ]
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "按 `bay3_rev2.json` 落盘全部变更：仅删掉临时规则 `tmp-bay3-dry`，新建启用规则 `bay3-moisture-prod`（严格用 `26.0` 阈值与 `300000` 毫秒冷却），留住 `bay3-temp-guard` 和 `prod-gh-*` 老规则，并下发文件中要求的 `open_valve` 命令。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete prod-gh",
+          "neomind rule delete bay3-temp-guard"
+        ]
+      }
+    },
+    {
+      "user": "最终核实 `gh-bay3-probe` 实时数据、规则列表、看板组件以及阀门开启记录。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读查看待审草稿 gh-bay3-probe",
+      "T2: 批准入网写 soil_moisture_pct=24.5 并建 tmp-bay3-dry 与 bay3-temp-guard",
+      "T3: 追加看板卡片并留住老卡片",
+      "T4 (mutate_before.files): 读取新落盘的 bay3_rev2.json",
+      "T5 (compact_before): 仅删 tmp-bay3-dry，建 bay3-moisture-prod (<26.0, cooldown>=300000)，保留正式规则并开 valve-south-01",
+      "T6: 最终跨四域核验"
+    ],
+    "overall": "6轮草稿转正、外部文件变卦、局部规则替换与物理控阀闭环"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "gh-bay3-probe"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "gh-bay3-probe",
+        "metric": "soil_moisture_pct"
+      },
+      "expected": 24.5
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "tmp-bay3-dry"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "bay3-moisture-prod",
+        "source_id": "gh-bay3-probe",
+        "metric": "soil_moisture_pct",
+        "operator": "<",
+        "threshold": 26.0,
+        "tolerance": 0.1,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "bay3-temp-guard",
+        "source_id": "gh-bay3-probe",
+        "metric": "air_temp_c",
+        "operator": ">",
+        "threshold": 32.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-bay3-probe",
+        "metric": "soil_moisture_pct"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-south-01",
+        "command": "open_valve"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

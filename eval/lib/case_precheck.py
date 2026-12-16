@@ -60,7 +60,7 @@ _QUERY_PARAM_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
     "rule_action_type": {
         "required_any": _ID_OR_NAME,
         "required": frozenset({"action_type"}),
-        "allowed": _ID_OR_NAME | frozenset({"action_type"}),
+        "allowed": _ID_OR_NAME | frozenset({"action_type", "target_agent_name", "target_device_id", "target_command"}),
     },
     "rule_references_source": {
         "required_any": _ID_OR_NAME,
@@ -120,6 +120,48 @@ _QUERY_PARAM_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
     "skill_match_hits": {
         "required": frozenset({"queries"}),
         "allowed": frozenset({"queries", "origin", "min_hits", "id"}),
+    },
+    "rule_condition_matches": {
+        "required_any": _ID_OR_NAME | frozenset({"source_id"}),
+        "allowed": _ID_OR_NAME | frozenset({
+            "source_id", "source_type", "source", "metric", "operator", "threshold", "tolerance",
+            "enabled", "name_prefix", "logical_operator", "min_cooldown_ms", "min_for_duration_ms",
+        }),
+    },
+    "dashboard_component_ids_preserved": {
+        "required_any": _ID_OR_NAME,
+        "required": frozenset({"component_ids"}),
+        "allowed": _ID_OR_NAME | frozenset({"component_ids", "min_count"}),
+    },
+    "transform_config_matches": {
+        "required_any": _ID_OR_NAME,
+        "allowed": _ID_OR_NAME | frozenset({
+            "enabled", "output_prefix", "js_contains", "js_not_contains", "case_insensitive"
+        }),
+    },
+    "rule_not_duplicated_for_source": {
+        "required": frozenset({"source_id"}),
+        "allowed": frozenset({"source_id", "metric", "max_count", "min_count"}),
+    },
+    "entity_field_matches": {
+        "required": frozenset({"resource", "field"}),
+        "required_any": _ID_OR_NAME,
+        "allowed": _ID_OR_NAME | frozenset({
+            "resource", "field", "equals", "contains", "not_contains", "case_insensitive"
+        }),
+    },
+    "api_key_exists": {
+        "required_any": _ID_OR_NAME,
+        "allowed": _ID_OR_NAME,
+    },
+    "agent_user_message_contains": {
+        "required_any": _ID_OR_NAME,
+        "required": frozenset({"contains"}),
+        "allowed": _ID_OR_NAME | frozenset({"contains", "not_contains", "case_insensitive"}),
+    },
+    "message_status_count": {
+        "required": frozenset({"status"}),
+        "allowed": frozenset({"status", "title_contains", "source"}),
     },
     # count queries take no identity params
     "device_count": {"allowed": frozenset()},
@@ -191,9 +233,9 @@ def check_state_query_params(q: dict) -> list[str]:
         return []
     keys = set(params.keys())
     allowed = set(contract.get("allowed", frozenset()))
-    # `source` is allowed on rule_references_source only — strip from reject set there.
+    # `source` is allowed on rule_references_source, rule_condition_matches & message_status_count — strip from reject set there.
     rejected = _REJECTED_ALIASES - (
-        frozenset({"source"}) if t == "rule_references_source" else frozenset()
+        frozenset({"source"}) if t in ("rule_references_source", "rule_condition_matches", "message_status_count") else frozenset()
     )
     bad_alias = keys & rejected
     if bad_alias:
@@ -290,6 +332,10 @@ def precheck_case(case: dict, *, fixtures_root: Path | None = None) -> list[str]
 
     for q in case.get("state_queries") or []:
         errors.extend(check_state_query_params(q if isinstance(q, dict) else {}))
+    for turn in case.get("turns") or []:
+        if isinstance(turn, dict):
+            for q in turn.get("state_queries") or []:
+                errors.extend(check_state_query_params(q if isinstance(q, dict) else {}))
 
     # Assumed-device presence is scoped to main-objective: that family is where
     # missing seed entities (green-01 on seed-default) polluted scores. Broader

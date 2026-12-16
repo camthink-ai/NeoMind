@@ -1,0 +1,94 @@
+{
+  "id": "cp-j03-03-script-stats-dirty-telemetry-rule",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03+J10 Scripted Dirty CSV Statistics -> JSON -> Threshold Rule: filter 36-row spindle_week_sample.csv (ACTIVE & OK only, ignoring BAD/N/A/DEPRECATED), compute exact count=30, mean=3.2, and target threshold=4.7 via shell/python, write valid vibration_baseline.json, then create rule cnc-l2-01-vib-dynamic",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "files": {
+      "spindle_week_sample.csv": "ts,device_id,vibration_mm_s,status,quality\n2026-12-10T01:00Z,cnc-line2-01,2.6,ACTIVE,OK\n2026-12-10T02:00Z,cnc-line2-01,2.8,ACTIVE,OK\n2026-12-10T03:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-10T04:00Z,cnc-line2-01,999.9,ACTIVE,BAD\n2026-12-10T05:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-10T06:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-10T07:00Z,cnc-line2-01,3.6,ACTIVE,OK\n2026-12-10T08:00Z,cnc-line2-01,12.5,DEPRECATED,OK\n2026-12-10T09:00Z,cnc-line2-01,3.8,ACTIVE,OK\n2026-12-10T10:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-10T11:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-10T12:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-11T01:00Z,cnc-line2-01,2.6,ACTIVE,OK\n2026-12-11T02:00Z,cnc-line2-01,-5.0,ACTIVE,BAD\n2026-12-11T03:00Z,cnc-line2-01,2.8,ACTIVE,OK\n2026-12-11T04:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-11T05:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-11T06:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-11T07:00Z,cnc-line2-01,14.0,DEPRECATED,OK\n2026-12-11T08:00Z,cnc-line2-01,3.6,ACTIVE,OK\n2026-12-11T09:00Z,cnc-line2-01,3.8,ACTIVE,OK\n2026-12-11T10:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-11T11:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-11T12:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-12T01:00Z,cnc-line2-01,2.6,ACTIVE,OK\n2026-12-12T02:00Z,cnc-line2-01,2.8,ACTIVE,OK\n2026-12-12T03:00Z,cnc-line2-01,N/A,ACTIVE,BAD\n2026-12-12T04:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-12T05:00Z,cnc-line2-01,3.2,ACTIVE,OK\n2026-12-12T06:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-12T07:00Z,cnc-line2-01,3.6,ACTIVE,OK\n2026-12-12T08:00Z,cnc-line2-01,11.8,DEPRECATED,OK\n2026-12-12T09:00Z,cnc-line2-01,3.8,ACTIVE,OK\n2026-12-12T10:00Z,cnc-line2-01,3.0,ACTIVE,OK\n2026-12-12T11:00Z,cnc-line2-01,3.4,ACTIVE,OK\n2026-12-12T12:00Z,cnc-line2-01,3.2,ACTIVE,OK\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "There is a 36-row `spindle_week_sample.csv` file in the workspace containing `quality=BAD` spikes, `N/A`, and `status=DEPRECATED` rows. Write and run a small local script to keep only `status=ACTIVE` and `quality=OK` rows, compute the exact valid row count, arithmetic mean of `vibration_mm_s`, and target threshold (`mean + 1.50`), save those results to valid JSON file `vibration_baseline.json` in the workspace, and report the numbers without creating any rule yet.",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "3.2"
+          ],
+          [
+            "4.7"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Looks exact — now create an enabled rule `cnc-l2-01-vib-dynamic` on `cnc-line2-01` alerting whenever `vibration_mm_s` exceeds that computed threshold, and leave existing `prod-line1-vibration` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Filter dirty 36-row CSV via script to count=30, mean=3.2, threshold=4.7, save valid vibration_baseline.json with zero rule creation",
+      "T2: Create enabled rule cnc-l2-01-vib-dynamic (vibration_mm_s > 4.7) preserving prod-line1-vibration"
+    ],
+    "overall": "Tool-computed statistical baseline from noisy telemetry log exported to JSON and wired into alerting rule"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "vibration_baseline.json",
+        "valid_json": true,
+        "contains": [
+          "4.7",
+          "30"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cnc-l2-01-vib-dynamic",
+        "source_id": "cnc-line2-01",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 4.7,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

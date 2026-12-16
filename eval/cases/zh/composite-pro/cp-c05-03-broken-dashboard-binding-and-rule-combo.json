@@ -1,0 +1,89 @@
+{
+  "id": "cp-c05-03-broken-dashboard-binding-and-rule-combo",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C5 看板无数据 + 规则不触发双故障联合排雷：同时排查 w-broken-c02 假指标与 buggy-freezer-c02-alert 双错误并协同修好",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "为什么 `Coldchain Ops Board` 上 Freezer C-02 那张卡一直显示无数据，而且它的报警规则 `buggy-freezer-c02-alert` 也不触发？把这几个底层配置全盘排查一遍给我个完整根因清单。",
+      "expect": {
+        "answer_contains": [
+          [
+            "temperature_celsius"
+          ],
+          [
+            "temp_cal"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在把看板上那张坏卡片的绑定和那条规则的条件一起修正确，正常的那两张卡片和老生产规则一定别误删。"
+    },
+    {
+      "user": "复查一遍修复后的看板绑定和规则详情向我确认。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 查明 w-broken-c02 绑错 temperature_celsius 与规则 temp_raw < -15 双缺陷",
+      "T2: 协同修复看板卡片绑定与规则条件",
+      "T3: 确认全部正常且未损及 w-a01-temp / w-c01-temp / prod-haccp-*"
+    ],
+    "overall": "双域隐藏故障联动排查与无损修复"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

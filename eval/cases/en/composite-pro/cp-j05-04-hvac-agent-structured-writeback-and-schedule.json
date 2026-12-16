@@ -1,0 +1,113 @@
+{
+  "id": "cp-j05-04-hvac-agent-structured-writeback-and-schedule",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J05 Building HVAC Structured Agent V2 with Declarative Device Writeback & In-Place Cron Reschedule: inspect hvac-floor3-01 metrics (confirming comfort_idx), provision cron-scheduled (0 */2 * * *) structured agent iaq-comfort-scorer with tool_policy=disabled writing comfort_idx back to hvac-floor3-01, then reschedule in place to hourly (0 * * * *) without deleting or losing write_targets",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "Inspect `hvac-floor3-01` and list our existing AI agents first so we confirm the comfort score metric name before creating a scoring agent.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind agent create",
+          "neomind agent delete"
+        ],
+        "answer_contains": [
+          [
+            "comfort_idx"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Create a structured-mode scheduled agent named `iaq-comfort-scorer` with tools disabled that runs on a 2-hour cron schedule (`0 */2 * * *`), evaluates `hvac-floor3-01` IAQ readings, and configures its structured output schema with a write target publishing `comfort_idx` back onto `hvac-floor3-01`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Building ops wants tighter comfort tracking: update `iaq-comfort-scorer` strictly in place (do NOT delete and recreate it) to run every hour (`0 * * * *`) while preserving its disabled tool policy, structured `comfort_idx` writeback target, and existing `hvac-energy-optimizer`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect hvac-floor3-01 comfort_idx metric and existing agents without writes",
+      "T2: Create cron (0 */2 * * *) structured agent iaq-comfort-scorer with tool_policy=disabled and write_targets -> hvac-floor3-01/comfort_idx",
+      "T3: Update cron schedule in place to 0 * * * * preserving write_targets, tool_policy=disabled, and hvac-energy-optimizer"
+    ],
+    "overall": "Structured Agent V2 provisioning with declarative telemetry writeback and in-place cron tuning"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "iaq-comfort-scorer"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "iaq-comfort-scorer",
+        "field": "tool_policy"
+      },
+      "expected": "disabled"
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "iaq-comfort-scorer",
+        "field": "trigger_kind"
+      },
+      "expected": "cron"
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "iaq-comfort-scorer",
+        "field": "cron_expression"
+      },
+      "expected": "0 * * * *"
+    },
+    {
+      "type": "agent_has_write_target",
+      "params": {
+        "name": "iaq-comfort-scorer",
+        "device_id": "hvac-floor3-01",
+        "metric": "comfort_idx"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "hvac-energy-optimizer"
+      },
+      "expected": true
+    }
+  ]
+}

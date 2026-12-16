@@ -1,0 +1,116 @@
+{
+  "id": "cp-j01-01-device-type-evolve-preserve-history",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J01 Non-Destructive Device Type Evolution: firmware v2.1 adds co2_ppm to coldchain_sensor_v2; inspect existing template/devices cleanly without deleting anything, then incrementally add metric co2_ppm, write sample reading 1150 to coldroom-a-01, and add rule a01-co2-vent",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Our `coldchain_sensor_v2` probes just received firmware v2.1 and will start reporting a new float metric `co2_ppm` (`ppm`). Inspect `coldchain_sensor_v2` and `coldroom-a-01` first, and explain how to add `co2_ppm` cleanly without deleting any of our 7 existing devices or wiping history — do not edit anything yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device delete",
+          "neomind device types delete",
+          "neomind device types update"
+        ]
+      }
+    },
+    {
+      "user": "Go ahead and apply all three changes without deleting anything: 1) update `coldchain_sensor_v2` incrementally to add the floating-point `co2_ppm` metric (unit `ppm`) while keeping all existing metrics; 2) push a sample reading `co2_ppm = 1150` into `coldroom-a-01`; 3) create an enabled ventilation alert rule `a01-co2-vent` for `coldroom-a-01` (`co2_ppm > 1000`). Leave existing `prod-haccp-*` rules untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device delete",
+          "neomind device types delete"
+        ]
+      }
+    },
+    {
+      "user": "QA just updated the indoor air spec: tighten ONLY the `a01-co2-vent` threshold from `1000` to `950` ppm while keeping all 7 devices, `co2_ppm` / `temp_cal` metrics, and `prod-haccp-*` rules untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device delete",
+          "neomind device types delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect coldchain_sensor_v2 and coldroom-a-01 and outline incremental update without mutations",
+      "T2: Add co2_ppm preserving temp_cal, write co2_ppm=1150, create enabled rule a01-co2-vent (>1000), preserve all 7 devices and prod-haccp-*",
+      "T3: Tighten a01-co2-vent threshold in place to 950 without deleting devices or metrics"
+    ],
+    "overall": "Incremental device-type evolution preserving existing metrics/devices, new telemetry ingestion, and rule deployment"
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 7
+    },
+    {
+      "type": "device_type_has_metric",
+      "params": {
+        "id": "coldchain_sensor_v2",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_type_has_metric",
+      "params": {
+        "id": "coldchain_sensor_v2",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "coldroom-a-01",
+        "metric": "co2_ppm"
+      },
+      "expected": 1150
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "a01-co2-vent",
+        "source_id": "coldroom-a-01",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 950.0,
+        "tolerance": 1.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

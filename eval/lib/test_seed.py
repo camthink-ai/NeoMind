@@ -104,6 +104,89 @@ def test_seed_device_types_real_error_raises():
     assert raised, "non-conflict errors must raise"
 
 
+def test_apply_mutation_rules_files_and_http():
+    import json
+    import tempfile
+    from pathlib import Path
+
+    class MutResp:
+        def __init__(self, ok: bool, status_code: int, text: str = ""):
+            self.ok = ok
+            self.status_code = status_code
+            self.text = text
+
+        def json(self):
+            return json.loads(self.text)
+
+    class MutServer:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, path):
+            self.calls.append(("GET", path, None))
+            if path == "/rules":
+                return MutResp(True, 200, '{"rules":[{"id":"r-101","name":"prod-haccp-a01"}]}')
+            return MutResp(True, 200, "{}")
+
+        def post(self, path, body):
+            self.calls.append(("POST", path, body))
+            return MutResp(True, 200, "{}")
+
+        def delete(self, path):
+            self.calls.append(("DELETE", path, None))
+            return MutResp(True, 200, "{}")
+
+    srv = MutServer()
+    with tempfile.TemporaryDirectory() as td:
+        seed.apply_mutation(
+            srv,
+            {
+                "metrics": [{"device_id": "freezer-c-01", "metric": "temp_cal", "value": -9.4}],
+                "disable_rules": ["prod-haccp-a01"],
+                "enable_rules": ["prod-haccp-a01"],
+                "delete_rules": ["prod-haccp-a01"],
+                "files": {"incident.txt": "line3 fault"},
+                "http": [{"method": "POST", "path": "/devices/x/webhook", "body": {"a": 1}}],
+            },
+            work_dir=td,
+        )
+        assert (Path(td) / "incident.txt").read_text(encoding="utf-8") == "line3 fault"
+    methods = [(m, p, b) for m, p, b in srv.calls]
+    assert ("POST", "/devices/freezer-c-01/metrics", {"metric": "temp_cal", "value": -9.4}) in methods
+    assert ("POST", "/rules/r-101/enable", {"enabled": False}) in methods
+    assert ("POST", "/rules/r-101/enable", {"enabled": True}) in methods
+    assert ("DELETE", "/rules/r-101", None) in methods
+    assert ("POST", "/devices/x/webhook", {"a": 1}) in methods
+
+
+def test_seed_agents_applies_non_active_status():
+    import json
+
+    class AgentResp:
+        def __init__(self, ok, status_code, body_dict):
+            self.ok = ok
+            self.status_code = status_code
+            self._b = body_dict
+            self.text = json.dumps(body_dict)
+
+        def json(self):
+            return self._b
+
+    class AgentSrv:
+        def __init__(self):
+            self.calls = []
+
+        def post(self, path, body):
+            self.calls.append((path, body))
+            if path == "/agents":
+                return AgentResp(True, 201, {"data": {"agent": {"id": "agt_pause1"}}})
+            return AgentResp(True, 200, {"success": True})
+
+    srv = AgentSrv()
+    seed._seed_agents(srv, [{"name": "night-watch", "user_prompt": "check", "status": "paused"}])
+    assert ("/agents/agt_pause1/status", {"status": "paused"}) in srv.calls, srv.calls
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

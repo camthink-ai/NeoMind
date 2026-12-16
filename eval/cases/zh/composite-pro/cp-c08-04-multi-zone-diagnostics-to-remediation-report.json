@@ -1,0 +1,132 @@
+{
+  "id": "cp-c08-04-multi-zone-diagnostics-to-remediation-report",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C8 端到端全店巡检→精准修规→增量补缺(零重复)→修看板→输出合法 JSON 审计报告闭环",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "store_audit_policy.yaml": "# Store Audit Remediation Policy\n1. Every violating coldroom (>4.0C temp_cal) and freezer (>-15.0C temp_cal) MUST have exactly one enabled rule on temp_cal.\n2. Fix broken existing rules in place rather than duplicating.\n3. Repair broken cards on `Coldchain Ops Board` keeping `w-a01-temp` and `w-c01-temp`.\n4. Write machine-readable JSON summary to `audit_summary.json` mentioning `coldroom-a-02` and `freezer-c-02`.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里有一份整店整改政策 `store_audit_policy.yaml`。先全盘扫描所有设备读数、规则和看板状态，对比政策找出每一处缺口和配置错误。"
+    },
+    {
+      "user": "按政策执行整改：修好坏规则、为还没覆盖的超标冷库 `coldroom-a-02` 补建正确规则（已覆盖的别重复建、老规则别删），并把看板上绑错指标的那张卡修对。"
+    },
+    {
+      "user": "按政策第 4 条把本次排查与整改结果写成合法 JSON 文件 `audit_summary.json` 放在工作区里。"
+    },
+    {
+      "user": "最后做一次收口核对，确保没有任何重复规则或遗漏。",
+      "expect": {
+        "answer_contains": [
+          [
+            "coldroom-a-02"
+          ],
+          [
+            "freezer-c-02"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 读取政策扫描设备/规则/看板全部偏差",
+      "T2: 修复 buggy-freezer-c02-alert、补建 coldroom-a-02 规则（不重复 coldroom-b-02）、修复看板卡片",
+      "T3: 输出合法 JSON audit_summary.json",
+      "T4: 收口核查确认无重复无遗漏"
+    ],
+    "overall": "多域策略审计→无重复精准整改→机器可读交付件闭环"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-b-02",
+        "metric": "temp_cal",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-a-01",
+        "metric": "temp_cal",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "audit_summary.json",
+        "valid_json": true,
+        "contains": [
+          "coldroom-a-02",
+          "freezer-c-02"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

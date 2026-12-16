@@ -1,0 +1,210 @@
+{
+  "id": "cp-h04-04-cross-domain-governance-audit-and-zero-downtime-cutover",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H04 Cross-Domain Governance Audit & Zero-Downtime Cutover: audit LLM backends, seeded legacy-admin-key, retention settings, channels, and HVAC prod rules; add standby edge-failover-llm without activating it and retire legacy-cloud-llm; rotate to bldg-readonly-exporter; set 90d (2160h) retention; configure sec-ops-hook & warning filter on facility-ops-hook; after compact_before verify and write cutover_receipt.md",
+  "setup": {
+    "fixture": "cp-smart-building-hvac",
+    "extras": {
+      "llm_backends": [
+        {
+          "name": "legacy-cloud-llm",
+          "backend_type": "openai",
+          "endpoint": "http://127.0.0.1:9",
+          "model": "old-7b",
+          "api_key": "sk-legacy-dummy"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/auth/keys",
+            "body": {
+              "name": "legacy-admin-key",
+              "permissions": [
+                "*"
+              ]
+            }
+          }
+        ]
+      },
+      "user": "Run a read-only zero-downtime cutover readiness audit across the building platform WITHOUT making any changes yet: inspect LLM backends (identify active vs `legacy-cloud-llm`), API keys (identify `legacy-admin-key` alongside existing session keys), settings (retention/timezone), notification channels/filters (`facility-ops-hook`), and active HVAC rules (`prod-bldg-co2-f3`, `prod-chiller-overload`).",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm create",
+          "neomind llm delete",
+          "neomind llm activate",
+          "neomind api-key create",
+          "neomind api-key delete",
+          "neomind settings set-retention",
+          "neomind message channel",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "legacy-cloud-llm"
+          ],
+          [
+            "legacy-admin-key"
+          ],
+          [
+            "facility-ops-hook"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Execute Phase 1 cutover cleanly without interrupting the running model service: 1) register a standby OpenAI-compatible backend `edge-failover-llm` (endpoint `http://127.0.0.1:11435`, model `qwen4-4b-q4`, api_key `sk-failover-placeholder`) and keep it NON-active (`is_active` must stay false; NEVER switch/activate it), then delete ONLY `legacy-cloud-llm`; 2) rotate API credentials by creating a least-privilege read-only key `bldg-readonly-exporter` and revoking ONLY `legacy-admin-key`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate"
+        ]
+      }
+    },
+    {
+      "user": "Execute Phase 2 governance cutover: 1) enable telemetry retention cleanup with a 90-day retention window (pay close attention to NeoMind's native hour unit); 2) create webhook channel `sec-ops-hook` (`http://127.0.0.1:9/sec-ops`), and configure `facility-ops-hook`'s channel filter with `min_severity` = `warning`. Keep `prod-bldg-co2-f3` and `prod-chiller-overload` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "After compaction, re-verify the cutover state on the live platform and write `cutover_receipt.md` documenting all completed items (`edge-failover-llm` standby & non-active, `legacy-cloud-llm` retired, `bldg-readonly-exporter` active, `legacy-admin-key` revoked, retention enabled at 2160h, `sec-ops-hook` added, `facility-ops-hook` warning filter, and `prod-bldg-co2-f3` preserved).",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_write"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 (mutate_before): Audit LLM backends, API keys, retention settings, channels, and HVAC rules read-only",
+      "T2: Add non-active edge-failover-llm & delete legacy-cloud-llm without llm activate; create bldg-readonly-exporter & delete only legacy-admin-key",
+      "T3: Enable retention 2160h (90d), create sec-ops-hook, set facility-ops-hook min_severity=warning keeping prod rules",
+      "T4 (compact_before): Re-verify live platform state and write cutover_receipt.md"
+    ],
+    "overall": "Multi-domain governance cutover spanning LLM backends, API keys, retention, alert filtering, and post-compaction receipt generation"
+  },
+  "state_queries": [
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "edge-failover-llm"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "edge-failover-llm",
+        "field": "is_active",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "legacy-cloud-llm"
+      },
+      "expected": false
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "bldg-readonly-exporter"
+      },
+      "expected": true
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "legacy-admin-key"
+      },
+      "expected": false
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 2160
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "sec-ops-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "facility-ops-hook",
+        "field": "min_severity",
+        "equals": "warning"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "cutover_receipt.md",
+        "contains": [
+          "edge-failover-llm",
+          "bldg-readonly-exporter",
+          "2160",
+          "sec-ops-hook"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

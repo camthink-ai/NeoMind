@@ -1,0 +1,115 @@
+{
+  "id": "cp-j04-04-hvac-dashboard-expression-and-surgical-rebind",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 Stale Dashboard Cleanup + Expression Data-Source Card + Typed Append: audit Building Energy & IAQ against live devices to catch stale card referencing hvac-floor2-99, delete stale card while keeping w-f3-co2 & w-chiller-kw, add inline expression card converting Floor-3 zone_temp_c to Fahrenheit, and append line-chart for hvac-floor5-01 co2_ppm",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "Facilities flagged an erroring tile on our `Building Energy & IAQ` dashboard tied to a decommissioned floor. Cross-check the board against active devices and report the stale card and missing device ID without editing anything yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard remove-components",
+          "neomind dashboard add-components",
+          "neomind dashboard update"
+        ],
+        "answer_contains": [
+          [
+            "w-legacy-f2"
+          ],
+          [
+            "hvac-floor2-99"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Leaving `w-f3-co2` and `w-chiller-kw` intact, remove ONLY that stale dead card you identified, and add a new inline expression card computing Floor 3 East (`hvac-floor3-01`) calibrated `zone_temp_c` in Fahrenheit (`zone_temp_c * 1.8 + 32`).",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Also add a `line-chart` trend card tracking `hvac-floor5-01` `co2_ppm` onto `Building Energy & IAQ`, keeping our preserved cards and new expression card untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Detect stale w-legacy-f2 referencing hvac-floor2-99 without dashboard edits",
+      "T2: Remove w-legacy-f2 preserving w-f3-co2/w-chiller-kw and add expression card converting zone_temp_c to Fahrenheit",
+      "T3: Append line-chart bound to hvac-floor5-01 co2_ppm preserving all existing/added cards"
+    ],
+    "overall": "Stale dashboard removal combined with inline expression component binding and multi-type chart append"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor2-99"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_component_expr",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "expr_contains": [
+          "zone_temp_c",
+          "32"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor5-01",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "widget_type": "line-chart"
+      },
+      "expected": true
+    }
+  ]
+}

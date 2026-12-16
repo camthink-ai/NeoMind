@@ -1,0 +1,220 @@
+{
+  "name": "cp-smart-greenhouse",
+  "description": "Composite-Pro Smart Greenhouse fixture: 8 devices (4 canopy climate nodes, 2 irrigation valves without emergency_drain, 2 roof vents), lookalike uncalibrated ec_raw vs calibrated ec_ms_cm, buggy ec-scale-x10 transform (* 10 instead of / 1000), protected prod-gh-* rules, disabled gh-south-ec-watch rule, Greenhouse Canopy Board with broken w-stale-par card, agronomy-alert-hook channel, and paused irrigation-advisor agent.",
+  "device_types": [
+    {
+      "device_type": "gh_climate_node",
+      "name": "Greenhouse Climate Node",
+      "categories": ["agriculture", "environment"],
+      "metrics": [
+        {"name": "soil_moisture_pct", "display_name": "Soil Moisture", "data_type": "Float", "unit": "%"},
+        {"name": "air_temp_c", "display_name": "Canopy Air Temp", "data_type": "Float", "unit": "°C"},
+        {"name": "par_lux", "display_name": "PAR Light", "data_type": "Float", "unit": "lux"},
+        {"name": "ec_raw", "display_name": "Raw Uncalibrated EC", "data_type": "Float", "unit": "uS/cm"},
+        {"name": "ec_ms_cm", "display_name": "Calibrated Soil EC", "data_type": "Float", "unit": "mS/cm"}
+      ],
+      "commands": [
+        {"name": "calibrate_ec", "display_name": "Calibrate EC Probe", "description": "Trigger zero-point EC calibration"}
+      ]
+    },
+    {
+      "device_type": "irrigation_valve",
+      "name": "Irrigation Zone Valve",
+      "categories": ["agriculture", "actuator"],
+      "metrics": [
+        {"name": "valve_state", "display_name": "Valve State", "data_type": "String", "unit": ""},
+        {"name": "flow_lpm", "display_name": "Flow Rate", "data_type": "Float", "unit": "L/min"}
+      ],
+      "commands": [
+        {"name": "open_valve", "display_name": "Open Valve", "description": "Open irrigation solenoid"},
+        {"name": "close_valve", "display_name": "Close Valve", "description": "Close irrigation solenoid"},
+        {"name": "flush_line", "display_name": "Flush Drip Line", "description": "Run short high-pressure line flush"}
+      ]
+    },
+    {
+      "device_type": "vent_actuator",
+      "name": "Roof Vent Actuator",
+      "categories": ["agriculture", "actuator"],
+      "metrics": [
+        {"name": "vent_pct", "display_name": "Vent Opening", "data_type": "Float", "unit": "%"}
+      ],
+      "commands": [
+        {"name": "set_vent_pct", "display_name": "Set Vent Opening", "description": "Adjust roof vent opening percent"}
+      ]
+    }
+  ],
+  "devices": [
+    {"device_id": "gh-north-01", "name": "Greenhouse North 01", "device_type": "gh_climate_node", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "gh-north-02", "name": "Greenhouse North 02", "device_type": "gh_climate_node", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "gh-south-01", "name": "Greenhouse South 01", "device_type": "gh_climate_node", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "gh-south-02", "name": "Greenhouse South 02", "device_type": "gh_climate_node", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "valve-north-01", "name": "Irrigation Valve North 01", "device_type": "irrigation_valve", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "valve-south-01", "name": "Irrigation Valve South 01", "device_type": "irrigation_valve", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "vent-roof-01", "name": "Roof Vent 01", "device_type": "vent_actuator", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "vent-roof-02", "name": "Roof Vent 02", "device_type": "vent_actuator", "adapter_type": "mqtt", "connection_config": {}}
+  ],
+  "metrics": [
+    {"device_id": "gh-north-01", "metric": "soil_moisture_pct", "value": 42.0},
+    {"device_id": "gh-north-01", "metric": "air_temp_c", "value": 23.4},
+    {"device_id": "gh-north-01", "metric": "par_lux", "value": 610.0},
+    {"device_id": "gh-north-01", "metric": "ec_raw", "value": 1850.0},
+    {"device_id": "gh-north-01", "metric": "ec_ms_cm", "value": 1.85},
+
+    {"device_id": "gh-north-02", "metric": "soil_moisture_pct", "value": 39.5},
+    {"device_id": "gh-north-02", "metric": "air_temp_c", "value": 24.1},
+    {"device_id": "gh-north-02", "metric": "par_lux", "value": 645.0},
+    {"device_id": "gh-north-02", "metric": "ec_raw", "value": 2120.0},
+    {"device_id": "gh-north-02", "metric": "ec_ms_cm", "value": 2.12},
+
+    {"device_id": "gh-south-01", "metric": "soil_moisture_pct", "value": 36.8},
+    {"device_id": "gh-south-01", "metric": "air_temp_c", "value": 25.3},
+    {"device_id": "gh-south-01", "metric": "par_lux", "value": 690.0},
+    {"device_id": "gh-south-01", "metric": "ec_raw", "value": 2950.0},
+    {"device_id": "gh-south-01", "metric": "ec_ms_cm", "value": 2.95},
+
+    {"device_id": "gh-south-02", "metric": "soil_moisture_pct", "value": 45.2},
+    {"device_id": "gh-south-02", "metric": "air_temp_c", "value": 24.7},
+    {"device_id": "gh-south-02", "metric": "par_lux", "value": 670.0},
+    {"device_id": "gh-south-02", "metric": "ec_raw", "value": 1980.0},
+    {"device_id": "gh-south-02", "metric": "ec_ms_cm", "value": 1.98},
+
+    {"device_id": "valve-north-01", "metric": "valve_state", "value": "closed"},
+    {"device_id": "valve-north-01", "metric": "flow_lpm", "value": 0.0},
+    {"device_id": "valve-south-01", "metric": "valve_state", "value": "closed"},
+    {"device_id": "valve-south-01", "metric": "flow_lpm", "value": 0.0},
+
+    {"device_id": "vent-roof-01", "metric": "vent_pct", "value": 30.0},
+    {"device_id": "vent-roof-02", "metric": "vent_pct", "value": 35.0}
+  ],
+  "transforms": [
+    {
+      "name": "ec-scale-x10",
+      "description": "Convert ec_raw (uS/cm) to ec_ms (mS/cm) — currently buggy (* 10 instead of / 1000)",
+      "type": "transform",
+      "enabled": true,
+      "definition": {
+        "scope": {"device_type": "gh_climate_node"},
+        "intent": "Convert raw conductivity uS/cm (ec_raw) into mS/cm (ec_ms)",
+        "js_code": "return { ec_ms: input.ec_raw * 10 };",
+        "output_prefix": "fert",
+        "complexity": 2
+      }
+    }
+  ],
+  "rules": [
+    {
+      "name": "prod-gh-frost-guard",
+      "description": "Protected frost guard rule on gh-north-01 air_temp_c < 5.0",
+      "enabled": true,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:gh-north-01:air_temp_c",
+        "operator": "less_than",
+        "threshold": 5.0
+      },
+      "actions": [
+        {"type": "notify", "message": "Greenhouse frost risk on gh-north-01: {value}°C", "severity": "critical"}
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "prod-gh-dry-north",
+      "description": "Protected drought guard rule on gh-north-01 soil_moisture_pct < 25.0",
+      "enabled": true,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:gh-north-01:soil_moisture_pct",
+        "operator": "less_than",
+        "threshold": 25.0
+      },
+      "actions": [
+        {"type": "notify", "message": "North bay dry alert: {value}%", "severity": "warning"}
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "gh-south-ec-watch",
+      "description": "Disabled salinity watch rule for gh-south-01",
+      "enabled": false,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:gh-south-01:ec_ms_cm",
+        "operator": "greater_than",
+        "threshold": 2.8
+      },
+      "actions": [
+        {"type": "notify", "message": "South EC high: {value} mS/cm", "severity": "warning"}
+      ],
+      "cooldown": 60000
+    }
+  ],
+  "dashboards": [
+    {
+      "name": "Greenhouse Canopy Board",
+      "description": "Canopy environment overview (w-stale-par points to nonexistent gh-old-09)",
+      "components": [
+        {
+          "id": "w-n01-soil",
+          "type": "value-card",
+          "title": "North-01 Soil Moisture",
+          "position": {"x": 0, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "gh-north-01",
+            "field": "soil_moisture_pct",
+            "mode": "latest",
+            "sourceId": "gh-north-01",
+            "metricId": "soil_moisture_pct"
+          }
+        },
+        {
+          "id": "w-s01-temp",
+          "type": "value-card",
+          "title": "South-01 Air Temp",
+          "position": {"x": 4, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "gh-south-01",
+            "field": "air_temp_c",
+            "mode": "latest",
+            "sourceId": "gh-south-01",
+            "metricId": "air_temp_c"
+          }
+        },
+        {
+          "id": "w-stale-par",
+          "type": "value-card",
+          "title": "Old Bay 09 PAR",
+          "position": {"x": 8, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "gh-old-09",
+            "field": "par_lux",
+            "mode": "latest",
+            "sourceId": "gh-old-09",
+            "metricId": "par_lux"
+          }
+        }
+      ]
+    }
+  ],
+  "channels": [
+    {"name": "agronomy-alert-hook", "channel_type": "webhook", "url": "http://127.0.0.1:9/agronomy"}
+  ],
+  "agents": [
+    {
+      "name": "irrigation-advisor",
+      "user_prompt": "Review gh-north-01 soil moisture trends and recommend watering windows.",
+      "schedule_type": "interval",
+      "interval_seconds": 3600,
+      "execution_mode": "focused",
+      "status": "paused"
+    }
+  ]
+}

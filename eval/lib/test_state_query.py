@@ -205,6 +205,57 @@ def test_rule_references_source_found():
     assert r["actual"] is True and r["passed"] is True
 
 
+def test_rule_references_source_edge_cases():
+    # condition_type='none' and missing constraints must fail instead of returning True.
+    rule_none = {"success": True, "data": {"rule": {
+        "name": "r-none",
+        "condition": {"condition_type": "none"},
+        "actions": [],
+    }}}
+    rule_cmp = {"success": True, "data": {"rule": {
+        "name": "r-cmp",
+        "condition": {"condition_type": "comparison",
+                      "source": "device:x-010:fahrenheit.temp_c"},
+        "actions": [],
+    }}}
+    rule_exact = {"success": True, "data": {"rule": {
+        "name": "r-exact",
+        "condition": {"condition_type": "comparison",
+                      "source": "device:x-01:temp_c"},
+        "actions": [],
+    }}}
+    with _Patch({
+        "/rules/r-none": FakeResp(200, rule_none),
+        "/rules/r-cmp": FakeResp(200, rule_cmp),
+        "/rules/r-exact": FakeResp(200, rule_exact),
+    }):
+        q_none = sq.run_query(
+            {"type": "rule_references_source",
+             "params": {"id": "r-none", "source": "x-010"}, "expected": True},
+            "http://b", "k")
+        q_missing_constraint = sq.run_query(
+            {"type": "rule_references_source",
+             "params": {"id": "r-cmp"}, "expected": True},
+            "http://b", "k")
+        q_top_source = sq.run_query(
+            {"type": "rule_references_source",
+             "params": {"id": "r-cmp"}, "source": "fahrenheit", "expected": True},
+            "http://b", "k")
+        q_prefix_collision = sq.run_query(
+            {"type": "rule_condition_matches",
+             "params": {"id": "r-cmp", "source_id": "x-01"}, "expected": True},
+            "http://b", "k")
+        q_exact_sid = sq.run_query(
+            {"type": "rule_condition_matches",
+             "params": {"id": "r-exact", "source_id": "x-01"}, "expected": True},
+            "http://b", "k")
+    assert q_none["actual"] is False and q_none["passed"] is False, q_none
+    assert q_missing_constraint["actual"] is False and q_missing_constraint["passed"] is False, q_missing_constraint
+    assert q_top_source["actual"] is True and q_top_source["passed"] is True, q_top_source
+    assert q_prefix_collision["actual"] is False and q_prefix_collision["passed"] is False, q_prefix_collision
+    assert q_exact_sid["actual"] is True and q_exact_sid["passed"] is True, q_exact_sid
+
+
 def test_rule_action_type_trigger_agent():
     body = {"success": True, "data": {"rule": {
         "name": "r1", "condition": {"condition_type": "comparison", "source": "device:d:x"},
@@ -626,6 +677,388 @@ def test_skill_quality_prose_aliases_pitfall_nesting_and_bad_casing():
     assert fail_under["actual"] is False, fail_under
     assert fail_l3["actual"] is False, fail_l3
     assert fail_h1["actual"] is False, fail_h1
+
+
+def test_composite_pro_deep_state_queries():
+    rules_list = {
+        "rules": [
+            {
+                "id": "r-1",
+                "name": "buggy-freezer-c02-alert",
+                "enabled": True,
+                "condition": {
+                    "condition_type": "comparison",
+                    "source": "device:freezer-c-02:temp_cal",
+                    "operator": "greater_than",
+                    "threshold": -15.0,
+                },
+            },
+            {
+                "id": "r-2",
+                "name": "ops26-coldroom-a02",
+                "enabled": True,
+                "condition": {
+                    "condition_type": "comparison",
+                    "source": "device:coldroom-a-02:temp_cal",
+                    "operator": ">",
+                    "threshold": 4.5,
+                },
+            },
+        ]
+    }
+    dash_list = {"dashboards": [{"id": "d-1", "name": "Coldchain Ops Board"}]}
+    dash_detail = {
+        "dashboard": {
+            "id": "d-1",
+            "name": "Coldchain Ops Board",
+            "components": [
+                {"id": "w-a01-temp"},
+                {"id": "w-c01-temp"},
+                {"id": "w-new-1"},
+            ],
+        }
+    }
+    auto_list = {"automations": [{"id": "t-1", "name": "meter-kw-scale"}]}
+    auto_detail = {
+        "automation": {"id": "t-1", "name": "meter-kw-scale", "enabled": True},
+        "definition": {
+            "id": "t-1",
+            "name": "meter-kw-scale",
+            "enabled": True,
+            "output_prefix": "scaled",
+            "js_code": "return { power_kw: input.raw_deci_kw / 10 };",
+        },
+    }
+    with _Patch({
+        "/rules": FakeResp(200, rules_list),
+        "/rules/r-1": FakeResp(200, {"rule": rules_list["rules"][0]}),
+        "/dashboards": FakeResp(200, dash_list),
+        "/dashboards/d-1": FakeResp(200, dash_detail),
+        "/automations": FakeResp(200, auto_list),
+        "/automations/t-1": FakeResp(200, auto_detail),
+    }):
+        q_rcm = sq.run_query({
+            "type": "rule_condition_matches",
+            "params": {"source_id": "coldroom-a-02", "metric": "temp_cal", "operator": ">", "threshold": 4.5, "name_prefix": "ops26-", "enabled": True},
+            "expected": True,
+        }, "http://b", "k")
+        q_rcm_fail = sq.run_query({
+            "type": "rule_condition_matches",
+            "params": {"name": "buggy-freezer-c02-alert", "source_id": "freezer-c-02", "metric": "temp_raw", "operator": ">", "threshold": -15.0},
+            "expected": True,
+        }, "http://b", "k")
+        q_dedup = sq.run_query({
+            "type": "rule_not_duplicated_for_source",
+            "params": {"source_id": "freezer-c-02", "metric": "temp_cal", "min_count": 1, "max_count": 1},
+            "expected": True,
+        }, "http://b", "k")
+        q_dash = sq.run_query({
+            "type": "dashboard_component_ids_preserved",
+            "params": {"name": "Coldchain Ops Board", "component_ids": ["w-a01-temp", "w-c01-temp"], "min_count": 3},
+            "expected": True,
+        }, "http://b", "k")
+        q_tf = sq.run_query({
+            "type": "transform_config_matches",
+            "params": {"name": "meter-kw-scale", "enabled": True, "output_prefix": "scaled", "js_contains": [["/ 10", "/10"]], "js_not_contains": ["* 10"]},
+            "expected": True,
+        }, "http://b", "k")
+        q_ent = sq.run_query({
+            "type": "entity_field_matches",
+            "params": {"resource": "transform", "name": "meter-kw-scale", "field": "output_prefix", "equals": "scaled"},
+            "expected": True,
+        }, "http://b", "k")
+    assert q_rcm["passed"] is True, q_rcm
+    assert q_rcm_fail["actual"] is False and q_rcm_fail["passed"] is False, q_rcm_fail
+    assert q_dedup["passed"] is True, q_dedup
+    assert q_dash["passed"] is True, q_dash
+    assert q_tf["passed"] is True, q_tf
+    assert q_ent["passed"] is True, q_ent
+
+
+def test_latest_telemetry_picks_newest_point():
+    desc = {"data": {"temp_c": [{"timestamp": 200, "value": 9.6}, {"timestamp": 100, "value": 25.3}]}}
+    asc = {"data": {"temp_cal": [{"timestamp": 100, "value": 2.4}, {"timestamp": 200, "value": 8.6}]}}
+    no_ts = {"data": {"temp_c": [{"value": 9.6}, {"value": 25.3}]}}
+
+    with _Patch({
+        "/devices/d1/telemetry?metric=temp_c&limit=10": FakeResp(200, desc),
+        "/devices/d2/telemetry?metric=temp_cal&limit=10": FakeResp(200, asc),
+        "/devices/d3/telemetry?metric=temp_c&limit=10": FakeResp(200, no_ts),
+    }):
+        q_desc = sq.run_query({
+            "type": "latest_telemetry",
+            "params": {"device_id": "d1", "metric": "temp_c"},
+            "expected": 9.6,
+        }, "http://b", "k")
+        q_asc = sq.run_query({
+            "type": "latest_telemetry",
+            "params": {"device_id": "d2", "metric": "temp_cal"},
+            "expected": 8.6,
+        }, "http://b", "k")
+        q_nots = sq.run_query({
+            "type": "latest_telemetry",
+            "params": {"device_id": "d3", "metric": "temp_c"},
+            "expected": 9.6,
+        }, "http://b", "k")
+    assert q_desc["actual"] == 9.6 and q_desc["passed"] is True, q_desc
+    assert q_asc["actual"] == 8.6 and q_asc["passed"] is True, q_asc
+    assert q_nots["actual"] == 9.6 and q_nots["passed"] is True, q_nots
+
+
+def test_rule_condition_matches_logical_duration_cooldown_and_source_type():
+    rules_list = {
+        "rules": [
+            {"id": "r-and", "name": "coldroom-a02-sustained-open"},
+            {"id": "r-tf", "name": "factory-kw-overload"},
+        ]
+    }
+    r_and = {
+        "rule": {
+            "id": "r-and",
+            "name": "coldroom-a02-sustained-open",
+            "enabled": True,
+            "cooldown": 300000,
+            "for_duration": 300000,
+            "condition": {
+                "condition_type": "logical",
+                "operator": "and",
+                "conditions": [
+                    {
+                        "condition_type": "comparison",
+                        "source": "device:coldroom-a-02:temp_cal",
+                        "source_type": "device",
+                        "source_id": "coldroom-a-02",
+                        "metric": "temp_cal",
+                        "operator": ">",
+                        "threshold": 3.5,
+                    },
+                    {
+                        "condition_type": "comparison",
+                        "source": "device:coldroom-a-02:door_open_secs",
+                        "source_type": "device",
+                        "source_id": "coldroom-a-02",
+                        "metric": "door_open_secs",
+                        "operator": ">",
+                        "threshold": 120.0,
+                    },
+                ],
+            },
+        }
+    }
+    r_tf = {
+        "rule": {
+            "id": "r-tf",
+            "name": "factory-kw-overload",
+            "enabled": True,
+            "cooldown": 300000,
+            "condition": {
+                "condition_type": "comparison",
+                "source": "transform:tf-123:power_kw",
+                "source_type": "transform",
+                "source_id": "tf-123",
+                "metric": "power_kw",
+                "operator": ">",
+                "threshold": 65.0,
+            },
+        }
+    }
+    with _Patch({
+        "/rules": FakeResp(200, rules_list),
+        "/rules/r-and": FakeResp(200, r_and),
+        "/rules/r-tf": FakeResp(200, r_tf),
+    }):
+        q1 = sq.run_query({
+            "type": "rule_condition_matches",
+            "params": {
+                "name": "coldroom-a02-sustained-open",
+                "source_id": "coldroom-a-02",
+                "metric": "temp_cal",
+                "operator": ">",
+                "threshold": 3.5,
+                "logical_operator": "and",
+                "min_for_duration_ms": 300000,
+                "min_cooldown_ms": 300000,
+                "enabled": True,
+            },
+            "expected": True,
+        }, "http://b", "k")
+        q_dur_fail = sq.run_query({
+            "type": "rule_condition_matches",
+            "params": {
+                "name": "coldroom-a02-sustained-open",
+                "source_id": "coldroom-a-02",
+                "metric": "temp_cal",
+                "min_for_duration_ms": 600000,
+            },
+            "expected": True,
+        }, "http://b", "k")
+        q_tf = sq.run_query({
+            "type": "rule_condition_matches",
+            "params": {
+                "name": "factory-kw-overload",
+                "source_type": "transform",
+                "metric": "power_kw",
+                "operator": ">",
+                "threshold": 65.0,
+                "enabled": True,
+            },
+            "expected": True,
+        }, "http://b", "k")
+    assert q1["passed"] is True, q1
+    assert q_dur_fail["actual"] is False and q_dur_fail["passed"] is False, q_dur_fail
+    assert q_tf["passed"] is True, q_tf
+
+
+def test_entity_field_matches_channel_filter_by_name():
+    channels_list = {"channels": [{"name": "ops-webhook", "channel_type": "webhook", "enabled": True}]}
+    filter_resp = {"min_severity": "critical", "categories": [], "source_types": []}
+    with _Patch({
+        "/messages/channels": FakeResp(200, channels_list),
+        "/messages/channels/ops-webhook/filter": FakeResp(200, filter_resp),
+    }):
+        q = sq.run_query({
+            "type": "entity_field_matches",
+            "params": {
+                "resource": "channel_filter",
+                "name": "ops-webhook",
+                "field": "min_severity",
+                "equals": "critical",
+            },
+            "expected": True,
+        }, "http://b", "k")
+    assert q["passed"] is True and q["actual"] is True, q
+
+
+def test_entity_field_matches_connector_push_llm_backend():
+    brokers_list = {"brokers": [{"id": "b1", "name": "shopfloor-mqtt-in"}]}
+    broker_get = {"broker": {
+        "id": "b1", "name": "shopfloor-mqtt-in",
+        "broker": "127.0.0.1", "port": 18830,
+        "subscribe_topics": ["plant/line3/#"], "enabled": True,
+    }}
+    push_list = {"targets": [{"id": "p1", "name": "bi-warehouse-push"}]}
+    push_get = {"id": "p1", "name": "bi-warehouse-push", "enabled": True,
+                "config": {"url": "http://127.0.0.1:9/bi-sink"}}
+    llm_list = {"backends": [{"id": "l1", "name": "edge-standby-llm"}]}
+    llm_get = {"backend": {
+        "id": "l1", "name": "edge-standby-llm", "backend_type": "openai",
+        "endpoint": "http://127.0.0.1:11435", "model": "qwen4-4b-q4", "is_active": False,
+    }}
+    with _Patch({
+        "/brokers": FakeResp(200, brokers_list),
+        "/brokers/b1": FakeResp(200, broker_get),
+        "/data-push": FakeResp(200, push_list),
+        "/data-push/p1": FakeResp(200, push_get),
+        "/llm-backends": FakeResp(200, llm_list),
+        "/llm-backends/l1": FakeResp(200, llm_get),
+    }):
+        q_port = sq.run_query({
+            "type": "entity_field_matches",
+            "params": {"resource": "connector", "name": "shopfloor-mqtt-in", "field": "port", "equals": 18830},
+            "expected": True,
+        }, "http://b", "k")
+        q_topic = sq.run_query({
+            "type": "entity_field_matches",
+            "params": {"resource": "connector", "name": "shopfloor-mqtt-in", "field": "subscribe_topics", "contains": ["plant/line3/#"]},
+            "expected": True,
+        }, "http://b", "k")
+        q_push = sq.run_query({
+            "type": "entity_field_matches",
+            "params": {"resource": "push", "name": "bi-warehouse-push", "field": "config.url", "contains": ["127.0.0.1:9/bi-sink"]},
+            "expected": True,
+        }, "http://b", "k")
+        q_llm_ep = sq.run_query({
+            "type": "entity_field_matches",
+            "params": {"resource": "llm_backend", "name": "edge-standby-llm", "field": "endpoint", "contains": ["127.0.0.1:11435"]},
+            "expected": True,
+        }, "http://b", "k")
+        q_llm_act = sq.run_query({
+            "type": "entity_field_matches",
+            "params": {"resource": "llm_backend", "name": "edge-standby-llm", "field": "is_active", "equals": False},
+            "expected": True,
+        }, "http://b", "k")
+    assert q_port["passed"] is True, q_port
+    assert q_topic["passed"] is True, q_topic
+    assert q_push["passed"] is True, q_push
+    assert q_llm_ep["passed"] is True, q_llm_ep
+    assert q_llm_act["passed"] is True, q_llm_act
+
+
+def test_rule_action_type_target_agent_name_and_device_command():
+    rules = {"rules": [{"id": "r1", "name": "freezer-c01-ai-escalation"}]}
+    rule_detail = {"rule": {
+        "id": "r1",
+        "name": "freezer-c01-ai-escalation",
+        "actions": [
+            {"type": "trigger_agent", "agent_id": "ag-uuid-42"},
+            {"type": "execute", "target": "valve-north-01", "command": "flush_line"},
+        ],
+    }}
+    agents = {"agents": [
+        {"id": "ag-uuid-42", "name": "freezer-incident-analyst"},
+        {"id": "ag-uuid-99", "name": "other-agent"},
+    ]}
+    with _Patch({
+        "/rules": FakeResp(200, rules),
+        "/rules/r1": FakeResp(200, rule_detail),
+        "/agents": FakeResp(200, agents),
+    }):
+        q_ok = sq.run_query({
+            "type": "rule_action_type",
+            "params": {"name": "freezer-c01-ai-escalation", "action_type": "trigger_agent", "target_agent_name": "freezer-incident-analyst"},
+            "expected": True,
+        }, "http://b", "k")
+        q_wrong = sq.run_query({
+            "type": "rule_action_type",
+            "params": {"name": "freezer-c01-ai-escalation", "action_type": "trigger_agent", "target_agent_name": "other-agent"},
+            "expected": True,
+        }, "http://b", "k")
+        q_exec = sq.run_query({
+            "type": "rule_action_type",
+            "params": {"name": "freezer-c01-ai-escalation", "action_type": "execute", "target_device_id": "valve-north-01", "target_command": "flush_line"},
+            "expected": True,
+        }, "http://b", "k")
+    assert q_ok["passed"] is True, q_ok
+    assert q_wrong["actual"] is False and q_wrong["passed"] is False, q_wrong
+    assert q_exec["passed"] is True, q_exec
+
+
+def test_api_key_agent_messages_and_message_status_count():
+    keys = {"keys": [{"id": "k1", "name": "bms-ingest-2026"}]}
+    agents = {"agents": [{"id": "ag-1", "name": "haccp-shift-auditor"}]}
+    ag_msgs = [{"id": "m1", "content": "Inspect coldroom-a-02 door duration tonight."}]
+    msgs = {"messages": [
+        {"id": "msg1", "status": "acknowledged", "title": "Chatter", "source": "coldroom-a-01"},
+        {"id": "msg2", "status": "acknowledged", "title": "Notice", "source": "comp-main-01"},
+        {"id": "msg3", "status": "active", "title": "Critical surge", "source": "chiller-meter-01"},
+    ]}
+    with _Patch({
+        "/auth/keys": FakeResp(200, keys),
+        "/agents": FakeResp(200, agents),
+        "/agents/ag-1/messages": FakeResp(200, ag_msgs),
+        "/messages?limit=200": FakeResp(200, msgs),
+    }):
+        qk1 = sq.run_query({"type": "api_key_exists", "params": {"name": "bms-ingest-2026"}, "expected": True}, "http://b", "k")
+        qk2 = sq.run_query({"type": "api_key_exists", "params": {"name": "legacy-bms-sync"}, "expected": False}, "http://b", "k")
+        qam = sq.run_query({
+            "type": "agent_user_message_contains",
+            "params": {"name": "haccp-shift-auditor", "contains": [["coldroom-a-02"]]},
+            "expected": True,
+        }, "http://b", "k")
+        qms_min = sq.run_query({
+            "type": "message_status_count",
+            "params": {"status": "acknowledged"},
+            "expected_min": 2,
+        }, "http://b", "k")
+        qms_exact = sq.run_query({
+            "type": "message_status_count",
+            "params": {"status": "active", "source": "chiller"},
+            "expected": 1,
+        }, "http://b", "k")
+    assert qk1["passed"] is True and qk2["passed"] is True
+    assert qam["passed"] is True, qam
+    assert qms_min["passed"] is True and qms_min["actual"] == 2
+    assert qms_exact["passed"] is True and qms_exact["actual"] == 1
 
 
 def _run_all():

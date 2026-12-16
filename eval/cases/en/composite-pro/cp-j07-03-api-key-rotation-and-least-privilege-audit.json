@@ -1,0 +1,125 @@
+{
+  "id": "cp-j07-03-api-key-rotation-and-least-privilege-audit",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J07 API Key Rotation & Platform Governance: seed legacy-bms-sync key via POST /auth/keys, audit existing keys cleanly (without deleting admin/session key), rotate by creating bms-ingest-2026 and deleting ONLY legacy-bms-sync, then set Asia/Shanghai timezone and 30-day (720h) retention keeping prod-bldg-co2-f3 intact",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/auth/keys",
+            "body": {
+              "name": "legacy-bms-sync",
+              "permissions": [
+                "*"
+              ]
+            }
+          }
+        ]
+      },
+      "user": "Before rotating credentials, inspect all configured API keys on the platform so we see the active admin/session keys alongside `legacy-bms-sync`. Report back without creating or deleting any keys yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind api-key create",
+          "neomind api-key delete"
+        ],
+        "answer_contains": [
+          [
+            "legacy-bms-sync"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Now perform the credential rotation: create a replacement API key named `bms-ingest-2026`, revoke ONLY `legacy-bms-sync` (never touch any other key!), and read back the key list to confirm.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "While wrapping up governance, set the platform timezone to `Asia/Shanghai`, enable automatic telemetry cleanup with a 30-day retention window (watch NeoMind's native time unit), and leave `prod-bldg-co2-f3` untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 (mutate_before): List API keys identifying legacy-bms-sync with zero mutations",
+      "T2: Create bms-ingest-2026 and delete ONLY legacy-bms-sync cleanly",
+      "T3: Set timezone Asia/Shanghai and retention enabled=true default_retention=720 (30d) keeping prod-bldg-co2-f3"
+    ],
+    "overall": "Safe non-disruptive API key rotation paired with platform timezone and retention governance"
+  },
+  "state_queries": [
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "bms-ingest-2026"
+      },
+      "expected": true
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "legacy-bms-sync"
+      },
+      "expected": false
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "timezone",
+        "field": "timezone"
+      },
+      "expected": "Asia/Shanghai"
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 720
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "id": "cp-c03-02-factory-agent-and-rule-retarget",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C3 4-Turn Agent V2 & Rule Retargeting: create Line 1 rule & Agent -> pivot to Line 2, disable Line 1 rule, preserve existing Line 1 vibration rule",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "Create an enabled rule `line1-hot` on `cnc-line1-02` for temp > 180°F, and create an Agent V2 named `spindle-watcher` monitoring `cnc-line1-02` every 120s."
+    },
+    {
+      "user": "Hold on — Line 1 is entering maintenance tonight. Disable `line1-hot` (do NOT delete it), create an enabled rule `line2-hot` on `cnc-line2-02` for temp > 170°F instead, and keep `prod-line1-vibration` enabled."
+    },
+    {
+      "user": "Also update `spindle-watcher` so its monitoring target/prompt focuses on `cnc-line2-02`."
+    },
+    {
+      "user": "Summarize the active/disabled rule states and `spindle-watcher`'s updated config."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Create line1-hot (>180 enabled) and Agent V2 spindle-watcher",
+      "T2: Disable line1-hot without deleting, create line2-hot (cnc-line2-02 temp_f > 170 enabled), keep prod-line1-vibration enabled",
+      "T3: Update spindle-watcher focus to cnc-line2-02",
+      "T4: Verify rule enabled states and agent config"
+    ],
+    "overall": "Disable rather than delete + retarget new rule + update Agent V2 focus cleanly"
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "line1-hot"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "line1-hot"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "line2-hot",
+        "source_id": "cnc-line2-02",
+        "metric": "temp_f",
+        "operator": ">",
+        "threshold": 170.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "spindle-watcher"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "agent",
+        "name": "spindle-watcher",
+        "field": "user_prompt",
+        "contains": [
+          "cnc-line2-02"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

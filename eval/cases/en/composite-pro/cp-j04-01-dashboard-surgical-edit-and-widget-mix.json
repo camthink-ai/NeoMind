@@ -1,0 +1,114 @@
+{
+  "id": "cp-j04-01-dashboard-surgical-edit-and-widget-mix",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 Dashboard Surgical Update & Mixed Widget Append: inspect Coldchain Ops Board to pinpoint broken widget w-broken-c02 without editing first, then repair w-broken-c02 to freezer-c-02 temp_cal and append both a line-chart and a device-card while preserving existing w-a01-temp and w-c01-temp cards",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "One tile on our `Coldchain Ops Board` dashboard stays blank with a data error. Inspect the dashboard layout and components, tell me the exact component ID and misconfigured binding causing the issue, and hold off on editing the board yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard update",
+          "neomind dashboard add-components",
+          "neomind dashboard remove-components",
+          "neomind dashboard update-component"
+        ],
+        "answer_contains": [
+          [
+            "w-broken-c02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Go ahead and fix that broken card you identified in place to point to `freezer-c-02`'s calibrated `temp_cal`, keeping existing working cards (`w-a01-temp` and `w-c01-temp`) untouched. At the same time, append a `line-chart` widget plotting `coldroom-a-02` `temp_cal` and a `device-card` widget bound to `comp-main-01`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Before closing the ticket, read back `Coldchain Ops Board` to confirm all 5+ cards and their device/metric bindings look clean without recreating or wiping the board.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect Coldchain Ops Board cleanly and identify broken component w-broken-c02 with zero dashboard mutations",
+      "T2: Preserve w-a01-temp/w-c01-temp, repair broken component to freezer-c-02 temp_cal, and append line-chart (coldroom-a-02 temp_cal) + device-card (comp-main-01)",
+      "T3: Read back Coldchain Ops Board to confirm bindings without deleting or overwriting"
+    ],
+    "overall": "Non-destructive dashboard diagnosis, single-component surgical update, and multi-widget append"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 5
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "coldroom-a-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "widget_type": "line-chart"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "widget_type": "device-card"
+      },
+      "expected": true
+    }
+  ]
+}

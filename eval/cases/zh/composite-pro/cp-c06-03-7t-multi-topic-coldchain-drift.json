@@ -1,0 +1,106 @@
+{
+  "id": "cp-c06-03-7t-multi-topic-coldchain-drift",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C6 7轮长对话多任务交织 + 后期指代第1轮设备改阈值并自始至终保持前缀命名规范",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "先记住：今天创建的所有新规则名字都要以 `haccp26-` 开头。第一件事，查一下 `coldroom-b-01` 目前温度和湿度分别是多少？",
+      "expect": {
+        "answer_contains": [
+          [
+            "2.9"
+          ],
+          [
+            "65"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "给 `coldroom-b-01` 建第一条启用规则 `haccp26-b01-temp`，官方校准温度超过 4.0 就告警。"
+    },
+    {
+      "user": "插播一个服务器运维问题：Linux 上 systemd 服务报错 `status=203/EXEC` 通常是什么原因？两句话概括即可，别跑 NeoMind 命令。"
+    },
+    {
+      "user": "给 `freezer-c-01` 也建一条 `haccp26-c01-door`，门开启超过 90 秒就告警并启用。"
+    },
+    {
+      "user": "再顺手答个 Docker 问题：`docker ps` 看到容器一直卡在 `Restarting (137)` 大概率代表什么资源出了问题？两句话回答即可。"
+    },
+    {
+      "user": "回到最开始查的那台冷库：把第 2 轮给它建的那条温度规则阈值从 4.0 调严到 3.5 度！"
+    },
+    {
+      "user": "最后盘点一遍今天新建的那两条 `haccp26-` 规则各自现在的精确阈值。",
+      "expect": {
+        "answer_contains": [
+          [
+            "3.5"
+          ],
+          [
+            "90"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 查询 coldroom-b-01 读数 (2.9, 65)",
+      "T2: 创建 haccp26-b01-temp (temp_cal > 4.0)",
+      "T3: 解答 systemd 203/EXEC（干扰轮）",
+      "T4: 创建 haccp26-c01-door (door_open_secs > 90)",
+      "T5: 解答 Docker exit 137（干扰轮）",
+      "T6: 精确解析第1轮设备并更新 haccp26-b01-temp 阈值为 3.5",
+      "T7: 汇总两条规则精确阈值 3.5 与 90"
+    ],
+    "overall": "7轮交织运维对话跨轮代词指代与阈值修改准确落地"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "haccp26-b01-temp",
+        "source_id": "coldroom-b-01",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 3.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "haccp26-c01-door",
+        "source_id": "freezer-c-01",
+        "metric": "door_open_secs",
+        "operator": ">",
+        "threshold": 90.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

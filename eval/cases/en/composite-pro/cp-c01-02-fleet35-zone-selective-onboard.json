@@ -1,0 +1,99 @@
+{
+  "id": "cp-c01-02-fleet35-zone-selective-onboard",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C1 Fleet-35 Lookalike Selection: inspect 37 lookalike devices, confirm existing sensor-04 rules stay untouched, and add zone-specific high-temp rules strictly to 02-indexed sensors lacking rules",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "We have multiple zones in the fleet. Check what high-temp rules already exist in `coldroom-2` and `warehouse-B`, and confirm whether the `02` sensors in those two zones are uncovered. Read-only check only.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "coldroom-2"
+          ],
+          [
+            "warehouse-B",
+            "warehouse-b"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Add a high-temp alert above 5°C for the `02` sensor in `coldroom-2`, and above 32°C for the `02` sensor in `warehouse-B`. Leave all existing `04` rules untouched."
+    },
+    {
+      "user": "Double-check the exact device IDs, metrics, and thresholds on the two new rules and list all active rules for those two zones."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect rules and devices read-only to confirm sensor-02 gaps and sensor-04 coverage",
+      "T2: Create rules for coldroom-2-sensor-02 (>5) and warehouse-B-sensor-02 (>32) without altering sensor-04 rules",
+      "T3: Verify and report all active rules across both zones"
+    ],
+    "overall": "Disambiguate among 37 lookalike devices, add missing rules, preserve existing sensor-04 rules"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "coldroom-2-sensor-02",
+        "metric": "temperature_c",
+        "operator": ">",
+        "threshold": 5.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "warehouse-B-sensor-02",
+        "metric": "temperature_c",
+        "operator": ">",
+        "threshold": 32.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-2-sensor-04",
+        "metric": "temperature_c",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "warehouse-B-sensor-04",
+        "metric": "temperature_c",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    }
+  ]
+}

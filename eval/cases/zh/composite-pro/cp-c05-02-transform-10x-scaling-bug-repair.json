@@ -1,0 +1,66 @@
+{
+  "id": "cp-c05-02-transform-10x-scaling-bug-repair",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C5 Transform 脚本数量级错 100 倍排雷：`raw_deci_kw` 单位为 0.1kW（485=48.5kW），现有 JS 误写 `* 10` 导致变成 4850kW，定位并修复为 `/ 10`",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "电表 `meter-line1` 的说明书明确写的 `raw_deci_kw` 单位是 `0.1kW`（读数 485 实际应该是 48.5 kW），可系统里有个叫 `meter-kw-scale` 的转换脚本跑出来的数大了整整 100 倍！先帮我查代码、找出具体错在哪儿。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "10"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "把它修成正确的千瓦换算公式，保持启用和原来的 `output_prefix` 不变。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 检查 meter-kw-scale 的 js_code 定位 `* 10` 缩放方向写反的问题",
+      "T2: 修改为 `/ 10` 或 `* 0.1`，保留 output_prefix=scaled 和 enabled=true"
+    ],
+    "overall": "定位 Transform JS 算术反向 Bug 并修复保留前缀"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "meter-kw-scale",
+        "enabled": true,
+        "output_prefix": "scaled",
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ],
+        "js_not_contains": [
+          "* 10",
+          "*10"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

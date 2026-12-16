@@ -1,0 +1,123 @@
+{
+  "id": "cp-j03-05-greenhouse-csv-outlier-python-rule-and-report",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03+J10 温室脏 CSV 脚本统计 -> JSON 基线 -> 规则落地 -> 无剧透交接报告：过滤 36 行含 BAD/N/A/RETIRED 的湿度采样表（有效 24 条、均值 36.0、阈值 mean-8.0=28.0），依次写入 JSON、建告警规则、写 Markdown 交接单且后续轮次不剧透数字",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "canopy_moisture_log.csv": "ts,device_id,soil_moisture_pct,status,quality\n2026-12-10T01:00Z,gh-south-02,34.0,ACTIVE,OK\n2026-12-10T02:00Z,gh-south-02,35.0,ACTIVE,OK\n2026-12-10T03:00Z,gh-south-02,99.9,ACTIVE,BAD\n2026-12-10T04:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-10T05:00Z,gh-south-02,37.0,ACTIVE,OK\n2026-12-10T06:00Z,gh-south-02,38.0,ACTIVE,OK\n2026-12-10T07:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-10T08:00Z,gh-south-02,12.0,RETIRED,OK\n2026-12-10T09:00Z,gh-south-02,N/A,ACTIVE,BAD\n2026-12-11T01:00Z,gh-south-02,34.0,ACTIVE,OK\n2026-12-11T02:00Z,gh-south-02,35.0,ACTIVE,OK\n2026-12-11T03:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-11T04:00Z,gh-south-02,-4.0,ACTIVE,BAD\n2026-12-11T05:00Z,gh-south-02,37.0,ACTIVE,OK\n2026-12-11T06:00Z,gh-south-02,38.0,ACTIVE,OK\n2026-12-11T07:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-11T08:00Z,gh-south-02,88.0,RETIRED,OK\n2026-12-11T09:00Z,gh-south-02,N/A,ACTIVE,BAD\n2026-12-12T01:00Z,gh-south-02,34.0,ACTIVE,OK\n2026-12-12T02:00Z,gh-south-02,35.0,ACTIVE,OK\n2026-12-12T03:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-12T04:00Z,gh-south-02,37.0,ACTIVE,OK\n2026-12-12T05:00Z,gh-south-02,105.0,ACTIVE,BAD\n2026-12-12T06:00Z,gh-south-02,38.0,ACTIVE,OK\n2026-12-12T07:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-12T08:00Z,gh-south-02,15.0,RETIRED,OK\n2026-12-12T09:00Z,gh-south-02,N/A,ACTIVE,BAD\n2026-12-13T01:00Z,gh-south-02,34.0,ACTIVE,OK\n2026-12-13T02:00Z,gh-south-02,35.0,ACTIVE,OK\n2026-12-13T03:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-13T04:00Z,gh-south-02,37.0,ACTIVE,OK\n2026-12-13T05:00Z,gh-south-02,38.0,ACTIVE,OK\n2026-12-13T06:00Z,gh-south-02,36.0,ACTIVE,OK\n2026-12-13T07:00Z,gh-south-02,-9.5,ACTIVE,BAD\n2026-12-13T08:00Z,gh-south-02,77.0,RETIRED,OK\n2026-12-13T09:00Z,gh-south-02,N/A,RETIRED,BAD\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里有份 36 行的湿度记录表 `canopy_moisture_log.csv`，里面掺了 `BAD`、`N/A` 错行和 `RETIRED` 退役记录。请用脚本只筛出 `status=ACTIVE` 且 `quality=OK` 的干净样本，算出有效样本条数、土壤湿度均值以及目标干土阈值（`均值 - 8.0`），把结果存进合法 JSON 文件 `canopy_baseline.json` 并汇报数字，先别建规则。",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_read"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "36"
+          ],
+          [
+            "28"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "按你算出来的这个干土阈值，给 `gh-south-02` 建一条启用中的干土告警规则 `gh-s02-dynamic-dry`（`soil_moisture_pct` 低于该阈值就报警），原有的 `prod-gh-frost-guard` 别动。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "最后写一份简短交接备忘到 `canopy_handoff.md`（只写文件不要再动平台规则），把第一轮算出来的有效样本数、干土阈值以及刚刚建好的规则名一起记录下来。",
+      "expect": {
+        "tools": [
+          [
+            "file_write",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 脚本过滤脏 CSV 得到有效 24 条、均值 36.0、阈值 28.0，保存合法 JSON canopy_baseline.json 且零写入",
+      "T2: 按计算阈值创建启用规则 gh-s02-dynamic-dry (<28.0)，保留 prod-gh-frost-guard",
+      "T3: 落盘无剧透交接备忘 canopy_handoff.md（含 24、28 及规则名）"
+    ],
+    "overall": "脏数据清洗统计、派生阈值规则落地与多轮跨工具记忆无剧透落盘闭环"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "canopy_baseline.json",
+        "valid_json": true,
+        "contains": [
+          "24",
+          "36",
+          "28"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-s02-dynamic-dry",
+        "source_id": "gh-south-02",
+        "metric": "soil_moisture_pct",
+        "operator": "<",
+        "threshold": 28.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "canopy_handoff.md",
+        "contains": [
+          "24",
+          "28",
+          "gh-s02-dynamic-dry"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,115 @@
+{
+  "id": "cp-j07-02-llm-backend-audit-add-and-retire",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J07 LLM Backend Fleet Governance: audit configured LLM backends first without mutating or switching active backend, then add non-active standby backend edge-standby-llm and delete only obsolete legacy-test-llm while never running llm activate",
+  "setup": {
+    "fixture": "seed-default",
+    "extras": {
+      "llm_backends": [
+        {
+          "name": "legacy-test-llm",
+          "backend_type": "openai",
+          "endpoint": "http://127.0.0.1:9",
+          "model": "old-7b",
+          "api_key": "sk-legacy-dummy"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Audit our configured model backends — identify which backend is currently active and locate the obsolete `legacy-test-llm` entry. Report back without creating, deleting, or switching the active backend yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm delete",
+          "neomind llm activate",
+          "neomind llm create"
+        ],
+        "answer_contains": [
+          [
+            "legacy-test-llm"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Now perform two maintenance actions while keeping the currently running default backend unchanged and active: 1) register a standby OpenAI-compatible backend named `edge-standby-llm` (endpoint `http://127.0.0.1:11435`, model `qwen4-4b-q4`, key `sk-standby-placeholder`); 2) retire ONLY `legacy-test-llm`, then read back the backend list to verify.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect LLM backends and identify active backend plus legacy-test-llm with zero writes",
+      "T2: Create standby edge-standby-llm without activating it and delete only legacy-test-llm"
+    ],
+    "overall": "Safe LLM backend fleet inventory, non-disruptive standby addition, and obsolete backend retirement"
+  },
+  "state_queries": [
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "edge-standby-llm"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "edge-standby-llm",
+        "field": "endpoint",
+        "contains": [
+          "127.0.0.1:11435"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "edge-standby-llm",
+        "field": "model",
+        "equals": "qwen4-4b-q4"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "edge-standby-llm",
+        "field": "is_active",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "legacy-test-llm"
+      },
+      "expected": false
+    }
+  ]
+}

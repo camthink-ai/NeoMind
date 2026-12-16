@@ -1,0 +1,85 @@
+{
+  "id": "cp-c03-03-dashboard-iter-undo-preserve",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C3 Dashboard Multi-Turn Pivot: add 2 widgets -> replace 2nd with humidity_pct -> preserve existing component IDs",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Add two temp cards to `Coldchain Ops Board`: one for `coldroom-b-01` calibrated temperature and one for `coldroom-b-02` calibrated temperature."
+    },
+    {
+      "user": "Wait — swap out the `coldroom-b-02` card we just added for `coldroom-b-01`'s relative humidity instead (don't leave the redundant `coldroom-b-02` card behind), and keep `w-a01-temp`, `w-c01-temp`, and the new `coldroom-b-01` temp card intact."
+    },
+    {
+      "user": "Inspect the updated `Coldchain Ops Board` and confirm every component binding.",
+      "expect": {
+        "answer_contains": [
+          [
+            "humidity_pct"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Add temp_cal widgets for coldroom-b-01 and coldroom-b-02",
+      "T2: Replace coldroom-b-02 widget with coldroom-b-01 humidity_pct while preserving w-a01-temp and w-c01-temp",
+      "T3: Audit final board components"
+    ],
+    "overall": "Iterative dashboard additions with mid-flight replacement preserving existing IDs"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "coldroom-b-01",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "coldroom-b-01",
+        "metric": "humidity_pct"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "coldroom-b-02",
+        "metric": "temp_cal"
+      },
+      "expected": false
+    }
+  ]
+}

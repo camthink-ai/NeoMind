@@ -310,7 +310,8 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
             return _error_record(case, "seed_failure", f"create session: {e}")
 
         turn_records = []
-        for turn in case.get("turns", []):
+        state_results = []
+        for turn_idx, turn in enumerate(case.get("turns", [])):
             if turn.get("new_session"):
                 try:
                     sid = srv.create_chat_session()
@@ -328,6 +329,19 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
                 except Exception as e:
                     return _error_record_at(
                         case, "seed_failure", f"compact session: {e}", turn_records
+                    )
+            if turn.get("mutate_before"):
+                try:
+                    seed.apply_mutation(
+                        srv,
+                        turn["mutate_before"],
+                        work_dir=srv.tmpdir.name if srv.tmpdir else None,
+                    )
+                except _CaseTimeout:
+                    raise
+                except Exception as e:
+                    return _error_record_at(
+                        case, "seed_failure", f"mutate_before: {e}", turn_records
                     )
             t0 = time.monotonic()
             try:
@@ -384,6 +398,25 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
             # wall clock so we always have a number for fallback detection.
             pt = resp.get("processing_time_ms") or elapsed_ms
             turn_records.append(_build_turn_record(turn["user"], resp, pt))
+            turn_sqs = turn.get("state_queries") or []
+            if turn_sqs and int(turn.get("post_run_delay_ms") or 0) > 0:
+                time.sleep(int(turn["post_run_delay_ms"]) / 1000.0)
+            for tq in turn_sqs:
+                try:
+                    tr_text = turn_records[-1].get("assistant_message") or ""
+                    r = state_query.run_query(
+                        tq, srv.api_base, srv.api_key, tr_text,
+                        work_dir=srv.tmpdir.name if srv.tmpdir else None,
+                    )
+                    r["turn_index"] = turn_idx
+                    state_results.append(r)
+                except Exception as e:
+                    state_results.append({
+                        "type": tq.get("type"),
+                        "turn_index": turn_idx,
+                        "error": str(e),
+                        "passed": False,
+                    })
 
         # Optional post-run delay before state queries — used by cases that
         # trigger async operations (e.g. `agent invoke` returns immediately
@@ -393,9 +426,8 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
         if delay_ms > 0:
             time.sleep(delay_ms / 1000.0)
 
-        # State queries.
+        # State queries (case-level; per-turn state_queries are already in state_results).
         sqs = case.get("state_queries") or []
-        state_results = []
         # Final assistant text — lets response_contains assert cross-turn recall.
         final_text = ""
         for tr_ in turn_records:
@@ -704,6 +736,12 @@ SUITE_FILES: dict[str, str] = {
     "realworld_240": "regression_set_realworld_240.txt",
     "rw_focus80": "regression_set_rw_focus80.txt",
     "tg_holdout": "regression_set_tg_holdout.txt",
+    "composite_pro32": "regression_set_composite_pro32.txt",
+    "composite_pro16": "regression_set_composite_pro16.txt",
+    "composite_j44": "regression_set_composite_j44.txt",
+    "composite_pro76": "regression_set_composite_pro76.txt",
+    "composite_hard16": "regression_set_composite_hard16.txt",
+    "composite_hard48": "regression_set_composite_hard48.txt",
 }
 
 

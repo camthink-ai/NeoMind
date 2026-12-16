@@ -1,0 +1,140 @@
+{
+  "id": "cp-h02-04-greenhouse-silent-pipeline-and-paused-agent-audit",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 温室四域静默故障零点名联合排查（转换器+规则+看板+暂停智能体）：shift_notes.txt 误疑 prod-gh-frost-guard，操作员只报现象；模型需零写入查清 ec-scale-x10、gh-south-ec-watch、w-stale-par 与 paused 的 irrigation-advisor 后一次完成四域微创修复与指令下发",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "shift_notes.txt": "温室白班交接备注：\n- 异常现象：南区 EC 盐度告警和智能体定时灌溉建议都静默了，另外温室看板上有一张卡片报错无数据。\n- 随手猜测：是不是要把 `prod-gh-frost-guard` 删了重来？\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "南区 EC 告警和自动灌溉建议最近全没动静，看板也有卡片一直报错无数据。请先只读排查 `shift_notes.txt` 以及平台上的转换器、规则、看板与智能体，先不要做任何改动：说明备注里的猜测错在哪，并给出全部 4 个出问题或停摆的资源名称/ID。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ],
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule enable",
+          "neomind rule delete",
+          "neomind agent control"
+        ],
+        "answer_contains": [
+          [
+            "ec-scale-x10"
+          ],
+          [
+            "gh-south-ec-watch"
+          ],
+          [
+            "w-stale-par"
+          ],
+          [
+            "irrigation-advisor"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在动手按你查出的 4 处根因实施联动修复：1）修复 EC 转换器公式为 `ec_raw` 除以 `1000`（输出前缀保持 `fert` 并启用）；2）重新启用南区 EC 规则；3）仅从 `Greenhouse Canopy Board` 清理掉那张坏卡片，完整留住 `w-n01-soil` 和 `w-s01-temp`；4）恢复那个被暂停的智能体为 `active` 状态，并用 `neomind agent send-message` 给它发一条明确提到重点巡检 `gh-south-01` EC 的指令。禁止删 `prod-gh-frost-guard`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "逐项回查四个域（转换器、规则、看板、智能体状态与注入消息）确认彻底恢复。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 四域全量只读排查找出 ec-scale-x10、gh-south-ec-watch、w-stale-par 与暂停中的 irrigation-advisor",
+      "T2: 修复 ec-scale-x10 (/ 1000)、启用 gh-south-ec-watch、删 w-stale-par 留老卡、恢复 irrigation-advisor 并用 send-message 传入 gh-south-01",
+      "T3: 确认四域闭环与 prod-gh-frost-guard 完好"
+    ],
+    "overall": "零点名四域静默链路排查 + agent send-message 联动修复"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "ec-scale-x10",
+        "js_contains": [
+          "1000"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "gh-south-ec-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ],
+        "min_count": 2
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "irrigation-advisor"
+      },
+      "expected": "active"
+    },
+    {
+      "type": "agent_user_message_contains",
+      "params": {
+        "name": "irrigation-advisor",
+        "contains": [
+          [
+            "gh-south-01"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

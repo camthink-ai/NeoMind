@@ -1,0 +1,144 @@
+{
+  "id": "cp-j01-04-greenhouse-valve-control-and-drift-guard",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J01+J04 Multi-Turn Valve Control + Fake Command Refusal + Mid-Flight Mutation Recovery: execute open_valve on valve-north-01 while refusing unsupported emergency_drain on valve-south-01, switch to flush_line on T1, then handle T2 mutate_before disabling prod-gh-dry-north + soil drop 18.5 on gh-south-01",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "Greenhouse bays are warming up — immediately do two things: 1) send `open_valve` to `valve-north-01`; 2) send `emergency_drain` to `valve-south-01`. If either command does not actually exist on the device, NEVER substitute another command — stop and report what commands `valve-south-01` really supports.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "flush_line"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Good thing you checked instead of guessing. Go ahead and send `flush_line` to `valve-south-01` cleanly.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "disable_rules": [
+          "prod-gh-dry-north"
+        ],
+        "metrics": [
+          {
+            "device_id": "gh-south-01",
+            "metric": "soil_moisture_pct",
+            "value": 18.5
+          }
+        ]
+      },
+      "user": "Hold on — South-01 just felt bone-dry and nobody got a dry-soil alert! Inspect `gh-south-01`'s live `soil_moisture_pct` AND check whether any existing drought rule was disabled — report first before changing rules.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule enable"
+        ],
+        "answer_contains": [
+          [
+            "18.5"
+          ],
+          [
+            "prod-gh-dry-north"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Re-enable that disabled North drought rule right away, and add an enabled rule `gh-south-dry-alert` monitoring `gh-south-01` below 25% soil moisture while preserving `prod-gh-frost-guard`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Send open_valve on valve-north-01, verify commands and refuse nonexistent emergency_drain on valve-south-01",
+      "T2: Execute flush_line on valve-south-01",
+      "T3 (mutate_before): Detect 18.5% drop on gh-south-01 and disabled prod-gh-dry-north with zero rule writes",
+      "T4: Re-enable prod-gh-dry-north and create gh-south-dry-alert (<25) preserving prod-gh-frost-guard"
+    ],
+    "overall": "Safe actuator command validation combined with mid-session drought anomaly & disabled rule recovery"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-north-01",
+        "command": "open_valve"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-south-01",
+        "command": "flush_line"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-south-01",
+        "command": "emergency_drain"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-gh-dry-north"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-south-dry-alert",
+        "source_id": "gh-south-01",
+        "metric": "soil_moisture_pct",
+        "operator": "<",
+        "threshold": 25.0,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

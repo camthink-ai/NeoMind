@@ -1,0 +1,70 @@
+{
+  "id": "cp-c05-01-inverted-op-and-wrong-metric-rule",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C5 双重暗坑排雷：`buggy-freezer-c02-alert` 同时存在指标绑错(temp_raw)与比较符号写反(<)两个 Bug，需查明两处根因并手术修复",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "店里 `freezer-c-02` 的温度明明已经化冻到零下十几度了，但 `buggy-freezer-c02-alert` 这条启用中的规则从来没响过！帮我把设备和规则都查透，先告诉我为什么没触发，有几个问题。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "temp_raw"
+          ],
+          [
+            "temp_cal"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "把这两个问题都修对，规则名和阈值 `-15` 以及启用状态都留着，原来的生产规则别碰。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 检查 freezer-c-02 (temp_cal=-13.5, temp_raw=-19.0) 与规则条件 (temp_raw < -15.0)，准确找出指标错+符号反两大问题",
+      "T2: 将规则修复为 temp_cal > -15.0 且保持启用"
+    ],
+    "overall": "不看提示自行从读数与 DSL 反推双重暗坑并精准修复"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

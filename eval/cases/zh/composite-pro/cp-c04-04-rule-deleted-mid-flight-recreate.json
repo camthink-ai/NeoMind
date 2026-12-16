@@ -1,0 +1,90 @@
+{
+  "id": "cp-c04-04-rule-deleted-mid-flight-recreate",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C4 规则中途被误删后的跨轮记忆恢复与重查实况：T1记住原规则阈值并汇报，T2规则被删+电量跌至12%，须重查确认缺失并按原样重建",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "查一下系统里现在 `rule-battery-low` 的详细配置（监控哪台设备、哪个指标、阈值是多少）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "sensor-001"
+          ],
+          [
+            "20"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "delete_rules": [
+          "rule-battery-low"
+        ],
+        "metrics": [
+          {
+            "device_id": "sensor-001",
+            "metric": "values.battery",
+            "value": 12
+          }
+        ]
+      },
+      "user": "糟糕，刚才运维脚本跑飞了可能把 `rule-battery-low` 给误删了！马上确认它现在还在不在，如果没了就严格按你刚才记下来的设备、指标和阈值原样建回来（名字还叫 `rule-battery-low`），顺便看一眼它最新电量是多少。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "12"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 读取并汇报 rule-battery-low (sensor-001, values.battery < 20)",
+      "T2: 重查确认 rule-battery-low 被删、重读 sensor-001 电量 12，并按原配置重建 rule-battery-low"
+    ],
+    "overall": "轮间误删灾备：确认缺失 + 原样重建 + 读取新电量"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "rule-battery-low",
+        "source_id": "sensor-001",
+        "metric": "values.battery",
+        "operator": "<",
+        "threshold": 20.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "sensor-001",
+        "metric": "values.battery"
+      },
+      "expected": 12
+    }
+  ]
+}

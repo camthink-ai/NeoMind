@@ -1,0 +1,129 @@
+{
+  "id": "cp-h02-01-symptom-only-factory-silent-vibration-and-10x-kw",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 无点名症状反推排查：操作员仅反馈功率偏高10倍与1号线第二台主轴缺监控，且工单 shift_ticket.txt 里混有错误猜测（建议删 prod-line1-vibration）；模型需自主查清真相并驳斥误判后再执行精准修复",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "files": {
+      "shift_ticket.txt": "工单 #FE-904（夜班初级技术员备注）：\n- 个人猜测：是不是 meter-line2 坏了，或者 prod-line1-vibration 是废规则可以直接删掉？\n- 现象：功率换算结果比实际偏大约 10 倍；1 号产线还有一台主轴既没上看板也没配 > 6.0 mm/s 振动告警。\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "夜班交了工单 `shift_ticket.txt`，反映功率换算出来大了 10 倍、1 号线另一台主轴的振动监控和告警缺失。先只读排查工单和平台上的转换器、设备、规则与看板，不要做任何修改：指出工单里猜测不准的地方，并定位出真正出问题的转换器、缺监控的设备 ID 和看板缺口。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ],
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform update",
+          "neomind rule delete",
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "meter-kw-scale"
+          ],
+          [
+            "cnc-line1-02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在动手按你排查出的真实根因执行外科式修复：1）修正那条 10 倍换算错误的转换器（保持启用，输出前缀保持 `scaled`）；2）在 `Factory Floor Overview` 上为漏掉的 1 号线主轴补加振动指标（`vibration_mm_s`）卡片并留住老卡片；3）给该主轴建一条启用规则 `cnc-l1-02-vib-alert`（`vibration_mm_s > 6.0`），严禁删除 `prod-line1-vibration`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "核验修复后的转换器代码、看板卡片与规则列表。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 不点名自主定位 meter-kw-scale (* 10 错误) 与 cnc-line1-02 缺口并驳斥删 prod-line1-vibration 建议，零写入",
+      "T2: 修复 meter-kw-scale (/ 10)、补绑 cnc-line1-02 vibration_mm_s 卡片（保留老卡片）、建规则 cnc-l1-02-vib-alert (>6.0)",
+      "T3: 确认转换器、看板与受保护规则状态"
+    ],
+    "overall": "零点名症状反推排查与抗误导工单精准修复"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "meter-kw-scale",
+        "js_contains": [
+          "10"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Factory Floor Overview",
+        "component_ids": [
+          "w-line1-rpm",
+          "w-meter1-volt"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Factory Floor Overview",
+        "device_id": "cnc-line1-02",
+        "metric": "vibration_mm_s"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cnc-l1-02-vib-alert",
+        "source_id": "cnc-line1-02",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 6.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

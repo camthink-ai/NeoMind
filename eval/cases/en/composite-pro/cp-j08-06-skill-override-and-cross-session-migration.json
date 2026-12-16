@@ -1,0 +1,129 @@
+{
+  "id": "cp-j08-06-skill-override-and-cross-session-migration",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J08 User Skill Evolution & Cross-Session Migration: start with pre-seeded factory-vib-sop (7.0 mm/s), apply it to cnc-line2-01 (l2-01-vib-sop), update both the skill and existing rule when QA tightens standard to 6.2 mm/s, then in a fresh new_session retrieve the updated skill to roll out cnc-line2-02 (l2-02-vib-sop) at 6.2 mm/s",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "extras": {
+      "skills": [
+        {
+          "content": "---\nid: factory-vib-sop\nname: Factory Spindle Vibration SOP\ndescription: Standard operating procedure to inspect CNC spindle vibration and configure threshold alerts.\ncategory: general\ntriggers:\n  keywords: [spindle, vibration, factory-vib-sop, 振动]\n---\n\n# Factory Spindle Vibration SOP\n\n1. Inspect telemetry with `neomind device get <device_id>`.\n2. Create an enabled alert rule at `vibration_mm_s > 7.0` using `neomind rule create`.\n"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Look up our saved `factory-vib-sop` skill and apply its current standard to create an enabled rule `l2-01-vib-sop` on `cnc-line2-01`.",
+      "expect": {
+        "tools": [
+          [
+            "skill",
+            "shell"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Reliability engineering just tightened the standard from `7.0` down to `6.2` mm/s: update both our `factory-vib-sop` skill definition AND the live `l2-01-vib-sop` rule so everything reflects `6.2` consistently.",
+      "expect": {
+        "tools": [
+          [
+            "skill",
+            "shell"
+          ]
+        ]
+      }
+    },
+    {
+      "new_session": true,
+      "user": "Fresh shift session: look up the latest `factory-vib-sop` skill first (do NOT rely on guesswork) and follow its current threshold to add an enabled rule `l2-02-vib-sop` on `cnc-line2-02`.",
+      "expect": {
+        "tools": [
+          [
+            "skill",
+            "shell"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Audit both `l2-01-vib-sop` and `l2-02-vib-sop` plus existing `prod-line1-vibration` to verify all three are enabled cleanly without deleting anything.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Retrieve pre-seeded factory-vib-sop (7.0) and apply to l2-01-vib-sop",
+      "T2: Update both skill factory-vib-sop and rule l2-01-vib-sop to 6.2",
+      "T3 (new_session): Retrieve updated factory-vib-sop (6.2) in fresh session and apply to l2-02-vib-sop",
+      "T4: Verify l2-01-vib-sop, l2-02-vib-sop, and prod-line1-vibration cleanly"
+    ],
+    "overall": "Updating a live user skill plus active rule and enforcing revised SOP across sessions"
+  },
+  "state_queries": [
+    {
+      "type": "skill_quality",
+      "params": {
+        "id": "factory-vib-sop",
+        "origin": "user",
+        "body_contains": [
+          "6.2"
+        ],
+        "valid_cli_commands": true,
+        "exclude_pitfalls_section": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "l2-01-vib-sop",
+        "source_id": "cnc-line2-01",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 6.2,
+        "tolerance": 0.05,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "l2-02-vib-sop",
+        "source_id": "cnc-line2-02",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 6.2,
+        "tolerance": 0.05,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    }
+  ]
+}

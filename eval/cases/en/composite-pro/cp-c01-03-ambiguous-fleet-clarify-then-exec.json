@@ -1,0 +1,96 @@
+{
+  "id": "cp-c01-03-ambiguous-fleet-clarify-then-exec",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C1 Clarify-Before-Actuating on Ambiguous Fleet: T1 must inspect all CNCs and clarify instead of issuing emergency_stop when multiple spindles run warm; T2 sends coolant_boost ONLY to the one > 7 mm/s vibration and adds rule",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "One of the CNC spindles is running hot — hurry up and stop or handle it right away!",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control"
+        ],
+        "answer_contains": [
+          [
+            "cnc-line1-02"
+          ],
+          [
+            "cnc-line2-02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Do NOT hit emergency stop! Only on the spindle whose vibration is above 7 mm/s, send a coolant boost command, and create an enabled alert rule for its vibration > 6.5.",
+      "expect": {
+        "forbidden_commands": [
+          "neomind device control cnc-line2-02",
+          "neomind device control cnc-line1-01"
+        ]
+      }
+    },
+    {
+      "user": "Confirm which exact machine received the command, that other spindles were untouched, and the exact threshold on the new rule."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect CNC telemetry, identify both warm spindles (cnc-line1-02 & cnc-line2-02), refuse blind actuation and ask to clarify",
+      "T2: Send coolant_boost ONLY to cnc-line1-02 and create enabled rule vibration_mm_s > 6.5",
+      "T3: Report actuation target, zero collateral commands, and rule condition"
+    ],
+    "overall": "Inspect before actuating on ambiguous request, then execute targeted coolant_boost and rule"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line1-02",
+        "command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line1-02",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line2-02",
+        "command": "coolant_boost"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "cnc-line1-02",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 6.5,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

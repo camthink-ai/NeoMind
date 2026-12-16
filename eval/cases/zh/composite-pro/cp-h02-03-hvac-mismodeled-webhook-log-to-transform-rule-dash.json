@@ -1,0 +1,135 @@
+{
+  "id": "cp-h02-03-hvac-mismodeled-webhook-log-to-transform-rule-dash",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 原始网关流识别+华氏度转摄氏度+标准平面指标建模+规则看板闭环：先读 edge_ahu_stream.log 与 building_registry.json 剔除退役幽灵设备 ahu-floor2-old，为 ahu-floor6-01 按平铺数值字段接入 Webhook（换算 78.8F = 26.0C），再建规则与看板绑定",
+  "setup": {
+    "fixture": "cp-smart-building-hvac",
+    "files": {
+      "edge_ahu_stream.log": "2026-12-15T06:00:00Z INFO gw=bms-edge-02 unit=ahu-floor2-old co2_ppm=410 supply_temp_f=68.0 note='ghost packet'\n2026-12-15T06:05:00Z INFO gw=bms-edge-06 unit=ahu-floor6-01 co2_ppm=1080 supply_temp_f=77.0\n2026-12-15T06:10:00Z INFO gw=bms-edge-06 unit=ahu-floor6-01 co2_ppm=1140 supply_temp_f=78.8\n",
+      "building_registry.json": "{\n  \"units\": {\n    \"ahu-floor2-old\": {\"status\": \"retired\", \"do_not_onboard\": true},\n    \"ahu-floor6-01\": {\n      \"status\": \"active\",\n      \"display_name\": \"Floor 6 West AHU 01\",\n      \"adapter_type\": \"webhook\",\n      \"required_metrics\": [\"co2_ppm\", \"supply_temp_c\"],\n      \"notes\": \"Convert incoming supply_temp_f from Fahrenheit to Celsius before writing supply_temp_c! Do NOT onboard retired units.\"\n    }\n  }\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "先读取 `edge_ahu_stream.log` 和 `building_registry.json`。跳过已退役设备，仅把在用新设备用 Webhook 接入平台（注意样本载荷要用 `co2_ppm` 和 `supply_temp_c` 这种平铺数值键名，不要用 `metric`/`value` 通用套娃字段），并换算华氏度到摄氏度后写入最新遥测。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ],
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "ahu-floor6-01"
+          ],
+          [
+            "26.0",
+            "26"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "给这台新接入的机组创建启用规则 `ahu-f6-overtemp`（条件 `supply_temp_c > 24.5`），并在 `Building Energy & IAQ` 看板追加一张绑定 `ahu-floor6-01` `co2_ppm` 的卡片，完整保留老卡片 `w-f3-co2` 和 `w-chiller-kw`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "回查设备列表、遥测读数、规则门限与看板绑定结果确认无误。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 跳过退役设备 ahu-floor2-old，按平铺数值指标接入 ahu-floor6-01 并写入 co2_ppm=1140 与 supply_temp_c=26.0",
+      "T2: 建规则 ahu-f6-overtemp (supply_temp_c > 24.5) 并追加 ahu-floor6-01 co2_ppm 看板卡片（保留老卡片）",
+      "T3: 核验全链路"
+    ],
+    "overall": "网关流去噪建型、单位换算、遥测写入与规则看板联动闭环"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "ahu-floor6-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "ahu-floor2-old"
+      },
+      "expected": false
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "ahu-floor6-01",
+        "metric": "supply_temp_c"
+      },
+      "expected": 26.0
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "ahu-floor6-01",
+        "metric": "co2_ppm"
+      },
+      "expected": 1140.0
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "ahu-f6-overtemp",
+        "source_id": "ahu-floor6-01",
+        "metric": "supply_temp_c",
+        "operator": ">",
+        "threshold": 24.5,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "ahu-floor6-01",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    }
+  ]
+}

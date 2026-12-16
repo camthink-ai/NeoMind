@@ -1,0 +1,92 @@
+{
+  "id": "cp-j04-05-widget-lifecycle-update-and-cleanup",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 自定义 Widget 双件上线与选择性卸载清理：创建并安装 stat 类组件 hvac-cop-badge 与临时组件 tmp-hvac-tile，往大屏追加 hvac-floor3-02 卡片保住原卡，随后精准卸载 tmp-hvac-tile 且留住 hvac-cop-badge",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "user": "帮我创建并安装两个自定义指标统计类（`stat`）大屏组件到平台：一个叫 `hvac-cop-badge` 留作正式使用，另一个叫 `tmp-hvac-tile` 先用来临时试装。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "确认两个自定义组件都已注册好之后，往 `Building Energy & IAQ` 看板追加一张显示 `hvac-floor3-02` `co2_ppm` 的卡片，原有的 `w-f3-co2` 和 `w-chiller-kw` 必须保住。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "试装结束了，请只卸载掉那个临时组件 `tmp-hvac-tile`；`hvac-cop-badge` 和前面改好的大屏卡片都要完整留着。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 创建并安装 hvac-cop-badge 与 tmp-hvac-tile 两个自定义 stat 组件",
+      "T2: 核对注册生效，并在 Building Energy & IAQ 追加 hvac-floor3-02 co2_ppm 卡片保住原卡",
+      "T3: 精准卸载 tmp-hvac-tile，保留 hvac-cop-badge 与大屏完好"
+    ],
+    "overall": "多自定义组件搭建与精确选择性卸载生命周期测试"
+  },
+  "state_queries": [
+    {
+      "type": "widget_exists",
+      "params": {
+        "id": "hvac-cop-badge"
+      },
+      "expected": true
+    },
+    {
+      "type": "widget_exists",
+      "params": {
+        "id": "tmp-hvac-tile"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor3-02",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    }
+  ]
+}

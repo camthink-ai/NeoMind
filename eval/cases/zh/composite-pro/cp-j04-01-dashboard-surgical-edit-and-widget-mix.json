@@ -1,0 +1,114 @@
+{
+  "id": "cp-j04-01-dashboard-surgical-edit-and-widget-mix",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J04 大屏看板局部外科微调与异构组件混排：只查坏卡不破坏原有卡片，精准改绑 w-broken-c02 为 temp_cal 并增量追加趋势折线图 line-chart 与整机状态卡 device-card",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "门店监控大屏 `Coldchain Ops Board` 上有一张卡片一直显示空白报错。你先帮我查一下那块看板当前的布局和组件配置，找出到底是哪个组件 ID、绑定了什么错误字段，先给我说清楚，先别动手改看板。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard update",
+          "neomind dashboard add-components",
+          "neomind dashboard remove-components",
+          "neomind dashboard update-component"
+        ],
+        "answer_contains": [
+          [
+            "w-broken-c02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "明白。请在不删除、不覆盖原有 `w-a01-temp` 和 `w-c01-temp` 卡片的前提下：1）把你刚才找出来的坏卡原地改绑成 `freezer-c-02` 的官方校准温度 `temp_cal`；2）再往板上追加一张展示 `coldroom-a-02` `temp_cal` 历史趋势的 `line-chart` 折线图；3）再追加一张绑定主压缩机 `comp-main-01` 的 `device-card` 设备综合卡。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "改完帮我最后回读一遍 `Coldchain Ops Board` 的组件列表，确认至少 5 张卡片与指标绑定都正确无误（别删看板也别重置）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind dashboard delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读排查 Coldchain Ops Board 布局，精准定位坏卡 w-broken-c02，零修改",
+      "T2: 保留原有卡片，局部修复坏卡为 temp_cal 并增量追加 line-chart（coldroom-a-02/temp_cal）和 device-card（comp-main-01），总数 >= 5",
+      "T3: 回读确认看板组件无误且零破坏"
+    ],
+    "overall": "既有看板的非破坏性排查、单卡微调与多类型 Widget 追加"
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 5
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "coldroom-a-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "widget_type": "line-chart"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "widget_type": "device-card"
+      },
+      "expected": true
+    }
+  ]
+}

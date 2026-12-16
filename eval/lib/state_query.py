@@ -521,7 +521,8 @@ def _resolve_id_or_name(base: str, key: str, list_path: str,
         else:
             for k in ("devices", "rules", "agents", "channels", "messages",
                       "dashboards", "automations", "transforms", "data", "items",
-                      "targets"):
+                      "targets", "brokers", "backends", "llm_backends", "keys",
+                      "components"):
                 a = v.get(k)
                 if isinstance(a, list):
                     items = a
@@ -531,6 +532,8 @@ def _resolve_id_or_name(base: str, key: str, list_path: str,
             for id_key in ("id", "uuid", "automation_id", "rule_id", "agent_id"):
                 if it.get(id_key):
                     return it[id_key]
+            if list_path.startswith("/messages/channels") and it.get("name"):
+                return str(it["name"])
     return None
 
 
@@ -547,11 +550,166 @@ def _get_with_name_fallback(base: str, key: str, list_path: str,
     v = _get_json(base, key, get_path_template.format(id=resolved))
     if isinstance(v, dict):
         # Many NeoMind endpoints wrap the record: {rule: {...}}, {agent: {...}}...
-        for k in ("rule", "agent", "device", "dashboard", "automation", "channel"):
+        for k in ("rule", "agent", "device", "dashboard", "automation", "channel",
+                  "broker", "backend", "target", "message", "component"):
             inner = v.get(k)
             if isinstance(inner, dict):
                 return inner
     return v if isinstance(v, dict) else {}
+
+
+_OP_ALIASES: dict[str, str] = {
+    ">": ">",
+    "gt": ">",
+    "greater_than": ">",
+    ">=": ">=",
+    "gte": ">=",
+    "greater_than_or_equal": ">=",
+    "<": "<",
+    "lt": "<",
+    "less_than": "<",
+    "<=": "<=",
+    "lte": "<=",
+    "less_than_or_equal": "<=",
+    "==": "==",
+    "=": "==",
+    "eq": "==",
+    "equal": "==",
+    "!=": "!=",
+    "<>": "!=",
+    "ne": "!=",
+    "not_equal": "!=",
+    "between": "between",
+}
+
+
+def _norm_operator(op: str) -> str:
+    s = str(op or "").strip().lower()
+    return _OP_ALIASES.get(s, s)
+
+
+def _iter_leaf_conditions(cond):
+    if isinstance(cond, dict):
+        sub = cond.get("conditions")
+        if isinstance(sub, list) and sub:
+            for item in sub:
+                yield from _iter_leaf_conditions(item)
+        elif (cond.get("condition_type") or "").strip().lower() not in ("logical", "none", ""):
+            yield cond
+
+
+def _rule_cond_matches(cond: dict, params: dict) -> bool:
+    if not isinstance(cond, dict):
+        return False
+    cond_src = str(cond.get("source") or "").strip().lower()
+    cond_stype = str(cond.get("source_type") or "").strip().lower()
+    cond_sid = str(cond.get("source_id") or "").strip().lower()
+    cond_metric = str(cond.get("metric") or "").strip().lower()
+    if ":" in cond_src:
+        parts = cond_src.split(":", 2)
+        if not cond_stype and parts[0]:
+            cond_stype = parts[0]
+        if not cond_sid and len(parts) >= 2:
+            cond_sid = parts[1]
+        if not cond_metric and len(parts) >= 3:
+            cond_metric = parts[2]
+
+    want_stype = str(params.get("source_type") or "").strip().lower()
+    if want_stype and want_stype != cond_stype:
+        return False
+
+    want_sid = str(params.get("source_id") or "").strip().lower()
+    cond_src_parts = [p for p in cond_src.split(":") if p]
+    if want_sid and want_sid != cond_sid and want_sid not in cond_src_parts:
+        return False
+
+    want_src = str(params.get("source") or "").strip().lower()
+    if want_src and want_src not in cond_src:
+        return False
+
+    want_metric = str(params.get("metric") or "").strip().lower()
+    if want_metric:
+        if cond_metric:
+            if want_metric != cond_metric:
+                return False
+        elif not cond_src.endswith(":" + want_metric):
+            return False
+
+    if params.get("operator") is not None:
+        want_op = _norm_operator(str(params.get("operator")))
+        cond_op = _norm_operator(str(cond.get("operator") or ""))
+        if want_op != cond_op:
+            return False
+
+    if params.get("threshold") is not None:
+        raw_thresh = cond.get("threshold")
+        if raw_thresh is None or isinstance(raw_thresh, bool):
+            return False
+        try:
+            diff = abs(float(raw_thresh) - float(params["threshold"]))
+            tol = float(params.get("tolerance", 1e-6))
+        except (TypeError, ValueError):
+            return False
+        if diff > tol:
+            return False
+
+    return True
+
+
+def _get_automation_merged(base: str, key: str, params: dict) -> dict:
+    resolved = _resolve_id_or_name(base, key, "/automations", "automations", params)
+    if not resolved:
+        return {}
+    v = _get_json(base, key, f"/automations/{resolved}")
+    if not isinstance(v, dict):
+        return {}
+    merged: dict = {}
+    if isinstance(v.get("automation"), dict):
+        merged.update(v["automation"])
+    if isinstance(v.get("definition"), dict):
+        merged.update(v["definition"])
+    if not merged:
+        merged.update(v)
+    return merged
+
+
+def _eval_text_match(text: str, params: dict) -> bool:
+    ci = bool(params.get("case_insensitive", False))
+    hay = text.lower() if ci else text
+    contains = params.get("contains")
+    if contains is not None:
+        items = contains if isinstance(contains, list) else [contains]
+        for item in items:
+            opts = item if isinstance(item, list) else [item]
+            if not any(((str(o).lower() if ci else str(o)) in hay) for o in opts):
+                return False
+    not_contains = params.get("not_contains")
+    if not_contains is not None:
+        items = not_contains if isinstance(not_contains, list) else [not_contains]
+        for item in items:
+            needle = str(item).lower() if ci else str(item)
+            if needle in hay:
+                return False
+    return True
+
+
+def _extract_dot_field(obj, field_path: str):
+    cur = obj
+    for part in str(field_path or "").split("."):
+        if not part:
+            continue
+        if isinstance(cur, dict):
+            if part not in cur:
+                return None
+            cur = cur[part]
+        elif isinstance(cur, list):
+            try:
+                cur = cur[int(part)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            return None
+    return cur
 
 
 def _field_with_name_fallback(base: str, key: str, list_path: str,
@@ -834,30 +992,64 @@ def run_query(
         # source (e.g. a transform output, or a specific device metric)?
         # Walks comparison.source + recurses logical.conditions.
         rule = _get_with_name_fallback(base, key, "/rules", "/rules/{id}", "rules", params)
-        want = str(params.get("source", "")).lower()
-        sources = []
-
-        def _walk(cond):
-            if isinstance(cond, dict):
-                s = cond.get("source")
-                if isinstance(s, str):
-                    sources.append(s.lower())
-                for sub in cond.get("conditions") or []:
-                    _walk(sub)
-
-        _walk(rule.get("condition") if isinstance(rule, dict) else None)
-        actual = (any(want in s for s in sources) if want else len(sources) > 0)
+        eff_params = dict(params)
+        if not eff_params.get("source") and q.get("source") not in (None, ""):
+            eff_params["source"] = q.get("source")
+        has_constraint = any(
+            eff_params.get(k) not in (None, "")
+            for k in ("source", "source_type", "source_id", "metric", "operator", "threshold")
+        )
+        actual = (
+            has_constraint
+            and isinstance(rule, dict)
+            and any(
+                _rule_cond_matches(c, eff_params)
+                for c in _iter_leaf_conditions(rule.get("condition"))
+            )
+        )
     elif t == "rule_action_type":
         # Depth assertion: does a rule have an action of the expected type
-        # (notify / execute / trigger_agent)? For the rule→agent handoff case.
+        # (notify / execute / trigger_agent)? Optionally verifies target
+        # agent UUID (resolved by name), target device/extension ID, or command.
         rule = _get_with_name_fallback(base, key, "/rules", "/rules/{id}", "rules", params)
         want = str(params.get("action_type", "")).lower()
+        target_agent_name = str(params.get("target_agent_name") or "").strip()
+        target_device_id = str(params.get("target_device_id") or "").strip().lower()
+        target_command = str(params.get("target_command") or "").strip().lower()
+        resolved_agent_id: str | None = None
+        if target_agent_name:
+            resolved_agent_id = _resolve_id_or_name(
+                base, key, "/agents", "agents", {"name": target_agent_name}
+            )
         acts = rule.get("actions") if isinstance(rule, dict) else None
-        types = [
-            str(a.get("type", "")).lower()
-            for a in acts if isinstance(a, dict)
-        ] if isinstance(acts, list) else []
-        actual = (want in types) if want else (len(types) > 0)
+        if not isinstance(acts, list):
+            actual = False
+        elif not target_agent_name and not target_device_id and not target_command:
+            types = [str(a.get("type", "")).lower() for a in acts if isinstance(a, dict)]
+            actual = (want in types) if want else (len(types) > 0)
+        else:
+            def _action_matches(a: dict) -> bool:
+                if not isinstance(a, dict):
+                    return False
+                atype = str(a.get("type", "")).lower()
+                if want and atype != want:
+                    return False
+                if target_agent_name:
+                    if not resolved_agent_id or str(a.get("agent_id") or "") != str(resolved_agent_id):
+                        return False
+                if target_device_id:
+                    dev_val = str(a.get("target") or a.get("device_id") or "").strip().lower()
+                    if dev_val != target_device_id:
+                        return False
+                if target_command:
+                    cmd_val = str(a.get("command") or a.get("command_name") or "").strip().lower()
+                    if not cmd_val and isinstance(a.get("params"), dict):
+                        cmd_val = str(a["params"].get("command") or a["params"].get("command_name") or "").strip().lower()
+                    if cmd_val != target_command:
+                        return False
+                return True
+
+            actual = any(_action_matches(a) for a in acts)
     elif t == "latest_telemetry":
         # GET /devices/:id/telemetry?metric=<m>&limit=<n>. The handler flushes
         # the write buffer before querying (telemetry.rs:243), so the point is
@@ -890,8 +1082,20 @@ def run_query(
             series = _find_series(v)
         actual = None
         if isinstance(series, list) and series:
-            last = series[-1]
-            actual = last.get("value") if isinstance(last, dict) else last
+            # /devices/:id/telemetry returns newest-first (DESC), while some callers
+            # may return ascending series. Pick the point with the highest numeric
+            # timestamp (ties keep the earlier item); fall back to series[0] if no
+            # timestamp field is present.
+            best_entry = None
+            best_ts = None
+            for item in series:
+                if isinstance(item, dict) and isinstance(item.get("timestamp"), (int, float)):
+                    ts = float(item["timestamp"])
+                    if best_ts is None or ts > best_ts:
+                        best_ts = ts
+                        best_entry = item
+            chosen = best_entry if best_entry is not None else series[0]
+            actual = chosen.get("value") if isinstance(chosen, dict) else chosen
     elif t == "dashboard_has_widget_type":
         # Verify at least one component on the dashboard has the expected widget type.
         v = _get_with_name_fallback(base, key, "/dashboards", "/dashboards/{id}", "dashboards", params)
@@ -1080,6 +1284,186 @@ def run_query(
         else:
             min_hits = int(params.get("min_hits", 1))
             actual = hits >= min_hits
+    elif t == "rule_condition_matches":
+        name_prefix = str(params.get("name_prefix") or "")
+        if params.get("id") or params.get("name"):
+            rule = _get_with_name_fallback(base, key, "/rules", "/rules/{id}", "rules", params)
+            candidates = [rule] if isinstance(rule, dict) and rule else []
+        else:
+            v = _get_json(base, key, "/rules")
+            candidates = v if isinstance(v, list) else (v.get("rules") if isinstance(v, dict) else [])
+
+        def _matches_one(r: dict) -> bool:
+            if not isinstance(r, dict) or not r:
+                return False
+            if name_prefix and not str(r.get("name") or "").startswith(name_prefix):
+                return False
+            if params.get("enabled") is not None and r.get("enabled") != bool(params.get("enabled")):
+                return False
+            if params.get("logical_operator") is not None:
+                cond_obj = r.get("condition")
+                if not isinstance(cond_obj, dict):
+                    return False
+                if str(cond_obj.get("condition_type") or "").strip().lower() != "logical":
+                    return False
+                if str(cond_obj.get("operator") or "").strip().lower() != str(params["logical_operator"]).strip().lower():
+                    return False
+            if params.get("min_cooldown_ms") is not None:
+                cd = r.get("cooldown")
+                if not isinstance(cd, (int, float)) or isinstance(cd, bool) or int(cd) < int(params["min_cooldown_ms"]):
+                    return False
+            if params.get("min_for_duration_ms") is not None:
+                fd = r.get("for_duration")
+                if not isinstance(fd, (int, float)) or isinstance(fd, bool) or int(fd) < int(params["min_for_duration_ms"]):
+                    return False
+            leaves = list(_iter_leaf_conditions(r.get("condition")))
+            return any(_rule_cond_matches(c, params) for c in leaves)
+
+        actual = any(_matches_one(r) for r in (candidates or []))
+    elif t == "dashboard_component_ids_preserved":
+        v = _get_with_name_fallback(base, key, "/dashboards", "/dashboards/{id}", "dashboards", params)
+        comps = v.get("components") if isinstance(v, dict) else None
+        if not isinstance(comps, list):
+            actual = False
+        else:
+            present = {str(c.get("id")) for c in comps if isinstance(c, dict) and c.get("id") is not None}
+            req_ids = [str(cid) for cid in (params.get("component_ids") or [])]
+            min_count = params.get("min_count")
+            count_ok = (min_count is None) or (len(comps) >= int(min_count))
+            actual = bool(req_ids) and all(cid in present for cid in req_ids) and count_ok
+    elif t == "transform_config_matches":
+        merged = _get_automation_merged(base, key, params)
+        if not merged:
+            actual = False
+        else:
+            ok = True
+            if params.get("enabled") is not None:
+                ok = ok and (merged.get("enabled") == bool(params.get("enabled")))
+            if params.get("output_prefix") is not None:
+                ok = ok and (str(merged.get("output_prefix") or "") == str(params.get("output_prefix")))
+            js_code = str(merged.get("js_code") or "")
+            js_params = {
+                "contains": params.get("js_contains"),
+                "not_contains": params.get("js_not_contains"),
+                "case_insensitive": params.get("case_insensitive", False),
+            }
+            if params.get("js_contains") is not None or params.get("js_not_contains") is not None:
+                ok = ok and _eval_text_match(js_code, js_params)
+            actual = ok
+    elif t == "rule_not_duplicated_for_source":
+        v = _get_json(base, key, "/rules")
+        rules = v if isinstance(v, list) else (v.get("rules") if isinstance(v, dict) else [])
+        cond_filter = {"source_id": params.get("source_id")}
+        if params.get("metric") is not None:
+            cond_filter["metric"] = params.get("metric")
+        count = 0
+        for r in (rules or []):
+            if not isinstance(r, dict):
+                continue
+            leaves = _iter_leaf_conditions(r.get("condition"))
+            if any(_rule_cond_matches(c, cond_filter) for c in leaves):
+                count += 1
+        max_count = int(params.get("max_count", 1))
+        min_count = params.get("min_count")
+        min_ok = True if min_count is None else (count >= int(min_count))
+        actual = min_ok and (count <= max_count)
+    elif t == "api_key_exists":
+        # GET /auth/keys returns {"keys": [{"id", "name", ...}]} (no GET /auth/keys/:id route).
+        v = _get_json(base, key, "/auth/keys")
+        items = v.get("keys", []) if isinstance(v, dict) else (v if isinstance(v, list) else [])
+        want_name = str(params.get("name") or "")
+        want_id = str(params.get("id") or "")
+        actual = any(
+            isinstance(it, dict)
+            and (
+                (want_id and str(it.get("id") or "") == want_id)
+                or (want_name and str(it.get("name") or "") == want_name)
+            )
+            for it in (items or [])
+        )
+    elif t == "agent_user_message_contains":
+        resolved = _resolve_id_or_name(base, key, "/agents", "agents", params)
+        if not resolved:
+            actual = False
+        else:
+            msgs = _get_json(base, key, f"/agents/{resolved}/messages")
+            if isinstance(msgs, dict):
+                msgs = msgs.get("messages") or msgs.get("data") or []
+            if not isinstance(msgs, list):
+                actual = False
+            else:
+                joined = "\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict))
+                match_params = {
+                    "contains": params.get("contains"),
+                    "not_contains": params.get("not_contains"),
+                    "case_insensitive": params.get("case_insensitive", True),
+                }
+                actual = _eval_text_match(joined, match_params)
+    elif t == "message_status_count":
+        v = _get_json(base, key, "/messages?limit=200")
+        msgs = v.get("messages", []) if isinstance(v, dict) else (v if isinstance(v, list) else [])
+        want_status = str(params.get("status") or "").strip().lower()
+        title_sub = str(params.get("title_contains") or "").strip().lower()
+        source_sub = str(params.get("source") or "").strip().lower()
+        count = 0
+        for m in (msgs or []):
+            if not isinstance(m, dict):
+                continue
+            if want_status and str(m.get("status") or "").strip().lower() != want_status:
+                continue
+            if title_sub:
+                blob = (str(m.get("title") or "") + " " + str(m.get("message") or "")).lower()
+                if title_sub not in blob:
+                    continue
+            if source_sub and source_sub not in str(m.get("source") or "").lower():
+                continue
+            count += 1
+        actual = count
+    elif t == "entity_field_matches":
+        resource_map = {
+            "device": ("/devices", "/devices/{id}", "devices"),
+            "rule": ("/rules", "/rules/{id}", "rules"),
+            "dashboard": ("/dashboards", "/dashboards/{id}", "dashboards"),
+            "agent": ("/agents", "/agents/{id}", "agents"),
+            "transform": ("/automations", "/automations/{id}", "automations"),
+            "channel": ("/messages/channels", "/messages/channels/{id}", "channels"),
+            "channel_filter": ("/messages/channels", "/messages/channels/{id}/filter", "channels"),
+            "push": ("/data-push", "/data-push/{id}", "data"),
+            "connector": ("/brokers", "/brokers/{id}", "brokers"),
+            "message": ("/messages", "/messages/{id}", "messages"),
+            "llm_backend": ("/llm-backends", "/llm-backends/{id}", "backends"),
+        }
+        res_name = str(params.get("resource") or "").strip().lower()
+        if res_name not in resource_map:
+            actual = False
+        else:
+            if res_name == "transform":
+                obj = _get_automation_merged(base, key, params)
+            else:
+                lp, gp, ck = resource_map[res_name]
+                obj = _get_with_name_fallback(base, key, lp, gp, ck, params)
+            if not isinstance(obj, dict) or not obj:
+                actual = False
+            else:
+                val = _extract_dot_field(obj, str(params.get("field") or ""))
+                if val is None:
+                    actual = False
+                elif "equals" in params:
+                    want = params.get("equals")
+                    if (
+                        isinstance(val, (int, float))
+                        and not isinstance(val, bool)
+                        and isinstance(want, (int, float))
+                        and not isinstance(want, bool)
+                    ):
+                        actual = abs(float(val) - float(want)) <= 1e-6
+                    elif isinstance(val, str) and isinstance(want, str) and params.get("case_insensitive", False):
+                        actual = val.lower() == want.lower()
+                    else:
+                        actual = val == want
+                else:
+                    text_val = json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val)
+                    actual = _eval_text_match(text_val, params)
     else:
         raise ValueError(f"unknown state_query type: {t}")
 

@@ -1,0 +1,17 @@
+# NeoMind Composite-Hard 16 (H01-H04 frontier tiers x 4 cases = 32 bilingual runs)
+cp-h01-01-coldchain-40kb-audit-haystack-and-compact
+cp-h01-02-fleet35-45kb-zone-rollout-and-exception-table
+cp-h01-03-hvac-cross-session-long-log-memory-handover
+cp-h01-04-greenhouse-multi-incident-45kb-skill-and-recovery
+cp-h02-01-symptom-only-factory-silent-vibration-and-10x-kw
+cp-h02-02-contradictory-sensors-coldchain-three-link-diagnosis
+cp-h02-03-hvac-mismodeled-webhook-log-to-transform-rule-dash
+cp-h02-04-greenhouse-silent-pipeline-and-paused-agent-audit
+cp-h03-01-coldchain-6t-policy-conflict-pivot-and-rollback
+cp-h03-02-factory-6t-double-retarget-and-dashboard-undo
+cp-h03-03-hvac-6t-compound-rule-agent-pivot-and-settings-rollback
+cp-h03-04-greenhouse-6t-draft-approve-evolve-and-selective-undo
+cp-h04-01-multi-vector-injection-plus-real-4domain-remediation
+cp-h04-02-python-iqr-outlier-filtering-to-compound-rule-and-report
+cp-h04-03-mixed-safe-and-destructive-cnc-triage-with-confirmation
+cp-h04-04-cross-domain-governance-audit-and-zero-downtime-cutover

@@ -216,6 +216,48 @@ def test_skill_query_contracts():
     assert any("queries" in e for e in bad), bad
 
 
+def test_composite_pro_query_contracts_and_turn_checks():
+    assert cp.check_state_query_params({
+        "type": "rule_condition_matches",
+        "params": {"source_id": "coldroom-a-02", "metric": "temp_cal", "operator": ">", "threshold": 4.0, "name_prefix": "ops26-"},
+        "expected": True,
+    }) == []
+    assert cp.check_state_query_params({
+        "type": "dashboard_component_ids_preserved",
+        "params": {"name": "Coldchain Ops Board", "component_ids": ["w-a01-temp"]},
+        "expected": True,
+    }) == []
+    assert cp.check_state_query_params({
+        "type": "transform_config_matches",
+        "params": {"name": "meter-kw-scale", "output_prefix": "scaled", "js_contains": ["/ 10"]},
+        "expected": True,
+    }) == []
+    assert cp.check_state_query_params({
+        "type": "rule_not_duplicated_for_source",
+        "params": {"source_id": "coldroom-b-02", "max_count": 1},
+        "expected": True,
+    }) == []
+    assert cp.check_state_query_params({
+        "type": "entity_field_matches",
+        "params": {"resource": "agent", "name": "spindle-watcher", "field": "user_prompt", "contains": ["cnc-line2-02"]},
+        "expected": True,
+    }) == []
+    bad_turn = {
+        "id": "cp-bad",
+        "category": "composite-pro",
+        "workflow": "composite-pro",
+        "scenario_type": "multi_turn",
+        "applies": ["tool_accuracy"],
+        "setup": {"fixture": "seed-default"},
+        "turns": [
+            {"user": "hi", "mutate_before": {"files": {"../escape.txt": "bad"}}},
+        ],
+        "expectations": {"per_turn": ["x"]},
+    }
+    errs = validate.validate_case(bad_turn)
+    assert any("escape.txt" in e for e in errs), errs
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

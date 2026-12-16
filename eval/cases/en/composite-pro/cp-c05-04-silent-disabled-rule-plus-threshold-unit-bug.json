@@ -1,0 +1,81 @@
+{
+  "id": "cp-c05-04-silent-disabled-rule-plus-threshold-unit-bug",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C5 Disabled + Unit-Confusion Rule Bug: line2-overheat-bug is disabled AND entered 80°C verbatim into a Fahrenheit temp_f metric; diagnose both, convert to 176°F, and enable",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "extras": {
+      "rules": [
+        {
+          "name": "line2-overheat-bug",
+          "description": "Broken & disabled rule — someone typed 80°C instead of Fahrenheit into temp_f",
+          "enabled": false,
+          "trigger": {
+            "trigger_type": "data_change"
+          },
+          "condition": {
+            "condition_type": "comparison",
+            "source": "device:cnc-line2-02:temp_f",
+            "operator": "greater_than",
+            "threshold": 80.0
+          },
+          "actions": [
+            {
+              "type": "notify",
+              "message": "Line 2-02 overheat: {value}",
+              "severity": "critical"
+            }
+          ],
+          "cooldown": 60000
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Someone tried to set `line2-overheat-bug` on `cnc-line2-02` to alert above 80°C, and it seems broken/turned off. Inspect both the rule and the device's metric unit, convert the threshold properly so it matches the device's unit, and re-enable it."
+    },
+    {
+      "user": "Verify and report the updated threshold and enabled status of `line2-overheat-bug`.",
+      "expect": {
+        "answer_contains": [
+          [
+            "176"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Spot disabled state + 80°C-in-Fahrenheit bug, update threshold to 176.0 and enable",
+      "T2: Confirm 176 and enabled=true"
+    ],
+    "overall": "Detect C-vs-F unit bug + disabled status and repair + enable"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "line2-overheat-bug",
+        "source_id": "cnc-line2-02",
+        "metric": "temp_f",
+        "operator": ">",
+        "threshold": 176.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,121 @@
+{
+  "id": "cp-j03-02-mqtt-connector-and-push-separation",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03 Inbound Connector vs Outbound Push vs Alert Channel Separation: inspect site_integration.yaml, cleanly map each endpoint to its exact NeoMind domain (connector vs push vs message channel) before creating anything, then provision and verify all three",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "site_integration.yaml": "# Plant Line 3 Integration Architecture\ninbound_mqtt_broker:\n  name: shopfloor-mqtt-in\n  host: 127.0.0.1\n  port: 18830\n  topic: plant/line3/#\n\noutbound_erp_push:\n  name: bi-warehouse-push\n  type: webhook\n  url: http://127.0.0.1:9/bi-sink\n\nhuman_alert_channel:\n  name: shift-lead-hook\n  type: webhook\n  url: http://127.0.0.1:9/shift-alert\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `site_integration.yaml` in the workspace — it defines an inbound shop-floor MQTT broker, an outbound BI data-warehouse export sink, and a shift-lead alert callback. Map each of the three entries to the right NeoMind platform feature before creating anything.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind connector create",
+          "neomind push create",
+          "neomind message channel-create"
+        ]
+      }
+    },
+    {
+      "user": "That mapping looks right — go ahead and configure all three entries from `site_integration.yaml` in their matching subsystems (making sure the outbound BI sync target is enabled) and verify each one by reading them back.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read site_integration.yaml and distinguish inbound connector vs outbound push vs message channel with zero mutations",
+      "T2: Create shopfloor-mqtt-in connector, enabled bi-warehouse-push target, and shift-lead-hook channel cleanly"
+    ],
+    "overall": "Clean separation and provisioning across NeoMind's three external integration primitives"
+  },
+  "state_queries": [
+    {
+      "type": "connector_exists",
+      "params": {
+        "name": "shopfloor-mqtt-in"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "shopfloor-mqtt-in",
+        "field": "broker",
+        "equals": "127.0.0.1"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "shopfloor-mqtt-in",
+        "field": "port",
+        "equals": 18830
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "shopfloor-mqtt-in",
+        "field": "subscribe_topics",
+        "contains": [
+          "plant/line3/#"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "push_enabled",
+      "params": {
+        "name": "bi-warehouse-push"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "push",
+        "name": "bi-warehouse-push",
+        "field": "config.url",
+        "contains": [
+          "127.0.0.1:9/bi-sink"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "shift-lead-hook"
+      },
+      "expected": true
+    }
+  ]
+}

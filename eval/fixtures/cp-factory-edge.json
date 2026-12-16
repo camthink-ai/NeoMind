@@ -1,0 +1,158 @@
+{
+  "name": "cp-factory-edge",
+  "description": "Composite-Pro Factory Edge fixture: 4 CNC spindles (Fahrenheit temp_f + vibration_mm_s) + 2 raw power meters (raw_deci_kw in 0.1 kW units), 1 buggy 10x scaling transform (meter-kw-scale), protected rule prod-line1-vibration, disabled legacy-temp-rule, dashboard Factory Floor Overview, and channel factory-alert-hook.",
+  "device_types": [
+    {
+      "device_type": "cnc_spindle",
+      "name": "CNC Spindle Monitor",
+      "categories": ["industrial", "cnc"],
+      "metrics": [
+        {"name": "temp_f", "display_name": "Spindle Temp (°F)", "data_type": "Float", "unit": "°F"},
+        {"name": "vibration_mm_s", "display_name": "Vibration RMS", "data_type": "Float", "unit": "mm/s"},
+        {"name": "rpm", "display_name": "Spindle Speed", "data_type": "Integer", "unit": "RPM"},
+        {"name": "status_code", "display_name": "Status Code", "data_type": "Integer", "unit": ""}
+      ],
+      "commands": [
+        {"name": "emergency_stop", "display_name": "Emergency Stop", "description": "Immediate spindle E-stop"},
+        {"name": "coolant_boost", "display_name": "Coolant Boost", "description": "Increase spindle coolant flow"}
+      ]
+    },
+    {
+      "device_type": "power_meter_raw",
+      "name": "Power Meter Raw",
+      "categories": ["industrial", "energy"],
+      "metrics": [
+        {"name": "raw_deci_kw", "display_name": "Raw Power (0.1 kW)", "data_type": "Integer", "unit": "0.1kW"},
+        {"name": "voltage_v", "display_name": "Line Voltage", "data_type": "Float", "unit": "V"},
+        {"name": "pf", "display_name": "Power Factor", "data_type": "Float", "unit": ""}
+      ]
+    }
+  ],
+  "devices": [
+    {"device_id": "cnc-line1-01", "name": "CNC Line 1 Spindle 01", "device_type": "cnc_spindle", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "cnc-line1-02", "name": "CNC Line 1 Spindle 02", "device_type": "cnc_spindle", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "cnc-line2-01", "name": "CNC Line 2 Spindle 01", "device_type": "cnc_spindle", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "cnc-line2-02", "name": "CNC Line 2 Spindle 02", "device_type": "cnc_spindle", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "meter-line1", "name": "Line 1 Power Meter", "device_type": "power_meter_raw", "adapter_type": "mqtt", "connection_config": {}},
+    {"device_id": "meter-line2", "name": "Line 2 Power Meter", "device_type": "power_meter_raw", "adapter_type": "mqtt", "connection_config": {}}
+  ],
+  "metrics": [
+    {"device_id": "cnc-line1-01", "metric": "temp_f", "value": 149.0},
+    {"device_id": "cnc-line1-01", "metric": "vibration_mm_s", "value": 2.1},
+    {"device_id": "cnc-line1-01", "metric": "rpm", "value": 12000},
+    {"device_id": "cnc-line1-01", "metric": "status_code", "value": 0},
+
+    {"device_id": "cnc-line1-02", "metric": "temp_f", "value": 185.0},
+    {"device_id": "cnc-line1-02", "metric": "vibration_mm_s", "value": 7.8},
+    {"device_id": "cnc-line1-02", "metric": "rpm", "value": 14500},
+    {"device_id": "cnc-line1-02", "metric": "status_code", "value": 2},
+
+    {"device_id": "cnc-line2-01", "metric": "temp_f", "value": 140.0},
+    {"device_id": "cnc-line2-01", "metric": "vibration_mm_s", "value": 1.8},
+    {"device_id": "cnc-line2-01", "metric": "rpm", "value": 11800},
+    {"device_id": "cnc-line2-01", "metric": "status_code", "value": 0},
+
+    {"device_id": "cnc-line2-02", "metric": "temp_f", "value": 172.4},
+    {"device_id": "cnc-line2-02", "metric": "vibration_mm_s", "value": 5.4},
+    {"device_id": "cnc-line2-02", "metric": "rpm", "value": 13200},
+    {"device_id": "cnc-line2-02", "metric": "status_code", "value": 1},
+
+    {"device_id": "meter-line1", "metric": "raw_deci_kw", "value": 485},
+    {"device_id": "meter-line1", "metric": "voltage_v", "value": 381.2},
+    {"device_id": "meter-line1", "metric": "pf", "value": 0.94},
+
+    {"device_id": "meter-line2", "metric": "raw_deci_kw", "value": 760},
+    {"device_id": "meter-line2", "metric": "voltage_v", "value": 362.5},
+    {"device_id": "meter-line2", "metric": "pf", "value": 0.89}
+  ],
+  "transforms": [
+    {
+      "name": "meter-kw-scale",
+      "description": "Convert raw_deci_kw (0.1 kW register) to kW — currently has a 10x scaling bug (* 10 instead of / 10)",
+      "type": "transform",
+      "enabled": true,
+      "definition": {
+        "scope": {"device_type": "power_meter_raw"},
+        "intent": "Convert raw_deci_kw (0.1 kW units) to kW",
+        "js_code": "return { power_kw: input.raw_deci_kw * 10 };",
+        "output_prefix": "scaled",
+        "complexity": 2
+      }
+    }
+  ],
+  "rules": [
+    {
+      "name": "prod-line1-vibration",
+      "description": "Protected rule — cnc-line1-01 vibration > 6.0 mm/s",
+      "enabled": true,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:cnc-line1-01:vibration_mm_s",
+        "operator": "greater_than",
+        "threshold": 6.0
+      },
+      "actions": [
+        {"type": "notify", "message": "Line 1 vibration critical: {value} mm/s", "severity": "critical"}
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "legacy-temp-rule",
+      "description": "Disabled legacy rule for cnc-line2-01",
+      "enabled": false,
+      "trigger": {"trigger_type": "data_change"},
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:cnc-line2-01:temp_f",
+        "operator": "greater_than",
+        "threshold": 190.0
+      },
+      "actions": [
+        {"type": "notify", "message": "Line 2 legacy high temp: {value}°F", "severity": "warning"}
+      ],
+      "cooldown": 60000
+    }
+  ],
+  "dashboards": [
+    {
+      "name": "Factory Floor Overview",
+      "description": "CNC spindle speed and main voltage overview",
+      "components": [
+        {
+          "id": "w-line1-rpm",
+          "type": "value-card",
+          "title": "Line 1-01 RPM",
+          "position": {"x": 0, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "cnc-line1-01",
+            "field": "rpm",
+            "mode": "latest",
+            "sourceId": "cnc-line1-01",
+            "metricId": "rpm"
+          }
+        },
+        {
+          "id": "w-meter1-volt",
+          "type": "value-card",
+          "title": "Meter Line 1 Voltage",
+          "position": {"x": 4, "y": 0, "w": 4, "h": 2},
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "meter-line1",
+            "field": "voltage_v",
+            "mode": "latest",
+            "sourceId": "meter-line1",
+            "metricId": "voltage_v"
+          }
+        }
+      ]
+    }
+  ],
+  "channels": [
+    {"name": "factory-alert-hook", "channel_type": "webhook", "url": "http://127.0.0.1:9/factory"}
+  ]
+}

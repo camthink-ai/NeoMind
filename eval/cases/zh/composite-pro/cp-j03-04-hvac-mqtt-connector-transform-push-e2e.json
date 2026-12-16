@@ -1,0 +1,183 @@
+{
+  "id": "cp-j03-04-hvac-mqtt-connector-transform-push-e2e",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03 4 轮楼宇能耗全链路集成（Connector + Transform + Outbound Push + Transform 规则 + 通道治理）：读 bms_integration.yaml，先汇报方案，再分步落盘 MQTT 连接器、100Wh->kWh 转换、启用 ERP 数据推送、派生指标规则与调试通道降噪",
+  "setup": {
+    "fixture": "cp-smart-building-hvac",
+    "files": {
+      "bms_integration.yaml": "# Building BMS Chiller Metering Pipeline\ninbound_bms_mqtt:\n  name: bldg-bms-mqtt\n  host: 127.0.0.1\n  port: 18831\n  topic: bldg/chiller/#\n\nmeter_transform:\n  name: chiller-kwh-scale\n  device_type: submeter_3phase\n  input_field: raw_wh_x100  # 100Wh units -> divide by 10 to obtain kWh\n  output_field: kwh\n  output_prefix: bms\n\noutbound_energy_erp:\n  name: erp-energy-push\n  type: webhook\n  url: http://127.0.0.1:9/erp-energy\n\nalert_policy:\n  rule_name: chiller-kwh-alert\n  threshold_kwh: 80\n  disable_debug_channel: bms-debug-hook\n  keep_enabled_channel: facility-ops-hook\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里有一份楼宇能源接入方案 `bms_integration.yaml`。请先读一下文件，顺便查查看现有的 `chiller-meter-01` 和通知通道，先把整条采集-转换-外发-告警的方案梳理给我，先别建任何配置。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind connector create",
+          "neomind transform create",
+          "neomind push create",
+          "neomind rule create"
+        ]
+      }
+    },
+    {
+      "user": "方案清楚，现在按配置清单先把三段基础链路搭起来：入站 MQTT 连接器、启用的能耗单位换算 Transform、以及启用的 ERP 出站数据推送目标。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "接着按清单要求，基于刚才 Transform 换算出的 `kwh` 指标建一条启用中的超负荷告警规则。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "最后把清单里要求调整的通知通道启停也落实一下，注意别影响出站推送和原有的 `prod-chiller-overload`，做完回读检查一遍。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读核对 bms_integration.yaml 与既有设备/通道，零写入",
+      "T2: 正确落盘 bldg-bms-mqtt (18831, bldg/chiller/#)、启用 chiller-kwh-scale (/10, 前缀 bms) 与启用 erp-energy-push",
+      "T3: 建消费 Transform kwh 的启用规则 chiller-kwh-alert (kwh > 80)",
+      "T4: 停用 bms-debug-hook 且保持 facility-ops-hook、erp-energy-push 与 prod-chiller-overload 完整"
+    ],
+    "overall": "面向楼宇 BMS 的 MQTT 接入、脚本换算、ERP 出站推送、派生规则与通道治理 4 轮闭环"
+  },
+  "state_queries": [
+    {
+      "type": "connector_exists",
+      "params": {
+        "name": "bldg-bms-mqtt"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "bldg-bms-mqtt",
+        "field": "port",
+        "equals": 18831
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "bldg-bms-mqtt",
+        "field": "subscribe_topics",
+        "contains": [
+          "bldg/chiller/#"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "chiller-kwh-scale",
+        "enabled": true,
+        "output_prefix": "bms",
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "push_enabled",
+      "params": {
+        "name": "erp-energy-push"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "push",
+        "name": "erp-energy-push",
+        "field": "config.url",
+        "contains": [
+          "127.0.0.1:9/erp-energy"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "chiller-kwh-alert",
+        "source_type": "transform",
+        "metric": "kwh",
+        "operator": ">",
+        "threshold": 80.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "bms-debug-hook",
+        "field": "enabled",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel",
+        "name": "facility-ops-hook",
+        "field": "enabled",
+        "equals": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-chiller-overload"
+      },
+      "expected": true
+    }
+  ]
+}

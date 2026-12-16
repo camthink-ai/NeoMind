@@ -1,0 +1,135 @@
+{
+  "id": "cp-h02-02-contradictory-sensors-coldchain-three-link-diagnosis",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 矛盾线索下冷链三环自主定位与微创修复：qa_complaint.md 误导性怀疑 prod-haccp-coldroom-a01，不给实体ID提示，要求自主排查并精准说出 buggy-freezer-c02-alert、w-broken-c02 与缺监控冷库 coldroom-a-02 再实施三点微创修复",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "qa_complaint.md": "# QA 冷链故障投诉 #CC-312\n- 投诉现象：C-02 冰柜看板卡片无读数、C-02 冰柜升温告警一直不触发、A 区还有一间冷库漏配了校准温度告警。\n- 质检员误判猜测：是不是老规则 `prod-haccp-coldroom-a01` 冲突导致的，要不直接删了它？\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "先读 `qa_complaint.md` 并对冷链平台做一次只读全面体检，先不要改任何配置：准确指出真正坏掉的规则名、坏掉的看板组件 ID、漏配规则的 A 区冷库 ID，并说明为什么质检员让删 `prod-haccp-coldroom-a01` 的猜测是错的。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ],
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule update",
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind dashboard update-component"
+        ],
+        "answer_contains": [
+          [
+            "buggy-freezer-c02-alert"
+          ],
+          [
+            "w-broken-c02"
+          ],
+          [
+            "coldroom-a-02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "按你查出的三处根因实施精准修复：1）修复坏掉的 C-02 冰柜告警规则（`temp_cal > -15.0`，保持启用）；2）仅微创修复 `Coldchain Ops Board` 上坏掉的那张卡片绑定到 `freezer-c-02` `temp_cal`（老卡片 `w-a01-temp`、`w-c01-temp` 必须保留）；3）给漏监的 A 区冷库建启用规则 `coldroom-a02-haccp`（`temp_cal > 4.0`）。严禁动 `prod-haccp-coldroom-a01`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "回查 `Coldchain Ops Board` 组件绑定与全部冷链规则列表，确认三处问题全部解决。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读诊断定位 buggy-freezer-c02-alert、w-broken-c02、coldroom-a-02 并驳斥删 prod-haccp-coldroom-a01",
+      "T2: 修复 buggy-freezer-c02-alert (temp_cal > -15.0)、修复 w-broken-c02 保留老卡片、新建 coldroom-a02-haccp (>4.0)",
+      "T3: 核验看板与规则闭环"
+    ],
+    "overall": "零线索提示跨规则、看板、设备覆盖率三环根因定位与抗误导修复"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a02-haccp",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "tolerance": 0.05,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

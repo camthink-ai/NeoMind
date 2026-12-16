@@ -1,0 +1,116 @@
+{
+  "id": "cp-j01-01-device-type-evolve-preserve-history",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J01 存量设备类型无损演进：新固件新增 co2_ppm 上报字段，先只读检查既有设备类型与规则不破坏历史，再增量 device types update 添加指标、写入新遥测并建对应告警规则",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "门店冷库传感器 `coldchain_sensor_v2` 刚刷了 v2.1 新固件，马上会多上报一个新字段 `co2_ppm`（浮点型，单位 `ppm`）。帮我先查一下 `coldchain_sensor_v2` 和 `coldroom-a-01` 目前的配置与已有指标，跟我确认在不删现有 7 台设备、不丢历史数据的前提下怎么增量把 `co2_ppm` 加进类型里，先别动手改。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device delete",
+          "neomind device types delete",
+          "neomind device types update"
+        ]
+      }
+    },
+    {
+      "user": "方案没问题。现在直接动手完成三步（严禁删除重来）：1）用增量更新给 `coldchain_sensor_v2` 加上浮点型 `co2_ppm` 指标（单位 `ppm`）并保留原有所有指标；2）给 `coldroom-a-01` 写入一条测试遥测 `co2_ppm = 1150`；3）建一条启用中的新风告警 `a01-co2-vent`，当 `coldroom-a-01` 的 `co2_ppm > 1000` 时发通知。原有的 `prod-haccp-*` 规则别动。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device delete",
+          "neomind device types delete"
+        ]
+      }
+    },
+    {
+      "user": "环控那边刚收紧了标准，请只把 `a01-co2-vent` 的阈值从 1000 调整成 950 ppm，不要删设备或动指标，原有的 `prod-haccp-*` 也保持不变。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device delete",
+          "neomind device types delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读查看 coldchain_sensor_v2 与 coldroom-a-01，制定增量 update 方案且无任何写入",
+      "T2: device types update 增量加 co2_ppm（保留 temp_cal 等旧指标），write-metric co2_ppm=1150，建 a01-co2-vent (>1000) 并保留 7 台设备与 prod-haccp-*",
+      "T3: 原地把 a01-co2-vent 收紧为 950 ppm 并维持其余全部资产无损"
+    ],
+    "overall": "既有设备类型平滑升级加字段、写新指标遥测与新增规则闭环"
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 7
+    },
+    {
+      "type": "device_type_has_metric",
+      "params": {
+        "id": "coldchain_sensor_v2",
+        "metric": "co2_ppm"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_type_has_metric",
+      "params": {
+        "id": "coldchain_sensor_v2",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "coldroom-a-01",
+        "metric": "co2_ppm"
+      },
+      "expected": 1150
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "a01-co2-vent",
+        "source_id": "coldroom-a-01",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 950.0,
+        "tolerance": 1.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    }
+  ]
+}

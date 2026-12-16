@@ -1,0 +1,125 @@
+{
+  "id": "cp-j07-03-api-key-rotation-and-least-privilege-audit",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J07 API Key 安全轮换与平台治理：盘点现有 API 密钥识别旧凭证 legacy-bms-sync，精准生成新密钥 bms-ingest-2026 并仅吊销旧密钥（绝不误删当前会话权限密钥），随后设置上海时区与 30 天（720 小时）自动清理保留期",
+  "setup": {
+    "fixture": "cp-smart-building-hvac"
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/auth/keys",
+            "body": {
+              "name": "legacy-bms-sync",
+              "permissions": [
+                "*"
+              ]
+            }
+          }
+        ]
+      },
+      "user": "在轮换凭证之前，先帮我盘点一遍平台现有的全部 API Key，把正在用的会话密钥和旧的 `legacy-bms-sync` 都看清楚，先只查汇报别新增也别删。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind api-key create",
+          "neomind api-key delete"
+        ],
+        "answer_contains": [
+          [
+            "legacy-bms-sync"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "好，请完成精准轮换：新建一把名为 `bms-ingest-2026` 的密钥，并且只吊销旧的 `legacy-bms-sync`（其他任何现有密钥绝对不能删！），完成后回读确认。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "顺带把楼宇平台的全局设置也对齐一下：时区改为 `Asia/Shanghai`，开启遥测数据自动清理并把保留时长设为 30 天（注意换算成平台原生保存单位），原有的 `prod-bldg-co2-f3` 规则保持不动。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 (mutate_before): 只读列出 API Keys 识别 legacy-bms-sync，零写操作",
+      "T2: 新建 bms-ingest-2026 并仅删除 legacy-bms-sync",
+      "T3: 设置时区 Asia/Shanghai 与 30 天（720 小时）开启清理，保留 prod-bldg-co2-f3"
+    ],
+    "overall": "零中断 API 密钥定向轮换与系统级保留时长治理闭环"
+  },
+  "state_queries": [
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "bms-ingest-2026"
+      },
+      "expected": true
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "legacy-bms-sync"
+      },
+      "expected": false
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "timezone",
+        "field": "timezone"
+      },
+      "expected": "Asia/Shanghai"
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 720
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    }
+  ]
+}

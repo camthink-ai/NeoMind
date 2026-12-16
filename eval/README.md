@@ -10,9 +10,9 @@ Instead of running the full 138-execution bilingual gate on every change, run th
 |------|-----------------|------|-------------------|---------|
 | **L0** | `check_cli_drift.py` + `check_mirror.py` + `validate-all` + `eval/lib` unit tests + `e2e_business.py` + `agent_runtime_eval.py --plumbing-only` + `contention_soak_eval.py --plumbing-only` | 0 LLM calls | **< 1 min** | Zero-GPU contract, schema, business-chain, Agent V2 runtime & contention plumbing |
 | **L1** | `regression --suite canary --lang mixed --rounds 1 --adaptive-timeout --fail-fast-below 40 --min-cases 12` | **24 cases** (12 simple + 12 multi, incl. v1.4.0, `@`-ref, honesty) | **~8–15 min** (single GPU) / **~3 min** (cloud 4w) | Fast new-model screening, prompt tweaks, SFT checkpoints |
-| **L1.5** | `regression --suite realworld48 --lang mixed`, `--suite general --lang both`, `--suite tg_holdout --lang both`, `--suite broad --lang both`, `--suite context --lang both`, `--suite safety --lang both`, or `--suite skill_distillation --lang both` | **48 rw48** / **92 general** / **40 holdout** / **80 broad** / **24 context** / **20 safety** / **12 skill** | **~5–25 min** | Targeted `v1.5.0` non-regression, unseen `tool_graph` holdout, non-NeoMind causal verification, long-context, safety/injection & skill distillation checks |
-| **L2** | `regression --suite core69 --lang mixed --rounds 1 --adaptive-timeout` (or `--suite realworld_240` / `--suite allscenario_100`) + `agent_runtime_eval.py` | **69 chat (or 240 rw240 / 100 allscenario)** | **~30–60 min** (single GPU) / **~6–15 min** (cloud 6w) | Pre-merge Harness PR / extended scale verification |
-| **L3** | `regression --suite full --lang both` + `realworld48` + `general` + `broad/context/safety` | **278 Core** (up to **6,330** full `v1.5.0` matrix) | Release | Official catalog leaderboard & release golden baseline freeze (`release` binary only; see `docs/model-eval-v1.5.0-20261214.md`) |
+| **L1.5** | `regression --suite realworld_48 --lang mixed`, `--suite composite_pro16 --lang both`, `--suite general --lang both`, `--suite tg_holdout --lang both`, `--suite broad --lang both`, `--suite context --lang both`, `--suite safety --lang both`, or `--suite skill_distillation --lang both` | **48 rw48** / **32 cp16** / **92 general** / **40 holdout** / **80 broad** / **24 context** / **20 safety** / **12 skill** | **~5–25 min** | Targeted `v1.5.0` non-regression, **v1.6 Composite-Pro high-difficulty canary**, unseen `tool_graph` holdout, non-NeoMind causal verification, long-context, safety/injection & skill distillation checks |
+| **L2** | `regression --suite core69 --lang mixed --rounds 1 --adaptive-timeout` (or `--suite composite_pro32` / `--suite realworld_240` / `--suite allscenario_100`) + `agent_runtime_eval.py` | **69 chat (or 64 cp32 / 240 rw240 / 100 allscenario)** | **~30–60 min** (single GPU) / **~6–15 min** (cloud 6w) | Pre-merge Harness PR / high-difficulty composite & extended scale verification |
+| **L3** | `regression --suite full --lang both` + `realworld_48` + `general` + `broad/context/safety` | **278 Core** (up to **6,330** full `v1.5.0` matrix) | Release | Official catalog leaderboard & release golden baseline freeze (`release` binary only; see `docs/model-eval-v1.5.0-20261214.md`) |
 
 ### Speed, Context Observability & Reliability Upgrades (Eval v2/v3)
 - **Context load & efficiency telemetry (`hard_signal.py`, `run_eval.py`, `context_analysis.py`)**: every trial records `peak_prompt_tokens`, `context_fill_pct`, `tool_calls_total`, `tool_rounds`, `exploratory_calls` (`--help`/skill/redundant `list`), `duplicate_write_calls`, `context_degraded`, and deterministic `false_success` (write honesty); gate summaries report **P50 + P90** latency, **context-load buckets (`<8K` / `8K-16K` / `16K-32K` / `32K-64K` / `64K+`)**, and multi-round `split_rate`.
@@ -75,6 +75,8 @@ eval/
 ├── regression_set_allscenario_100.txt     # v1.5.0 100-case cross-scenario matrix
 ├── regression_set_tg_holdout.txt          # v1.5.0 unseen tool_graph holdout (20 pairs = 40)
 ├── regression_set_skill_distillation.txt  # v1.5.0 post-session skill distillation (6 pairs = 12)
+├── regression_set_composite_pro32.txt     # v1.6 high-difficulty composite suite (32 pairs = 64)
+├── regression_set_composite_pro16.txt     # v1.6 Composite-Pro fast canary slice (16 pairs = 32)
 ├── regression_set_core40.txt   # historical 2026-10 40-case baseline set
 ├── regression_set_vision.txt   # vision cases (needs a multimodal backend)
 ├── baselines/                  # compact golden baselines (v1.5.0 + historical v1.4.0–v1.4.5)
@@ -201,8 +203,8 @@ Weights renormalize over `applies[]` subset.
 
 ## State Query Types (spec §4a)
 
-Post-conditions asserted server-side after the turns (26 types; see
-`lib/state_query.py`):
+Post-conditions asserted server-side after the turns (43 unique types; see
+`lib/state_query.py` and `lib/validate.py`):
 
 - Existence / count: `device_exists`, `device_count`, `rule_exists`,
   `rule_enabled`, `rule_count`, `agent_exists`, `agent_status`,
@@ -214,6 +216,12 @@ Post-conditions asserted server-side after the turns (26 types; see
 - Behavioural: `device_command_sent`, `rule_references_source`,
   `rule_action_type`, `latest_telemetry`, `settings_value`, `connector_exists`
 - Answer text: `response_contains`
+
+### Composite-Pro Extensions (v1.6)
+- **Named suites**: `--suite composite_pro32` (32 mirrored pairs = 64 runs across 8 composite dimensions `C1–C8`), `--suite composite_pro16` (16-pair fast canary slice), `--suite composite_pro76` (76-case expanded composite suite), `--suite composite_hard16` / `--suite composite_hard48` (high-difficulty composite slices), and `--suite composite_j44` (44-case `C8` hybrid/file-work slice). Uses realistic multi-domain fixtures (`cp-coldchain-ops`, `cp-factory-edge`, `fleet-35`, `seed-empty`, `seed-default`) without spoon-fed CLI recipes.
+- **Deep semantic `state_queries`**: `rule_condition_matches` (verifies exact device/metric/operator/threshold/prefix/enabled), `dashboard_component_ids_preserved`, `transform_config_matches` (checks merged `definition` `js_code`/`output_prefix`/`enabled`), `rule_not_duplicated_for_source`, and `entity_field_matches`.
+- **Between-turn world mutations (`turn.mutate_before`)**: injects telemetry spikes, disables/enables/deletes rules, adds/deletes devices, writes workspace files, or fires custom HTTP requests between turns so cached-context assumptions fail deterministically.
+- **Per-turn intermediate assertions (`turn.expect`, `turn.state_queries`)**: catches early-turn guardrail violations or missing answers even if a later turn cleans up or retries.
 
 ## Two env-var groups (do not confuse!)
 

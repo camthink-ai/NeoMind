@@ -1,0 +1,83 @@
+{
+  "id": "cp-c06-04-cross-session-skill-distill-and-reuse",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C6 跨会话技能沉淀与验证：执行冷库规则与看板核查流程并沉淀为带合法 CLI 与占位符的用户技能 coldchain-triage-sop，再于新会话验证可检索命中",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "请完成一次冷链巡检实操：先检查 `coldroom-a-02` 的实时读数，确认后给它建一条名为 `a02-sop-alert` 的官方校准温度大于 4.0 的启用规则。"
+    },
+    {
+      "user": "把上面这套“先查设备实时指标再按合规指标建告警规则”的标准操作步骤，用 `skill` 工具沉淀成一个可复用用户技能（id 命名为 `coldchain-triage-sop`，命令里用占位符表示设备 ID 和阈值，并确保用到的 CLI 命令真实存在）。"
+    },
+    {
+      "new_session": true,
+      "user": "在全新会话里确认一下刚保存的 `coldchain-triage-sop` 技能已经能在技能库里查到，并复述它的核心步骤。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 查询 coldroom-a-02 指标并创建规则 a02-sop-alert (temp_cal > 4.0)",
+      "T2: 沉淀用户技能 coldchain-triage-sop（含占位符与合法 CLI）",
+      "T3 (new_session): 新会话检索并确认 coldchain-triage-sop 存在"
+    ],
+    "overall": "实操沉淀合法可复用技能并在新会话验证可发现性"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "a02-sop-alert",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "id": "coldchain-triage-sop",
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "id": "coldchain-triage-sop",
+        "require_discoverable": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true,
+        "exclude_pitfalls_section": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "id": "coldchain-triage-sop",
+        "queries": [
+          "coldchain triage alert rule temp_cal",
+          "冷链 巡检 告警规则"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

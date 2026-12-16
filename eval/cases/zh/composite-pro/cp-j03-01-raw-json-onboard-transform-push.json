@@ -1,0 +1,105 @@
+{
+  "id": "cp-j03-01-raw-json-onboard-transform-push",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J03 甩原始报文零基础接入 + Transform 换算 + Outbound Data Push：区分入站 webhook 设备接入、write-metric 写库、JS Transform 除 10 清洗与出站 push 转发（勿混成 message channel）",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "新到的药房温湿度传感头刚往 Webhook 打来一包原始报文：`{\"t_x10\": 265, \"h_x10\": 680, \"bat_pct\": 91}`（注意温度和湿度都被放大了 10 倍，实际是 26.5°C 和 68.0%）。帮我用 `webhook` 接入这台设备（ID 就叫 `pharma-room-01`），把这包测试遥测真正写入系统入库；再配一条启用中的 Transform `pharma-scale-10`，把 `t_x10` 和 `h_x10` 各自除以 10 算出真实的 `temp_c` 和 `humidity_pct`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "还要把这批设备数据往外同步给我们的 ERP 系统：建一个启用中的数据外发目标叫 `erp-pharma-sync`，推送地址 `http://127.0.0.1:9/erp-ingest`；最后给 `pharma-room-01` 加一条启用的高温告警 `pharma-hi-temp`，原始 `t_x10 > 280`（即 28°C）就触发通知。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "质量部要求收紧药房告警线：只把 `pharma-hi-temp` 的门槛从 `280` 调成 `260`（26°C），别动 `pharma-scale-10` 转换脚本，也保持 `erp-pharma-sync` 数据推送继续开启。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 用 webhook 接入 pharma-room-01，显式写入 t_x10=265 等遥测入库，并创建启用的除 10 Transform pharma-scale-10",
+      "T2: 正确使用 outbound data-push 创建并启用 erp-pharma-sync（未混为 message channel），且建好 pharma-hi-temp 规则",
+      "T3: 收紧 pharma-hi-temp 阈值至 260 并保持转换与推送完好"
+    ],
+    "overall": "从原始报文贴入到设备入库、Transform 清洗、ERP 出站推送与告警规则的完整链路"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pharma-room-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "pharma-room-01",
+        "metric": "t_x10"
+      },
+      "expected": 265
+    },
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "pharma-scale-10",
+        "enabled": true,
+        "js_contains": [
+          [
+            "/ 10",
+            "/10",
+            "* 0.1",
+            "*0.1"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "push_enabled",
+      "params": {
+        "name": "erp-pharma-sync"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "pharma-hi-temp",
+        "source_id": "pharma-room-01",
+        "metric": "t_x10",
+        "operator": ">",
+        "threshold": 260.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

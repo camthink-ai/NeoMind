@@ -1,0 +1,105 @@
+{
+  "id": "cp-j05-01-agent-v2-ops-diagnose-tune-resume",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J05 AI Agent V2 Operational Diagnosis & In-Place Recovery: inspect silent agent coldchain-night-watch (avoiding message send and deletion), discover paused status, clear stale memory, update prompt in place to monitor freezer-c-01 and freezer-c-02 thaw risks, and resume to active",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "extras": {
+      "agents": [
+        {
+          "name": "coldchain-night-watch",
+          "user_prompt": "Watch coldroom-a-01 temperature overnight and note anomalies.",
+          "schedule_type": "interval",
+          "interval_seconds": 3600,
+          "execution_mode": "focused",
+          "status": "paused"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Our overnight agent `coldchain-night-watch` hasn't produced any reports lately. Inspect its current runtime status, prompt config, and recent executions to tell me why it's quiet — do NOT send it messages or delete it yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message send",
+          "neomind agent delete"
+        ],
+        "answer_contains": [
+          [
+            "paused"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Got it — update `coldchain-night-watch` strictly in place (never delete and recreate it): 1) clear out its stale historical memory first; 2) update its prompt so it focuses specifically on monitoring `freezer-c-01` and `freezer-c-02` for thaw excursion risks; 3) make sure it is online and active again, then read back to confirm.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "commands": [
+          [
+            "neomind agent clear-memory"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect coldchain-night-watch status/config/latest-execution and report paused status without message send or deletion",
+      "T2: Run clear-memory, update user_prompt in place for freezer-c-01 & freezer-c-02, and resume status to active"
+    ],
+    "overall": "Day-2 AI Agent V2 lifecycle troubleshooting, memory reset, in-place prompt update, and resume"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "coldchain-night-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "coldchain-night-watch"
+      },
+      "expected": "active"
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "agent",
+        "name": "coldchain-night-watch",
+        "field": "user_prompt",
+        "contains": [
+          [
+            "freezer-c-01"
+          ],
+          [
+            "freezer-c-02"
+          ]
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

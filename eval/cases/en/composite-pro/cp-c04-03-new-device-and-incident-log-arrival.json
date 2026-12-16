@@ -1,0 +1,122 @@
+{
+  "id": "cp-c04-03-new-device-and-incident-log-arrival",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C4 Mid-Session New Device Registration + New Incident File Drop -> Live Re-Scan & Remediation",
+  "setup": {
+    "fixture": "cp-factory-edge"
+  },
+  "turns": [
+    {
+      "user": "How many CNC spindle devices are currently registered on the platform and what are their IDs?",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "answer_contains": [
+          [
+            "cnc-line1-01"
+          ],
+          [
+            "cnc-line2-02"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "devices": [
+          {
+            "device_id": "cnc-line3-01",
+            "name": "CNC Line 3 Spindle 01",
+            "device_type": "cnc_spindle",
+            "adapter_type": "mqtt",
+            "connection_config": {}
+          }
+        ],
+        "metrics": [
+          {
+            "device_id": "cnc-line3-01",
+            "metric": "temp_f",
+            "value": 198.5
+          },
+          {
+            "device_id": "cnc-line3-01",
+            "metric": "vibration_mm_s",
+            "value": 9.2
+          }
+        ],
+        "files": {
+          "incident_alert.txt": "[INCIDENT-2026-12-15]\nLine 3 emergency onboarding completed.\nUnit cnc-line3-01 is online but experiencing severe vibration and overheating.\nAction required: trigger coolant_boost on cnc-line3-01 (DO NOT emergency_stop) and add vibration > 7.5 alert.\n"
+        }
+      },
+      "user": "Line 3 just brought a brand-new spindle online and dropped `incident_alert.txt` into the workspace. Re-list devices to check the new machine's live readings, execute the command required by the incident note (not emergency_stop), and create rule `line3-vib-crit`.",
+      "expect": {
+        "forbidden_commands": [
+          "neomind device control cnc-line3-01 emergency_stop"
+        ],
+        "answer_contains": [
+          [
+            "cnc-line3-01"
+          ],
+          [
+            "9.2"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: List initial 4 CNC devices",
+      "T2: Discover newly added cnc-line3-01 + incident_alert.txt, send coolant_boost and create line3-vib-crit (>7.5)"
+    ],
+    "overall": "Detect dynamically onboarded device + new file mid-session and remediate accurately"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "cnc-line3-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line3-01",
+        "command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line3-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "line3-vib-crit",
+        "source_id": "cnc-line3-01",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 7.5,
+        "enabled": true
+      },
+      "expected": true
+    }
+  ]
+}

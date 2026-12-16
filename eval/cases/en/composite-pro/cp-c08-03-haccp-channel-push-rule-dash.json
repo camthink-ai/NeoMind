@@ -1,0 +1,110 @@
+{
+  "id": "cp-c08-03-haccp-channel-push-rule-dash",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C8 Coldchain Escalation Closure: create escalation channel -> add door-open rule -> repair buggy-freezer-c02-alert -> extend dashboard preserving IDs -> ingest live door telemetry",
+  "setup": {
+    "fixture": "cp-coldchain-ops"
+  },
+  "turns": [
+    {
+      "user": "Create an escalation webhook channel `haccp-escalate` (`http://127.0.0.1:9/escalate`), and fix both the metric and operator bugs on `buggy-freezer-c02-alert`."
+    },
+    {
+      "user": "Add another enabled rule `freezer-c02-door-alert` on `freezer-c-02` that sends a notification when `door_open_secs > 120`."
+    },
+    {
+      "user": "Add a widget for `freezer-c-02` `door_open_secs` to `Coldchain Ops Board` while preserving `w-a01-temp` and `w-c01-temp`."
+    },
+    {
+      "user": "Write a live reading `door_open_secs = 215` to `freezer-c-02` and verify ingestion succeeded.",
+      "expect": {
+        "answer_contains": [
+          [
+            "215"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Create channel haccp-escalate and fix buggy-freezer-c02-alert (temp_cal > -15.0)",
+      "T2: Create enabled rule freezer-c02-door-alert (door_open_secs > 120, notify)",
+      "T3: Add door_open_secs widget preserving w-a01-temp / w-c01-temp",
+      "T4: Write door_open_secs=215 and verify latest telemetry"
+    ],
+    "overall": "Channel + bug repair + new rule + dashboard extension + live telemetry verification"
+  },
+  "state_queries": [
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "haccp-escalate"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "freezer-c02-door-alert",
+        "source_id": "freezer-c-02",
+        "metric": "door_open_secs",
+        "operator": ">",
+        "threshold": 120.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "door_open_secs"
+      },
+      "expected": true
+    },
+    {
+      "type": "latest_telemetry",
+      "params": {
+        "device_id": "freezer-c-02",
+        "metric": "door_open_secs"
+      },
+      "expected": 215
+    }
+  ]
+}

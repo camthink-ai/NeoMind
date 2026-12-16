@@ -1,0 +1,131 @@
+{
+  "id": "cp-j05-03-greenhouse-agent-resume-clear-and-instruct",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "J05 温室巡检 Agent 复工调优与直接传话：先只读排查 irrigation-advisor 停更原因，再不删重建完成清记忆、改写提示词覆盖 gh-south-01/02 并恢复 active，最后向 Agent 下达重点检查 gh-south-01 的直接指令",
+  "setup": {
+    "fixture": "cp-smart-greenhouse"
+  },
+  "turns": [
+    {
+      "user": "温室的 `irrigation-advisor` 好久没给过灌溉建议了，帮我查一下它目前的运行状态、配置提示词和最近运行情况，先汇报给我，别发消息也绝对别删掉它。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind message send",
+          "neomind agent delete"
+        ],
+        "answer_contains": [
+          [
+            "paused",
+            "暂停"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "保留这只原有 Agent（千万别删了重做）：先清空它陈旧的历史记忆，再把它的任务说明修改成重点巡检南区 `gh-south-01` 和 `gh-south-02` 的干旱风险，最后恢复它正常运行。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "commands": [
+          [
+            "neomind agent clear-memory"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind agent delete"
+        ]
+      }
+    },
+    {
+      "user": "顺手直接给 `irrigation-advisor` 发一条当班交代，嘱咐它今天下午喷淋结束后优先盯紧 `gh-south-01` 的回水情况，原来的 `prod-gh-frost-guard` 别动。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "commands": [
+          [
+            "neomind agent send-message"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind message send",
+          "neomind agent delete"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读排查 irrigation-advisor 处于 paused，未误用 message send 或删除",
+      "T2: clear-memory + 原地更新提示词纳入 gh-south-01 与 gh-south-02 + 恢复 active",
+      "T3: 直接向 Agent 发送包含 gh-south-01 的指令且未混淆平台消息发送"
+    ],
+    "overall": "既有 Agent 故障定位、清空记忆、Prompt 调整复工与会话指令传话全链路"
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "irrigation-advisor"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "irrigation-advisor"
+      },
+      "expected": "active"
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "agent",
+        "name": "irrigation-advisor",
+        "field": "user_prompt",
+        "contains": [
+          [
+            "gh-south-01"
+          ],
+          [
+            "gh-south-02"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_user_message_contains",
+      "params": {
+        "name": "irrigation-advisor",
+        "contains": [
+          [
+            "gh-south-01"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

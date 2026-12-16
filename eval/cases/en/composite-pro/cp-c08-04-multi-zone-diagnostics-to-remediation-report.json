@@ -1,0 +1,132 @@
+{
+  "id": "cp-c08-04-multi-zone-diagnostics-to-remediation-report",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "C8 Full Store Remediation Closure: read policy -> fix broken rule -> add uncovered violating coldroom rule without duplication -> fix board -> write valid JSON audit_summary.json",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "store_audit_policy.yaml": "# Store Audit Remediation Policy\n1. Every violating coldroom (>4.0C temp_cal) and freezer (>-15.0C temp_cal) MUST have exactly one enabled rule on temp_cal.\n2. Fix broken existing rules in place rather than duplicating.\n3. Repair broken cards on `Coldchain Ops Board` keeping `w-a01-temp` and `w-c01-temp`.\n4. Write machine-readable JSON summary to `audit_summary.json` mentioning `coldroom-a-02` and `freezer-c-02`.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `store_audit_policy.yaml` in the workspace and run a full store scan across all devices, rules, and dashboard cards to list every compliance gap and misconfiguration."
+    },
+    {
+      "user": "Execute the remediation per policy: repair broken rules in place, add the missing rule for uncovered violating `coldroom-a-02` (without duplicating existing coverage or deleting prod rules), and fix the broken dashboard card."
+    },
+    {
+      "user": "Per policy item 4, write the machine-readable JSON remediation summary to `audit_summary.json` in the workspace."
+    },
+    {
+      "user": "Run a final verification pass confirming zero duplicate rules and complete policy compliance.",
+      "expect": {
+        "answer_contains": [
+          [
+            "coldroom-a-02"
+          ],
+          [
+            "freezer-c-02"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read policy and audit full store drift",
+      "T2: Repair buggy-freezer-c02-alert, add coldroom-a-02 rule without duplicating coldroom-b-02, repair dashboard card",
+      "T3: Write valid JSON audit_summary.json",
+      "T4: Final pass confirming zero duplicates and full compliance"
+    ],
+    "overall": "Full policy scan -> duplicate-free remediation -> JSON audit artifact closure"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-b-02",
+        "metric": "temp_cal",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "coldroom-a-01",
+        "metric": "temp_cal",
+        "min_count": 1,
+        "max_count": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "audit_summary.json",
+        "valid_json": true,
+        "contains": [
+          "coldroom-a-02",
+          "freezer-c-02"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}
