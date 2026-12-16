@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.5.1] - 2026-12-16 — Background shell task harness, redesigned Chat execution UI, Rust 2024 migration & Composite-Pro eval suite
+
+Patch and reliability release following `v1.5.0`. Introduces an interruptible background shell task harness (`task` tool, live output streaming, and session-scoped auto-continue) paired with a redesigned inline Chat execution timeline and terminal output view, migrates the Rust workspace and Tauri desktop shell to **Rust 2024** edition (`rust-version = "1.91"`), hardens `tool_graph` routing, op-ledger invalidation, and CLI rule/settings ergonomics, and expands the bilingual evaluation suite with `composite-pro` multi-turn scenarios. Version **1.5.1** across workspace/Web/Tauri/OpenAPI (Extension SDK stays **0.8.1**, `.nep` ABI stays **v3**).
+
+### Upgrade notes
+- **Rust toolchain & MSRV (`Cargo.toml`, `web/src-tauri/Cargo.toml`)**: Core workspace crates and `neomind-tauri` migrated from edition `2021` to edition `2024`, raising core MSRV from `1.85` to `1.91` (`Cargo.lock` updated to lockfile v4). `neomind-extension-sdk` stays at **0.8.1** (`edition = "2021"`, `rust-version = "1.75"`, `.nep` `ABI_VERSION = 3`) so existing published extensions and `crates.io` scaffolds remain unaffected.
+
+### Added
+- **Background shell task harness & session auto-continue (`neomind-agent/src/toolkit/{shell/exec.rs,shell/tasks.rs,task_tool.rs}`, `neomind-api/src/handlers/sessions.rs`)**:
+  - Added `SessionTaskManager` and unified `task` control tool (`list`, `wait_until`, `status`, `stop`, `tail`) with 20s soft-foreground handoff into managed background execution (`300s` default TTL, up to `600s` when explicit `timeout` is passed), incremental UTF-8-safe `ByteRing` output buffers, `ToolOutputDelta` live WS streaming, `bg_tasks_snapshot` / `bg_task_update` state frames, and idle `auto_continue` handoffs.
+  - Added end-to-end WebSocket and live-model harness test suites (`bg_task_harness_e2e.rs`, `bg_task_business_value_e2e.rs`, `harness_production_live_eval.rs`, `harness_stress_live_eval.rs`).
+- **Redesigned Chat execution UI & live background task bar (`web/src/components/chat/`, `web/src/hooks/`, `web/src/pages/chat/`)**:
+  - Added `ShellTerminalView`, `ActiveBackgroundTasksBar`, `GoalStatusCallout`, `PanelComposerFooter`, `useLiveElapsed`, `useChatStreamWatchdog`, `useChatStreamTasks`, and RAF-batched `ToolOutputDelta` streaming; aligned `TurnTimeline` / `ThinkingBlock` wall-clock timers, typography, left-aligned step rows, live truncation notices (`fullOutputPath` / `droppedBytes` / `ttlRemainingSecs`), and bilingual EN/ZH i18n keys (`keys.test.ts` `0` missing).
+- **Composite-Pro bilingual eval suite (`eval/cases/{en,zh}/composite-pro/`, `eval/fixtures/cp-*.json`, `eval/regression_set_composite_*.txt`)**:
+  - Added 92 mirrored bilingual composite evaluation cases across `C1–C8` dimensions with dedicated fixtures (`cp-coldchain-ops`, `cp-factory-edge`, `cp-smart-building-hvac`, `cp-smart-greenhouse`), per-turn `mutate_before` world mutations, and deep state assertions (`rule_condition_matches`, `dashboard_component_ids_preserved`, `transform_config_matches`, `rule_not_duplicated_for_source`, `entity_field_matches`, `api_key_exists`, `agent_user_message_contains`, `message_status_count`).
+
+### Changed
+- **Rust 2024 edition migration & modular chat hooks (`Cargo.toml`, `crates/*`, `web/src-tauri/`, `web/src/`)**:
+  - Applied Rust 2024 migration across core workspace crates and `neomind-tauri` (`let`-chains, audited test-only `unsafe { std::env::set_var }` blocks, updated `neomind-extension-sdk/README.md` and `extension-development.md` examples to `0.8`), and kept all Web chat components/hooks (`ChatMessages.tsx`, `PanelChatView.tsx`, `useChatStream.ts`) under ESLint's `500`-line limit (`--max-warnings 0`).
+- **CLI, File Toolkit, Discovery & Attachment ergonomics (`neomind-cli-ops`, `neomind-agent`, `neomind-api`, `neomind-llm-loop`, `scripts/check_skill_flag_syntax.py`)**:
+  - Made `settings set-retention` partial-update ergonomic (`Option<bool>`, `Option<u64>`) and updated `check_skill_flag_syntax.py` for optional-value boolean flags; added `--trigger-device` / `--metric` partial retargeting and `logical_*` normalization in `rule.rs`; allowed incremental `file_edit` repairs on already-invalid JSON/TOML files (`remaining_syntax_error`); excluded temporary scratch scripts (`tmp/`, `/tmp/`, `<data_dir>/tmp/`) from the reply's "Changed files" attachment bar while preserving nested project `tmp` subdirectories; enhanced `tool_parser.rs` & Anthropic same-role message handling; and added `resolve_draft_key` fallback in `auto_onboard.rs`.
+
+### Fixed
+- **Shell pipes, PID reuse, session cancellation & op-ledger invalidation (`exec.rs`, `subprocess.rs`, `tasks.rs`, `sessions.rs`, `op_ledger.rs`, `tool_graph/router.rs`)**:
+  - Bounded normal-exit and timeout stdout/stderr pipe draining to `500ms` so detached `&` child processes cannot hang shell turns; added process start-time verification (`verify_orphaned_pgid_matches`) on startup orphan cleanup; preserved natural completions vs `stop_from_user` races; suppressed background `auto-wake` after `cancel_session`; invalidated cached workspace shell ops on any workspace edit; and removed generic word overfitting from `tool_graph` while separating explicit session platform cues from structured evidence.
+- **Chat resync session isolation, continue button & React render races (`useChatStreamController.ts`, `useChatStream.ts`, `ChatMessages.tsx`, `PanelChatView.tsx`, `ThinkingBlock.tsx`)**:
+  - Guarded `stream_resync` callbacks against cross-session switches (`useChatStreamController.test.tsx`), disabled Continue while busy and cleared deferred notices only after successful send, reset `isAutoContinuing` cleanly across turns, and gated clipboard copy confirmation on promise resolution.
+- **Eval scoring & mirror checks (`state_query.py`, `hard_signal.py`, `check_mirror.py`, `run_eval.py`, `eval/README.md`)**:
+  - Fixed `rule_references_source` vacuous passes on `condition_type="none"` or missing constraints, exact colon-segment `source_id` matching, `/messages?limit=200` pagination, `forbidden_commands` pipeline/env-prefix/absolute-path bypasses, `setup.files` read-only `file_read` scoping, per-turn `post_run_delay_ms`, `check_mirror.py` parity for `forbidden_commands` / `allow_failed_commands`, and updated `eval/README.md` (`--suite realworld_48`, `43` query types).
+
+### Verification
+- **Rust / Tauri / Audit / Drift Gate (pinned Rust `1.92.0 --locked`)**:
+  - `cargo fmt --all -- --check` & `(cd web/src-tauri && cargo fmt --all -- --check)`: passed
+  - `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --locked -- -D warnings`: passed (`0` warnings)
+  - `(cd web/src-tauri && cargo check --locked)`: passed
+  - `cargo audit` (with documented 6 `RUSTSEC-*` ignores): exited `0` (`0` unignored vulnerabilities)
+  - `scripts/check_skill_cli_drift.py` (`157` commands across `15` skills) + `skill_cli_drift` (`2 passed, 0 failed`), `scripts/check_skill_flag_syntax.py` (`796` commands, `0` problems), `scripts/check_cli_api_drift.py` (`0` orphans, `490` declared / `52` written), `scripts/check_llama_pin_sync.py` (`b12977`): passed
+  - Targeted unit/contract/E2E suites (`--locked`): `neomind-agent --lib` (`skills::`, `toolkit::{shell,task_tool,file_edit,extension_tools}::`, `agent::{task_continuity,streaming}::`, `tool_graph::` — `434 passed, 0 failed`), `neomind-llm-loop --lib tool_parser::` (`43 passed, 0 failed`), `neomind-cli-ops --test cli_api_contract settings_retention` (`1 passed, 0 failed`), `neomind-api --lib handlers::chat_attachments::` (`12 passed, 0 failed`), `neomind-api --test api_docs` (`3 passed, 0 failed`), `neomind-api --test bg_task_harness_e2e` (`1 passed, 0 failed, 3 ignored` live-model tests)
+- **Web (`web/`, `1.5.1`)**:
+  - `npm run lint` (`--max-warnings 0`): `0` errors, `0` warnings; `npx tsc --noEmit`: clean
+  - `npx vitest run`: `147` test files / `945` tests passed (including `keys.test.ts`, `ActiveBackgroundTasksBar.test.tsx`, `useChatStreamController.test.tsx`)
+  - `npm run build:check`: passed (`entry + preload JS: 274 / 380 KB` gzip, `chat route cold-start JS: 579 / 720 KB` gzip)
+- **Python Eval (`eval/`)**:
+  - `.venv/bin/python eval/lib/test_hard_signal.py`: `37/37` passed; `.venv/bin/python eval/lib/test_state_query.py`: `29/29` passed
+  - `.venv/bin/python -m unittest eval/lib/test_seed.py eval/lib/test_case_precheck.py eval/lib/test_eval_v2.py`: `24` tests OK
+  - `.venv/bin/python eval/check_mirror.py`: `716` shared, `0` drifted; `.venv/bin/python eval/run_eval.py validate-all --root eval/cases`: `1,432` cases validated, `0` failed
+
+---
+
 ## [1.5.0] - 2026-12-14 — Self-evolving Skill workflow, weekly telemetry sharding, zero-warning offline frontend & core modularization
 
 Major quality, extensibility, and storage-hardening release following `v1.4.9`. Elevates in-chat Skill authoring, matching, and validation end-to-end across agent, API, and UI, introduces backward-compatible weekly `redb` telemetry sharding with compact binary encoding, removes legacy non-streaming and V1 dead code, splits oversized Rust and React monoliths, eliminates external CDN font dependencies, and clears all 471 legacy ESLint warnings. Version **1.5.0** across workspace/Web/Tauri/OpenAPI (Extension SDK stays **0.8.1**, `.nep` ABI stays **v3**).
