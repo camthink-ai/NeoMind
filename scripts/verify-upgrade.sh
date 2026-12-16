@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# T3.2 / Gate G6 — in-place upgrade acceptance: v1.4.9 binary -> tip (1.5.0).
+# T3.2 / Gate G6 — in-place upgrade acceptance: v1.5.0 binary -> tip (1.5.1).
 #
 # Lives under scripts/ (tracked) rather than gitignored work/ so Gate G6 cannot
 # silently drift. Pass binaries via env — no hard-coded stage artifact paths.
@@ -15,7 +15,7 @@
 #   NEOMIND_UPGRADE_OUT       default /tmp/neomind-upgrade-verify
 #   NEOMIND_UPGRADE_HTTP_PORT default 19400
 #   NEOMIND_UPGRADE_MQTT_PORT default 19500
-#   NEOMIND_EXPECT_VERSION    default 1.5.0
+#   NEOMIND_EXPECT_VERSION    default 1.5.1
 #
 # Isolated: STRICT_DATA_DIR + private ports. Never touches :29375 / :29385 / :18788.
 # If the chosen HTTP/MQTT port is already listening, exit non-zero (no takeover).
@@ -78,7 +78,7 @@ BIN131="$BIN_FROM"
 BIN132="$BIN_TIP"
 HTTP_PORT="${NEOMIND_UPGRADE_HTTP_PORT:-19400}"
 MQTT_PORT="${NEOMIND_UPGRADE_MQTT_PORT:-19500}"
-EXPECT_VERSION="${NEOMIND_EXPECT_VERSION:-1.5.0}"
+EXPECT_VERSION="${NEOMIND_EXPECT_VERSION:-1.5.1}"
 
 DATA_DIR="$DATA_ROOT/run-$(date +%Y%m%d-%H%M%S)-$$"
 # PIDs for cleanup live under this run's DATA_DIR only — never reuse a shared

@@ -20,9 +20,14 @@ skips them and reports green on a tree CI would fail. Use:
 
 ```bash
 cargo test --workspace --locked --features neomind-agent/test-utils
+# Plus the isolated extension IPC E2E tests (require prebuilt runner + smoke extension):
+cargo build --locked -p neomind-extension-runner -p neomind-smoke-extension
+NEOMIND_IPC_BINARIES_PREBUILT=1 cargo test --locked -p neomind-core --test capability_e2e_test test_native_isolated_ -- --ignored --test-threads=1
 ```
 
-`scripts/verify-all.sh` already uses this exact command — prefer it.
+Manual live-LLM Rust eval suites (`neomind-api` and `neomind-agent`) are gated behind `--features live-eval` so default `cargo test` and `cargo clippy` skip compiling them.
+
+`scripts/verify-all.sh` already runs both the workspace and IPC E2E gates — prefer it.
 
 ## Ecosystem Repositories
 

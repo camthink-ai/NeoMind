@@ -115,6 +115,17 @@ jobs:
         run: |
           cargo test -p neomind-cli-ops --test skill_cli_drift -- --nocapture --test-threads=1
 
+      - name: Check skill flag syntax
+        run: python3 scripts/check_skill_flag_syntax.py
+
+      - name: Check CLI API drift
+        run: python3 scripts/check_cli_api_drift.py
+
+      - name: Check changelog entry matches workspace version
+        run: |
+          VER=$(python3 -c "import re; print(re.search(r'(?ms)^\[workspace\.package\].*?^version\s*=\s*\"([^\"]+)\"', open('Cargo.toml').read()).group(1))")
+          python3 scripts/extract_changelog.py --version "$VER" --check
+
   llama-pin-sync:
     name: llama.cpp pin sync check
     runs-on: ubuntu-latest
@@ -176,6 +187,9 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Check live-eval test compilation
+        run: cargo check --tests --locked -p neomind-agent -p neomind-api --features neomind-agent/live-eval,neomind-api/live-eval
+
   rust-tests:
     name: Rust workspace tests (full)
     # Pin with frontend: ubuntu-latest is 26.04; keep the quality-gate matrix on
@@ -201,6 +215,13 @@ jobs:
         # (graceful exit after startup) + a per-test temp data dir, so they
         # need no special environment beyond free ports on a fresh runner.
         run: cargo test --workspace --locked --features neomind-agent/test-utils
+
+      - name: Run isolated extension IPC E2E tests
+        env:
+          NEOMIND_IPC_BINARIES_PREBUILT: "1"
+        run: |
+          cargo build --locked -p neomind-extension-runner -p neomind-smoke-extension
+          cargo test --locked -p neomind-core --test capability_e2e_test test_native_isolated_ -- --ignored --test-threads=1
 
   desktop-checks:
     name: Desktop (web/src-tauri) compile check
