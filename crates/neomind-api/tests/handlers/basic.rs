@@ -131,9 +131,43 @@ mod tests {
             "allow_duplicate": true
         }))
         .unwrap();
-        let ok_dup = create_dashboard_handler(State(state), Json(allow_req))
+        let ok_dup = create_dashboard_handler(State(state.clone()), Json(allow_req))
             .await
             .expect("allow_duplicate=true must succeed");
         assert_ne!(ok_dup.0.data.unwrap().id, existing_id);
+
+        // Top-level `source` on a component must fail loud and teach `data_source`.
+        let bad_comp_req: CreateDashboardRequest = serde_json::from_value(json!({
+            "name": "Bad Component Board",
+            "components": [{
+                "id": "w1",
+                "type": "value-card",
+                "title": "Temp",
+                "source": "device:d1:temp"
+            }]
+        }))
+        .unwrap();
+        let bad_err = create_dashboard_handler(State(state.clone()), Json(bad_comp_req))
+            .await
+            .unwrap_err();
+        assert_eq!(bad_err.status.as_u16(), 400);
+        assert!(bad_err.message.contains("`source`"), "{bad_err:?}");
+        assert!(bad_err.message.contains("data_source"), "{bad_err:?}");
+
+        // Canonical `data_source` succeeds.
+        let good_comp_req: CreateDashboardRequest = serde_json::from_value(json!({
+            "name": "Good Component Board",
+            "components": [{
+                "id": "w1",
+                "type": "value-card",
+                "title": "Temp",
+                "data_source": { "type": "telemetry", "deviceId": "d1", "metricId": "temp" }
+            }]
+        }))
+        .unwrap();
+        let ok_comp = create_dashboard_handler(State(state), Json(good_comp_req))
+            .await
+            .expect("canonical data_source must succeed");
+        assert_eq!(ok_comp.0.data.unwrap().components.len(), 1);
     }
 }

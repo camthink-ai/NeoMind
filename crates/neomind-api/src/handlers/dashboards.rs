@@ -26,8 +26,8 @@ use neomind_storage::dashboards::{
     ShareToken as StoredShareToken, default_templates,
 };
 
-/// Reject ephemeral static payload keys that serde would silently drop.
-/// value-card / charts need `data_source`; static prose uses markdown-display `config.content`.
+/// Reject ephemeral or wrong-level component keys that serde would silently drop.
+/// value-card / charts bind live metrics with `data_source`; static prose uses markdown-display `config.content`.
 fn reject_ephemeral_static_fields(c: &serde_json::Value, index: usize) -> Result<(), String> {
     let Some(obj) = c.as_object() else {
         return Ok(());
@@ -39,11 +39,16 @@ fn reject_ephemeral_static_fields(c: &serde_json::Value, index: usize) -> Result
     if obj.contains_key("label") {
         bad.push("label");
     }
+    if obj.contains_key("source") {
+        bad.push("source");
+    }
     if bad.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "component[{index}] has unknown field(s) {} — they are NOT persisted.          Bind live values with `data_source` (telemetry / extension-metric).          Static text belongs on `markdown-display` via `config.content`, not on value-card `data`/`label`.",
+        "component[{index}] has unknown field(s) {} — they are NOT persisted. \
+         Bind live values with `data_source` (e.g. `{{\"type\":\"telemetry\",\"deviceId\":\"<device-id>\",\"metricId\":\"<metric>\"}}`), NOT top-level `source`/`data`/`label`. \
+         Static text belongs on `markdown-display` via `config.content`.",
         bad.iter()
             .map(|k| format!("`{k}`"))
             .collect::<Vec<_>>()
@@ -337,7 +342,7 @@ pub struct CreateDashboardRequest {
     #[serde(default)]
     pub layout: DashboardLayout,
     #[serde(default)]
-    pub components: Vec<CreateDashboardComponent>,
+    pub components: Vec<serde_json::Value>,
     #[serde(default)]
     pub settings: Option<DashboardSettingsDTO>,
     #[serde(default)]
@@ -1365,10 +1370,11 @@ pub async fn create_dashboard_handler(
         .map_err(|e| ErrorResponse::internal(format!("Failed to compute sort order: {}", e)))?
         + 1;
 
-    let mut req_components = req.components;
     let mut description = req.description;
-    if let Some(template_id) = req.template.as_deref() {
-        if !req_components.is_empty() {
+    let parsed_components: Vec<CreateDashboardComponent> = if let Some(template_id) =
+        req.template.as_deref()
+    {
+        if !req.components.is_empty() {
             return Err(ErrorResponse::bad_request(
                 "Cannot specify both 'template' and non-empty 'components'; create from a template first and then call add-components, or omit 'template' when passing custom components.",
             ));
@@ -1376,14 +1382,43 @@ pub async fn create_dashboard_handler(
         let template = resolve_builtin_template(template_id).ok_or_else(|| {
             ErrorResponse::bad_request(format!("Unknown dashboard template '{}'", template_id))
         })?;
-        req_components = template_components_to_create(template)?;
         if description.is_none() {
             description = Some(template.description.clone());
         }
-    }
+        template_components_to_create(template)?
+    } else {
+        req.components
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if c.is_string() {
+                    return Err(format!(
+                        "component[{i}] must be a component JSON object, not a string"
+                    ));
+                }
+                reject_ephemeral_static_fields(c, i)?;
+                let mut value = c.clone();
+                normalize_component_json(&mut value);
+                serde_json::from_value::<CreateDashboardComponent>(value)
+                    .map_err(|e| format!("component[{i}]: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| {
+                ErrorResponse::bad_request(format!("Invalid component data: {e}")).with_hint(
+                    format!(
+                        "Each component needs: id (optional), type ({}), title (string), \
+                         position (optional — auto-placed cleanly on the 12-col grid).\n\
+                         Bind live values with `data_source` — do NOT use ephemeral `source`/`data`/`label` keys.\n\
+                         Example: {{\"id\":\"temp\",\"type\":\"value-card\",\"title\":\"Temp\",\
+                         \"data_source\":{{\"type\":\"telemetry\",\"deviceId\":\"<device-id>\",\"metricId\":\"<metric>\"}}}}",
+                        known_widget_types_hint(&state)
+                    ),
+                )
+            })?
+    };
 
     let stored_layout = api_to_stored_layout(&req.layout);
-    let mut staged: Vec<(StoredComponent, bool)> = req_components
+    let mut staged: Vec<(StoredComponent, bool)> = parsed_components
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -3911,8 +3946,8 @@ mod dto_contract_tests {
         assert_eq!(req.name, "From UI");
         assert!(matches!(req.layout.rows, RowsValue::Number(8)));
         assert_eq!(req.components.len(), 1);
-        assert_eq!(req.components[0].component_type, "chart");
-        assert!(req.components[0].data_source.is_some());
+        assert_eq!(req.components[0]["type"], "chart");
+        assert!(req.components[0].get("data_source").is_some());
     }
 
     /// Wire input contract: `type` is THE accepted spelling. Note that the

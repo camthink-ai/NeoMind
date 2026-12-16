@@ -1738,6 +1738,20 @@ mod nm247_structured_params_tests {
         });
         validate_extension_params_sources(&placeholder_args)
             .expect("empty --components placeholder with non-empty params must be allowed");
+
+        // 4. `dashboard create` accepts wrapped `{"components": []}` in shell `params`
+        // both with and without `--components []`.
+        for create_cmd in [
+            "neomind dashboard create --name \"ISO Vibration Monitor\"",
+            "neomind dashboard create --name \"ISO Vibration Monitor\" --components []",
+        ] {
+            let create_args = json!({
+                "command": create_cmd,
+                "params": {"components": []},
+            });
+            validate_extension_params_sources(&create_args)
+                .unwrap_or_else(|e| panic!("{create_cmd} failed: {e}"));
+        }
     }
 
     #[tokio::test]

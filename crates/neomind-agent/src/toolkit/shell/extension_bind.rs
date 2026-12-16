@@ -177,14 +177,15 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
     }
     if let Some(contract) = neomind_cli_ops::json_arg::find_domain_command_contract_for_argv(&argv)
     {
-        let normalized_payload =
-            if contract.domain == "dashboard" && contract.action == "add-components" {
-                extract_components_array_owned(params_val)
-            } else if contract.domain == "dashboard" && contract.action == "update-component" {
-                extract_set_object_owned(params_val)
-            } else {
-                None
-            };
+        let normalized_payload = if contract.domain == "dashboard"
+            && matches!(contract.action, "add-components" | "create" | "update")
+        {
+            extract_components_array_owned(params_val)
+        } else if contract.domain == "dashboard" && contract.action == "update-component" {
+            extract_set_object_owned(params_val)
+        } else {
+            None
+        };
         contract.validate_primary_json(normalized_payload.as_ref().unwrap_or(params_val))?;
     }
     match spec.kind {

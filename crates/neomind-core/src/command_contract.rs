@@ -132,11 +132,12 @@ impl DomainCommandContract {
                 }
             }
             ExpectedJsonKind::Array => {
-                // `dashboard add-components` unwraps `{"components":[...]}` / `{"params":[...]}`
-                // wrapper objects (up to 4 levels deep) and single component objects cleanly in
-                // `neomind-cli-ops`; `dashboard remove-components` unwraps `{"ids":[...]}` wrappers.
+                // `dashboard add-components`, `create`, and `update` unwrap `{"components":[...]}` /
+                // `{"params":[...]}` wrapper objects (up to 4 levels deep) and single component
+                // objects cleanly in `neomind-cli-ops` / `shell`; `dashboard remove-components`
+                // unwraps `{"ids":[...]}` wrappers.
                 let wrapped_components_or_single = self.domain == "dashboard"
-                    && self.action == "add-components"
+                    && matches!(self.action, "add-components" | "create" | "update")
                     && (unwrap_wrapped_components_array(value)
                         || value.as_object().is_some_and(|o| {
                             o.get("type")
@@ -1386,6 +1387,18 @@ mod tests {
             add.validate_primary_json(&json!([{"id":"c1","type":"value-card"}]))
                 .is_ok()
         );
+
+        let crt = find_domain_command_contract("dashboard", "create").unwrap();
+        assert!(crt.validate_primary_json(&json!([])).is_ok());
+        assert!(
+            crt.validate_primary_json(&json!({"components": []}))
+                .is_ok()
+        );
+        assert!(
+            crt.validate_primary_json(&json!({"components": [{"id":"c1","type":"value-card"}]}))
+                .is_ok()
+        );
+        assert!(crt.validate_primary_json(&json!({"foo": "bar"})).is_err());
 
         let rem = find_domain_command_contract("dashboard", "remove-components").unwrap();
         assert!(rem.validate_primary_json(&json!([])).is_err());
