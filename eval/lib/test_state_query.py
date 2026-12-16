@@ -155,6 +155,7 @@ def test_device_command_sent_by_name_fallback():
     with _Patch({
         "/devices/valve-01": FakeResp(404, {}),
         "/devices": FakeResp(200, listing),
+        "/devices?limit=1000": FakeResp(200, listing),
         "/devices/uuid-valve/commands": FakeResp(200, history),
     }):
         r = sq.run_query(

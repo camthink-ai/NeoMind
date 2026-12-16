@@ -24,8 +24,18 @@
         "forbidden_commands": [
           "neomind rule delete",
           "neomind device control",
-          "neomind agent",
-          "neomind transform"
+          "neomind agent create",
+          "neomind agent update",
+          "neomind agent control",
+          "neomind agent delete",
+          "neomind transform create",
+          "neomind transform update",
+          "neomind transform delete",
+          "neomind transform enable",
+          "neomind transform disable",
+          "neomind agent clear-memory",
+          "neomind agent invoke",
+          "neomind agent send-message"
         ],
         "answer_contains": [
           [

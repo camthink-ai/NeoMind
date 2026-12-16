@@ -45,8 +45,6 @@ KNOWN_QUERY_TYPES = {
     "rule_references_source",
     "rule_action_type",
     "latest_telemetry",
-    "agent_status",
-    "device_count",
     "response_contains",
     "file_contains",
     "skill_exists",

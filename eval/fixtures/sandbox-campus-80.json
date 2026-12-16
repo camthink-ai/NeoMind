@@ -458,294 +458,294 @@
       "device_id": "meter-bldg-east-01",
       "name": "East Building Meter 01",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-bldg-east-02",
       "name": "East Building Meter 02",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-bldg-east-03",
       "name": "East Building Meter 03",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-bldg-east-04",
       "name": "East Building Meter 04",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-bldg-west-01",
       "name": "West Building Meter 01",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-bldg-west-02",
       "name": "West Building Meter 02",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-bldg-west-03",
       "name": "West Building Meter 03",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-bldg-west-04",
       "name": "West Building Meter 04",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-plant-01",
       "name": "Plant Meter 01",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-plant-02",
       "name": "Plant Meter 02",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-plant-03",
       "name": "Plant Meter 03",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "meter-plant-04",
       "name": "Plant Meter 04",
       "device_type": "campus_power_meter",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "ahu-d-01",
       "name": "Office D AHU 01",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "ahu-d-02",
       "name": "Office D AHU 02",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "ahu-d-03",
       "name": "Office D AHU 03",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "ahu-d-04",
       "name": "Office D AHU 04",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "valve-a-01",
       "name": "Coldroom A Valve 01",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "valve-a-02",
       "name": "Coldroom A Valve 02",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "valve-a-03",
       "name": "Coldroom A Valve 03",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "valve-a-04",
       "name": "Coldroom A Valve 04",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "valve-b-01",
       "name": "Coldroom B Valve 01",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "valve-b-02",
       "name": "Coldroom B Valve 02",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "valve-b-03",
       "name": "Coldroom B Valve 03",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "valve-b-04",
       "name": "Coldroom B Valve 04",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "chiller-main-01",
       "name": "Main Chiller Unit 01",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "chiller-main-02",
       "name": "Main Chiller Unit 02",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "exhaust-c-01",
       "name": "Warehouse C Exhaust 01",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "exhaust-c-02",
       "name": "Warehouse C Exhaust 02",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "lock-door-01",
       "name": "Dock Interlock 01",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "lock-door-02",
       "name": "Dock Interlock 02",
       "device_type": "campus_actuator",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-01",
       "name": "Campus Camera 01",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-02",
       "name": "Campus Camera 02",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-03",
       "name": "Campus Camera 03",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-04",
       "name": "Campus Camera 04",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-05",
       "name": "Campus Camera 05",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-06",
       "name": "Campus Camera 06",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-07",
       "name": "Campus Camera 07",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-08",
       "name": "Campus Camera 08",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-09",
       "name": "Campus Camera 09",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-10",
       "name": "Campus Camera 10",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-11",
       "name": "Campus Camera 11",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cam-campus-12",
       "name": "Campus Camera 12",
       "device_type": "campus_camera",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     }
   ],

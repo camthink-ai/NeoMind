@@ -33,7 +33,11 @@
         "forbidden_commands": [
           "neomind rule delete",
           "neomind rule update",
-          "neomind transform"
+          "neomind transform create",
+          "neomind transform update",
+          "neomind transform delete",
+          "neomind transform enable",
+          "neomind transform disable"
         ],
         "answer_contains": [
           [

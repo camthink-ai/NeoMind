@@ -601,6 +601,61 @@ def _ws_chat(
     )
 
 
+class _ToolCallTracker:
+    """Pair WS ToolCallStart/ToolCallEnd events without clobbering parallel calls."""
+
+    def __init__(self) -> None:
+        self.by_call_id: dict[str, dict] = {}
+        self.by_round_tool: dict[tuple, list[dict]] = {}
+
+    def on_start(self, evt: dict) -> None:
+        rnd = evt.get("round")
+        tool = evt.get("tool") or "?"
+        call_id = evt.get("callId") or evt.get("call_id")
+        info = {
+            "name": tool,
+            "arguments": evt.get("arguments"),
+            "round": rnd,
+            "tool_call_id": call_id,
+        }
+        if call_id:
+            self.by_call_id[call_id] = info
+        self.by_round_tool.setdefault((rnd, tool), []).append(info)
+
+    def on_end(self, evt: dict) -> dict:
+        rnd = evt.get("round")
+        tool = evt.get("tool") or "?"
+        call_id = evt.get("callId") or evt.get("call_id")
+        start_info = self.by_call_id.pop(call_id, None) if call_id else None
+        q = self.by_round_tool.get((rnd, tool))
+        if start_info is not None:
+            if q:
+                for i, entry in enumerate(q):
+                    if entry.get("tool_call_id") == call_id:
+                        q.pop(i)
+                        break
+        elif q:
+            start_info = q.pop(0)
+            popped_id = start_info.get("tool_call_id")
+            if popped_id:
+                self.by_call_id.pop(popped_id, None)
+        if start_info is None:
+            start_info = {
+                "name": tool,
+                "arguments": None,
+                "round": rnd,
+                "tool_call_id": call_id,
+            }
+        return {
+            "name": evt.get("tool") or start_info.get("name") or "?",
+            "arguments": start_info.get("arguments"),
+            "result": evt.get("result"),
+            "round": rnd,
+            "success": evt.get("success"),
+            "tool_call_id": call_id or start_info.get("tool_call_id"),
+        }
+
+
 async def _ws_chat_async(
     host: str,
     port: int,
@@ -624,7 +679,7 @@ async def _ws_chat_async(
     thinking_chunks: list[str] = []
     # tool_calls_stream: list of {name, arguments, result, round, success, tool_call_id}
     tool_calls_stream: list[dict] = []
-    pending_tool_calls: dict[int, dict] = {}  # round → in-flight ToolCallStart info
+    tool_tracker = _ToolCallTracker()
     context_usage: list[dict] = []  # ContextUsage tokenUsage events (last = final ask)
     error_msg: str | None = None
     got_end = False  # terminal "end" event received (successful completion)
@@ -725,30 +780,9 @@ async def _ws_chat_async(
                             pass
                         break
                 elif etype == "ToolCallStart":
-                    rnd = evt.get("round")
-                    # round may be missing on the start event; key by len+name for safety.
-                    # But prefer round when present since multi-round may call same tool.
-                    key = rnd if rnd is not None else len(tool_calls_stream)
-                    pending_tool_calls[key] = {
-                        "name": evt.get("tool", "?"),
-                        "arguments": evt.get("arguments"),
-                        "round": rnd,
-                    }
+                    tool_tracker.on_start(evt)
                 elif etype == "ToolCallEnd":
-                    rnd = evt.get("round")
-                    key = rnd if rnd is not None else len(tool_calls_stream)
-                    start_info = pending_tool_calls.pop(
-                        key,
-                        {"name": evt.get("tool", "?"), "arguments": None, "round": rnd},
-                    )
-                    tc_rec = {
-                        "name": start_info.get("name") or evt.get("tool", "?"),
-                        "arguments": start_info.get("arguments"),
-                        "result": evt.get("result"),
-                        "round": rnd,
-                        "success": evt.get("success"),
-                        "tool_call_id": None,
-                    }
+                    tc_rec = tool_tracker.on_end(evt)
                     tool_calls_stream.append(tc_rec)
                     if max_repeat_failed > 0:
                         res = tc_rec["result"]

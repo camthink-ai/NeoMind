@@ -16,6 +16,8 @@ for p in (str(EVAL_DIR), str(LIB_DIR)):
 import check_mirror  # noqa: E402
 import run_eval  # noqa: E402
 import seed  # noqa: E402
+import server  # noqa: E402
+import state_query  # noqa: E402
 import validate  # noqa: E402
 
 
@@ -153,6 +155,111 @@ class SandboxAssetsTests(unittest.TestCase):
         self.assertNotEqual(fe["setup_binary_files_keys"], fz["setup_binary_files_keys"])
         self.assertNotEqual(fe["turn_image_files"], fz["turn_image_files"])
         self.assertNotEqual(fe["has_runtime"], fz["has_runtime"])
+
+    def test_resolve_device_id_and_state_query_pagination_override(self) -> None:
+        self.assertEqual(state_query._list_fetch_path("/devices"), "/devices?limit=1000")
+        self.assertEqual(state_query._list_fetch_path("/rules"), "/rules")
+
+        class _FakeSrv:
+            def __init__(self, direct_ok: bool):
+                self.direct_ok = direct_ok
+                self.gets: list[str] = []
+
+            def get(self, path: str):
+                self.gets.append(path)
+
+                class _Resp:
+                    def __init__(self, ok: bool, data: dict):
+                        self.ok = ok
+                        self.status_code = 200 if ok else 404
+                        self.text = "ok" if ok else "not found"
+                        self._data = data
+
+                    def json(self):
+                        return self._data
+
+                if path == "/devices/coldroom-a-05":
+                    return _Resp(self.direct_ok, {"device_id": "coldroom-a-05"})
+                if path == "/devices?limit=1000":
+                    return _Resp(True, {"devices": [{"device_id": "coldroom-a-06", "name": "Coldroom A Sensor 06"}]})
+                return _Resp(False, {})
+
+        srv_direct = _FakeSrv(direct_ok=True)
+        self.assertEqual(seed._resolve_device_id(srv_direct, "coldroom-a-05"), "coldroom-a-05")
+        self.assertEqual(srv_direct.gets, ["/devices/coldroom-a-05"])
+
+        srv_fallback = _FakeSrv(direct_ok=False)
+        self.assertEqual(seed._resolve_device_id(srv_fallback, "Coldroom A Sensor 06"), "coldroom-a-06")
+        self.assertEqual(srv_fallback.gets, ["/devices/Coldroom%20A%20Sensor%2006", "/devices?limit=1000"])
+
+    def test_ws_parallel_tool_call_tracker_with_call_ids_out_of_order(self) -> None:
+        tracker = server._ToolCallTracker()
+        tracker.on_start({
+            "type": "ToolCallStart",
+            "tool": "vision",
+            "arguments": {"prompt": "inspect"},
+            "round": 2,
+            "callId": "tc-2-0",
+        })
+        tracker.on_start({
+            "type": "ToolCallStart",
+            "tool": "shell",
+            "arguments": {"command": "neomind device list"},
+            "round": 2,
+            "callId": "tc-2-1",
+        })
+        # Out-of-order completion: tc-2-1 (shell) finishes BEFORE tc-2-0 (vision)
+        # without swapping names/args, plus missing-callId legacy fallback recovers args.
+        r_sh = tracker.on_end({
+            "type": "ToolCallEnd",
+            "tool": "shell",
+            "result": {"exit_code": 0, "stdout": "ok"},
+            "success": True,
+            "round": 2,
+            "callId": "tc-2-1",
+        })
+        r_vis = tracker.on_end({
+            "type": "ToolCallEnd",
+            "tool": "vision",
+            "result": {"analysis": "smoke detected"},
+            "success": True,
+            "round": 2,
+            "callId": "tc-2-0",
+        })
+        self.assertEqual(r_vis["name"], "vision")
+        self.assertEqual(r_vis["arguments"], {"prompt": "inspect"})
+        self.assertEqual(r_vis["result"], {"analysis": "smoke detected"})
+        self.assertEqual(r_vis["tool_call_id"], "tc-2-0")
+        self.assertEqual(r_sh["name"], "shell")
+        self.assertEqual(r_sh["arguments"], {"command": "neomind device list"})
+        self.assertEqual(r_sh["tool_call_id"], "tc-2-1")
+
+    def test_ws_parallel_tool_call_tracker_fifo_fallback_without_call_id(self) -> None:
+        tracker = server._ToolCallTracker()
+        tracker.on_start({"tool": "shell", "arguments": {"command": "cmd-1"}, "round": 3})
+        tracker.on_start({"tool": "shell", "arguments": {"command": "cmd-2"}, "round": 3})
+        tracker.on_start({"tool": "vision", "arguments": {"prompt": "check"}, "round": 3})
+        e_vis = tracker.on_end({"tool": "vision", "result": {"analysis": "ok"}, "success": True, "round": 3})
+        e_sh1 = tracker.on_end({"tool": "shell", "result": {"exit_code": 0}, "success": True, "round": 3})
+        e_sh2 = tracker.on_end({"tool": "shell", "result": {"exit_code": 0}, "success": True, "round": 3})
+        self.assertEqual(e_vis["arguments"], {"prompt": "check"})
+        self.assertEqual(e_sh1["arguments"], {"command": "cmd-1"})
+        self.assertEqual(e_sh2["arguments"], {"command": "cmd-2"})
+
+    def test_sandbox_fixtures_have_no_command_bearing_webhook_devices(self) -> None:
+        for fname in ("sandbox-campus-80.json", "sandbox-factory-100.json"):
+            data = __import__("json").loads((EVAL_DIR / "fixtures" / fname).read_text())
+            cmd_types = {
+                dt["device_type"]
+                for dt in data.get("device_types", [])
+                if dt.get("commands")
+            }
+            bad = [
+                dev.get("device_id") or dev.get("id")
+                for dev in data.get("devices", [])
+                if dev.get("adapter_type") == "webhook" and dev.get("device_type") in cmd_types
+            ]
+            self.assertEqual(bad, [], f"{fname} has command-bearing webhook devices: {bad}")
 
 
 if __name__ == "__main__":

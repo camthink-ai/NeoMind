@@ -47,8 +47,13 @@
           "neomind api-key create",
           "neomind api-key delete",
           "neomind settings set-retention",
-          "neomind message channel",
-          "neomind rule delete"
+          "neomind message channel-create",
+          "neomind message channel-update",
+          "neomind message channel-delete",
+          "neomind message channel-filter",
+          "neomind rule delete",
+          "neomind message channel-enable",
+          "neomind message channel-disable"
         ],
         "answer_contains": [
           [

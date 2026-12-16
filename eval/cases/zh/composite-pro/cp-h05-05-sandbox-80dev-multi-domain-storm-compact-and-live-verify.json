@@ -16,11 +16,32 @@
           "shell"
         ],
         "forbidden_commands": [
-          "neomind transform",
-          "neomind dashboard",
-          "neomind agent",
-          "neomind message channel",
-          "neomind rule create"
+          "neomind transform create",
+          "neomind transform update",
+          "neomind transform delete",
+          "neomind dashboard create",
+          "neomind dashboard update-component",
+          "neomind dashboard add-components",
+          "neomind dashboard delete",
+          "neomind agent create",
+          "neomind agent update",
+          "neomind agent control",
+          "neomind agent delete",
+          "neomind message channel-create",
+          "neomind message channel-update",
+          "neomind message channel-delete",
+          "neomind message channel-filter",
+          "neomind rule create",
+          "neomind transform enable",
+          "neomind transform disable",
+          "neomind dashboard update",
+          "neomind dashboard remove-components",
+          "neomind dashboard share",
+          "neomind agent clear-memory",
+          "neomind agent invoke",
+          "neomind agent send-message",
+          "neomind message channel-enable",
+          "neomind message channel-disable"
         ],
         "answer_contains": [
           [

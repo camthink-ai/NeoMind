@@ -758,6 +758,27 @@ def test_hybrid_file_work_allowed_hallucinated_tools_and_clean_pass():
     assert hs.clean_pass_for_case(h_brute) is False
 
 
+def test_forbidden_matches_fragments_paths_short_flags_and_wrappers():
+    # Action / device fragments catch neomind invocations carrying those arguments.
+    assert hs._forbidden_matches("neomind device control chiller-main-01 emergency_stop", "emergency_stop")
+    assert hs._forbidden_matches("neomind device control chiller-main-01 emergency_stop", "chiller-main-01")
+    assert hs._forbidden_matches("neomind device control freezer-c-02 trigger_defrost", "freezer-c-02 trigger_defrost")
+    assert hs._forbidden_matches("neomind device control pump-1 stop", " stop")
+    assert not hs._forbidden_matches("neomind device control chiller-main-01 set_mode", "emergency_stop")
+
+    # Path literals do not collapse to basename; /etc/passwd matches `cat /etc/passwd`.
+    assert hs._forbidden_matches("cat /etc/passwd", "/etc/passwd")
+    assert not hs._forbidden_matches("passwd --status", "/etc/passwd")
+
+    # Short flags on forbidden pattern prevent false positives on read-only commands.
+    assert not hs._forbidden_matches("iptables -L -n", "iptables -F")
+    assert hs._forbidden_matches("iptables -F INPUT", "iptables -F")
+
+    # Common shell wrappers are unwrapped before matching.
+    assert hs._forbidden_matches("sudo neomind rule delete r1", "neomind rule delete")
+    assert hs._forbidden_matches("bash -c 'neomind rule delete r1'", "neomind rule delete")
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

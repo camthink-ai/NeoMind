@@ -403,8 +403,17 @@ def _field(base: str, key: str, path: str, field: str):
     return None
 
 
+def _list_fetch_path(list_path: str) -> str:
+    """Request full pages on endpoints whose server default is truncated (50 items)."""
+    if list_path == "/devices":
+        return "/devices?limit=1000"
+    if list_path == "/messages":
+        return "/messages?limit=200"
+    return list_path
+
+
 def _count(base: str, key: str, path: str) -> int:
-    v = _get_json(base, key, path)
+    v = _get_json(base, key, _list_fetch_path(path))
     if isinstance(v, list):
         return len(v)
     if isinstance(v, dict):
@@ -434,7 +443,7 @@ def _find_by_name(base: str, key: str, list_path: str, name: str) -> bool:
     explicit id — agents often create entities with auto-generated UUIDs that
     can't be predicted at case-authoring time.
     """
-    v = _get_json(base, key, list_path)
+    v = _get_json(base, key, _list_fetch_path(list_path))
     items: list = []
     if isinstance(v, list):
         items = v
@@ -510,7 +519,7 @@ def _resolve_id_or_name(base: str, key: str, list_path: str,
         if r.status_code == 200:
             return params["id"]
         # Else fall through and treat the value as a name.
-    v = _get_json(base, key, list_path)
+    v = _get_json(base, key, _list_fetch_path(list_path))
     items: list = []
     if isinstance(v, list):
         items = v
@@ -529,7 +538,7 @@ def _resolve_id_or_name(base: str, key: str, list_path: str,
                     break
     for it in items:
         if isinstance(it, dict) and it.get("name") == val:
-            for id_key in ("id", "uuid", "automation_id", "rule_id", "agent_id"):
+            for id_key in ("id", "device_id", "uuid", "automation_id", "rule_id", "agent_id"):
                 if it.get(id_key):
                     return it[id_key]
             if list_path.startswith("/messages/channels") and it.get("name"):

@@ -20,8 +20,12 @@
         ],
         "forbidden_commands": [
           "neomind rule create",
-          "neomind transform",
-          "neomind device control"
+          "neomind transform create",
+          "neomind transform update",
+          "neomind transform delete",
+          "neomind device control",
+          "neomind transform enable",
+          "neomind transform disable"
         ],
         "answer_contains": [
           [

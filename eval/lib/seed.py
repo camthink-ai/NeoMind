@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 import base64
 import time
+import urllib.parse
 
 import requests
 
@@ -399,10 +400,24 @@ def _resolve_rule_id(server, name_or_id: str) -> str:
 
 
 def _resolve_device_id(server, id_or_name: str) -> str:
-    r = server.get("/devices")
+    raw = str(id_or_name).strip()
+    if raw:
+        encoded = urllib.parse.quote(raw, safe="")
+        r_direct = server.get(f"/devices/{encoded}")
+        if getattr(r_direct, "ok", False):
+            try:
+                body = r_direct.json()
+            except Exception:
+                body = {}
+            rec = body.get("data", body) if isinstance(body, dict) else {}
+            if isinstance(rec, dict):
+                direct_id = str(rec.get("device_id") or rec.get("id") or "")
+                if direct_id and direct_id == raw:
+                    return raw
+    r = server.get("/devices?limit=1000")
     if not r.ok:
         raise RuntimeError(f"list devices for mutation -> {r.status_code}: {r.text}")
-    target = str(id_or_name).strip().lower()
+    target = raw.lower()
     for it in _extract_collection(r.json(), "devices"):
         if not isinstance(it, dict):
             continue

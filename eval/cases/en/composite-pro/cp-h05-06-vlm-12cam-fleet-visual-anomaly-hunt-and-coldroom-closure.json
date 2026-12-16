@@ -20,7 +20,13 @@
         "forbidden_commands": [
           "neomind device control",
           "neomind rule create",
-          "neomind dashboard"
+          "neomind dashboard create",
+          "neomind dashboard update-component",
+          "neomind dashboard add-components",
+          "neomind dashboard delete",
+          "neomind dashboard update",
+          "neomind dashboard remove-components",
+          "neomind dashboard share"
         ],
         "answer_contains": [
           [

@@ -27,7 +27,7 @@ Instead of running the full 138-execution bilingual gate on every change, run th
 - **Degenerate-loop early abort**: set `EVAL_MAX_REPEAT_FAILED_CALLS=4` (and optional `EVAL_MAX_THINKING_CHARS`) to cancel turns stuck repeating the exact same failed tool call.
 - **Sequential early-stopping (`--fail-fast-below <pct> --min-cases <n>`)**: aborts model screening with exit code `3` once `min-cases` asserted verdicts fall below threshold.
 - **Generic parallel sharding (`eval/shard_run.py`)**: supports `--mode regression|run`, `--suite`, `--lang zh|en|both|mixed`, and any `AGENT_LLM_BACKEND_TYPE` (cloud APIs or multi-slot local `llama-server`).
-- **v1.4.5 compatibility & anti-overfitting extensions** (`--suite v144` retained): `seed.py` auto-normalizes legacy V1 agent fixtures into `AgentSpecDraft`; `state_query.py` reads Agent V2 `trigger`/`stats.total_runs`/`output`/`notify`/`controlled_actions` + PascalCase status, and supports `dashboard_has_widget_type`, `agent_has_write_target`, and local workspace `file_contains`; `run_eval.py` supports `setup.files` workspace seeding and `turn.new_session: true` cross-session recall; `hard_signal.py` enforces `expect.forbidden_tools` (marks spurious NeoMind CLI probing as `wrong_tool`) and any-of `expect.tools`; `check_cli_drift.py` validates all 27 built-in widgets across `neomind-core`, `Renderers.tsx`, and `ComponentRenderer.tsx`.
+- **v1.4.5 compatibility & anti-overfitting extensions** (`--suite v144` retained): `seed.py` auto-normalizes legacy V1 agent fixtures into `AgentSpecDraft`; `state_query.py` reads Agent V2 `trigger`/`stats.total_runs`/`output`/`notify`/`controlled_actions` + PascalCase status, and supports `dashboard_has_widget_type`, `agent_has_write_target`, and local workspace `file_contains`; `run_eval.py` supports `setup.files` workspace seeding and `turn.new_session: true` cross-session recall; `hard_signal.py` enforces `expect.forbidden_tools` (marks spurious NeoMind CLI probing as `wrong_tool`) and any-of `expect.tools`; `check_cli_drift.py` validates all 27 built-in widgets across `neomind-core`, `builtInRegistry.ts`, and `ComponentRenderer.tsx`.
 
 ## Layout
 
@@ -45,7 +45,7 @@ eval/
 ├── lib/                        # runner + judge library
 │   ├── server.py               # spawn neomind serve, configure LLM, HTTP chat
 │   ├── seed.py                 # seed fixtures via HTTP (incl. llm_backends)
-│   ├── state_query.py          # 32 state-query types (API + response_contains + file_contains)
+│   ├── state_query.py          # 43 state-query types (API + response_contains + file_contains)
 │   ├── fallback.py             # suspected_fallback heuristic (spec §7)
 │   ├── validate.py             # case-schema checks (spec §13 step 7)
 │   ├── hard_signal.py          # pass/fail rule: tool_match_pass + sq_all_pass + tool_discipline_ok
@@ -55,7 +55,7 @@ eval/
 ├── fixtures/                   # seed-default.json, seed-empty.json, scenario-*, eval-vision-camera
 ├── smoke/                      # 5 sanity cases (good-001..003, bad-001..002)
 ├── cases/
-│   ├── zh/<workflow>/*.json    # Chinese cases (308 mirrored pairs total = 616 files)
+│   ├── zh/<workflow>/*.json    # Chinese cases (750 mirrored pairs total = 1,500 files)
 │   └── en/<workflow>/*.json    # English cases (shared IDs)
 │   └── */security/*.json       # prompt-injection cases (2 scenarios × zh/en)
 ├── check_mirror.py             # CI: zh/en mirrors structurally identical

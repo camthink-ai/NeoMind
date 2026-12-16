@@ -43,7 +43,7 @@ def _bin() -> str | None:
 
 
 CORE_WIDGETS = HERE.parent / "crates" / "neomind-core" / "src" / "dashboard.rs"
-RENDERERS = HERE.parent / "web" / "src" / "pages" / "dashboard-components" / "Renderers.tsx"
+BUILTIN_REGISTRY = HERE.parent / "web" / "src" / "pages" / "dashboard-components" / "builtInRegistry.ts"
 COMPONENT_RENDERER = (
     HERE.parent / "web" / "src" / "components" / "dashboard" / "registry" / "ComponentRenderer.tsx"
 )
@@ -56,13 +56,13 @@ def extract_core_widget_types() -> list[str]:
 
 
 def extract_frontend_widget_types() -> list[str]:
-    """All built-in frontend widget types across Renderers.tsx and ComponentRenderer.tsx.
+    """All built-in frontend widget types across builtInRegistry.ts and ComponentRenderer.tsx.
 
-    Sync built-ins live in `builtInTypes` (Renderers.tsx); lazy built-in AI
+    Sync built-ins live in `builtInTypes` (builtInRegistry.ts); lazy built-in AI
     widgets (`agent-monitor-widget`, `ai-analyst`) live in `businessComponentMap`
     (ComponentRenderer.tsx). Their union must match core `BUILTIN_WIDGET_TYPES`.
     """
-    src = RENDERERS.read_text()
+    src = BUILTIN_REGISTRY.read_text()
     start = src.find("builtInTypes")
     # exact array span: builtInTypes ... ] — a wide window once matched the
     # bare word 'undefined' and false-alarmed the gate
@@ -103,7 +103,7 @@ def check_widget_type_sources(manifest: dict) -> list[str]:
         only_front = sorted(set(front) - set(core))
         only_core = sorted(set(core) - set(front))
         problems.append(
-            f"widget types: Renderers.tsx != core BUILTIN_WIDGET_TYPES "
+            f"widget types: builtInRegistry.ts != core BUILTIN_WIDGET_TYPES "
             f"(only-frontend={only_front}, only-core={only_core})")
     if sorted(frozen) != core:
         problems.append(

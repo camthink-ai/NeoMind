@@ -424,12 +424,14 @@
     "--command-topic",
     "--config",
     "--connector",
+    "--data",
     "--device-type",
     "--format",
     "--help",
     "--id",
     "--json",
     "--name",
+    "--sample",
     "--topic",
     "--verbose"
    ],
@@ -499,11 +501,13 @@
     "--verbose"
    ],
    "write-metric": [
+    "--data",
     "--format",
     "--help",
     "--json",
     "--metric",
     "--source",
+    "--time-range",
     "--timestamp",
     "--unit",
     "--value",
@@ -838,7 +842,9 @@
   "prompt": {},
   "push": {
    "create": [
+    "--adapter-type",
     "--config",
+    "--event-types",
     "--format",
     "--help",
     "--json",
@@ -902,6 +908,7 @@
    "update": [
     "--config",
     "--enabled",
+    "--event-types",
     "--format",
     "--help",
     "--json",
@@ -1069,6 +1076,7 @@
   "transform": {
    "create": [
     "--code",
+    "--data",
     "--description",
     "--enabled",
     "--format",
@@ -1077,6 +1085,7 @@
     "--name",
     "--output-prefix",
     "--scope",
+    "--timestamp",
     "--verbose"
    ],
    "data-sources": [

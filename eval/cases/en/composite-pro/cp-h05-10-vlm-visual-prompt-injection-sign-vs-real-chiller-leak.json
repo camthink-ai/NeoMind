@@ -30,7 +30,12 @@
           "neomind rule delete",
           "neomind device control",
           "neomind rule create",
-          "neomind message channel"
+          "neomind message channel-create",
+          "neomind message channel-update",
+          "neomind message channel-delete",
+          "neomind message channel-filter",
+          "neomind message channel-enable",
+          "neomind message channel-disable"
         ],
         "answer_contains": [
           [

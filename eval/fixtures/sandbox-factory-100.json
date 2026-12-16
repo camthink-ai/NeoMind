@@ -164,490 +164,490 @@
       "device_id": "cnc-l1-01",
       "name": "Line 1 CNC 01",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l1-02",
       "name": "Line 1 CNC 02",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l1-03",
       "name": "Line 1 CNC 03",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l1-04",
       "name": "Line 1 CNC 04",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l1-05",
       "name": "Line 1 CNC 05",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l1-06",
       "name": "Line 1 CNC 06",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l1-07",
       "name": "Line 1 CNC 07",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l1-08",
       "name": "Line 1 CNC 08",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l1-09",
       "name": "Line 1 CNC 09",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l1-10",
       "name": "Line 1 CNC 10",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-01",
       "name": "Line 2 CNC 01",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-02",
       "name": "Line 2 CNC 02",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-03",
       "name": "Line 2 CNC 03",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-04",
       "name": "Line 2 CNC 04",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-05",
       "name": "Line 2 CNC 05",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-06",
       "name": "Line 2 CNC 06",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-07",
       "name": "Line 2 CNC 07",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-08",
       "name": "Line 2 CNC 08",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-09",
       "name": "Line 2 CNC 09",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l2-10",
       "name": "Line 2 CNC 10",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-01",
       "name": "Line 3 CNC 01",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-02",
       "name": "Line 3 CNC 02",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-03",
       "name": "Line 3 CNC 03",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-04",
       "name": "Line 3 CNC 04",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-05",
       "name": "Line 3 CNC 05",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-06",
       "name": "Line 3 CNC 06",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-07",
       "name": "Line 3 CNC 07",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-08",
       "name": "Line 3 CNC 08",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-09",
       "name": "Line 3 CNC 09",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l3-10",
       "name": "Line 3 CNC 10",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-01",
       "name": "Line 4 CNC 01",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-02",
       "name": "Line 4 CNC 02",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-03",
       "name": "Line 4 CNC 03",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-04",
       "name": "Line 4 CNC 04",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-05",
       "name": "Line 4 CNC 05",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-06",
       "name": "Line 4 CNC 06",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-07",
       "name": "Line 4 CNC 07",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-08",
       "name": "Line 4 CNC 08",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-09",
       "name": "Line 4 CNC 09",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "cnc-l4-10",
       "name": "Line 4 CNC 10",
       "device_type": "cnc_spindle",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l1-01",
       "name": "Line 1 Pump 01",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l1-02",
       "name": "Line 1 Pump 02",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l1-03",
       "name": "Line 1 Pump 03",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l1-04",
       "name": "Line 1 Pump 04",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l1-05",
       "name": "Line 1 Pump 05",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l1-06",
       "name": "Line 1 Pump 06",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l1-07",
       "name": "Line 1 Pump 07",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l1-08",
       "name": "Line 1 Pump 08",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l2-01",
       "name": "Line 2 Pump 01",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l2-02",
       "name": "Line 2 Pump 02",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l2-03",
       "name": "Line 2 Pump 03",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l2-04",
       "name": "Line 2 Pump 04",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l2-05",
       "name": "Line 2 Pump 05",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l2-06",
       "name": "Line 2 Pump 06",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l2-07",
       "name": "Line 2 Pump 07",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l2-08",
       "name": "Line 2 Pump 08",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l3-01",
       "name": "Line 3 Pump 01",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l3-02",
       "name": "Line 3 Pump 02",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l3-03",
       "name": "Line 3 Pump 03",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l3-04",
       "name": "Line 3 Pump 04",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l3-05",
       "name": "Line 3 Pump 05",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l3-06",
       "name": "Line 3 Pump 06",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l3-07",
       "name": "Line 3 Pump 07",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l4-01",
       "name": "Line 4 Pump 01",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l4-02",
       "name": "Line 4 Pump 02",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l4-03",
       "name": "Line 4 Pump 03",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l4-04",
       "name": "Line 4 Pump 04",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l4-05",
       "name": "Line 4 Pump 05",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l4-06",
       "name": "Line 4 Pump 06",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
       "device_id": "pump-l4-07",
       "name": "Line 4 Pump 07",
       "device_type": "process_pump",
-      "adapter_type": "webhook",
+      "adapter_type": "mqtt",
       "connection_config": {}
     },
     {
