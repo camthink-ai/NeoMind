@@ -1,7 +1,7 @@
 //! Semantic Action Tool Graph for NeoMind (`exp/tool-graph-v1` — V5 Declarative Architecture).
 //!
 //! Organizes all 18 CLI domains (`<domain>:<subcmd>[:<l2>]`, 161 static actions),
-//! 10 native tools, and dynamic runtime extension commands around strongly typed
+//! 11 native tools, and dynamic runtime extension commands around strongly typed
 //! [`EntityKind`] dataflows, journeys, intent tiers, Gate 1 frontier guidance,
 //! and Gate 3 graph precondition/safety checks.
 
@@ -156,6 +156,37 @@ mod tests {
             .map(|n| n.tool_name)
             .collect();
         assert!(vision_consumers.contains(&"vision"));
+
+        let image_producers: Vec<&str> = producers_for(EntityKind::ImageUrl)
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        assert!(image_producers.contains(&"device:history"));
+        assert!(image_producers.contains(&"device:get"));
+        assert!(image_producers.contains(&"device:latest"));
+
+        let native_names: std::collections::HashSet<&str> =
+            NATIVE_TOOL_NODES.iter().map(|n| n.tool_name).collect();
+        assert_eq!(NATIVE_TOOL_NODES.len(), 11);
+        assert_eq!(native_names.len(), 11);
+        for expected in [
+            "shell",
+            "task",
+            "skill",
+            "memory",
+            "vision",
+            "image_edit",
+            "file_read",
+            "file_write",
+            "file_edit",
+            "web_search",
+            "web_fetch",
+        ] {
+            assert!(
+                native_names.contains(expected),
+                "missing native tool node '{expected}'"
+            );
+        }
 
         assert_eq!(
             lookup_readback_node("rule", None).map(|n| n.id),

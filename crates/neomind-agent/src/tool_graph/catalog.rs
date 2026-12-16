@@ -1,5 +1,5 @@
 //! Static Semantic Action catalog aligned with `neomind-cli-ops` `Args::command()`,
-//! 10 native tools, and runtime dynamic extension node mounting.
+//! 11 native tools, and runtime dynamic extension node mounting.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -109,7 +109,7 @@ pub const CORE_ACTION_NODES: &[ActionNode] = &[
         IntentTier::T1ReadOnlyTriage,
         ActionEffect::Read,
         [EntityKind::DeviceId, EntityKind::MetricField],
-        [],
+        [EntityKind::ImageUrl],
         "neomind device history <id> --metric <field> --time-range 24h",
         None
     ),
@@ -2047,7 +2047,7 @@ pub const CORE_ACTION_NODES: &[ActionNode] = &[
     ),
 ];
 
-/// All 10 native tools registered in NeoMind alongside CLI semantic actions.
+/// All 11 native tools registered in NeoMind alongside CLI semantic actions.
 pub const NATIVE_TOOL_NODES: &[NativeToolNode] = &[
     NativeToolNode {
         id: "native:shell",
@@ -2056,6 +2056,14 @@ pub const NATIVE_TOOL_NODES: &[NativeToolNode] = &[
         min_tier: IntentTier::T1ReadOnlyTriage,
         consumes: &[],
         produces: &[EntityKind::CachedRef],
+    },
+    NativeToolNode {
+        id: "native:task",
+        tool_name: "task",
+        effect: ActionEffect::Write,
+        min_tier: IntentTier::T1ReadOnlyTriage,
+        consumes: &[],
+        produces: &[],
     },
     NativeToolNode {
         id: "native:skill",
