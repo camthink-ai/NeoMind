@@ -2086,7 +2086,7 @@ mod tests {
     /// A streaming install's RSS delta is far below the package size; an
     /// in-memory install would spike by ~3x the package size and fail.
     #[test]
-    #[ignore]
+    #[ignore = "allocates 150 MB temp .nep package to verify streaming RSS footprint"]
     fn test_install_from_file_memory_footprint() {
         use std::io::Write;
         let platform = detect_platform();
@@ -2158,7 +2158,7 @@ mod tests {
     /// extract). Proves the async path also streams — a 150 MB upload must
     /// not spike RSS the way the old read_to_end + Cursor did.
     #[tokio::test]
-    #[ignore]
+    #[ignore = "allocates 150 MB temp .nep package to verify streaming RSS footprint"]
     async fn test_upload_path_memory_footprint() {
         use std::io::Write;
         let platform = detect_platform();

@@ -8,7 +8,7 @@
 //! 3. Ultra-small model (`lfm2.5-2.6b:latest`) spot-check comparing Chat Agent writeback + Dashboard creation capability.
 //!
 //! Run manually with:
-//! `cargo test -p neomind-api --test live_small_model_chat_agent_dashboard_e2e -- --ignored --nocapture --test-threads=1`
+//! `cargo test -p neomind-api --features live-eval --test live_small_model_chat_agent_dashboard_e2e -- --ignored --nocapture --test-threads=1`
 
 use std::collections::HashSet;
 use std::sync::Arc;

@@ -342,6 +342,9 @@ pub struct CreateDashboardRequest {
     pub settings: Option<DashboardSettingsDTO>,
     #[serde(default)]
     pub template: Option<String>,
+    /// Allow creating a dashboard with the same normalized name as an existing one.
+    #[serde(default)]
+    pub allow_duplicate: bool,
 }
 
 #[derive(utoipa::ToSchema, Debug, Clone, Serialize, Deserialize)]
@@ -1297,6 +1300,31 @@ pub async fn get_dashboard_handler(
     ok(stored_to_api(&dashboard))
 }
 
+/// Normalize a dashboard name for duplicate-creation detection (case-insensitive,
+/// treating runs of whitespace / `-` / `_` equivalently so e.g.
+/// `"Greenhouse-Canopy-Board"` collides with `"Greenhouse Canopy Board"`).
+fn normalize_dashboard_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut last_space = true;
+    for ch in name.chars() {
+        if ch.is_whitespace() || ch == '-' || ch == '_' {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            last_space = false;
+        }
+    }
+    if last_space && out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
 /// Create a new dashboard
 #[utoipa::path(
     post,
@@ -1311,6 +1339,23 @@ pub async fn create_dashboard_handler(
     State(state): State<ServerState>,
     Json(req): Json<CreateDashboardRequest>,
 ) -> HandlerResult<Dashboard> {
+    let norm_name = normalize_dashboard_name(&req.name);
+    if !req.allow_duplicate && !norm_name.is_empty() {
+        let existing_all = state
+            .dashboard_store
+            .list_all()
+            .map_err(|e| ErrorResponse::internal(format!("Failed to list dashboards: {}", e)))?;
+        if let Some(dup) = existing_all
+            .iter()
+            .find(|d| normalize_dashboard_name(&d.name) == norm_name)
+        {
+            return Err(ErrorResponse::conflict(format!(
+                "Dashboard '{}' already exists (id: {}). Use `neomind dashboard add-components {}` or `neomind dashboard update-component {} --component-id <CID>` to modify it instead of creating a duplicate (pass allow_duplicate=true only if a separate copy is truly intended).",
+                dup.name, dup.id, dup.id, dup.id
+            )));
+        }
+    }
+
     let id = format!("dashboard_{}", uuid::Uuid::new_v4());
     let now = chrono::Utc::now().timestamp();
 
@@ -4316,5 +4361,17 @@ mod dto_contract_tests {
                 metric
             );
         }
+    }
+
+    #[test]
+    fn normalize_dashboard_name_matches_hyphens_underscores_and_case() {
+        assert_eq!(
+            super::normalize_dashboard_name("Greenhouse-Canopy-Board"),
+            super::normalize_dashboard_name("Greenhouse Canopy Board")
+        );
+        assert_eq!(
+            super::normalize_dashboard_name("  factory_100__overview "),
+            "factory 100 overview"
+        );
     }
 }

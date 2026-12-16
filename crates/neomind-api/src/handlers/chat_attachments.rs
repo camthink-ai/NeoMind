@@ -132,6 +132,7 @@ pub struct ChatAttachment {
 #[derive(Debug, Clone)]
 struct PendingToolCall {
     tool: String,
+    call_id: Option<String>,
     arguments: Value,
 }
 
@@ -194,20 +195,35 @@ fn is_resumed_operation_result(parsed: Option<&Value>, raw_result: &str) -> bool
     let Some(v) = parsed else {
         // Fallback when a large cached/resumed result was truncated before closing `}`.
         let compact: String = raw_result.chars().filter(|c| !c.is_whitespace()).collect();
-        return compact.contains("\"_operation_resume\":true")
+        if compact.contains("\"_operation_resume\":true")
             || compact.contains("\"_not_reexecuted\":true")
-            || compact.contains("\"_reused\":");
+        {
+            return true;
+        }
+        if let Some(pos) = compact.find("\"_reused\":") {
+            let rest = &compact[pos + "\"_reused\":".len()..];
+            return rest.starts_with("true")
+                || rest.starts_with('{')
+                || rest.starts_with('[')
+                || (rest.starts_with('"') && !rest.starts_with("\"\""));
+        }
+        return false;
     };
     let flag_true = |obj: &Value, key: &str| obj.get(key).and_then(Value::as_bool) == Some(true);
-    let has_non_null = |obj: &Value, key: &str| obj.get(key).is_some_and(|x| !x.is_null());
+    let reused_active = |obj: &Value| match obj.get("_reused") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(m)) => !m.is_empty(),
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|x| x != 0.0),
+        _ => false,
+    };
     let data = v.get("data");
     flag_true(v, "_operation_resume")
         || flag_true(v, "_not_reexecuted")
-        || has_non_null(v, "_reused")
+        || reused_active(v)
         || data.is_some_and(|d| {
-            flag_true(d, "_operation_resume")
-                || flag_true(d, "_not_reexecuted")
-                || has_non_null(d, "_reused")
+            flag_true(d, "_operation_resume") || flag_true(d, "_not_reexecuted") || reused_active(d)
         })
 }
 
@@ -234,17 +250,45 @@ impl TurnAttachmentCollector {
     }
 
     pub fn record_tool_start(&mut self, tool: &str, arguments: &Value) {
+        self.record_tool_start_with_id(tool, None, arguments);
+    }
+
+    pub fn record_tool_start_with_id(
+        &mut self,
+        tool: &str,
+        call_id: Option<&str>,
+        arguments: &Value,
+    ) {
         self.in_flight.push(PendingToolCall {
             tool: tool.to_string(),
+            call_id: call_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             arguments: arguments.clone(),
         });
     }
 
     pub fn record_tool_end(&mut self, tool: &str, result: &str, success: bool) {
-        let args = self
-            .in_flight
-            .iter()
-            .position(|p| p.tool == tool)
+        self.record_tool_end_with_id(tool, None, result, success);
+    }
+
+    pub fn record_tool_end_with_id(
+        &mut self,
+        tool: &str,
+        call_id: Option<&str>,
+        result: &str,
+        success: bool,
+    ) {
+        let normalized_id = call_id.map(str::trim).filter(|s| !s.is_empty());
+        let matched_idx = normalized_id
+            .and_then(|cid| {
+                self.in_flight
+                    .iter()
+                    .position(|p| p.call_id.as_deref() == Some(cid))
+            })
+            .or_else(|| self.in_flight.iter().position(|p| p.tool == tool));
+        let args = matched_idx
             .map(|idx| self.in_flight.remove(idx).arguments)
             .unwrap_or(Value::Null);
 
@@ -2005,15 +2049,17 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
                     cur.push(c);
                 }
                 '\\' => {
-                    cur.push(c);
                     if let Some(next) = chars.next() {
                         if next == '\n' {
                             // POSIX line continuation outside quotes
                         } else if next == '\r' && matches!(chars.peek(), Some('\n')) {
                             chars.next();
                         } else {
+                            cur.push(c);
                             cur.push(next);
                         }
+                    } else {
+                        cur.push(c);
                     }
                 }
                 ';' | '\n' => push_shell_segment(&mut segments, &mut cur),
@@ -3479,5 +3525,69 @@ mod tests {
         let res6 = finalize_turn_attachments(&state, c6, "Found").await;
         assert_eq!(res6.len(), 1);
         assert_eq!(res6[0].image_url.as_deref(), Some(cam1));
+
+        // 1. Out-of-order parallel tool completion pairs by call_id instead of FIFO by name.
+        let cam2 = "/api/images/cam2/image/200.jpg";
+        seed_served_images(&state.data_dir, &[cam2]);
+        let mut parallel = TurnAttachmentCollector::new();
+        parallel.record_tool_start_with_id(
+            "shell",
+            Some("tc-1"),
+            &json!({"command": "neomind device list --json"}),
+        );
+        parallel.record_tool_start_with_id(
+            "shell",
+            Some("tc-2"),
+            &json!({"command": "neomind device get cam2 --json"}),
+        );
+        // tc-2 finishes first; previously paired with `device list` args and got dropped!
+        parallel.record_tool_end_with_id(
+            "shell",
+            Some("tc-2"),
+            &json!({"exit_code": 0, "stdout": format!("{{\"image\":\"{cam2}\"}}")}).to_string(),
+            true,
+        );
+        parallel.record_tool_end_with_id(
+            "shell",
+            Some("tc-1"),
+            &json!({"exit_code": 0, "stdout": format!("{{\"devices\":[{{\"image\":\"{cam1}\"}}]}}" )}).to_string(),
+            true,
+        );
+        let par_res = finalize_turn_attachments(&state, parallel, "Found cam2").await;
+        let par_urls: Vec<&str> = par_res
+            .iter()
+            .filter_map(|a| a.image_url.as_deref())
+            .collect();
+        assert_eq!(par_urls, vec![cam2]);
+
+        // 2. POSIX backslash-newline continuations preserve verb classification.
+        assert_eq!(
+            split_shell_segments("neomind device \\\n  list --json"),
+            vec!["neomind device   list --json"]
+        );
+        assert!(should_skip_shell_image_extraction(
+            "neomind device \\\r\n  list --json"
+        ));
+        assert!(!should_skip_shell_image_extraction(
+            "neomind device \\\n  get cam1 --json"
+        ));
+
+        // 3. `_reused: false` / `_reused: ""` are not treated as resumed operations.
+        assert!(!is_resumed_operation_result(
+            Some(&json!({"_reused": false})),
+            ""
+        ));
+        assert!(!is_resumed_operation_result(
+            Some(&json!({"data": {"_reused": ""}})),
+            ""
+        ));
+        assert!(!is_resumed_operation_result(
+            None,
+            "{\"_reused\": false, \"output\": "
+        ));
+        assert!(is_resumed_operation_result(
+            None,
+            "{\"_reused\": true, \"output\": "
+        ));
     }
 }

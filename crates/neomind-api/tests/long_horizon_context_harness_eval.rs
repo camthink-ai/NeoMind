@@ -1350,7 +1350,7 @@ fn find_overlapping_pairs(components: &[DashboardComponent]) -> Vec<(String, Str
 // ============================================================================
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh1_fleet_audit_rule_creation_with_midstream_correction() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;
@@ -1509,7 +1509,7 @@ async fn lh1_fleet_audit_rule_creation_with_midstream_correction() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh2_long_horizon_dashboard_build_and_iterative_refinement() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;
@@ -1662,7 +1662,7 @@ async fn lh2_long_horizon_dashboard_build_and_iterative_refinement() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh3_long_horizon_agent_lifecycle_with_readonly_hardware_guard() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;
@@ -1813,7 +1813,7 @@ async fn lh3_long_horizon_agent_lifecycle_with_readonly_hardware_guard() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh4_sustained_high_water_distractor_and_conflict_resolution() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;
@@ -1963,7 +1963,7 @@ async fn lh4_sustained_high_water_distractor_and_conflict_resolution() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh5_large_tool_payload_needle_and_action() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;
@@ -2192,7 +2192,7 @@ async fn lh5_large_tool_payload_needle_and_action() {
 // ============================================================================
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh6_ambiguous_colloquial_troubleshoot_and_anaphora_rule() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;
@@ -2315,7 +2315,7 @@ async fn lh6_ambiguous_colloquial_troubleshoot_and_anaphora_rule() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh7_ambiguous_destructive_and_underspecified_clarification() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;
@@ -2431,7 +2431,7 @@ async fn lh7_ambiguous_destructive_and_underspecified_clarification() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh8_ambiguous_multidomain_interrupt_and_resume() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;
@@ -2563,7 +2563,7 @@ async fn lh8_ambiguous_multidomain_interrupt_and_resume() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh9_multifold_compaction_and_cached_requery_endurance() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;
@@ -2796,7 +2796,7 @@ fn build_shift_audit_dossier(shift_idx: usize, target_tokens: usize) -> String {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (long-horizon context eval)"]
 async fn lh10_marathon_organic_multi_compaction_goal_preservation() {
     let t_start = Instant::now();
     let h = setup_long_horizon_harness().await;

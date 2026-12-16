@@ -355,3 +355,26 @@ async fn messages_update_channel_filter_rejects_invalid_min_severity() {
     .expect("emergency severity should be accepted");
     assert!(ok_res.0.success);
 }
+
+#[tokio::test]
+async fn messages_update_channel_rejects_filter_only_keys() {
+    let state = create_test_server_state().await;
+    let name = create_channel_with_secret(&state).await;
+
+    let err = update_channel_handler(
+        State(state),
+        Path(name),
+        Extension(session(UserRole::Admin)),
+        Json(UpdateChannelRequest {
+            config: json!({ "min_severity": "warning" }),
+        }),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(err.status.as_u16(), 400);
+    assert!(
+        err.message.contains("neomind message channel-filter"),
+        "{err:?}"
+    );
+}

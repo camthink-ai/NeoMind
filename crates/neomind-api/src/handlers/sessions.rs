@@ -19,6 +19,61 @@ use tracing::info;
 use neomind_agent::{AgentEvent, AgentMessage};
 use neomind_storage::{PendingStreamState, StreamStage};
 
+/// Send an event over `tx`, failing over onto `session_push_tx` if the
+/// WebSocket consumer has detached so reconnected clients do not miss frames.
+async fn send_stream_or_push(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &super::ServerState,
+    session_id: &str,
+    client_detached: &mut bool,
+    json_payload: String,
+) {
+    if !*client_detached
+        && tx
+            .send(StreamEvent {
+                json: json_payload.clone(),
+            })
+            .await
+            .is_err()
+    {
+        *client_detached = true;
+    }
+    if *client_detached {
+        let _ = state
+            .agents
+            .session_push_tx
+            .send(crate::server::state::SessionPushEvent {
+                session_id: session_id.to_string(),
+                json: json_payload,
+            });
+    }
+}
+
+/// Send an event from a spawned helper task; falls back to `session_push_tx`
+/// whenever the socket-facing channel `tx` is closed.
+async fn send_spawned_stream_or_push(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &super::ServerState,
+    session_id: &str,
+    json_payload: String,
+) {
+    if tx
+        .send(StreamEvent {
+            json: json_payload.clone(),
+        })
+        .await
+        .is_err()
+    {
+        let _ = state
+            .agents
+            .session_push_tx
+            .send(crate::server::state::SessionPushEvent {
+                session_id: session_id.to_string(),
+                json: json_payload,
+            });
+    }
+}
+
 /// Stream event sent from the LLM processing task to the WebSocket handler.
 #[derive(Debug, Clone)]
 struct StreamEvent {
@@ -236,7 +291,11 @@ async fn process_stream_to_channel(
                             }
                             pending_state.current_round = pending_state.current_round.max(r_u32);
                         }
-                        attachment_collector.record_tool_start(tool, arguments);
+                        attachment_collector.record_tool_start_with_id(
+                            tool,
+                            call_id.as_deref(),
+                            arguments,
+                        );
                         // Pending snapshot: register the call so a restored
                         // bubble shows the tool process (result arrives on End).
                         pending_state.push_tool_call(json!({
@@ -298,7 +357,12 @@ async fn process_stream_to_channel(
                         if let Some(r) = adjusted_round {
                             max_seen_round = max_seen_round.max(r);
                         }
-                        attachment_collector.record_tool_end(tool, result, *success);
+                        attachment_collector.record_tool_end_with_id(
+                            tool,
+                            call_id.as_deref(),
+                            result,
+                            *success,
+                        );
                         pending_state.complete_tool_call_with_meta(
                             tool,
                             adjusted_round.map(|r| r as u32),
@@ -490,36 +554,48 @@ async fn process_stream_to_channel(
                                 pending_state.rotate_round(pending_round);
                                 pending_round += 1;
                                 save_pending_now(&pending_state);
-                                if !client_detached
-                                    && tx
-                                        .send(StreamEvent {
-                                            json: json!({
-                                                "type": "intermediate_end",
-                                                "sessionId": session_id,
-                                            })
-                                            .to_string(),
-                                        })
-                                        .await
-                                        .is_err()
-                                {
-                                    client_detached = true;
-                                }
+                                send_stream_or_push(
+                                    &tx,
+                                    &state,
+                                    &session_id,
+                                    &mut client_detached,
+                                    json!({
+                                        "type": "intermediate_end",
+                                        "sessionId": session_id,
+                                    })
+                                    .to_string(),
+                                )
+                                .await;
 
                                 let (started_tx, started_rx) =
                                     tokio::sync::oneshot::channel::<()>();
                                 let notify_session_id = session_id.clone();
                                 let notify_tx = tx.clone();
+                                let notify_state = state.clone();
+                                let notify_detached = client_detached;
                                 let notify_task = tokio::spawn(async move {
                                     if started_rx.await.is_ok() {
                                         let event = json!({
                                             "type": "ContextCompacting",
                                             "sessionId": notify_session_id,
-                                        });
-                                        let _ = notify_tx
-                                            .send(StreamEvent {
-                                                json: event.to_string(),
-                                            })
+                                        })
+                                        .to_string();
+                                        if notify_detached {
+                                            let _ = notify_state.agents.session_push_tx.send(
+                                                crate::server::state::SessionPushEvent {
+                                                    session_id: notify_session_id,
+                                                    json: event,
+                                                },
+                                            );
+                                        } else {
+                                            send_spawned_stream_or_push(
+                                                &notify_tx,
+                                                &notify_state,
+                                                &notify_session_id,
+                                                event,
+                                            )
                                             .await;
+                                        }
                                         true
                                     } else {
                                         false
@@ -560,24 +636,25 @@ async fn process_stream_to_channel(
                                     end_reason_override = Some(
                                         neomind_agent::agent::task_continuity::StreamEndReason::Cancelled,
                                     );
-                                    if started_sent && !client_detached {
-                                        let _ = tx
-                                            .send(StreamEvent {
-                                                json: json!({
-                                                    "type": "ContextCompacted",
-                                                    "sessionId": session_id,
-                                                    "summarizedMessages": 0,
-                                                })
-                                                .to_string(),
+                                    if started_sent {
+                                        send_stream_or_push(
+                                            &tx,
+                                            &state,
+                                            &session_id,
+                                            &mut client_detached,
+                                            json!({
+                                                "type": "ContextCompacted",
+                                                "sessionId": session_id,
+                                                "summarizedMessages": 0,
                                             })
-                                            .await;
+                                            .to_string(),
+                                        )
+                                        .await;
                                     }
                                 } else if let Some(res) = sum_result {
                                     match res {
                                         Ok(outcome) => {
-                                            if (outcome.summarized_messages > 0 || started_sent)
-                                                && !client_detached
-                                            {
+                                            if outcome.summarized_messages > 0 || started_sent {
                                                 let mut event = json!({
                                                     "type": "ContextCompacted",
                                                     "sessionId": session_id,
@@ -587,15 +664,14 @@ async fn process_stream_to_channel(
                                                 if let Some(usage) = outcome.token_usage {
                                                     event["tokenUsage"] = json!(usage);
                                                 }
-                                                if tx
-                                                    .send(StreamEvent {
-                                                        json: event.to_string(),
-                                                    })
-                                                    .await
-                                                    .is_err()
-                                                {
-                                                    client_detached = true;
-                                                }
+                                                send_stream_or_push(
+                                                    &tx,
+                                                    &state,
+                                                    &session_id,
+                                                    &mut client_detached,
+                                                    event.to_string(),
+                                                )
+                                                .await;
                                             }
                                             if outcome.summarized_messages > 0 {
                                                 // Clear any leftover truncation-feedback flag from
@@ -653,18 +729,21 @@ async fn process_stream_to_channel(
                                                 error = %e,
                                                 "Inline auto-compaction failed before ReAct resume"
                                             );
-                                            if started_sent && !client_detached {
-                                                let _ = tx
-                                                    .send(StreamEvent {
-                                                        json: json!({
-                                                            "type": "ContextCompacted",
-                                                            "sessionId": session_id,
-                                                            "summarizedMessages": 0,
-                                                            "failed": true,
-                                                        })
-                                                        .to_string(),
+                                            if started_sent {
+                                                send_stream_or_push(
+                                                    &tx,
+                                                    &state,
+                                                    &session_id,
+                                                    &mut client_detached,
+                                                    json!({
+                                                        "type": "ContextCompacted",
+                                                        "sessionId": session_id,
+                                                        "summarizedMessages": 0,
+                                                        "failed": true,
                                                     })
-                                                    .await;
+                                                    .to_string(),
+                                                )
+                                                .await;
                                             }
                                         }
                                     }
@@ -703,17 +782,21 @@ async fn process_stream_to_channel(
                                     tokio::sync::oneshot::channel::<()>();
                                 let notify_session_id = sum_session_id.clone();
                                 let notify_tx = summary_tx.clone();
+                                let notify_state = sum_state.clone();
                                 let notify_task = tokio::spawn(async move {
                                     if started_rx.await.is_ok() {
                                         let event = json!({
                                             "type": "ContextCompacting",
                                             "sessionId": notify_session_id,
-                                        });
-                                        let _ = notify_tx
-                                            .send(StreamEvent {
-                                                json: event.to_string(),
-                                            })
-                                            .await;
+                                        })
+                                        .to_string();
+                                        send_spawned_stream_or_push(
+                                            &notify_tx,
+                                            &notify_state,
+                                            &notify_session_id,
+                                            event,
+                                        )
+                                        .await;
                                         true
                                     } else {
                                         false
@@ -742,11 +825,13 @@ async fn process_stream_to_channel(
                                         if let Some(usage) = outcome.token_usage {
                                             event["tokenUsage"] = json!(usage);
                                         }
-                                        let _ = summary_tx
-                                            .send(StreamEvent {
-                                                json: event.to_string(),
-                                            })
-                                            .await;
+                                        send_spawned_stream_or_push(
+                                            &summary_tx,
+                                            &sum_state,
+                                            &sum_session_id,
+                                            event.to_string(),
+                                        )
+                                        .await;
                                     }
                                     Ok(_) => {}
                                     Err(e) => {
@@ -757,12 +842,15 @@ async fn process_stream_to_channel(
                                                 "sessionId": sum_session_id,
                                                 "summarizedMessages": 0,
                                                 "failed": true,
-                                            });
-                                            let _ = summary_tx
-                                                .send(StreamEvent {
-                                                    json: event.to_string(),
-                                                })
-                                                .await;
+                                            })
+                                            .to_string();
+                                            send_spawned_stream_or_push(
+                                                &summary_tx,
+                                                &sum_state,
+                                                &sum_session_id,
+                                                event,
+                                            )
+                                            .await;
                                         }
                                     }
                                 }
@@ -1398,15 +1486,23 @@ fn create_initial_pending_snapshot(
     state: &super::ServerState,
     session_id: &str,
     user_message: &str,
-) {
+) -> Option<String> {
     let session_store = state.agents.session_manager.session_store();
-    if matches!(session_store.get_pending_stream(session_id), Ok(Some(_))) {
-        return;
+    if matches!(
+        session_store.get_pending_stream(session_id),
+        Ok(Some(ref existing)) if !existing.is_stale()
+    ) {
+        return None;
     }
-    let pending_state = PendingStreamState::new(session_id.to_string(), user_message.to_string());
+    let provisional_turn_id = format!("pending-{}", uuid::Uuid::new_v4());
+    let mut pending_state =
+        PendingStreamState::new(session_id.to_string(), user_message.to_string());
+    pending_state.turn_id = Some(provisional_turn_id.clone());
     if let Err(e) = session_store.save_pending_stream(&pending_state) {
         tracing::warn!(error = %e, session_id, "Failed to save frame-receipt pending stream state");
+        return None;
     }
+    Some(provisional_turn_id)
 }
 
 /// Session list item.
@@ -2413,10 +2509,17 @@ pub async fn chat_handler(
                     thinking.get_or_insert_with(String::new).push_str(&content);
                 }
                 AgentEvent::ToolCallStart {
-                    tool, arguments, ..
+                    tool,
+                    arguments,
+                    call_id,
+                    ..
                 } => {
                     thinking_committed_len = thinking.as_ref().map_or(0, String::len);
-                    attachment_collector.record_tool_start(&tool, &arguments);
+                    attachment_collector.record_tool_start_with_id(
+                        &tool,
+                        call_id.as_deref(),
+                        &arguments,
+                    );
                     // Dedup by tool name, preserve first-seen order.
                     if tools_seen.insert(tool.clone()) {
                         tools_used.push(tool);
@@ -2426,10 +2529,16 @@ pub async fn chat_handler(
                     tool,
                     result,
                     success,
+                    call_id,
                     ..
                 } => {
                     thinking_committed_len = thinking.as_ref().map_or(0, String::len);
-                    attachment_collector.record_tool_end(&tool, &result, success);
+                    attachment_collector.record_tool_end_with_id(
+                        &tool,
+                        call_id.as_deref(),
+                        &result,
+                        success,
+                    );
                 }
                 AgentEvent::Error { message } => {
                     // Do NOT swallow — surface to the caller (see WS-B#1: the
@@ -3148,12 +3257,17 @@ async fn handle_ws_socket(
                                         if !target_sid.is_empty()
                                             && session_allowed(&target_sid, &principal)
                                         {
-                                            let _ = state
-                                                .agents
-                                                .session_manager
-                                                .task_manager()
-                                                .stop_from_user(&target_sid, task_id)
-                                                .await;
+                                            let stop_state = state.clone();
+                                            let stop_sid = target_sid;
+                                            let stop_tid = task_id.to_string();
+                                            tokio::spawn(async move {
+                                                let _ = stop_state
+                                                    .agents
+                                                    .session_manager
+                                                    .task_manager()
+                                                    .stop_from_user(&stop_sid, &stop_tid)
+                                                    .await;
+                                            });
                                         }
                                         continue;
                                     }
@@ -3172,37 +3286,31 @@ async fn handle_ws_socket(
                                             guard.clone().unwrap_or_default()
                                         };
 
-                                        // Send interrupt signal to the active stream
                                         if !cancel_session_id.is_empty()
                                             && session_allowed(&cancel_session_id, &principal)
                                         {
                                             state.agents.session_manager.cancel_session(&cancel_session_id).await;
-                                            // The cancelled turn is dead — drop its pending-stream
-                                            // snapshot too. The End/timeout paths delete it, but a
-                                            // cancel that terminates via a non-End event (Error /
-                                            // dropped channel) leaves a FROZEN snapshot that the
-                                            // detached-page 3s poll would otherwise resurrect as a
-                                            // ghost stream, spinner and all, until the stall cap.
                                             let _ = state.agents.session_manager.session_store()
                                                 .delete_pending_stream(&cancel_session_id);
-                                        }
 
-                                        // Send acknowledgment. sessionId is
-                                        // load-bearing: the chat page and
-                                        // the side panel share this socket,
-                                        // and the client's event filter
-                                        // routes by sessionId — without it
-                                        // the ack passes every filter and
-                                        // hard-resets whichever OTHER view
-                                        // happens to be streaming.
-                                        let cancel_msg = json!({
-                                            "type": "cancelled",
-                                            "sessionId": cancel_session_id,
-                                            "autoWakeSuppressed": true,
-                                            "message": "Request cancelled by user"
-                                        }).to_string();
-                                        if socket.send(AxumMessage::Text(cancel_msg)).await.is_err() {
-                                            break;
+                                            let cancel_msg = json!({
+                                                "type": "cancelled",
+                                                "sessionId": cancel_session_id,
+                                                "autoWakeSuppressed": true,
+                                                "message": "Request cancelled by user"
+                                            }).to_string();
+                                            if socket.send(AxumMessage::Text(cancel_msg)).await.is_err() {
+                                                break;
+                                            }
+                                        } else {
+                                            let err_msg = json!({
+                                                "type": "error",
+                                                "sessionId": cancel_session_id,
+                                                "error": "Unauthorized or missing session"
+                                            }).to_string();
+                                            if socket.send(AxumMessage::Text(err_msg)).await.is_err() {
+                                                break;
+                                            }
                                         }
                                         continue;
                                     }
@@ -3491,7 +3599,7 @@ async fn handle_ws_socket(
                                                 // create_initial_pending_snapshot.
                                                 // MessageReceived:accepted waits until process_* returns
                                                 // Ok (busy/clearing/save already succeeded).
-                                                create_initial_pending_snapshot(&task_state, &task_session_id, &task_user_message);
+                                                let provisional_turn_id = create_initial_pending_snapshot(&task_state, &task_session_id, &task_user_message);
 
                                                 let content_nodes_arg = super::chat_refs::content_nodes_for_accept(
                                                     &task_user_message,
@@ -3570,17 +3678,24 @@ async fn handle_ws_socket(
                                                         let _ = task_tx
                                                             .send(StreamEvent { json: err_frame })
                                                             .await;
-                                                        // Never wipe the live turn's snapshot or emit a synthetic `end`
-                                                        // when rejecting a second concurrent message on a busy session.
-                                                        if reject_reason != "session_busy" {
-                                                            let _ = task_tx
-                                                                .send(StreamEvent { json: end_frame })
-                                                                .await;
+                                                        if let Some(ref prov_id) = provisional_turn_id {
                                                             let _ = task_state
                                                                 .agents
                                                                 .session_manager
                                                                 .session_store()
-                                                                .delete_pending_stream(&task_session_id);
+                                                                .delete_pending_stream_if_turn(
+                                                                    &task_session_id,
+                                                                    prov_id,
+                                                                );
+                                                        }
+                                                        // Never wipe a sibling live turn's UI stream or snapshot
+                                                        // when rejecting a second concurrent message.
+                                                        if reject_reason != "session_busy"
+                                                            && provisional_turn_id.is_some()
+                                                        {
+                                                            let _ = task_tx
+                                                                .send(StreamEvent { json: end_frame })
+                                                                .await;
                                                         }
                                                     }
                                                 }
@@ -3685,7 +3800,7 @@ async fn handle_ws_socket(
                                                 // [frame-receipt pending snapshot] Born BEFORE the
                                                 // awaited stream creation below — see
                                                 // create_initial_pending_snapshot.
-                                                create_initial_pending_snapshot(&task_state, &task_session_id, &task_user_message);
+                                                let provisional_turn_id = create_initial_pending_snapshot(&task_state, &task_session_id, &task_user_message);
                                                 let content_nodes_arg = super::chat_refs::content_nodes_for_accept(
                                                     &task_user_message,
                                                     task_content_nodes.as_deref(),
@@ -3771,17 +3886,24 @@ async fn handle_ws_socket(
                                                         let _ = task_tx
                                                             .send(StreamEvent { json: err_frame })
                                                             .await;
-                                                        // Never wipe the live turn's snapshot or emit a synthetic `end`
-                                                        // when rejecting a second concurrent message on a busy session.
-                                                        if reject_reason != "session_busy" {
-                                                            let _ = task_tx
-                                                                .send(StreamEvent { json: end_frame })
-                                                                .await;
+                                                        if let Some(ref prov_id) = provisional_turn_id {
                                                             let _ = task_state
                                                                 .agents
                                                                 .session_manager
                                                                 .session_store()
-                                                                .delete_pending_stream(&snapshot_cleanup_id);
+                                                                .delete_pending_stream_if_turn(
+                                                                    &snapshot_cleanup_id,
+                                                                    prov_id,
+                                                                );
+                                                        }
+                                                        // Never wipe a sibling live turn's UI stream or snapshot
+                                                        // when rejecting a second concurrent message.
+                                                        if reject_reason != "session_busy"
+                                                            && provisional_turn_id.is_some()
+                                                        {
+                                                            let _ = task_tx
+                                                                .send(StreamEvent { json: end_frame })
+                                                                .await;
                                                         }
                                                     }
                                                 }
@@ -4895,5 +5017,57 @@ mod compact_clear_tests {
         let image_payload = data.expect("image payload present");
         assert_eq!(image_payload["hasPending"], true);
         assert_eq!(image_payload["isAutoContinue"], false);
+    }
+
+    #[tokio::test]
+    async fn create_initial_pending_snapshot_uses_provisional_turn_id_and_overwrites_stale() {
+        let state = ServerState::new_for_testing().await;
+        let sid = state
+            .agents
+            .session_manager
+            .create_session()
+            .await
+            .expect("create session");
+        let store = state.agents.session_manager.session_store();
+
+        // 1. Live non-stale snapshot belongs to Turn 1 -> concurrent Turn 2 gets None and cannot clobber it.
+        let mut live = PendingStreamState::new(sid.clone(), "turn1".into());
+        live.turn_id = Some("turn-live-1".into());
+        store.save_pending_stream(&live).expect("save live");
+        assert!(super::create_initial_pending_snapshot(&state, &sid, "turn2").is_none());
+        assert_eq!(
+            store
+                .get_pending_stream(&sid)
+                .unwrap()
+                .unwrap()
+                .turn_id
+                .as_deref(),
+            Some("turn-live-1")
+        );
+
+        // 2. Stale (>10m) snapshot -> replaced with provisional turn_id and removable via delete_if_turn.
+        let mut stale = PendingStreamState::new(sid.clone(), "old".into());
+        stale.updated_at = chrono::Utc::now().timestamp() - 700;
+        stale.turn_id = Some("turn-stale".into());
+        store.save_pending_stream(&stale).expect("save stale");
+        let prov = super::create_initial_pending_snapshot(&state, &sid, "fresh")
+            .expect("stale snapshot must be replaced with provisional turn_id");
+        assert!(prov.starts_with("pending-"));
+        assert_eq!(
+            store
+                .get_pending_stream(&sid)
+                .unwrap()
+                .unwrap()
+                .turn_id
+                .as_deref(),
+            Some(prov.as_str())
+        );
+        // Live turn mismatch cannot delete provisional snapshot, matching provisional id cleans it up.
+        store
+            .delete_pending_stream_if_turn(&sid, "turn-live-1")
+            .unwrap();
+        assert!(store.get_pending_stream(&sid).unwrap().is_some());
+        store.delete_pending_stream_if_turn(&sid, &prov).unwrap();
+        assert!(store.get_pending_stream(&sid).unwrap().is_none());
     }
 }

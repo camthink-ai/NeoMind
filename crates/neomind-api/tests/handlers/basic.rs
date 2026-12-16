@@ -103,4 +103,61 @@ mod tests {
         };
         assert!(!deps.all_ready());
     }
+
+    #[tokio::test]
+    async fn test_create_dashboard_rejects_duplicate_normalized_name() {
+        use axum::Json;
+        use neomind_api::handlers::dashboards::{CreateDashboardRequest, create_dashboard_handler};
+        use neomind_api::models::dashboard::DashboardLayout;
+
+        let state = create_test_server_state().await;
+        let first = create_dashboard_handler(
+            State(state.clone()),
+            Json(CreateDashboardRequest {
+                name: "Greenhouse Canopy Board".to_string(),
+                description: None,
+                layout: DashboardLayout::default(),
+                components: vec![],
+                settings: None,
+                template: None,
+                allow_duplicate: false,
+            }),
+        )
+        .await
+        .expect("initial dashboard creation must succeed");
+        let existing_id = first.0.data.unwrap().id;
+
+        let err = create_dashboard_handler(
+            State(state.clone()),
+            Json(CreateDashboardRequest {
+                name: "Greenhouse-Canopy-Board".to_string(),
+                description: None,
+                layout: DashboardLayout::default(),
+                components: vec![],
+                settings: None,
+                template: None,
+                allow_duplicate: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status.as_u16(), 409);
+        assert!(err.message.contains(&existing_id), "{err:?}");
+
+        let ok_dup = create_dashboard_handler(
+            State(state),
+            Json(CreateDashboardRequest {
+                name: "Greenhouse-Canopy-Board".to_string(),
+                description: None,
+                layout: DashboardLayout::default(),
+                components: vec![],
+                settings: None,
+                template: None,
+                allow_duplicate: true,
+            }),
+        )
+        .await
+        .expect("allow_duplicate=true must succeed");
+        assert_ne!(ok_dup.0.data.unwrap().id, existing_id);
+    }
 }

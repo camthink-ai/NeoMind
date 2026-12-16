@@ -440,6 +440,61 @@ pub async fn update_rule_handler(
 ) -> HandlerResult<serde_json::Value> {
     use crate::validator::{validate_required_string, validate_string_length};
 
+    // Fail-loud validation on create: reject unknown top-level keys (such as
+    // CLI flat flags `trigger_device`, `metric`, `operator`, `threshold`,
+    // `for_duration_ms`, `cooldown_ms`, `duration`) and misplaced timing keys
+    // nested inside `condition` rather than letting serde silently drop them.
+    const CREATE_ALLOWED_FIELDS: &[&str] = &[
+        "id",
+        "name",
+        "description",
+        "enabled",
+        "source",
+        "trigger",
+        "condition",
+        "actions",
+        "tags",
+        "cooldown",
+        "for_duration",
+        "state",
+        "dsl_preview",
+        "created_at",
+        "updated_at",
+    ];
+    let top_obj = req
+        .as_object()
+        .ok_or_else(|| ErrorResponse::bad_request("Rule create body must be a JSON object"))?;
+    let unknown_top: Vec<&str> = top_obj
+        .keys()
+        .map(|k| k.as_str())
+        .filter(|k| !CREATE_ALLOWED_FIELDS.contains(k))
+        .collect();
+    if !unknown_top.is_empty() {
+        return Err(ErrorResponse::bad_request(format!(
+            "Unknown rule create fields: {}. Supported fields: {}.",
+            unknown_top.join(", "),
+            CREATE_ALLOWED_FIELDS.join(", ")
+        ))
+        .with_hint(
+            "Top-level timing keys are 'for_duration' (ms) and 'cooldown' (ms), not 'for_duration_ms'/'cooldown_ms'/'duration'. \
+             For single-metric rules use CLI flags: neomind rule create --name <NAME> --trigger-device <ID> --metric <M> --operator <OP> --threshold <VAL> [--for-duration <MS>] [--cooldown <MS>]."
+                .to_string(),
+        ));
+    }
+    if let Some(cond) = top_obj.get("condition") {
+        let nested_timing = find_nested_timing_in_condition(cond);
+        if !nested_timing.is_empty() {
+            return Err(ErrorResponse::bad_request(format!(
+                "Misplaced timing field(s) {} inside 'condition'.",
+                nested_timing.join(", ")
+            ))
+            .with_hint(
+                "Place 'for_duration' (ms) and 'cooldown' (ms) at the top level of the rule JSON, not inside 'condition'."
+                    .to_string(),
+            ));
+        }
+    }
+
     let rule_id = RuleId::from_string(&id)
         .map_err(|_| ErrorResponse::bad_request(format!("Invalid rule ID: {}", id)))?;
 
@@ -1346,6 +1401,30 @@ pub async fn trigger_rule_handler(
     }))
 }
 
+/// Check condition JSON recursively for misplaced top-level timing keys
+/// (`for_duration` / `cooldown` belong at the rule root, not inside `condition`).
+fn find_nested_timing_in_condition(cond: &serde_json::Value) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    let Some(obj) = cond.as_object() else {
+        return found;
+    };
+    for key in ["for_duration", "for_duration_ms", "cooldown", "cooldown_ms"] {
+        if obj.contains_key(key) {
+            found.push(key);
+        }
+    }
+    if let Some(arr) = obj.get("conditions").and_then(|v| v.as_array()) {
+        for sub in arr {
+            for k in find_nested_timing_in_condition(sub) {
+                if !found.contains(&k) {
+                    found.push(k);
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Create rule.
 ///
 /// POST /api/rules — accepts a JSON body representing a CompiledRule.
@@ -1363,6 +1442,61 @@ pub async fn create_rule_handler(
     Json(mut req): Json<serde_json::Value>,
 ) -> HandlerResult<serde_json::Value> {
     use crate::validator::{validate_required_string, validate_string_length};
+
+    // Fail-loud validation on create: reject unknown top-level keys (such as
+    // CLI flat flags `trigger_device`, `metric`, `operator`, `threshold`,
+    // `for_duration_ms`, `cooldown_ms`, `duration`) and misplaced timing keys
+    // nested inside `condition` rather than letting serde silently drop them.
+    const CREATE_ALLOWED_FIELDS: &[&str] = &[
+        "id",
+        "name",
+        "description",
+        "enabled",
+        "source",
+        "trigger",
+        "condition",
+        "actions",
+        "tags",
+        "cooldown",
+        "for_duration",
+        "state",
+        "dsl_preview",
+        "created_at",
+        "updated_at",
+    ];
+    let top_obj = req
+        .as_object()
+        .ok_or_else(|| ErrorResponse::bad_request("Rule create body must be a JSON object"))?;
+    let unknown_top: Vec<&str> = top_obj
+        .keys()
+        .map(|k| k.as_str())
+        .filter(|k| !CREATE_ALLOWED_FIELDS.contains(k))
+        .collect();
+    if !unknown_top.is_empty() {
+        return Err(ErrorResponse::bad_request(format!(
+            "Unknown rule create fields: {}. Supported fields: {}.",
+            unknown_top.join(", "),
+            CREATE_ALLOWED_FIELDS.join(", ")
+        ))
+        .with_hint(
+            "Top-level timing keys are 'for_duration' (ms) and 'cooldown' (ms), not 'for_duration_ms'/'cooldown_ms'/'duration'. \
+             For single-metric rules use CLI flags: neomind rule create --name <NAME> --trigger-device <ID> --metric <M> --operator <OP> --threshold <VAL> [--for-duration <MS>] [--cooldown <MS>]."
+                .to_string(),
+        ));
+    }
+    if let Some(cond) = top_obj.get("condition") {
+        let nested_timing = find_nested_timing_in_condition(cond);
+        if !nested_timing.is_empty() {
+            return Err(ErrorResponse::bad_request(format!(
+                "Misplaced timing field(s) {} inside 'condition'.",
+                nested_timing.join(", ")
+            ))
+            .with_hint(
+                "Place 'for_duration' (ms) and 'cooldown' (ms) at the top level of the rule JSON, not inside 'condition'."
+                    .to_string(),
+            ));
+        }
+    }
 
     // Validate name
     let name = req
@@ -1428,6 +1562,14 @@ pub async fn create_rule_handler(
 
     // Finalize: auto-generate dsl_preview, extract trigger sources
     rule.finalize();
+
+    // DataChange rules without a condition evaluate nothing; fail loudly so callers
+    // notice missing/malformed condition payloads instead of saving an inert rule.
+    if matches!(rule.trigger, RuleTrigger::DataChange { .. }) && rule.condition.is_none() {
+        return Err(ErrorResponse::bad_request(
+            "DataChange rule requires a non-empty 'condition' (e.g. {\"condition_type\":\"comparison\",\"source\":\"device:<id>:<metric>\",\"operator\":\"greater_than\",\"threshold\":30}).",
+        ));
+    }
 
     // Validate cron expression for Schedule triggers
     validate_rule_cron(&rule)?;

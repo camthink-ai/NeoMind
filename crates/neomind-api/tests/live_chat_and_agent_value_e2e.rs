@@ -6,7 +6,7 @@
 //!    `neomind` CLI (`ShellTool`) + real local Ollama `qwen3.5:4b`.
 //!
 //! Run manually with:
-//! `cargo test -p neomind-api --test live_chat_and_agent_value_e2e -- --ignored --nocapture`
+//! `cargo test -p neomind-api --features live-eval --test live_chat_and_agent_value_e2e -- --ignored --nocapture`
 
 use std::sync::Arc;
 use std::time::Duration;

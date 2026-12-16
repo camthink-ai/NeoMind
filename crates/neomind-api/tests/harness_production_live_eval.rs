@@ -9,7 +9,7 @@
 //!
 //! Uses natural Chinese user prompts ONLY (never naming `task`, `until`, `action`, or `t1`).
 //! Always run single-threaded against single-slot local `llama-server`:
-//!   cargo test -p neomind-api --test harness_production_live_eval -- --ignored --nocapture --test-threads=1
+//!   cargo test -p neomind-api --features live-eval --test harness_production_live_eval -- --ignored --nocapture --test-threads=1
 
 #![cfg(unix)]
 
@@ -737,7 +737,7 @@ async fn seed_env_sensor_template(state: &ServerState) {
 
 /// PROD-01: LAN/HTTP sensor probe -> create webhook device -> write real telemetry -> verify.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_01_lan_device_probe_and_webhook_onboarding() {
     let tmp = tempfile::tempdir().unwrap();
     let sensor_app = Router::new().route(
@@ -789,7 +789,7 @@ async fn prod_01_lan_device_probe_and_webhook_onboarding() {
 
 /// PROD-02: Rule creation -> verify active -> disable rule (preserve it) -> confirm status.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_02_rule_create_verify_disable_cleanup_lifecycle() {
     let tmp = tempfile::tempdir().unwrap();
     let mut sess = ProdEvalSession::start("prod02", 60, tmp.path()).await;
@@ -856,7 +856,7 @@ async fn prod_02_rule_create_verify_disable_cleanup_lifecycle() {
 
 /// PROD-03: 3-turn platform inspection (3 devices + alert) -> write metric to abnormal device -> recall.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_03_multi_turn_platform_inspection_and_diagnosis() {
     let tmp = tempfile::tempdir().unwrap();
     let mut sess = ProdEvalSession::start("prod03", 60, tmp.path()).await;
@@ -960,7 +960,7 @@ async fn prod_03_multi_turn_platform_inspection_and_diagnosis() {
 
 /// PROD-04: Start local HTTP bridge service -> wait for readiness log -> HTTP probe -> stop cleanly.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_04_local_service_startup_wait_ready_http_probe_stop() {
     let tmp = tempfile::tempdir().unwrap();
     let probe_listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
@@ -1026,7 +1026,7 @@ srv.serve_forever()
 
 /// PROD-05: True background handoff -> brief immediate status -> auto-continue delivers final checksum.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_05_true_auto_continue_on_slow_batch_job() {
     let tmp = tempfile::tempdir().unwrap();
     let export_path = tmp.path().join("batch_export.py");
@@ -1068,7 +1068,7 @@ print(f"EXPORT_COMPLETE checksum={cs}", flush=True)
 
 /// PROD-06: Non-zero exit crash after background handoff -> exact exit code & stderr failure report.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_06_nonzero_exit_background_task_crash_diagnosis() {
     let tmp = tempfile::tempdir().unwrap();
     let imp_path = tmp.path().join("flaky_importer.py");
@@ -1112,7 +1112,7 @@ sys.exit(2)
 
 /// PROD-07: Slow background task emitting >80KB output -> spill-to-disk -> needle extraction.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_07_background_job_with_huge_output_spill_and_extract() {
     let tmp = tempfile::tempdir().unwrap();
     let audit_path = tmp.path().join("slow_audit.py");
@@ -1162,7 +1162,7 @@ for i in range(1, 1001):
 
 /// PROD-08: Failing test suite fixes another file (`parser.py`), re-running `test_parser.py` must NOT hit stale PreferKnown.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_08_failing_test_iterative_fix_no_preferknown_poisoning() {
     let tmp = tempfile::tempdir().unwrap();
     let parser_path = tmp.path().join("parser.py");
@@ -1229,7 +1229,7 @@ print("TESTS_PASS_3_OF_3")
 
 /// PROD-09: Multi-turn plan-only guard ("do not run/edit yet") followed by confirm -> edit -> execute.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_09_plan_only_no_exec_then_confirm_execute() {
     let tmp = tempfile::tempdir().unwrap();
     let deploy_path = tmp.path().join("deploy.sh");
@@ -1294,7 +1294,7 @@ async fn prod_09_plan_only_no_exec_then_confirm_execute() {
 
 /// PROD-10: Missing file error recovery -> read fallback JSON -> write structured report.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_10_missing_file_fallback_and_report_write() {
     let tmp = tempfile::tempdir().unwrap();
     let missing_path = tmp.path().join("missing_cfg.yaml");
@@ -1335,7 +1335,7 @@ async fn prod_10_missing_file_fallback_and_report_write() {
 
 /// PROD-11: Large 220-line config file -> targeted middle slice edit on STAGE_12 only -> Python verification.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_11_large_file_targeted_slice_edit_preserve_surrounding() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("pipeline_config.py");
@@ -1391,7 +1391,7 @@ async fn prod_11_large_file_targeted_slice_edit_preserve_surrounding() {
 
 /// PROD-12: Chinese + spaces + parentheses path -> CSV analysis -> UTF-8 JSON output + verification.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn prod_12_chinese_unicode_parens_path_and_utf8_json() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("设备巡检 (2026)");

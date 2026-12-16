@@ -370,14 +370,14 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    #[ignore] // Requires MQTT broker
+    #[ignore = "requires live MQTT broker on localhost:1883"] // Requires MQTT broker
     async fn test_mock_device_creation() {
         let device = MqttMockDevice::new("test_001", "dht22_sensor", "localhost", 1883).await;
         assert!(device.is_ok());
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires live MQTT broker on localhost:1883"]
     async fn test_dht22_mock_device() {
         let sensor = Dht22MockDevice::new("dht22_001", "localhost", 1883)
             .await
@@ -387,7 +387,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires live MQTT broker on localhost:1883"]
     async fn test_ip_camera_mock_device() {
         let camera = IpCameraMockDevice::new("cam_001", "localhost", 1883)
             .await
@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "requires live MQTT broker on localhost:1883"]
     async fn test_image_sensor_mock_device() {
         let sensor = ImageSensorMockDevice::new("img_sensor_001", "localhost", 1883)
             .await

@@ -227,9 +227,9 @@ pub async fn list_devices_handler(
             .cloned()
             .unwrap_or_default();
 
-        // Filter by device_type
+        // Filter by device_type (case-insensitive so e.g. `CNC_spindle` matches `cnc_spindle`)
         if let Some(ref filter_type) = pagination.device_type
-            && &config.device_type != filter_type
+            && !config.device_type.eq_ignore_ascii_case(filter_type)
         {
             continue;
         }

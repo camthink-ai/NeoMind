@@ -98,11 +98,83 @@ mod tests {
     #[tokio::test]
     async fn test_create_rule_handler_missing_name() {
         let state = create_test_server_state().await;
-        let req = json!({ "invalid": "data" });
+        let req = json!({
+            "condition": {
+                "condition_type": "comparison",
+                "source": "system:host:cpu_usage",
+                "operator": ">",
+                "threshold": 90.0
+            }
+        });
         let result = create_rule_handler(State(state), Json(req)).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.message.contains("Missing 'name' field"));
+        assert!(err.message.contains("Missing 'name' field"), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn test_create_rule_rejects_unknown_fields_and_nested_timing() {
+        let state = create_test_server_state().await;
+
+        let req_unknown = json!({
+            "name": "bad-flat-body",
+            "trigger_device": "cnc-l1-01",
+            "metric": "vibration_mm_s",
+            "operator": ">",
+            "threshold": 5.0,
+            "duration": 180000
+        });
+        let err1 = create_rule_handler(State(state.clone()), Json(req_unknown))
+            .await
+            .unwrap_err();
+        assert_eq!(err1.status.as_u16(), 400);
+        assert!(err1.message.contains("Unknown rule create fields"), "{err1:?}");
+
+        let req_nested = json!({
+            "name": "bad-nested-timing",
+            "condition": {
+                "condition_type": "comparison",
+                "source": "system:host:cpu_usage",
+                "operator": ">",
+                "threshold": 80.0,
+                "for_duration": 120000
+            },
+            "actions": [{"type": "notify", "message": "hi", "severity": "warning"}]
+        });
+        let err2 = create_rule_handler(State(state.clone()), Json(req_nested))
+            .await
+            .unwrap_err();
+        assert_eq!(err2.status.as_u16(), 400);
+        assert!(err2.message.contains("Misplaced timing field"), "{err2:?}");
+
+        let req_no_cond = json!({
+            "name": "empty-datachange-cond",
+            "actions": [{"type": "notify", "message": "hi", "severity": "warning"}]
+        });
+        let err3 = create_rule_handler(State(state.clone()), Json(req_no_cond))
+            .await
+            .unwrap_err();
+        assert_eq!(err3.status.as_u16(), 400);
+        assert!(err3.message.contains("non-empty 'condition'"), "{err3:?}");
+
+        let req_ok = json!({
+            "name": "good-top-timing",
+            "condition": {
+                "condition_type": "comparison",
+                "source": "system:host:cpu_usage",
+                "operator": ">",
+                "threshold": 80.0
+            },
+            "for_duration": 120000,
+            "cooldown": 300000,
+            "actions": [{"type": "notify", "message": "hi", "severity": "warning"}]
+        });
+        let ok_res = create_rule_handler(State(state), Json(req_ok))
+            .await
+            .expect("valid rule with top-level timing should succeed");
+        let data = ok_res.0.data.unwrap();
+        assert_eq!(data["rule"]["for_duration"], 120000);
+        assert_eq!(data["rule"]["cooldown"], 300000);
     }
 
     async fn seed_sensor_rule(state: &ServerState) -> neomind_rules::RuleId {

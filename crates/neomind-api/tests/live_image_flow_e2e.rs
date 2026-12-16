@@ -16,7 +16,7 @@
 //!    `data_dir/images`, and `$NEOMIND_IMAGES_DIR/...` handle.
 //!
 //! Run manually with:
-//! `cargo test -p neomind-api --test live_image_flow_e2e -- --ignored --nocapture --test-threads=1`
+//! `cargo test -p neomind-api --features live-eval --test live_image_flow_e2e -- --ignored --nocapture --test-threads=1`
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -525,7 +525,7 @@ fn has_host_filesystem_find_scan(tool_calls: &[(String, String, bool, String)]) 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
+#[ignore = "requires live local llama-server / VLM; run with --features live-eval"]
 async fn live_e2e_sparkx26_device_image_analysis_uses_vision_directly() {
     let h = setup_live_image_harness(true).await;
     let session_id = h
@@ -572,7 +572,7 @@ async fn live_e2e_sparkx26_device_image_analysis_uses_vision_directly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
+#[ignore = "requires live local llama-server / VLM; run with --features live-eval"]
 async fn live_e2e_sparkx26_image_analyzer_extension_uses_api_images_handle() {
     let h = setup_live_image_harness(true).await;
     let session_id = h
@@ -625,7 +625,7 @@ async fn live_e2e_sparkx26_image_analyzer_extension_uses_api_images_handle() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
+#[ignore = "requires live local llama-server / VLM; run with --features live-eval"]
 async fn live_e2e_nm314_http_invoke_accepts_api_url_abs_path_and_env_ref() {
     let h = setup_live_image_harness(false).await;
     let client = reqwest::Client::new();
@@ -706,7 +706,7 @@ async fn live_e2e_nm314_http_invoke_accepts_api_url_abs_path_and_env_ref() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
+#[ignore = "requires live local llama-server / VLM; run with --features live-eval"]
 async fn live_e2e_sparkx26_no_vlm_fuzzy_device_image_uses_extension_cleanly() {
     // Environment WITHOUT any built-in VLM or multimodal model.
     let h = setup_live_image_harness(false).await;
@@ -775,7 +775,7 @@ async fn live_e2e_sparkx26_no_vlm_fuzzy_device_image_uses_extension_cleanly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore]
+#[ignore = "requires live local llama-server / VLM; run with --features live-eval"]
 async fn live_e2e_sparkx26_with_vlm_fuzzy_new_phrasing_uses_vision() {
     // Fresh colloquial phrasing unrelated to earlier Mac chat text, no device/tool IDs.
     let h = setup_live_image_harness(true).await;

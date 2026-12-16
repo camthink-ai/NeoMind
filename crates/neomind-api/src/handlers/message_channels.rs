@@ -519,6 +519,23 @@ pub async fn update_channel_handler(
 
     require_admin(&admin.0)?;
 
+    if let Some(patch_obj) = req.config.as_object() {
+        const FILTER_ONLY_KEYS: &[&str] = &["min_severity", "categories", "source_types"];
+        let misplaced: Vec<&str> = FILTER_ONLY_KEYS
+            .iter()
+            .copied()
+            .filter(|k| patch_obj.contains_key(*k))
+            .collect();
+        if !misplaced.is_empty() {
+            return Err(ErrorResponse::bad_request(format!(
+                "Channel filter field(s) ({}) cannot be updated via channel config; they belong on the channel filter endpoint. Run `neomind message channel-filter {} --min-severity <level>` (PUT /api/messages/channels/{}/filter).",
+                misplaced.join(", "),
+                name,
+                name
+            )));
+        }
+    }
+
     let registry = state.core.message_manager.channels().await;
 
     // Get existing channel info first

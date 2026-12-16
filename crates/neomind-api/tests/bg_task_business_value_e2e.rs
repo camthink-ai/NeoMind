@@ -3,6 +3,9 @@
 //! Uses natural user prompts ONLY (never naming `task`, `until`, `action`, or `t1`)
 //! against the running local `llama-server` (`sparkx2.6-1.7b` at `http://127.0.0.1:29375`)
 //! to measure real end-to-end usefulness, convergence, tool selection, and overhead.
+//!
+//! Run manually with:
+//! `cargo test -p neomind-api --features live-eval --test bg_task_business_value_e2e -- --ignored --nocapture --test-threads=1`
 
 #![cfg(unix)]
 

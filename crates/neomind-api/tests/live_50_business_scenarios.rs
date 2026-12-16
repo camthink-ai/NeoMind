@@ -3,7 +3,7 @@
 //! `minicpm-v-4.7-1b`, `lfm2.5-2.6b:latest`).
 //!
 //! Run manually with:
-//! `cargo test -p neomind-api --test live_50_business_scenarios -- --ignored --nocapture`
+//! `cargo test -p neomind-api --features live-eval --test live_50_business_scenarios -- --ignored --nocapture`
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -3,7 +3,7 @@
 //! `qwen3.5:4b`, `lfm2.5-2.6b:latest`).
 //!
 //! Run manually with:
-//! `cargo test -p neomind-api --test live_agent_e2e -- --ignored --nocapture`
+//! `cargo test -p neomind-api --features live-eval --test live_agent_e2e -- --ignored --nocapture`
 
 use std::sync::Arc;
 

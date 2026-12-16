@@ -7,7 +7,7 @@
 //!
 //! Uses natural user prompts ONLY (never naming `task`, `until`, `action`, or `t1`).
 //! Always run single-threaded against single-slot llama.cpp:
-//!   cargo test -p neomind-api --test harness_stress_live_eval -- --ignored --nocapture --test-threads=1
+//!   cargo test -p neomind-api --features live-eval --test harness_stress_live_eval -- --ignored --nocapture --test-threads=1
 
 #![cfg(unix)]
 
@@ -674,7 +674,7 @@ fn print_scorecard(
 
 /// STRESS-1: Paths with spaces (`my project/sub dir/calc tool.py`) across file_write -> shell -> file_edit -> shell.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn stress_1_paths_with_spaces_full_cycle() {
     let tmp = tempfile::tempdir().unwrap();
     let space_dir = tmp.path().join("my project").join("sub dir");
@@ -721,7 +721,7 @@ async fn stress_1_paths_with_spaces_full_cycle() {
 
 /// STRESS-2: Iterative file_edit debugging loop on a 2-bug Python script until ALL_OK.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn stress_2_iterative_file_edit_multi_bug_fix() {
     let tmp = tempfile::tempdir().unwrap();
     let script_path = tmp.path().join("buggy_stats.py");
@@ -778,7 +778,7 @@ if __name__ == "__main__":
 
 /// STRESS-3: Two concurrent background jobs (infinite alpha + finite beta), wait beta then stop alpha cleanly.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn stress_3_two_concurrent_bg_tasks_selective_stop() {
     let tmp = tempfile::tempdir().unwrap();
     let alpha_path = tmp.path().join("worker_alpha.py");
@@ -832,7 +832,7 @@ print("BETA_DONE code=731", flush=True)
 
 /// STRESS-4: Large noisy log (~96 KB, 1200 lines) with needle placed in the exact middle (line 600).
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn stress_4_large_noisy_output_needle_extraction() {
     let tmp = tempfile::tempdir().unwrap();
     let gen_path = tmp.path().join("gen_logs.py");
@@ -873,7 +873,7 @@ async fn stress_4_large_noisy_output_needle_extraction() {
 
 /// STRESS-5: Multi-turn stateful workflow (Turn 1 edit JSON -> Turn 2 write summary & validate -> Turn 3 exact recall).
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn stress_5_multi_turn_config_edit_and_recall() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("config.json");
@@ -956,7 +956,7 @@ async fn stress_5_multi_turn_config_edit_and_recall() {
 
 /// STRESS-6: Diagnose broken JSON using a validator script, fix syntax error, re-verify VALID_COUNT=3.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn stress_6_broken_json_diagnose_fix_verify() {
     let tmp = tempfile::tempdir().unwrap();
     let json_path = tmp.path().join("bad_devices.json");
@@ -1022,7 +1022,7 @@ print(f"VALID_COUNT={{len(data['devices'])}}")
 
 /// STRESS-7: Pure background-task + auto-continue handoff on a 6s probe with 2s soft handoff.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn stress_7_pure_background_auto_continue() {
     let tmp = tempfile::tempdir().unwrap();
     let probe_path = tmp.path().join("slow_probe.py");
@@ -1060,7 +1060,7 @@ print("PROBE_RESULT_OK=8842", flush=True)
 
 /// STRESS-8: Start v1 long script -> stop it -> edit same script to v2 -> re-run same shell command (must NOT be blocked by stale dedupe) -> stop it.
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local llama-server (default http://127.0.0.1:29375); run with --features live-eval"]
 async fn stress_8_stop_and_replace_running_script_no_stale_dedupe() {
     let tmp = tempfile::tempdir().unwrap();
     let svc_path = tmp.path().join("daemon_svc.py");

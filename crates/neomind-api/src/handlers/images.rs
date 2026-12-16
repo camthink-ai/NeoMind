@@ -107,6 +107,18 @@ fn resolve_served_image_subpath(
     if !canon_file.is_file() {
         return Err((StatusCode::NOT_FOUND, "image not found"));
     }
+    if !canon_file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(is_safe_filename)
+    {
+        tracing::warn!(
+            path = %subpath,
+            resolved = %canon_file.display(),
+            "rejected image symlink target with disallowed filename or extension"
+        );
+        return Err((StatusCode::NOT_FOUND, "image not found"));
+    }
 
     Ok(canon_file)
 }
@@ -151,21 +163,24 @@ pub(crate) fn is_served_image_present(data_dir: &std::path::Path, url: &str) -> 
 /// Split from the HTTP handler so tests can exercise both path layouts
 /// without constructing a full `ServerState`.
 async fn serve_image_request(data_dir: &std::path::Path, path: &str) -> Response {
-    let canon_file = match resolve_served_image_subpath(data_dir, path) {
-        Ok(p) => p,
-        Err((status, msg)) => return (status, msg).into_response(),
-    };
+    let data_dir_owned = data_dir.to_path_buf();
+    let path_owned = path.to_string();
+    let read_res = tokio::task::spawn_blocking(move || {
+        let canon_file = resolve_served_image_subpath(&data_dir_owned, &path_owned)?;
+        let filename = canon_file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let bytes =
+            std::fs::read(&canon_file).map_err(|_| (StatusCode::NOT_FOUND, "image not found"))?;
+        Ok::<(String, Vec<u8>), (StatusCode, &'static str)>((filename, bytes))
+    })
+    .await;
 
-    let filename = canon_file
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_string();
-
-    // 5. Read bytes from canonicalized path (closes TOCTOU window).
-    let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&canon_file)).await {
-        Ok(Ok(b)) => b,
-        Ok(Err(_)) => return (StatusCode::NOT_FOUND, "image not found").into_response(),
+    let (filename, bytes) = match read_res {
+        Ok(Ok(pair)) => pair,
+        Ok(Err((status, msg))) => return (status, msg).into_response(),
         Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "read failed").into_response(),
     };
 
@@ -486,11 +501,16 @@ mod tests {
         std::fs::write(images.join("bin"), b"raw").unwrap();
         assert!(!is_served_image_present(dir.path(), "/api/images/bin"));
 
-        // Internal symlink link.png -> frame.bin must NOT pass presence check.
+        // Internal symlink link.png -> frame.bin or secret.json must NOT pass checks or be served.
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(images.join("frame.bin"), images.join("link.png")).unwrap();
             assert!(!is_served_image_present(dir.path(), "/api/images/link.png"));
+            std::fs::write(images.join("secret.json"), b"{\"secret\":1}").unwrap();
+            std::os::unix::fs::symlink(images.join("secret.json"), images.join("leak.png"))
+                .unwrap();
+            assert!(!is_served_image_present(dir.path(), "/api/images/leak.png"));
+            assert!(resolve_served_image_path(dir.path(), "/api/images/leak.png").is_err());
         }
     }
 

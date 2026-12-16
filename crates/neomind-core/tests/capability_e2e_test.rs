@@ -413,7 +413,41 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+fn runner_binary_path() -> PathBuf {
+    let bin_name = if cfg!(windows) {
+        "neomind-extension-runner.exe"
+    } else {
+        "neomind-extension-runner"
+    };
+    runner_dir().join(bin_name)
+}
+
+fn is_truthy_env_flag(key: &str) -> bool {
+    std::env::var(key).ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 fn build_test_binaries() {
+    if is_truthy_env_flag("NEOMIND_IPC_BINARIES_PREBUILT") {
+        let runner = runner_binary_path();
+        assert!(
+            runner.exists(),
+            "NEOMIND_IPC_BINARIES_PREBUILT is set, but extension runner binary was not found at {}",
+            runner.display()
+        );
+        let smoke = smoke_extension_path();
+        assert!(
+            smoke.exists(),
+            "NEOMIND_IPC_BINARIES_PREBUILT is set, but smoke extension binary was not found at {}",
+            smoke.display()
+        );
+        return;
+    }
+
     let status = Command::new("cargo")
         .current_dir(workspace_root())
         .args([
@@ -432,6 +466,15 @@ fn build_test_binaries() {
 }
 
 fn runner_dir() -> PathBuf {
+    if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR").filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(target_dir);
+        let base = if p.is_absolute() {
+            p
+        } else {
+            workspace_root().join(p)
+        };
+        return base.join("debug");
+    }
     workspace_root().join("target").join("debug")
 }
 
@@ -445,7 +488,7 @@ fn smoke_extension_path() -> PathBuf {
     };
     runner_dir().join(lib_name)
 }
-#[serial_test::serial]
+
 #[tokio::test]
 #[serial_test::serial]
 #[ignore = "Requires compiled runner binary and native smoke extension"]
@@ -528,7 +571,6 @@ async fn test_native_isolated_capability_ipc() {
         .await
         .expect("failed to unload smoke extension");
 }
-#[serial_test::serial]
 #[tokio::test]
 #[serial_test::serial]
 #[ignore = "Requires compiled runner binary and native smoke extension"]

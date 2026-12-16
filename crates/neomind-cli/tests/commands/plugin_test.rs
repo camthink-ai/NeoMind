@@ -112,7 +112,7 @@ fn test_extension_create_help() {
 
 /// Test extension list command (requires running server).
 #[test]
-#[ignore]
+#[ignore = "requires running NeoMind server on default API endpoint"]
 fn test_extension_list_command() {
     let mut cmd = Command::cargo_bin("neomind").unwrap();
     cmd.arg("extension").arg("list");
@@ -123,7 +123,7 @@ fn test_extension_list_command() {
 /// Test extension list with verbose flag.
 /// Requires a running server (same as `test_extension_list_command`).
 #[test]
-#[ignore]
+#[ignore = "requires running NeoMind server on default API endpoint"]
 fn test_extension_list_verbose() {
     let mut cmd = Command::cargo_bin("neomind").unwrap();
     cmd.arg("extension").arg("list").arg("--verbose");

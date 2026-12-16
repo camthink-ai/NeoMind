@@ -308,7 +308,7 @@ fn build_t4_troubleshooting_history() -> Vec<AgentMessage> {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (context compaction eval)"]
 async fn real_ewma_calibration_and_post_compact_monotonicity() {
     let t_start = Instant::now();
     let (state, sid) = setup_live_session().await;
@@ -444,7 +444,7 @@ async fn real_ewma_calibration_and_post_compact_monotonicity() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (context compaction eval)"]
 async fn real_compaction_quality_no_fallback_and_evidence_retention() {
     let t_start = Instant::now();
     let (state, sid) = setup_live_session().await;
@@ -538,7 +538,7 @@ async fn real_compaction_quality_no_fallback_and_evidence_retention() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (context compaction eval)"]
 async fn real_post_compact_task_continuity_no_degradation() {
     let t_start = Instant::now();
     let (state, sid) = setup_live_session().await;
@@ -595,7 +595,7 @@ async fn real_post_compact_task_continuity_no_degradation() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (context compaction eval)"]
 async fn real_multi_cycle_fold_compaction_stability() {
     let t_start = Instant::now();
     let (state, sid) = setup_live_session().await;
@@ -1020,7 +1020,7 @@ async fn setup_live_session_with_tools() -> (ServerState, String, CallLog) {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (context compaction eval)"]
 async fn real_large_context_multi_tool_audit_with_constraint() {
     let t_start = Instant::now();
     let (state, sid, call_log) = setup_live_session_with_tools().await;
@@ -1103,7 +1103,7 @@ async fn real_large_context_multi_tool_audit_with_constraint() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (context compaction eval)"]
 async fn real_large_context_tool_call_across_compaction_boundary() {
     let t_start = Instant::now();
     let (state, sid, call_log) = setup_live_session_with_tools().await;
@@ -1228,7 +1228,7 @@ async fn real_large_context_tool_call_across_compaction_boundary() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live local LLM server (context compaction eval)"]
 async fn real_high_water_pressure_outer_slimming_keeps_tools_alive() {
     let t_start = Instant::now();
     let ctx = eval_ctx();

@@ -42,6 +42,11 @@ static = ["rust-embed", "mime_guess"]
 # Test-only APIs + storage test seams (e.g. ExtensionStore corrupt-row helper).
 # Enable for lib tests that need them: `cargo test -p neomind-api --features testing`.
 testing = ["neomind-storage/test-utils"]
+# Live-model evaluation suites (require running local llama-server / Ollama).
+# Off by default so `cargo test --workspace` and `cargo clippy --all-targets`
+# skip compiling and linking ~12K LOC of manual live-eval binaries.
+# Run with: cargo test -p neomind-api --features live-eval --test <name> -- --ignored --nocapture
+live-eval = []
 
 [dependencies]
 neomind-cli-ops = { path = "../neomind-cli-ops" }
@@ -143,3 +148,37 @@ image = { workspace = true }
 # Static file embedding (optional, requires 'static' feature)
 rust-embed = { version = "8", optional = true }
 mime_guess = { version = "2", optional = true }
+
+# Live-LLM integration eval suites — gated behind `live-eval` so default
+# `cargo test --workspace` and `cargo clippy --all-targets` do not compile them.
+[[test]]
+name = "bg_task_business_value_e2e"
+required-features = ["live-eval"]
+
+[[test]]
+name = "harness_production_live_eval"
+required-features = ["live-eval"]
+
+[[test]]
+name = "harness_stress_live_eval"
+required-features = ["live-eval"]
+
+[[test]]
+name = "live_50_business_scenarios"
+required-features = ["live-eval"]
+
+[[test]]
+name = "live_agent_e2e"
+required-features = ["live-eval"]
+
+[[test]]
+name = "live_chat_and_agent_value_e2e"
+required-features = ["live-eval"]
+
+[[test]]
+name = "live_image_flow_e2e"
+required-features = ["live-eval"]
+
+[[test]]
+name = "live_small_model_chat_agent_dashboard_e2e"
+required-features = ["live-eval"]
