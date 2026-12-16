@@ -18,8 +18,8 @@ use neomind_core::extension::system::{
 };
 use neomind_core::extension::*;
 use serde_json::json;
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 // ============================================================================
 // Test Extension with Lifecycle Tracking

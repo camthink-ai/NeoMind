@@ -43,11 +43,7 @@ fn summary_input_fingerprint(
     let guard = slot.get_or_init(|| std::sync::Mutex::new(0));
     let last = guard.lock().unwrap();
     let fp = fingerprint(input);
-    if *last == fp {
-        None
-    } else {
-        Some(fp)
-    }
+    if *last == fp { None } else { Some(fp) }
 }
 
 /// Commit a fingerprint returned by [`summary_input_fingerprint`] — call

@@ -130,7 +130,7 @@ crate-type = ["cdylib", "rlib"]
 # against unreleased SDK changes, and then ONLY with the [workspace]
 # detach above plus the correct relative path:
 #   neomind-extension-sdk = { path = "../../crates/neomind-extension-sdk" }
-neomind-extension-sdk = "0.7"
+neomind-extension-sdk = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-trait = "0.1"

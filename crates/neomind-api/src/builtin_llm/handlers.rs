@@ -26,22 +26,22 @@ use serde_json::json;
 use std::collections::HashMap;
 
 use super::runtime::ensure_runtime_for_format;
-use neomind_agent::llm_backends::{get_instance_manager, LlmBackendInstanceManager};
 use neomind_agent::LlmBackend;
-use neomind_core::builtin_llm::manifest::{
-    load_manifest, model_def, save_manifest, BuiltinModelDef, MmprojFile, ModelManifest,
-    ModelPackageFile, BUILTIN_MODELS, BUILTIN_MODEL_ID, MODEL_FORMAT_GGUF, MODEL_FORMAT_RKNN3,
-};
-use neomind_core::builtin_llm::runtime::{detect_host_hardware, RuntimeVariant};
-use neomind_core::builtin_llm::variant::Quant;
+use neomind_agent::llm_backends::{LlmBackendInstanceManager, get_instance_manager};
 use neomind_core::NeoMindEvent;
+use neomind_core::builtin_llm::manifest::{
+    BUILTIN_MODEL_ID, BUILTIN_MODELS, BuiltinModelDef, MODEL_FORMAT_GGUF, MODEL_FORMAT_RKNN3,
+    MmprojFile, ModelManifest, ModelPackageFile, load_manifest, model_def, save_manifest,
+};
+use neomind_core::builtin_llm::runtime::{RuntimeVariant, detect_host_hardware};
+use neomind_core::builtin_llm::variant::Quant;
 use neomind_storage::{LlmBackendInstance, LlmBackendType};
 
 use super::config::BuiltinConfig;
-use super::download::{download_with_resume, DownloadProgress};
-use super::server::{health_check, LlamaServerConfig, LlamaServerProcess, Rknn3LaunchFiles};
+use super::download::{DownloadProgress, download_with_resume};
+use super::server::{LlamaServerConfig, LlamaServerProcess, Rknn3LaunchFiles, health_check};
 use super::state::BUILTIN_INSTANCE_ID;
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::ErrorResponse;
 
 // ---------------------------------------------------------------------------
@@ -487,12 +487,12 @@ fn save_catalog_metadata(mdir: &Path, cat: &super::catalog::CatalogModel) -> std
 /// cache warmth. A warm lookup migrates pre-sidecar installations.
 fn installed_catalog_metadata(mdir: &Path, id: &str) -> Option<super::catalog::CatalogModel> {
     let manifest = load_manifest(mdir, id).ok().flatten();
-    if let Ok(bytes) = std::fs::read(mdir.join(id).join("runtime_catalog.json")) {
-        if let Ok(cat) = serde_json::from_slice::<super::catalog::CatalogModel>(&bytes) {
-            if cat.id == id && manifest.as_ref().is_some_and(|m| m.sha256 == cat.sha256) {
-                return Some(cat);
-            }
-        }
+    if let Ok(bytes) = std::fs::read(mdir.join(id).join("runtime_catalog.json"))
+        && let Ok(cat) = serde_json::from_slice::<super::catalog::CatalogModel>(&bytes)
+        && cat.id == id
+        && manifest.as_ref().is_some_and(|m| m.sha256 == cat.sha256)
+    {
+        return Some(cat);
     }
     let mut cat = super::catalog::cached_catalog()?
         .into_iter()
@@ -652,12 +652,11 @@ pub fn installed_model(mdir: &Path) -> Option<(BuiltinModelDef, ModelManifest)> 
             .find(|d| d.manifest.id == active)
             .cloned()
             .or_else(|| catalog_only_def(mdir, &active));
-        if let Some(def) = def.filter(|d| d.role != Some("vlm")) {
-            if let Ok(Some(manifest)) = load_manifest(mdir, &def.manifest.id) {
-                if manifest.all_required_files_exist(mdir) {
-                    return Some((def, manifest));
-                }
-            }
+        if let Some(def) = def.filter(|d| d.role != Some("vlm"))
+            && let Ok(Some(manifest)) = load_manifest(mdir, &def.manifest.id)
+            && manifest.all_required_files_exist(mdir)
+        {
+            return Some((def, manifest));
         }
         tracing::warn!(
             active = %active,
@@ -708,11 +707,10 @@ pub fn installed_model(mdir: &Path) -> Option<(BuiltinModelDef, ModelManifest)> 
                     .metadata()
                     .and_then(|m| m.modified())
                     .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                if best.as_ref().is_none_or(|(_, _, best_t)| mtime >= *best_t) {
-                    if let Some(def) = catalog_only_def(mdir, &id).filter(|d| d.role != Some("vlm"))
-                    {
-                        best = Some((def, manifest, mtime));
-                    }
+                if best.as_ref().is_none_or(|(_, _, best_t)| mtime >= *best_t)
+                    && let Some(def) = catalog_only_def(mdir, &id).filter(|d| d.role != Some("vlm"))
+                {
+                    best = Some((def, manifest, mtime));
                 }
             }
             best.map(|(d, m, _)| (d, m))
@@ -1031,14 +1029,14 @@ pub(crate) fn check_download_disk_space(
         return Ok(());
     }
     let needed = remaining.saturating_add(DOWNLOAD_DISK_HEADROOM_BYTES);
-    if let Some(avail) = available {
-        if avail < needed {
-            return Err(format!(
-                "insufficient disk space for model download: need ~{} MB (including 64 MB headroom), only {} MB available",
-                needed.div_ceil(1024 * 1024),
-                avail / (1024 * 1024)
-            ));
-        }
+    if let Some(avail) = available
+        && avail < needed
+    {
+        return Err(format!(
+            "insufficient disk space for model download: need ~{} MB (including 64 MB headroom), only {} MB available",
+            needed.div_ceil(1024 * 1024),
+            avail / (1024 * 1024)
+        ));
     }
     Ok(())
 }
@@ -1621,16 +1619,15 @@ async fn import_rknn3_from_dir(
                     if manager
                         .get_active_instance()
                         .is_some_and(|i| i.id == BUILTIN_INSTANCE_ID)
+                        && let Some(instance) = manager.get_instance(BUILTIN_INSTANCE_ID)
                     {
-                        if let Some(instance) = manager.get_instance(BUILTIN_INSTANCE_ID) {
-                            let backend = LlmBackend::LlamaCpp {
-                                endpoint: endpoint.clone(),
-                                model: instance.model.clone(),
-                                is_rknn3: instance.is_rknn3,
-                                capabilities: Some(convert_capabilities(&instance.capabilities)),
-                            };
-                            let _ = state.agents.session_manager.set_llm_backend(backend).await;
-                        }
+                        let backend = LlmBackend::LlamaCpp {
+                            endpoint: endpoint.clone(),
+                            model: instance.model.clone(),
+                            is_rknn3: instance.is_rknn3,
+                            capabilities: Some(convert_capabilities(&instance.capabilities)),
+                        };
+                        let _ = state.agents.session_manager.set_llm_backend(backend).await;
                     }
                     Some(endpoint)
                 }
@@ -1926,16 +1923,15 @@ async fn import_gguf_from_path(
                         if had_existing {
                             let _ = std::fs::rename(&backup_dir, mdir.join(&id));
                         }
-                        if let Ok(manager) = get_instance_manager() {
-                            if let Err(restart_err) =
+                        if let Ok(manager) = get_instance_manager()
+                            && let Err(restart_err) =
                                 spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await
-                            {
-                                tracing::warn!(error = %restart_err, "builtin llm: failed to restart previous model after import rollback");
-                            }
+                        {
+                            tracing::warn!(error = %restart_err, "builtin llm: failed to restart previous model after import rollback");
                         }
                         return Err(ErrorResponse::internal(format!(
-                        "imported model could not start ({e}) — rolled back; the previous model was restored"
-                    )));
+                            "imported model could not start ({e}) — rolled back; the previous model was restored"
+                        )));
                     }
                 }
             }
@@ -2215,15 +2211,15 @@ pub async fn models_handler(
     inherit_registry_mmproj(&mut base);
     // One online refresh migrates pre-sidecar installs for future offline boot.
     for cat in &base {
-        if !mdir.join(&cat.id).join("runtime_catalog.json").exists() {
-            if let Ok(Some(manifest)) = load_manifest(&mdir, &cat.id) {
-                let mut snapshot = cat.clone();
-                snapshot.sha256 = manifest.sha256;
-                snapshot.file_name = manifest.file_name;
-                snapshot.quant = manifest.quant;
-                if let Err(error) = save_catalog_metadata(&mdir, &snapshot) {
-                    tracing::warn!(%error, model = %cat.id, "cannot migrate installed runtime metadata");
-                }
+        if !mdir.join(&cat.id).join("runtime_catalog.json").exists()
+            && let Ok(Some(manifest)) = load_manifest(&mdir, &cat.id)
+        {
+            let mut snapshot = cat.clone();
+            snapshot.sha256 = manifest.sha256;
+            snapshot.file_name = manifest.file_name;
+            snapshot.quant = manifest.quant;
+            if let Err(error) = save_catalog_metadata(&mdir, &snapshot) {
+                tracing::warn!(%error, model = %cat.id, "cannot migrate installed runtime metadata");
             }
         }
     }
@@ -2616,40 +2612,37 @@ pub async fn download_handler(
                     kill_process_on_port(cfg.port);
                     tokio::time::sleep(Duration::from_millis(300)).await;
                 }
-                if let Ok(manager) = get_instance_manager() {
-                    if spawn_builtin_server(&state.data_dir, &cfg, &manager, Some(&def.id))
+                if let Ok(manager) = get_instance_manager()
+                    && spawn_builtin_server(&state.data_dir, &cfg, &manager, Some(&def.id))
                         .await
                         .is_ok()
+                {
+                    // The builtin may be the ACTIVE chat backend — its
+                    // session-manager snapshot still carries the OLD model
+                    // (prompt budget + chat dropdown name). Re-push, same as
+                    // the restart handler does after a respawn.
+                    let builtin_active = manager
+                        .get_active_instance()
+                        .map(|i| i.id == BUILTIN_INSTANCE_ID)
+                        .unwrap_or(false);
+                    if builtin_active
+                        && let Some(instance) = manager.get_instance(BUILTIN_INSTANCE_ID)
                     {
-                        // The builtin may be the ACTIVE chat backend — its
-                        // session-manager snapshot still carries the OLD model
-                        // (prompt budget + chat dropdown name). Re-push, same as
-                        // the restart handler does after a respawn.
-                        let builtin_active = manager
-                            .get_active_instance()
-                            .map(|i| i.id == BUILTIN_INSTANCE_ID)
-                            .unwrap_or(false);
-                        if builtin_active {
-                            if let Some(instance) = manager.get_instance(BUILTIN_INSTANCE_ID) {
-                                let backend = LlmBackend::LlamaCpp {
-                                    endpoint: instance.endpoint.clone().unwrap_or_else(|| {
-                                        format!("http://127.0.0.1:{}", cfg.port)
-                                    }),
-                                    model: instance.model.clone(),
-                                    is_rknn3: instance.is_rknn3,
-                                    capabilities: Some(convert_capabilities(
-                                        &instance.capabilities,
-                                    )),
-                                };
-                                if let Err(e) =
-                                    state.agents.session_manager.set_llm_backend(backend).await
-                                {
-                                    tracing::warn!(
-                                        error = %e,
-                                        "builtin llm: failed to refresh session backend after switch"
-                                    );
-                                }
-                            }
+                        let backend = LlmBackend::LlamaCpp {
+                            endpoint: instance
+                                .endpoint
+                                .clone()
+                                .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port)),
+                            model: instance.model.clone(),
+                            is_rknn3: instance.is_rknn3,
+                            capabilities: Some(convert_capabilities(&instance.capabilities)),
+                        };
+                        if let Err(e) = state.agents.session_manager.set_llm_backend(backend).await
+                        {
+                            tracing::warn!(
+                                error = %e,
+                                "builtin llm: failed to refresh session backend after switch"
+                            );
                         }
                     }
                 }
@@ -3599,10 +3592,10 @@ fn parse_proc_net_tcp_listening_inodes(
         if parsed_port != port {
             continue;
         }
-        if let Ok(inode) = cols[9].parse::<u64>() {
-            if inode > 0 {
-                inodes.insert(inode);
-            }
+        if let Ok(inode) = cols[9].parse::<u64>()
+            && inode > 0
+        {
+            inodes.insert(inode);
         }
     }
     inodes
@@ -3707,12 +3700,10 @@ fn list_listening_pids_on_port(port: u16) -> Vec<u32> {
             .arg(format!("tcp:{}", port))
             .arg("-sTCP:LISTEN")
             .output()
+            && out.status.success()
+            && let Ok(stdout) = String::from_utf8(out.stdout)
         {
-            if out.status.success() {
-                if let Ok(stdout) = String::from_utf8(out.stdout) {
-                    return parse_lsof_pid_lines(&stdout, std::process::id());
-                }
-            }
+            return parse_lsof_pid_lines(&stdout, std::process::id());
         }
         Vec::new()
     }
@@ -3911,12 +3902,12 @@ pub async fn delete_model_handler(
         }
         if let Ok(manager) = get_instance_manager() {
             let id = companion_instance_id(&model_id);
-            if manager.get_instance(&id).is_some() {
-                if let Err(e) = manager.force_remove_instance(&id).await {
-                    return Err(ErrorResponse::internal(format!(
-                        "Failed to remove companion instance: {e}"
-                    )));
-                }
+            if manager.get_instance(&id).is_some()
+                && let Err(e) = manager.force_remove_instance(&id).await
+            {
+                return Err(ErrorResponse::internal(format!(
+                    "Failed to remove companion instance: {e}"
+                )));
             }
         }
         let model_dir = mdir.join(&model_id);
@@ -3964,15 +3955,14 @@ pub async fn delete_model_handler(
         // left an orphan instance listed (and selectable) in the chat picker
         // forever. Fail loudly BEFORE the files go: files deleted + instance
         // stuck is exactly the inconsistent state this prevents.
-        if let Ok(manager) = get_instance_manager() {
-            if manager.get_instance(BUILTIN_INSTANCE_ID).is_some() {
-                if let Err(e) = manager.force_remove_instance(BUILTIN_INSTANCE_ID).await {
-                    tracing::error!(error = %e, "builtin llm: failed to remove backend instance");
-                    return Err(ErrorResponse::internal(format!(
-                        "Failed to remove builtin backend instance: {e}"
-                    )));
-                }
-            }
+        if let Ok(manager) = get_instance_manager()
+            && manager.get_instance(BUILTIN_INSTANCE_ID).is_some()
+            && let Err(e) = manager.force_remove_instance(BUILTIN_INSTANCE_ID).await
+        {
+            tracing::error!(error = %e, "builtin llm: failed to remove backend instance");
+            return Err(ErrorResponse::internal(format!(
+                "Failed to remove builtin backend instance: {e}"
+            )));
         }
     }
 
@@ -4048,8 +4038,8 @@ pub async fn restart_handler(
                     "a vision companion cannot be selected as the main model",
                 ));
             }
-            let changing = read_active_model(&mdir_switch).as_deref() != Some(want.as_str());
-            changing
+
+            read_active_model(&mdir_switch).as_deref() != Some(want.as_str())
         }
         None => false,
     };
@@ -4286,12 +4276,10 @@ pub async fn restart_handler(
             .map_err(|e| ErrorResponse::internal(format!("persist engine overrides: {e}")))?;
     }
     // Only publish the model choice after every knob has validated and saved.
-    if model_change_requested {
-        if let Some(want) = params.get("model") {
-            write_active_model(&mdir_switch, want.trim());
-            if read_active_model(&mdir_switch).as_deref() != Some(want.trim()) {
-                return Err(ErrorResponse::internal("failed to persist active model"));
-            }
+    if model_change_requested && let Some(want) = params.get("model") {
+        write_active_model(&mdir_switch, want.trim());
+        if read_active_model(&mdir_switch).as_deref() != Some(want.trim()) {
+            return Err(ErrorResponse::internal("failed to persist active model"));
         }
     }
 
@@ -4330,29 +4318,28 @@ pub async fn restart_handler(
     }
 
     if scope == RestartScope::AlreadyRunning {
-        if let Ok(manager) = get_manager() {
-            if let Some(mut instance) = manager.get_instance(BUILTIN_INSTANCE_ID) {
-                let live_ctx =
-                    effective_spawn_ctx(cfg.port, instance.capabilities.max_context).await;
-                if live_ctx > 0 && instance.capabilities.max_context != live_ctx {
-                    instance.capabilities.max_context = live_ctx;
-                    let _ = manager.upsert_instance(instance.clone()).await;
-                    let builtin_active = manager
-                        .get_active_instance()
-                        .map(|i| i.id == BUILTIN_INSTANCE_ID)
-                        .unwrap_or(false);
-                    if builtin_active {
-                        let backend = LlmBackend::LlamaCpp {
-                            endpoint: instance
-                                .endpoint
-                                .clone()
-                                .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port)),
-                            model: instance.model.clone(),
-                            is_rknn3: instance.is_rknn3,
-                            capabilities: Some(convert_capabilities(&instance.capabilities)),
-                        };
-                        let _ = state.agents.session_manager.set_llm_backend(backend).await;
-                    }
+        if let Ok(manager) = get_manager()
+            && let Some(mut instance) = manager.get_instance(BUILTIN_INSTANCE_ID)
+        {
+            let live_ctx = effective_spawn_ctx(cfg.port, instance.capabilities.max_context).await;
+            if live_ctx > 0 && instance.capabilities.max_context != live_ctx {
+                instance.capabilities.max_context = live_ctx;
+                let _ = manager.upsert_instance(instance.clone()).await;
+                let builtin_active = manager
+                    .get_active_instance()
+                    .map(|i| i.id == BUILTIN_INSTANCE_ID)
+                    .unwrap_or(false);
+                if builtin_active {
+                    let backend = LlmBackend::LlamaCpp {
+                        endpoint: instance
+                            .endpoint
+                            .clone()
+                            .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port)),
+                        model: instance.model.clone(),
+                        is_rknn3: instance.is_rknn3,
+                        capabilities: Some(convert_capabilities(&instance.capabilities)),
+                    };
+                    let _ = state.agents.session_manager.set_llm_backend(backend).await;
                 }
             }
         }
@@ -4381,20 +4368,18 @@ pub async fn restart_handler(
                 .get_active_instance()
                 .map(|i| i.id == BUILTIN_INSTANCE_ID)
                 .unwrap_or(false);
-            if builtin_active {
-                if let Some(instance) = manager.get_instance(BUILTIN_INSTANCE_ID) {
-                    let backend = LlmBackend::LlamaCpp {
-                        endpoint: instance
-                            .endpoint
-                            .clone()
-                            .unwrap_or_else(|| endpoint.clone()),
-                        model: instance.model.clone(),
-                        is_rknn3: instance.is_rknn3,
-                        capabilities: Some(convert_capabilities(&instance.capabilities)),
-                    };
-                    if let Err(e) = state.agents.session_manager.set_llm_backend(backend).await {
-                        tracing::warn!(error = %e, "Failed to refresh session backend after ctx change");
-                    }
+            if builtin_active && let Some(instance) = manager.get_instance(BUILTIN_INSTANCE_ID) {
+                let backend = LlmBackend::LlamaCpp {
+                    endpoint: instance
+                        .endpoint
+                        .clone()
+                        .unwrap_or_else(|| endpoint.clone()),
+                    model: instance.model.clone(),
+                    is_rknn3: instance.is_rknn3,
+                    capabilities: Some(convert_capabilities(&instance.capabilities)),
+                };
+                if let Err(e) = state.agents.session_manager.set_llm_backend(backend).await {
+                    tracing::warn!(error = %e, "Failed to refresh session backend after ctx change");
                 }
             }
             // stop_all_llama_servers above killed the companion too — bring
@@ -4710,14 +4695,13 @@ pub(super) async fn effective_spawn_ctx(port: u16, requested_ctx: usize) -> usiz
     let Some(v) = props else {
         return requested_ctx;
     };
-    let n_ctx = v
-        .get("default_generation_settings")
+
+    v.get("default_generation_settings")
         .and_then(|g| g.get("n_ctx"))
         .and_then(|n| n.as_u64())
         .map(|n| n as usize)
         .or_else(|| v.get("n_ctx").and_then(|n| n.as_u64()).map(|n| n as usize))
-        .unwrap_or(requested_ctx);
-    n_ctx
+        .unwrap_or(requested_ctx)
 }
 
 /// Convert storage `BackendCapabilities` to core `BackendCapabilities`
@@ -4770,16 +4754,16 @@ async fn restart_builtin_engine(state: &crate::server::types::ServerState) -> Re
     stop_and_wait_ports(&[cfg.port, cfg.vlm_port]).await;
     let manager = get_manager().map_err(|e| e.message)?;
     let mut spawn_res = spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await;
-    if let Err(ref first_err) = spawn_res {
-        if is_transient_startup_exit(&first_err.to_string()) {
-            tracing::warn!(
-                error = %first_err,
-                "builtin llm: respawn exited during startup after runtime change — retrying once"
-            );
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            stop_and_wait_ports(&[cfg.port, cfg.vlm_port]).await;
-            spawn_res = spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await;
-        }
+    if let Err(ref first_err) = spawn_res
+        && is_transient_startup_exit(&first_err.to_string())
+    {
+        tracing::warn!(
+            error = %first_err,
+            "builtin llm: respawn exited during startup after runtime change — retrying once"
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        stop_and_wait_ports(&[cfg.port, cfg.vlm_port]).await;
+        spawn_res = spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await;
     }
     match spawn_res {
         Ok(_) => {
@@ -4789,17 +4773,15 @@ async fn restart_builtin_engine(state: &crate::server::types::ServerState) -> Re
                 .get_active_instance()
                 .map(|i| i.id == BUILTIN_INSTANCE_ID)
                 .unwrap_or(false);
-            if builtin_active {
-                if let Some(instance) = manager.get_instance(BUILTIN_INSTANCE_ID) {
-                    let backend = LlmBackend::LlamaCpp {
-                        endpoint: instance.endpoint.clone().unwrap_or_default(),
-                        model: instance.model.clone(),
-                        is_rknn3: instance.is_rknn3,
-                        capabilities: Some(convert_capabilities(&instance.capabilities)),
-                    };
-                    if let Err(e) = state.agents.session_manager.set_llm_backend(backend).await {
-                        tracing::warn!(error = %e, "Failed to refresh session backend after runtime change");
-                    }
+            if builtin_active && let Some(instance) = manager.get_instance(BUILTIN_INSTANCE_ID) {
+                let backend = LlmBackend::LlamaCpp {
+                    endpoint: instance.endpoint.clone().unwrap_or_default(),
+                    model: instance.model.clone(),
+                    is_rknn3: instance.is_rknn3,
+                    capabilities: Some(convert_capabilities(&instance.capabilities)),
+                };
+                if let Err(e) = state.agents.session_manager.set_llm_backend(backend).await {
+                    tracing::warn!(error = %e, "Failed to refresh session backend after runtime change");
                 }
             }
             match ensure_companion(&state.data_dir, &cfg, &manager).await {
@@ -5113,23 +5095,27 @@ mod tests {
             ("ctx".into(), "32768".into()),
             ("kv".into(), "invalid".into()),
         ]);
-        assert!(restart_handler(
-            State(state.clone()),
-            Some(Extension(test_admin_session())),
-            Query(params)
-        )
-        .await
-        .is_err());
+        assert!(
+            restart_handler(
+                State(state.clone()),
+                Some(Extension(test_admin_session())),
+                Query(params)
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(super::super::config::EngineOverrides::load(&path), before);
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        assert!(restart_handler(
-            State(state),
-            Some(Extension(test_admin_session())),
-            Query(HashMap::from([("ctx".into(), "32768".into())]))
-        )
-        .await
-        .is_err());
+        assert!(
+            restart_handler(
+                State(state),
+                Some(Extension(test_admin_session())),
+                Query(HashMap::from([("ctx".into(), "32768".into())]))
+            )
+            .await
+            .is_err()
+        );
         assert!(path.is_dir());
     }
 
@@ -5183,11 +5169,11 @@ mod tests {
         assert_eq!(tier_default_ctx(32 * 1024), usize::MAX);
     }
     use crate::server::ServerState;
+    use axum::Json;
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::get;
-    use axum::Json;
-    use axum::Router;
     use std::path::PathBuf;
     use tower::ServiceExt;
 
@@ -5230,11 +5216,14 @@ mod tests {
             l.local_addr().expect("addr").port()
         };
         let prev = std::env::var("NEOMIND_BUILTIN_LLM_PORT").ok();
-        std::env::set_var("NEOMIND_BUILTIN_LLM_PORT", port.to_string());
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_PORT", port.to_string()) };
         let out = f().await;
         match prev {
-            Some(v) => std::env::set_var("NEOMIND_BUILTIN_LLM_PORT", v),
-            None => std::env::remove_var("NEOMIND_BUILTIN_LLM_PORT"),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_PORT", v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var("NEOMIND_BUILTIN_LLM_PORT") },
         }
         out
     }
@@ -5289,7 +5278,8 @@ mod tests {
             let port = l.local_addr().unwrap().port();
             drop(l);
             let prev = std::env::var(var).ok();
-            std::env::set_var(var, port.to_string());
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var(var, port.to_string()) };
             prev
         };
         let prev_main = pin("NEOMIND_BUILTIN_LLM_PORT");
@@ -5346,8 +5336,10 @@ mod tests {
             ("NEOMIND_BUILTIN_VLM_PORT", prev_vlm),
         ] {
             match prev {
-                Some(v) => std::env::set_var(var, v),
-                None => std::env::remove_var(var),
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                Some(v) => unsafe { std::env::set_var(var, v) },
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                None => unsafe { std::env::remove_var(var) },
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -5356,7 +5348,7 @@ mod tests {
     #[tokio::test]
     async fn status_reports_installed_stopped_when_manifest_and_model_exist() {
         let _g = test_serial().lock().unwrap();
-        use neomind_core::builtin_llm::manifest::{save_manifest, ModelManifest, BUILTIN_MODEL_ID};
+        use neomind_core::builtin_llm::manifest::{BUILTIN_MODEL_ID, ModelManifest, save_manifest};
 
         let dir = temp_data_dir("installed");
         let mdir = dir.join("models");
@@ -5545,10 +5537,12 @@ mod rknn3_tests {
         save_manifest(dir.path(), &m).unwrap();
         assert!(installed_companion(dir.path()).is_some());
         assert!(installed_model_any(dir.path()).is_none());
-        assert!(installed_model_by_id(dir.path(), &cat.id)
-            .unwrap()
-            .manifest
-            .has_vision_encoder(dir.path()));
+        assert!(
+            installed_model_by_id(dir.path(), &cat.id)
+                .unwrap()
+                .manifest
+                .has_vision_encoder(dir.path())
+        );
     }
 }
 
@@ -5907,20 +5901,23 @@ mod quant_override_tests {
     #[allow(clippy::await_holding_lock)]
     async fn rknn3_multi_file_download_end_to_end_via_local_http_and_sha_check() {
         use crate::server::ServerState;
-        use axum::{http::StatusCode, response::IntoResponse, routing::get, Router};
+        use axum::{Router, http::StatusCode, response::IntoResponse, routing::get};
         use sha2::{Digest, Sha256};
 
         let _serial = builtin_llm_test_serial().lock().unwrap();
         let _dl_guard = download_lock().clone().lock_owned().await;
         let _stopped_pin = {
             let prev = std::env::var("NEOMIND_BUILTIN_LLM_STOPPED").ok();
-            std::env::set_var("NEOMIND_BUILTIN_LLM_STOPPED", "1");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_STOPPED", "1") };
             struct Reset(Option<String>);
             impl Drop for Reset {
                 fn drop(&mut self) {
                     match &self.0 {
-                        Some(v) => std::env::set_var("NEOMIND_BUILTIN_LLM_STOPPED", v),
-                        None => std::env::remove_var("NEOMIND_BUILTIN_LLM_STOPPED"),
+                        // SAFETY: Test-scoped environment override serialized within the test harness.
+                        Some(v) => unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_STOPPED", v) },
+                        // SAFETY: Test-scoped environment override serialized within the test harness.
+                        None => unsafe { std::env::remove_var("NEOMIND_BUILTIN_LLM_STOPPED") },
                     }
                 }
             }

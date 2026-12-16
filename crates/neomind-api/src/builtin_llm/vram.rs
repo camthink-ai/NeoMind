@@ -223,11 +223,7 @@ pub fn plan_gpu_layers(i: &GpuBudgetInputs) -> OffloadPlan {
     // what is actually allocated, same convention as guarded_ctx.
     let kv_tok = i.kv_bytes_per_token_f16.map(|k| {
         let k = u64::from(k);
-        if i.kv_quant {
-            k / 2
-        } else {
-            k
-        }
+        if i.kv_quant { k / 2 } else { k }
     });
     let kv_full = match kv_tok {
         Some(t) => t.saturating_mul(i.ctx as u64) + i.kv_const_bytes.unwrap_or(0),
@@ -339,17 +335,18 @@ pub fn resolve_spawn_ngl(q: &NglQuery<'_>) -> Option<u16> {
         let model_mib = std::fs::metadata(q.model_path)
             .map(|m| m.len() / MIB)
             .unwrap_or(0);
-        if let Some(free) = free_mib {
-            if model_mib > 0 && model_mib > free {
-                tracing::warn!(
-                    ngl = n,
-                    free_mib = free,
-                    model_mib,
-                    "builtin llm: ngl is pinned but the model's FULL weights exceed free \
+        if let Some(free) = free_mib
+            && model_mib > 0
+            && model_mib > free
+        {
+            tracing::warn!(
+                ngl = n,
+                free_mib = free,
+                model_mib,
+                "builtin llm: ngl is pinned but the model's FULL weights exceed free \
                      VRAM — a full-offload start is likely to fail; lower \
                      NEOMIND_BUILTIN_MODEL_NGL/_VLM_NGL or free device memory"
-                );
-            }
+            );
         }
         tracing::debug!(
             ngl = n,

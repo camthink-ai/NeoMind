@@ -166,10 +166,10 @@ impl MessageManager {
                 let registry = self.channels.read().await;
                 let channel_recipients = registry.get_persisted_recipients(&stored.name).await;
                 drop(registry);
-                if let Some(recips) = channel_recipients {
-                    if let Some(obj) = config.as_object_mut() {
-                        obj.insert("recipients".to_string(), serde_json::json!(recips));
-                    }
+                if let Some(recips) = channel_recipients
+                    && let Some(obj) = config.as_object_mut()
+                {
+                    obj.insert("recipients".to_string(), serde_json::json!(recips));
                 }
             }
 
@@ -229,17 +229,16 @@ impl MessageManager {
                         let _ = registry.set_enabled(&stored.name, false).await;
                     }
                     // Restore filter configuration if not default
-                    if stored.filter != ChannelFilter::default() {
-                        if let Err(e) = registry
+                    if stored.filter != ChannelFilter::default()
+                        && let Err(e) = registry
                             .set_filter(&stored.name, stored.filter.clone())
                             .await
-                        {
-                            tracing::warn!(
-                                "Failed to restore filter for channel '{}': {}",
-                                stored.name,
-                                e
-                            );
-                        }
+                    {
+                        tracing::warn!(
+                            "Failed to restore filter for channel '{}': {}",
+                            stored.name,
+                            e
+                        );
                     }
                     loaded_count += 1;
                     tracing::info!(
@@ -463,14 +462,14 @@ impl MessageManager {
                 continue;
             }
             // Explicit routing narrows delivery; None broadcasts.
-            if let Some(targets) = &message.target_channels {
-                if !targets.iter().any(|t| t == channel_name) {
-                    tracing::debug!(
-                        "Channel '{}' not in target_channels, skipping",
-                        channel_name
-                    );
-                    continue;
-                }
+            if let Some(targets) = &message.target_channels
+                && !targets.iter().any(|t| t == channel_name)
+            {
+                tracing::debug!(
+                    "Channel '{}' not in target_channels, skipping",
+                    channel_name
+                );
+                continue;
             }
             // Apply filter before sending
             let filter = channels.get_filter(channel_name).await;
@@ -527,15 +526,17 @@ impl MessageManager {
             ));
         }
         // Surface misconfigured explicit target_channels instead of silently dropping delivery.
-        if let Some(targets) = &message.target_channels {
-            if !targets.is_empty() && tasks.is_empty() && !channel_names.is_empty() {
-                tracing::warn!(
-                    targets = ?targets,
-                    available = ?channel_names,
-                    title = %message.title,
-                    "Message target_channels matched no enabled channel; persisted in-app only"
-                );
-            }
+        if let Some(targets) = &message.target_channels
+            && !targets.is_empty()
+            && tasks.is_empty()
+            && !channel_names.is_empty()
+        {
+            tracing::warn!(
+                targets = ?targets,
+                available = ?channel_names,
+                title = %message.title,
+                "Message target_channels matched no enabled channel; persisted in-app only"
+            );
         }
         // Release the channels read lock immediately after spawning delivery
         // tasks so channel CRUD operations are not blocked across 90s+ retries.

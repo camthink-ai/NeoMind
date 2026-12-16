@@ -11,7 +11,7 @@
 //! validation remains the final authority — this layer adds the corrective
 //! feedback the service error strings never carried.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use crate::mdl::MetricDataType;
@@ -98,10 +98,10 @@ pub fn invoke_projection(cmd: &CommandSpec) -> Value {
         "description": cmd.description,
         "parameters": cmd.parameters.iter().map(param_schema_json).collect::<Vec<_>>(),
     });
-    if let Some(example) = validated_params_example(cmd) {
-        if let Some(map) = out.as_object_mut() {
-            map.insert("params_example".into(), example);
-        }
+    if let Some(example) = validated_params_example(cmd)
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("params_example".into(), example);
     }
     out
 }
@@ -240,10 +240,10 @@ pub fn command_schema_json(cmd: &CommandSpec) -> Value {
         "parameters": cmd.parameters.iter().map(param_schema_json).collect::<Vec<_>>(),
         "input_contract": "--params takes this command's param object (host wraps the protocol envelope)",
     });
-    if let Some(example) = validated_params_example(cmd) {
-        if let Some(map) = schema.as_object_mut() {
-            map.insert("params_example".into(), example);
-        }
+    if let Some(example) = validated_params_example(cmd)
+        && let Some(map) = schema.as_object_mut()
+    {
+        map.insert("params_example".into(), example);
     }
     schema
 }
@@ -286,10 +286,10 @@ fn param_schema_json(p: &ParamSpec) -> Value {
         if let Some(default) = &p.default {
             map.insert("default".into(), default.clone());
         }
-        if let Some(unit) = &p.unit {
-            if !unit.is_empty() {
-                map.insert("unit".into(), json!(unit));
-            }
+        if let Some(unit) = &p.unit
+            && !unit.is_empty()
+        {
+            map.insert("unit".into(), json!(unit));
         }
     }
     obj
@@ -406,38 +406,39 @@ fn check_command_params(spec: &CommandSpec, params: &HashMap<String, Value>) -> 
         if let Some(msg) = type_mismatch_message(p, raw) {
             return Err(msg);
         }
-        if let Some(allowed) = &p.allowed_values {
-            if !allowed.is_empty() && !allowed.iter().any(|a| json_values_loosely_equal(a, raw)) {
-                return Err(format!(
-                    "param '{}' value {} is not in allowed_values {:?}",
-                    p.name, raw, allowed
-                ));
-            }
+        if let Some(allowed) = &p.allowed_values
+            && !allowed.is_empty()
+            && !allowed.iter().any(|a| json_values_loosely_equal(a, raw))
+        {
+            return Err(format!(
+                "param '{}' value {} is not in allowed_values {:?}",
+                p.name, raw, allowed
+            ));
         }
         if p.data_type == "integer" || p.data_type == "float" {
             let num = raw.as_f64().or_else(|| raw.as_i64().map(|i| i as f64));
             if let Some(n) = num {
-                if let Some(min) = p.min {
-                    if n < min {
-                        return Err(format!(
-                            "param '{}' value {} is below minimum {}{}",
-                            p.name,
-                            n,
-                            min,
-                            p.unit.as_deref().unwrap_or("")
-                        ));
-                    }
+                if let Some(min) = p.min
+                    && n < min
+                {
+                    return Err(format!(
+                        "param '{}' value {} is below minimum {}{}",
+                        p.name,
+                        n,
+                        min,
+                        p.unit.as_deref().unwrap_or("")
+                    ));
                 }
-                if let Some(max) = p.max {
-                    if n > max {
-                        return Err(format!(
-                            "param '{}' value {} is above maximum {}{}",
-                            p.name,
-                            n,
-                            max,
-                            p.unit.as_deref().unwrap_or("")
-                        ));
-                    }
+                if let Some(max) = p.max
+                    && n > max
+                {
+                    return Err(format!(
+                        "param '{}' value {} is above maximum {}{}",
+                        p.name,
+                        n,
+                        max,
+                        p.unit.as_deref().unwrap_or("")
+                    ));
                 }
             }
         }
@@ -450,31 +451,31 @@ fn check_command_params(spec: &CommandSpec, params: &HashMap<String, Value>) -> 
     if let (Some(color_spec), Some(bg_spec)) = (
         spec.parameters.iter().find(|p| p.name == "color"),
         spec.parameters.iter().find(|p| p.name == "bg"),
-    ) {
-        if params.contains_key("color") || params.contains_key("bg") {
-            let eff_color = params
-                .get("color")
-                .or(color_spec.default.as_ref())
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_ascii_lowercase());
-            let eff_bg = params
-                .get("bg")
-                .or(bg_spec.default.as_ref())
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_ascii_lowercase());
-            if let (Some(c), Some(b)) = (eff_color, eff_bg) {
-                if !c.is_empty() && c == b {
-                    let suggestion = if b == "white" {
-                        "color='black', bg='white'"
-                    } else {
-                        "color='white', bg='black'"
-                    };
-                    return Err(format!(
-                        "param 'color' and 'bg' resolve to the same color '{}' (text would be invisible on the display); use contrasting colors such as {}",
-                        c, suggestion
-                    ));
-                }
-            }
+    ) && (params.contains_key("color") || params.contains_key("bg"))
+    {
+        let eff_color = params
+            .get("color")
+            .or(color_spec.default.as_ref())
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase());
+        let eff_bg = params
+            .get("bg")
+            .or(bg_spec.default.as_ref())
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase());
+        if let (Some(c), Some(b)) = (eff_color, eff_bg)
+            && !c.is_empty()
+            && c == b
+        {
+            let suggestion = if b == "white" {
+                "color='black', bg='white'"
+            } else {
+                "color='white', bg='black'"
+            };
+            return Err(format!(
+                "param 'color' and 'bg' resolve to the same color '{}' (text would be invisible on the display); use contrasting colors such as {}",
+                c, suggestion
+            ));
         }
     }
 
@@ -626,11 +627,12 @@ mod tests {
         assert!(err.message.contains("NOT sent"));
         assert!(err.message.contains("Available commands"));
         assert!(err.message.contains("render_text"));
-        assert!(err
-            .hint
-            .as_deref()
-            .unwrap_or("")
-            .contains("available_commands"));
+        assert!(
+            err.hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("available_commands")
+        );
     }
 
     #[test]
@@ -642,11 +644,13 @@ mod tests {
         let hint: Value = serde_json::from_str(err.hint.as_deref().unwrap()).expect("hint is json");
         assert_eq!(hint["command"], "render_text");
         assert_eq!(hint["params_example"]["text"], "Hello");
-        assert!(hint["parameters"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["name"] == "text" && p["required"] == true));
+        assert!(
+            hint["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "text" && p["required"] == true)
+        );
     }
 
     #[test]
@@ -661,12 +665,14 @@ mod tests {
         assert!(err.message.contains("protocol envelope"));
         assert!(err.message.contains("Do not auto-unwrap"));
         // Must not invent a successful unwrap — still a hard fail.
-        assert!(preflight(
-            &spec_catalog(),
-            "render_text",
-            &params(json!({"text": "hi"}))
-        )
-        .is_ok());
+        assert!(
+            preflight(
+                &spec_catalog(),
+                "render_text",
+                &params(json!({"text": "hi"}))
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -702,12 +708,14 @@ mod tests {
                 },
             ],
         }];
-        assert!(preflight(
-            &catalog,
-            "raw_frame",
-            &params(json!({"cmd": "x", "params": "{}"}))
-        )
-        .is_ok());
+        assert!(
+            preflight(
+                &catalog,
+                "raw_frame",
+                &params(json!({"cmd": "x", "params": "{}"}))
+            )
+            .is_ok()
+        );
         let proj = invoke_projection(&catalog[0]);
         assert_eq!(proj["params_example"]["cmd"], "");
         assert!(proj.get("samples").is_none());
@@ -792,30 +800,36 @@ mod tests {
     #[test]
     fn valid_calls_pass() {
         assert!(preflight(&spec_catalog(), "reboot", &HashMap::new()).is_ok());
-        assert!(preflight(
-            &spec_catalog(),
-            "render_text",
-            &params(json!({"text": "hello"}))
-        )
-        .is_ok());
+        assert!(
+            preflight(
+                &spec_catalog(),
+                "render_text",
+                &params(json!({"text": "hello"}))
+            )
+            .is_ok()
+        );
         // Coercible string numbers pass; boolean words pass.
-        assert!(preflight(
-            &spec_catalog(),
-            "set_brightness",
-            &params(json!({"level": "80"}))
-        )
-        .is_ok());
+        assert!(
+            preflight(
+                &spec_catalog(),
+                "set_brightness",
+                &params(json!({"level": "80"}))
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn cjk_spaces_quotes_newlines_are_valid_text_params() {
         let text = "你好 world\nline2 \"quoted\"";
-        assert!(preflight(
-            &spec_catalog(),
-            "render_text",
-            &params(json!({ "text": text }))
-        )
-        .is_ok());
+        assert!(
+            preflight(
+                &spec_catalog(),
+                "render_text",
+                &params(json!({ "text": text }))
+            )
+            .is_ok()
+        );
     }
 
     /// When the heuristic sample fails the same core checks invoke uses
@@ -982,18 +996,22 @@ mod tests {
         );
 
         // Contrasting explicit colors and default-only call both pass
-        assert!(preflight(
-            std::slice::from_ref(&render_text),
-            "render_text",
-            &params(json!({"text": "News", "color": "white", "bg": "black"})),
-        )
-        .is_ok());
-        assert!(preflight(
-            std::slice::from_ref(&render_text),
-            "render_text",
-            &params(json!({"text": "News"})),
-        )
-        .is_ok());
+        assert!(
+            preflight(
+                std::slice::from_ref(&render_text),
+                "render_text",
+                &params(json!({"text": "News", "color": "white", "bg": "black"})),
+            )
+            .is_ok()
+        );
+        assert!(
+            preflight(
+                std::slice::from_ref(&render_text),
+                "render_text",
+                &params(json!({"text": "News"})),
+            )
+            .is_ok()
+        );
         // Generated params_example (color=black, bg=white) remains valid
         assert!(validated_params_example(&render_text).is_some());
     }
@@ -1002,11 +1020,13 @@ mod tests {
     fn schemaless_command_allows_passthrough_params() {
         // Commands whose template omits `parameters` (`[]`) allow arbitrary
         // pass-through arguments (parity with DeviceService::validate_command_params).
-        assert!(preflight(
-            &spec_catalog(),
-            "reboot",
-            &params(json!({"force": true, "delay_s": 5}))
-        )
-        .is_ok());
+        assert!(
+            preflight(
+                &spec_catalog(),
+                "reboot",
+                &params(json!({"force": true, "delay_s": 5}))
+            )
+            .is_ok()
+        );
     }
 }

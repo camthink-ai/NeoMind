@@ -320,20 +320,20 @@ pub fn unwrap_nested_shell_json_args(args: &mut Value) {
         };
         unwrapped_any = true;
         obj.insert("command".to_string(), Value::String(inner_cmd));
-        if obj.get("params").is_none_or(Value::is_null) {
-            if let Some(inner_params) = nested.remove("params").filter(|v| !v.is_null()) {
-                obj.insert("params".to_string(), inner_params);
-            }
+        if obj.get("params").is_none_or(Value::is_null)
+            && let Some(inner_params) = nested.remove("params").filter(|v| !v.is_null())
+        {
+            obj.insert("params".to_string(), inner_params);
         }
-        if obj.get("timeout").is_none_or(Value::is_null) {
-            if let Some(inner_timeout) = nested.remove("timeout").filter(|v| !v.is_null()) {
-                obj.insert("timeout".to_string(), inner_timeout);
-            }
+        if obj.get("timeout").is_none_or(Value::is_null)
+            && let Some(inner_timeout) = nested.remove("timeout").filter(|v| !v.is_null())
+        {
+            obj.insert("timeout".to_string(), inner_timeout);
         }
-        if obj.get("working_dir").is_none_or(Value::is_null) {
-            if let Some(inner_wd) = nested.remove("working_dir").filter(|v| !v.is_null()) {
-                obj.insert("working_dir".to_string(), inner_wd);
-            }
+        if obj.get("working_dir").is_none_or(Value::is_null)
+            && let Some(inner_wd) = nested.remove("working_dir").filter(|v| !v.is_null())
+        {
+            obj.insert("working_dir".to_string(), inner_wd);
         }
     }
     if unwrapped_any

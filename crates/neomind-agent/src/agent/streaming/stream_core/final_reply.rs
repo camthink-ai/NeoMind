@@ -1,7 +1,7 @@
 use super::super::dedup::deduplicate_tool_results;
 use super::super::result_format::format_tool_results;
 use super::super::thinking::cleanup_thinking_content;
-use super::super::{next_chunk_or_timeout_or_interrupt, StreamWait};
+use super::super::{StreamWait, next_chunk_or_timeout_or_interrupt};
 use crate::agent::tool_parser::{parse_tool_calls, remove_tool_calls_from_response};
 use crate::agent::types::{AgentEvent, AgentInternalState, AgentMessage};
 use crate::llm::LlmInterface;
@@ -130,63 +130,28 @@ pub(super) fn run_tool_loop_end<'a>(
                         false,
                     ).await;
 
-                    let mut summary_emitted_transient = false;
-                    let mut pending_ws = String::new();
                     let needs_summary_transient_reset = !rt.content_before_tools.is_empty();
-                    let mut summary_last_loop_bytes = 0usize;
+                    let mut summary_emitted_transient = false;
                     let mut summary_loop_aborted = false;
 
                     match summary_result {
                         Ok(sum_stream) => {
-                            let mut pin = Box::pin(sum_stream);
-                            loop {
-                                let chunk = match next_chunk_or_timeout_or_interrupt(
-                                    &mut pin,
-                                    rt.safeguards.max_stream_duration,
-                                    rt.safeguards.interrupt_signal.as_ref(),
-                                )
-                                .await
-                                {
-                                    StreamWait::Chunk(Some(c)) => c,
-                                    StreamWait::Chunk(None) => break,
-                                    StreamWait::Interrupted => {
-                                        tracing::info!("Tool-phase summary interrupted by cancel signal");
-                                        break;
-                                    }
-                                };
-                                match chunk {
-                                    Ok((text, is_thinking)) => {
-                                        if !is_thinking {
-                                            final_content.push_str(&text);
-                                            if !skill_exploration_exhausted {
-                                                if !summary_emitted_transient {
-                                                    pending_ws.push_str(&text);
-                                                    if !pending_ws.trim().is_empty() {
-                                                        if needs_summary_transient_reset {
-                                                            yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
-                                                        }
-                                                        summary_emitted_transient = true;
-                                                        yield PhaseItem::Event(AgentEvent::content(std::mem::take(&mut pending_ws)));
-                                                    }
-                                                } else {
-                                                    yield PhaseItem::Event(AgentEvent::content(text));
-                                                }
-                                            }
-                                            if final_content.len() >= 256
-                                                && final_content.len().saturating_sub(summary_last_loop_bytes) >= 96
-                                            {
-                                                summary_last_loop_bytes = final_content.len();
-                                                if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&final_content) {
-                                                    tracing::warn!("Mid-stream repetitive loop detected in tool-phase summary — aborting early");
-                                                    summary_loop_aborted = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::error!("Summary stream error: {}", e);
-                                        break;
+                            let mut stream = stream_filtered_summary(
+                                Box::pin(sum_stream),
+                                rt.safeguards.max_stream_duration,
+                                rt.safeguards.interrupt_signal.clone(),
+                                !skill_exploration_exhausted,
+                                true,
+                                needs_summary_transient_reset,
+                                "tool-phase summary",
+                            );
+                            while let Some(item) = futures::StreamExt::next(&mut stream).await {
+                                match item {
+                                    PhaseItem::Event(ev) => yield PhaseItem::Event(ev),
+                                    PhaseItem::Done(out) => {
+                                        final_content = out.raw_content;
+                                        summary_emitted_transient = out.emitted_any;
+                                        summary_loop_aborted = out.loop_aborted;
                                     }
                                 }
                             }
@@ -212,7 +177,10 @@ pub(super) fn run_tool_loop_end<'a>(
                         final_content = if super::super::guard::usable_exploration_reply(&cleaned) {
                             cleaned
                         } else {
-                            super::super::guard::guide_exploration_reply(&rt.user_message).to_string()
+                            super::super::guard::guide_exploration_reply_for_lang(
+                                rt.session_prefers_chinese,
+                            )
+                            .to_string()
                         };
                         if needs_summary_transient_reset {
                             yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
@@ -443,7 +411,9 @@ pub(super) async fn collect_tool_free_summary(
                             if neomind_llm_loop::narration_guard::is_repetitive_output_loop(
                                 &retry_content,
                             ) {
-                                tracing::warn!("Mid-stream repetitive loop detected in tool-free summary retry — aborting early");
+                                tracing::warn!(
+                                    "Mid-stream repetitive loop detected in tool-free summary retry — aborting early"
+                                );
                                 summary_loop_aborted = true;
                                 break;
                             }
@@ -484,8 +454,9 @@ pub(super) async fn collect_tool_free_summary(
             force_disable_thinking,
             "Tool-free summary produced empty content while emitting thinking tokens"
         );
-        if !force_disable_thinking && retry_started.elapsed() < RETRY_TOTAL_BUDGET {
-            if let Ok((fallback_content, _, fallback_aborted, _)) = run_summary_pass(
+        if !force_disable_thinking
+            && retry_started.elapsed() < RETRY_TOTAL_BUDGET
+            && let Ok((fallback_content, _, fallback_aborted, _)) = run_summary_pass(
                 llm_interface,
                 user_message,
                 summary_prompt,
@@ -497,12 +468,10 @@ pub(super) async fn collect_tool_free_summary(
                 RETRY_TOTAL_BUDGET,
             )
             .await
-            {
-                if !fallback_content.trim().is_empty() {
-                    retry_content = fallback_content;
-                    summary_loop_aborted = fallback_aborted;
-                }
-            }
+            && !fallback_content.trim().is_empty()
+        {
+            retry_content = fallback_content;
+            summary_loop_aborted = fallback_aborted;
         }
     }
 
@@ -522,4 +491,115 @@ pub(super) async fn collect_tool_free_summary(
         neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned)
     };
     Ok((cleaned, retry_content))
+}
+
+pub(super) struct FilteredSummaryOutcome {
+    pub(super) raw_content: String,
+    pub(super) emitted_any: bool,
+    pub(super) loop_aborted: bool,
+    pub(super) interrupted: bool,
+}
+
+pub(super) fn stream_filtered_summary(
+    sum_stream: LlmChunkStream,
+    max_stream_duration: std::time::Duration,
+    interrupt_signal: Option<tokio::sync::watch::Receiver<bool>>,
+    emit_enabled: bool,
+    defer_leading_whitespace: bool,
+    needs_transient_reset_on_first: bool,
+    log_label: &'static str,
+) -> Pin<Box<dyn Stream<Item = PhaseItem<FilteredSummaryOutcome>> + Send>> {
+    Box::pin(async_stream::stream! {
+        let mut raw_content = String::new();
+        let mut emitted_any = false;
+        let mut pending_ws = String::new();
+        let mut loop_check_bytes = 0usize;
+        let mut loop_aborted = false;
+        let mut interrupted = false;
+        let mut xml_filter = super::stream_phase::XmlToolStreamFilter::default();
+        let mut pin = sum_stream;
+
+        loop {
+            let chunk = match next_chunk_or_timeout_or_interrupt(
+                &mut pin,
+                max_stream_duration,
+                interrupt_signal.as_ref(),
+            )
+            .await
+            {
+                StreamWait::Chunk(Some(c)) => c,
+                StreamWait::Chunk(None) => break,
+                StreamWait::Interrupted => {
+                    tracing::info!("{log_label} interrupted by cancel signal");
+                    interrupted = true;
+                    break;
+                }
+            };
+            match chunk {
+                Ok((text, is_thinking)) => {
+                    if !is_thinking {
+                        raw_content.push_str(&text);
+                        let emit_text = xml_filter.push(&text);
+                        if emit_enabled && !emit_text.is_empty() {
+                            if defer_leading_whitespace && !emitted_any {
+                                pending_ws.push_str(&emit_text);
+                                if !pending_ws.trim().is_empty() {
+                                    if needs_transient_reset_on_first {
+                                        yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                                    }
+                                    emitted_any = true;
+                                    yield PhaseItem::Event(AgentEvent::content(std::mem::take(&mut pending_ws)));
+                                }
+                            } else {
+                                emitted_any = true;
+                                yield PhaseItem::Event(AgentEvent::content(emit_text));
+                            }
+                        }
+                        if raw_content.len() >= 256
+                            && raw_content.len().saturating_sub(loop_check_bytes) >= 96
+                        {
+                            loop_check_bytes = raw_content.len();
+                            if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_content) {
+                                tracing::warn!(
+                                    "Mid-stream repetitive loop detected in {log_label} — aborting early"
+                                );
+                                loop_aborted = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("{log_label} stream error: {}", e);
+                    break;
+                }
+            }
+        }
+
+        if emit_enabled && !loop_aborted && !interrupted {
+            let tail = xml_filter.flush();
+            if !tail.is_empty() {
+                if defer_leading_whitespace && !emitted_any {
+                    pending_ws.push_str(&tail);
+                    if !pending_ws.trim().is_empty() {
+                        if needs_transient_reset_on_first {
+                            yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                        }
+                        emitted_any = true;
+                        yield PhaseItem::Event(AgentEvent::content(std::mem::take(&mut pending_ws)));
+                    }
+                } else {
+                    emitted_any = true;
+                    yield PhaseItem::Event(AgentEvent::content(tail));
+                }
+            }
+        }
+
+        yield PhaseItem::Done(FilteredSummaryOutcome {
+            raw_content,
+            emitted_any,
+            loop_aborted,
+            interrupted,
+        });
+    })
 }

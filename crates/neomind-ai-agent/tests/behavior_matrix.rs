@@ -2,7 +2,7 @@
 
 use neomind_ai_agent::coordinator::{ExecutionCoordinator, SubmitSource};
 use neomind_ai_agent::harness::build_harness;
-use neomind_ai_agent::model::{daily_brief_draft, AgentStatus, DeliveryState, NotifyPolicy};
+use neomind_ai_agent::model::{AgentStatus, DeliveryState, NotifyPolicy, daily_brief_draft};
 use neomind_ai_agent::ports::{
     DisabledTools, SourceReadResult, ToolExecContext, ToolInvocation, ToolRegistryPort,
 };

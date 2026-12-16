@@ -26,26 +26,26 @@
 //! panicking, so an operator sees a clear "subsystem not started" signal.
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
 use neomind_core::eventbus::EventBus;
 use neomind_messages::im_bridge::{
+    ImBridge, ImPlatform,
     feishu::FeishuBridge,
     router::ImRouter,
-    session_store::{SessionKey, DEFAULT_INVITE_TTL_SECS},
+    session_store::{DEFAULT_INVITE_TTL_SECS, SessionKey},
     telegram::TelegramBridge,
-    ImBridge, ImPlatform,
 };
 
 /// `POST /api/im-bridges` body.
@@ -114,13 +114,13 @@ pub async fn create_bridge_handler(
     // access via the invite system (`/start <token>` binds a chat into the
     // persisted allowlist), NOT via this field. Warn (rather than silently
     // ignore) if a caller still sets it, so the non-effect is observable.
-    if let Some(list) = &req.allowlist {
-        if !list.is_empty() {
-            tracing::warn!(
-                platform = %platform_str,
-                "allowlist field on bridge create is ignored; access is managed via invites (/start bind)"
-            );
-        }
+    if let Some(list) = &req.allowlist
+        && !list.is_empty()
+    {
+        tracing::warn!(
+            platform = %platform_str,
+            "allowlist field on bridge create is ignored; access is managed via invites (/start bind)"
+        );
     }
 
     let bus = state
@@ -713,14 +713,14 @@ pub(crate) async fn build_and_register_bridge(
     // start() loop holds its own Arc and keeps polling — two Telegram
     // getUpdates loops then fight each other (409 Conflict) forever.
     // Hand the old Arc out and stop it (same hand-back as the DELETE path).
-    if let Some(old) = router.registry.remove(platform).await {
-        if let Err(e) = old.stop().await {
-            tracing::warn!(
-                platform = %platform.as_str(),
-                error = %e,
-                "failed to stop superseded IM bridge on re-registration"
-            );
-        }
+    if let Some(old) = router.registry.remove(platform).await
+        && let Err(e) = old.stop().await
+    {
+        tracing::warn!(
+            platform = %platform.as_str(),
+            error = %e,
+            "failed to stop superseded IM bridge on re-registration"
+        );
     }
     router.registry.register(bridge.clone()).await;
 
@@ -812,8 +812,8 @@ mod tests {
     use async_trait::async_trait;
     use axum::http::StatusCode;
     use neomind_messages::im_bridge::{
-        session_store::{ImSessionStore, SessionKey},
         AgentRunner,
+        session_store::{ImSessionStore, SessionKey},
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1263,10 +1263,12 @@ mod tests {
             invites[0].get("used").and_then(|v| v.as_bool()),
             Some(false)
         );
-        assert!(invites[0]
-            .get("bound_chat_id")
-            .map(|v| v.is_null())
-            .unwrap_or(false));
+        assert!(
+            invites[0]
+                .get("bound_chat_id")
+                .map(|v| v.is_null())
+                .unwrap_or(false)
+        );
     }
 
     #[tokio::test]
@@ -1433,9 +1435,11 @@ mod tests {
         chat_ids.sort();
         assert_eq!(chat_ids, vec!["111".to_string(), "222".to_string()]);
         // bound_agent_id carried through.
-        assert!(sessions
-            .iter()
-            .all(|s| s.get("bound_agent_id").and_then(|v| v.as_str()) == Some("agent-1")));
+        assert!(
+            sessions
+                .iter()
+                .all(|s| s.get("bound_agent_id").and_then(|v| v.as_str()) == Some("agent-1"))
+        );
     }
 
     #[tokio::test]
@@ -1532,22 +1536,26 @@ mod tests {
         let _ = create_bridge_handler(State(state.clone()), Json(req))
             .await
             .expect("create ok");
-        assert!(store
-            .list_bridges()
-            .unwrap()
-            .iter()
-            .any(|(p, _)| p == "feishu"));
+        assert!(
+            store
+                .list_bridges()
+                .unwrap()
+                .iter()
+                .any(|(p, _)| p == "feishu")
+        );
 
         let _ = delete_bridge_handler(State(state.clone()), Path("feishu".into()))
             .await
             .expect("delete ok");
 
         // Persisted row is gone → won't auto-reload on next restart.
-        assert!(store
-            .list_bridges()
-            .unwrap()
-            .iter()
-            .all(|(p, _)| p != "feishu"));
+        assert!(
+            store
+                .list_bridges()
+                .unwrap()
+                .iter()
+                .all(|(p, _)| p != "feishu")
+        );
     }
 
     #[tokio::test]
@@ -1730,13 +1738,15 @@ mod tests {
             .as_array()
             .unwrap()
             .clone();
-        assert!(arr
-            .iter()
-            .any(|i| i["token"].as_str() == Some(tg_tok.as_str())
-                && i["expired"].as_bool() == Some(false)));
-        assert!(!arr
-            .iter()
-            .any(|i| i["token"].as_str() == Some(fs_tok.as_str())));
+        assert!(
+            arr.iter()
+                .any(|i| i["token"].as_str() == Some(tg_tok.as_str())
+                    && i["expired"].as_bool() == Some(false))
+        );
+        assert!(
+            !arr.iter()
+                .any(|i| i["token"].as_str() == Some(fs_tok.as_str()))
+        );
 
         // Allowlist is platform-scoped.
         store.allow_add_for("telegram", "tg-only").unwrap();

@@ -1,8 +1,8 @@
 //! `marketplace` handlers — split from the former extensions.rs monolith.
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -10,10 +10,10 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
-use crate::server::types::MAX_EXTENSION_DOWNLOAD_SIZE;
 use crate::server::ServerState;
+use crate::server::types::MAX_EXTENSION_DOWNLOAD_SIZE;
 use futures::StreamExt;
 use neomind_storage::ExtensionRecord;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -39,15 +39,15 @@ pub(crate) fn extension_market_base_url() -> String {
     let saved = neomind_storage::SettingsStore::open_default()
         .ok()
         .and_then(|s| s.load("extension_market_url").ok().flatten());
-    if let Some(url) = saved {
-        if let Some(clean) = normalize_market_url(&url) {
-            return clean;
-        }
+    if let Some(url) = saved
+        && let Some(clean) = normalize_market_url(&url)
+    {
+        return clean;
     }
-    if let Ok(url) = std::env::var("NEOMIND_EXTENSION_MARKET_URL") {
-        if let Some(clean) = normalize_market_url(&url) {
-            return clean;
-        }
+    if let Ok(url) = std::env::var("NEOMIND_EXTENSION_MARKET_URL")
+        && let Some(clean) = normalize_market_url(&url)
+    {
+        return clean;
     }
     DEFAULT_EXTENSION_MARKET_BASE_URL.to_string()
 }
@@ -149,21 +149,20 @@ async fn validated_get(
         }
 
         let resp = req.send().await.map_err(ValidatedGetError::Transport)?;
-        if resp.status().is_redirection() {
-            if let Some(loc) = resp
+        if resp.status().is_redirection()
+            && let Some(loc) = resp
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-            {
-                let next = parsed.join(loc).map_err(|e| {
-                    ValidatedGetError::Blocked(ErrorResponse::bad_request(format!(
-                        "Invalid redirect Location '{}': {}",
-                        loc, e
-                    )))
-                })?;
-                current_url = next.to_string();
-                continue;
-            }
+        {
+            let next = parsed.join(loc).map_err(|e| {
+                ValidatedGetError::Blocked(ErrorResponse::bad_request(format!(
+                    "Invalid redirect Location '{}': {}",
+                    loc, e
+                )))
+            })?;
+            current_url = next.to_string();
+            continue;
         }
         return Ok(resp);
     }
@@ -815,13 +814,13 @@ async fn download_to_temp_file(
     max_size: u64,
     label: &str,
 ) -> Result<std::path::PathBuf, String> {
-    if let Some(len) = response.content_length() {
-        if len > max_size {
-            return Err(format!(
-                "Package too large: {} bytes reported (max {} bytes)",
-                len, max_size
-            ));
-        }
+    if let Some(len) = response.content_length()
+        && len > max_size
+    {
+        return Err(format!(
+            "Package too large: {} bytes reported (max {} bytes)",
+            len, max_size
+        ));
     }
     let tmp_path = std::env::temp_dir().join(format!(
         "neomind-{}-{}-{}.tmp",
@@ -1228,19 +1227,18 @@ pub async fn install_marketplace_extension_handler(
                         // runtime — without this the running process stays on
                         // defaults until the next restart (same gap the reload
                         // path closes with its send_config_update).
-                        if let Some(cfg) = preserved_config {
-                            if let Err(e) = state
+                        if let Some(cfg) = preserved_config
+                            && let Err(e) = state
                                 .extensions
                                 .runtime
                                 .send_config_update(&ext_id, &cfg)
                                 .await
-                            {
-                                tracing::warn!(
-                                    extension_id = %ext_id,
-                                    error = %e,
-                                    "Failed to apply preserved config after market upgrade"
-                                );
-                            }
+                        {
+                            tracing::warn!(
+                                extension_id = %ext_id,
+                                error = %e,
+                                "Failed to apply preserved config after market upgrade"
+                            );
                         }
 
                         ok(MarketplaceInstallResponse {
@@ -1496,31 +1494,29 @@ pub async fn check_marketplace_updates_handler(
 
         if let Ok(response) =
             validated_get(&metadata_url, std::time::Duration::from_secs(5), &[]).await
+            && response.status().is_success()
+            && let Ok(metadata) = response.json::<MarketplaceExtensionMetadata>().await
         {
-            if response.status().is_success() {
-                if let Ok(metadata) = response.json::<MarketplaceExtensionMetadata>().await {
-                    // Semver comparison, and only upgrades count. The old
-                    // string `!=` flagged downgrades and build-suffix
-                    // mismatches as "updates" — combined with extensions
-                    // that hardcoded their version, some entries showed a
-                    // permanent false "update available".
-                    let newer = matches!(
-                        (
-                            metadata.version.parse::<semver::Version>(),
-                            ext_info.metadata.version.parse::<semver::Version>(),
-                        ),
-                        (Ok(new), Ok(cur)) if new > cur
-                    );
-                    if newer {
-                        updates.push(serde_json::json!({
-                            "id": ext_id,
-                            "name": ext_info.metadata.name,
-                            "current_version": ext_info.metadata.version.to_string(),
-                            "latest_version": metadata.version,
-                            "categories": metadata.categories,
-                        }));
-                    }
-                }
+            // Semver comparison, and only upgrades count. The old
+            // string `!=` flagged downgrades and build-suffix
+            // mismatches as "updates" — combined with extensions
+            // that hardcoded their version, some entries showed a
+            // permanent false "update available".
+            let newer = matches!(
+                (
+                    metadata.version.parse::<semver::Version>(),
+                    ext_info.metadata.version.parse::<semver::Version>(),
+                ),
+                (Ok(new), Ok(cur)) if new > cur
+            );
+            if newer {
+                updates.push(serde_json::json!({
+                    "id": ext_id,
+                    "name": ext_info.metadata.name,
+                    "current_version": ext_info.metadata.version.to_string(),
+                    "latest_version": metadata.version,
+                    "categories": metadata.categories,
+                }));
             }
         }
     }

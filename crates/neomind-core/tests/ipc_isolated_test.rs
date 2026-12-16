@@ -19,7 +19,7 @@ use neomind_core::extension::isolated::{
     BatchCommand, BatchResult, ErrorKind, IpcMessage, IpcResponse, IsolatedExtensionManager,
     IsolatedManagerConfig, StreamDataChunk,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 // ============================================================================
 // Test Helpers
@@ -218,12 +218,14 @@ fn test_streaming_ipc_messages() {
         } => {
             assert_eq!(request_id, 1);
             assert!((processing_ms - 15.5).abs() < 0.01);
-            assert!(metadata
-                .unwrap()
-                .get("detected")
-                .unwrap()
-                .as_bool()
-                .unwrap());
+            assert!(
+                metadata
+                    .unwrap()
+                    .get("detected")
+                    .unwrap()
+                    .as_bool()
+                    .unwrap()
+            );
         }
         _ => panic!("Wrong response type"),
     }

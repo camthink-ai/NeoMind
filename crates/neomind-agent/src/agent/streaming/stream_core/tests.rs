@@ -1,9 +1,10 @@
 use super::loop_guards::{
-    failing_or_similar_shell_streak, image_failure_progress, loop_break_message,
-    resolve_session_prefers_chinese, shell_loop_hint, shell_loop_hint_for_command,
-    tool_round_fingerprint, ChatLoopProgress, ThrashGuard, LOOP_FINGERPRINT_RING,
+    ChatLoopProgress, FAMILY_LOOP_BREAK_AFTER_FAILURES, LOOP_BREAK_AFTER_FAILURES,
+    LOOP_FINGERPRINT_RING, ThrashGuard, failing_or_similar_shell_streak, image_failure_progress,
+    loop_break_message, loop_break_message_with_limit, resolve_session_prefers_chinese,
+    shell_loop_hint, shell_loop_hint_for_command, tool_round_fingerprint,
 };
-use super::turn_prep::{continuation_source_turn_id, RESERVE_FOR_RESPONSE};
+use super::turn_prep::{RESERVE_FOR_RESPONSE, continuation_source_turn_id};
 use super::*;
 
 #[cfg(test)]
@@ -135,7 +136,7 @@ mod history_budget_tests {
     /// "the tool calls above returned errors".
     #[test]
     fn tool_result_error_detection_ignores_payload_words() {
-        use crate::toolkit::tool::{effective_success, ToolOutput};
+        use crate::toolkit::tool::{ToolOutput, effective_success};
         let payload = serde_json::json!({"error": "none", "status": "invalid"});
         assert!(effective_success(
             "extension_status",
@@ -216,12 +217,14 @@ mod history_budget_tests {
         let ok = Ok(ToolOutput::success(
             serde_json::json!({"analysis":"visible scene"}),
         ));
-        assert!(image_failure_progress(
-            "vision",
-            &serde_json::json!({"image":"/api/images/device/image/good.jpg"}),
-            &ok
-        )
-        .is_none());
+        assert!(
+            image_failure_progress(
+                "vision",
+                &serde_json::json!({"image":"/api/images/device/image/good.jpg"}),
+                &ok
+            )
+            .is_none()
+        );
         assert_eq!(
             guard.observe(1, &[("vision".into(), "visible scene".into())]),
             0
@@ -268,6 +271,20 @@ mod history_budget_tests {
             "must route image work: {msg}"
         );
         assert!(msg.contains("neomind dashboard add-components"), "{msg}");
+
+        // Family payload-churn tier uses limit = 4 while exact identical retry stays 2.
+        assert_eq!(LOOP_BREAK_AFTER_FAILURES, 2);
+        assert_eq!(FAMILY_LOOP_BREAK_AFTER_FAILURES, 4);
+        assert!(
+            loop_break_message_with_limit(2, FAMILY_LOOP_BREAK_AFTER_FAILURES, "err").is_none()
+        );
+        assert!(
+            loop_break_message_with_limit(3, FAMILY_LOOP_BREAK_AFTER_FAILURES, "err").is_none()
+        );
+        let fam_msg =
+            loop_break_message_with_limit(4, FAMILY_LOOP_BREAK_AFTER_FAILURES, "conflict")
+                .expect("4 family failures must break the loop");
+        assert!(fam_msg.contains("FAILED 4"), "{fam_msg}");
     }
 
     /// The regression that motivated the extraction: a 8K-class model whose
@@ -438,5 +455,337 @@ mod history_budget_tests {
             "Reply in English only",
             &["帮我查一下"]
         ));
+        // Short numeric / IP-range replies inherit prior Chinese/English turns cleanly.
+        assert!(resolve_session_prefers_chinese(
+            "",
+            &["1", "93.1-93.255", "局域网扫描看看"]
+        ));
+        assert!(!resolve_session_prefers_chinese("", &["1", "scan the LAN"]));
+    }
+
+    #[test]
+    fn is_background_task_action_detects_task_tool_and_legacy_task_id_calls() {
+        assert!(super::loop_guards::is_background_task_action(
+            "task",
+            &serde_json::json!({ "action": "list" })
+        ));
+        assert!(super::loop_guards::is_background_task_action(
+            "task",
+            &serde_json::json!({ "action": "wait", "task_id": "t1", "until": "READY" })
+        ));
+        assert!(super::loop_guards::is_background_task_action(
+            "shell",
+            &serde_json::json!({ "task_id": "t1", "task_action": "wait" })
+        ));
+        assert!(!super::loop_guards::is_background_task_action(
+            "shell",
+            &serde_json::json!({ "command": "ls" })
+        ));
+        assert!(!super::loop_guards::is_background_task_action(
+            "shell",
+            &serde_json::json!({ "task_id": "   ", "command": "ls" })
+        ));
+        assert!(!super::loop_guards::is_background_task_action(
+            "file_read",
+            &serde_json::json!({ "task_id": "t1" })
+        ));
+    }
+
+    #[tokio::test]
+    async fn shell_and_task_tool_schemas_stay_static_after_handoff() {
+        use crate::llm::LlmInterface;
+        use crate::toolkit::shell::{ShellConfig, ShellTool};
+        use crate::toolkit::{TaskTool, Tool, ToolRegistry};
+        use std::sync::Arc;
+
+        let tm = Arc::new(crate::toolkit::shell::SessionTaskManager::with_timeouts(
+            std::time::Duration::from_millis(20),
+            std::time::Duration::from_secs(5),
+        ));
+        let shell = Arc::new(ShellTool::new(ShellConfig::default()).for_chat_session("s-schema"));
+        shell.set_task_manager(Arc::clone(&tm));
+        let task_tool = Arc::new(TaskTool::new().for_chat_session("s-schema"));
+        task_tool.set_task_manager(Arc::clone(&tm));
+
+        let mut registry = ToolRegistry::new();
+        registry.register(shell.clone());
+        registry.register(task_tool.clone());
+
+        let defs = vec![
+            neomind_core::llm::backend::ToolDefinition {
+                name: shell.name().to_string(),
+                description: shell.description().to_string(),
+                parameters: shell.parameters(),
+            },
+            neomind_core::llm::backend::ToolDefinition {
+                name: task_tool.name().to_string(),
+                description: task_tool.description().to_string(),
+                parameters: task_tool.parameters(),
+            },
+        ];
+        let llm = LlmInterface::new(Default::default());
+        llm.set_tool_definitions(defs).await;
+
+        assert!(
+            llm.get_tool_definitions().await[0]
+                .parameters
+                .get("properties")
+                .and_then(|p| p.get("task_id"))
+                .is_none()
+        );
+
+        #[cfg(unix)]
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        #[cfg(unix)]
+        cmd.arg("-c").arg("sleep 0.5");
+        #[cfg(windows)]
+        let mut cmd = tokio::process::Command::new("cmd");
+        #[cfg(windows)]
+        cmd.arg("/C").arg("ping -n 2 127.0.0.1 >nul");
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let child = cmd.spawn().unwrap();
+        match tm.adopt_running_process(
+            "s-schema",
+            "sleep 0.5".to_string(),
+            child,
+            Arc::new(std::sync::Mutex::new(
+                crate::toolkit::shell::tasks::ByteRing::new(1024),
+            )),
+            Arc::new(std::sync::Mutex::new(
+                crate::toolkit::shell::tasks::ByteRing::new(1024),
+            )),
+            None,
+            None,
+            std::time::Instant::now(),
+            0,
+            std::time::Duration::from_secs(5),
+        ) {
+            crate::toolkit::shell::AdoptOutcome::Adopted(_) => {}
+            _ => panic!("expected Adopted"),
+        }
+
+        // After adoption, shell stays strictly 5 fields and task stays 4 fields.
+        let shell_props = shell.parameters()["properties"].as_object().unwrap().len();
+        let task_props = task_tool.parameters()["properties"]
+            .as_object()
+            .unwrap()
+            .len();
+        assert_eq!(shell_props, 5);
+        assert_eq!(task_props, 4);
+        assert!(shell.parameters()["properties"].get("task_id").is_none());
+        assert!(task_tool.parameters()["properties"].get("until").is_some());
+        tm.stop_all_for_session("s-schema").await;
+    }
+
+    #[test]
+    fn freshly_injected_failed_bg_result_is_not_prior_folded_on_round_1() {
+        use super::turn_prep::prior_len_excluding_unanswered_bg_results;
+        use crate::agent::types::{AgentInternalState, AgentMessage, ToolCall};
+
+        let failed_payload = serde_json::json!({
+            "task_id": "t1",
+            "command": "python3 fail.py",
+            "status": "failed",
+            "exit_code": 1,
+            "stdout": "",
+            "stderr": format!("Traceback (most recent call last): {}", "E".repeat(360)),
+            "background_result": true,
+            "timed_out": false
+        })
+        .to_string();
+        assert!(failed_payload.len() >= 300);
+
+        let bg_call = ToolCall {
+            name: "task".to_string(),
+            id: "bg_t1".to_string(),
+            arguments: serde_json::json!({
+                "action": "status",
+                "task_id": "t1",
+            }),
+            result: Some(serde_json::from_str(&failed_payload).unwrap()),
+            round: Some(1),
+        };
+
+        // Path B (idle auto-continue): [user, assistant, assistant(bg_t1), tool(bg_t1)]
+        let mut st = AgentInternalState::new("s-bg-fold".to_string());
+        st.push_message(AgentMessage::user("run fail.py"));
+        st.push_message(AgentMessage::assistant("started t1"));
+        st.push_message(AgentMessage::assistant_with_tools(
+            "",
+            vec![bg_call.clone()],
+        ));
+        st.push_message(AgentMessage::tool_result("task", &failed_payload));
+
+        let prior_b = st.memory.len();
+        let fold_b = prior_len_excluding_unanswered_bg_results(&st.memory, prior_b);
+        assert_eq!(fold_b, 2, "Path B must exclude trailing unanswered bg_t1");
+        let mut win_b = st.memory.clone();
+        crate::agent::streaming::context::apply_turn_observation_masking_with_opts(
+            &mut win_b,
+            0,
+            None,
+            None,
+            64_000,
+            &mut st,
+            false,
+            None,
+            Some(fold_b),
+        );
+        assert!(
+            !win_b[3].content.starts_with("[masked observation:"),
+            "Path B failed bg_t1 must stay verbatim for Round 1, got: {}",
+            win_b[3].content
+        );
+
+        // Path A (budget reached -> next user turn): [... bg_t1, user("怎么报错了")]
+        st.push_message(AgentMessage::user("怎么报错了"));
+        let prior_a = st.memory.len().saturating_sub(1);
+        let fold_a = prior_len_excluding_unanswered_bg_results(&st.memory, prior_a);
+        assert_eq!(fold_a, 2, "Path A must still exclude unanswered bg_t1");
+
+        // Next turn AFTER assistant already answered bg_t1: fold_next includes bg_t1.
+        st.push_message(AgentMessage::assistant("失败原因是脚本抛出异常。"));
+        st.push_message(AgentMessage::user("下一个问题"));
+        let prior_next = st.memory.len().saturating_sub(1);
+        let fold_next = prior_len_excluding_unanswered_bg_results(&st.memory, prior_next);
+        assert_eq!(fold_next, prior_next);
+        let mut win_next = st.memory.clone();
+        crate::agent::streaming::context::apply_turn_observation_masking_with_opts(
+            &mut win_next,
+            0,
+            None,
+            None,
+            64_000,
+            &mut st,
+            false,
+            None,
+            Some(fold_next),
+        );
+        assert!(
+            win_next[3].content.starts_with("[masked observation:"),
+            "Prior answered failed bg_t1 should fold on subsequent turn, got: {}",
+            win_next[3].content
+        );
+    }
+
+    #[test]
+    fn xml_tool_call_helpers_detect_and_hold_back_arg_key_prefixes() {
+        use super::stream_phase::{find_xml_tool_block_open, partial_xml_tool_prefix_pos};
+
+        assert_eq!(
+            find_xml_tool_block_open("ok <tool_call>task<arg_key>action</arg_key>"),
+            Some((3, "<tool_call>", "</tool_call>"))
+        );
+        assert_eq!(
+            find_xml_tool_block_open("ok <tool_calls><invoke name=\"x\"/>"),
+            Some((3, "<tool_calls>", "</tool_calls>"))
+        );
+        assert_eq!(partial_xml_tool_prefix_pos("hello <tool_ca"), Some(6));
+        assert_eq!(partial_xml_tool_prefix_pos("hello <"), Some(6));
+        assert_eq!(partial_xml_tool_prefix_pos("hello < 5"), None);
+    }
+
+    #[test]
+    fn format_running_bg_tasks_note_handles_empty_and_truncates_safely() {
+        use super::round_prep::format_running_bg_tasks_note;
+        use crate::toolkit::shell::tasks::BackgroundTaskSnapshot;
+
+        assert!(format_running_bg_tasks_note(&[], true).is_none());
+        assert!(format_running_bg_tasks_note(&[], false).is_none());
+
+        let long_cn = format!("python3 /tmp/{}/mock_bridge.py", "目录".repeat(70));
+        let snap = BackgroundTaskSnapshot {
+            id: "t1".to_string(),
+            session_id: "s1".to_string(),
+            command: long_cn,
+            status: "running".to_string(),
+            started_at_ms: 0,
+            finished_at_ms: None,
+            elapsed_ms: 33_000,
+            exit_code: None,
+            output_tail: String::new(),
+            manually_stopped: false,
+            ttl_remaining_secs: Some(267),
+        };
+
+        let zh = format_running_bg_tasks_note(std::slice::from_ref(&snap), true).unwrap();
+        assert!(zh.contains("t1"), "{zh}");
+        assert!(zh.contains("..."), "{zh}");
+        assert!(
+            zh.contains(r#"task({"action":"stop","task_id":"t1"})"#),
+            "{zh}"
+        );
+        assert!(zh.contains("自动续写"), "{zh}");
+
+        let en = format_running_bg_tasks_note(&[snap], false).unwrap();
+        assert!(en.contains("t1"), "{en}");
+        assert!(
+            en.contains(r#"task({"action":"stop","task_id":"t1"})"#),
+            "{en}"
+        );
+        assert!(en.contains("auto-resume on exit"), "{en}");
+    }
+
+    #[test]
+    fn file_mutation_wave_split_defers_trailing_shell_and_reads() {
+        use super::tool_batch::should_defer_after_file_mutation;
+
+        // [file_edit, shell] -> first_file_mut_idx = Some(0) -> defer idx=1 shell
+        assert!(!should_defer_after_file_mutation(0, "file_edit", Some(0)));
+        assert!(should_defer_after_file_mutation(1, "shell", Some(0)));
+
+        // [file_write, file_read] -> defer idx=1 file_read
+        assert!(!should_defer_after_file_mutation(0, "file_write", Some(0)));
+        assert!(should_defer_after_file_mutation(1, "file_read", Some(0)));
+        assert!(should_defer_after_file_mutation(2, "task", Some(0)));
+
+        // [shell, file_write] -> leading shell idx=0 is NOT deferred behind idx=1 file_write
+        assert!(!should_defer_after_file_mutation(0, "shell", Some(1)));
+        assert!(!should_defer_after_file_mutation(1, "file_write", Some(1)));
+
+        // [file_read, shell] -> first_file_mut_idx = None -> nothing deferred
+        assert!(!should_defer_after_file_mutation(0, "file_read", None));
+        assert!(!should_defer_after_file_mutation(1, "shell", None));
+    }
+
+    #[test]
+    fn xml_tool_stream_filter_suppresses_chunked_tool_calls_and_preserves_prose() {
+        use super::stream_phase::XmlToolStreamFilter;
+
+        let mut f = XmlToolStreamFilter::default();
+        let chunks = [
+            "已完成，",
+            "我将先写入 <to",
+            "ol_call>file_write<arg_key>path</arg_key>",
+            "<arg_value>/tmp/calc tool.py</arg_value>\n<arg_key>content</arg_key>",
+            "<arg_value>print(400)\n</arg_value></to",
+            "ol_call> 然后汇总结论。遗留截断 <tool_ca",
+        ];
+        let mut emitted = String::new();
+        for c in chunks {
+            emitted.push_str(&f.push(c));
+        }
+        emitted.push_str(&f.flush());
+        assert_eq!(emitted, "已完成，我将先写入  然后汇总结论。遗留截断 ");
+
+        let mut f2 = XmlToolStreamFilter::default();
+        let out2 = format!("{}{}", f2.push("数值满足 x < 5"), f2.flush());
+        assert_eq!(out2, "数值满足 x < 5");
+    }
+
+    #[test]
+    fn is_incomplete_tool_tail_catches_truncated_xml_and_json_only() {
+        use super::stream_phase::is_incomplete_tool_tail;
+
+        assert!(is_incomplete_tool_tail(
+            "<tool_call>file_write<arg_key>path"
+        ));
+        assert!(is_incomplete_tool_tail("   <tool_ca"));
+        assert!(is_incomplete_tool_tail(
+            "[{\"name\":\"shell\",\"arguments\":{"
+        ));
+        assert!(!is_incomplete_tool_tail("x < 5"));
+        assert!(!is_incomplete_tool_tail("[note] normal list prefix"));
     }
 }

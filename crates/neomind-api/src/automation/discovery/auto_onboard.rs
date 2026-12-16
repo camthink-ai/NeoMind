@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
-use base64::{engine::general_purpose, Engine as _};
+use base64::{Engine as _, engine::general_purpose};
 
 /// Helper to decode base64 string
 fn decode_base64(s: &str) -> Vec<u8> {
@@ -534,31 +534,30 @@ impl AutoOnboardManager {
         // (MIN_SAMPLES_FOR_ANALYSIS == 1, so the first sample triggers analysis)
         {
             let drafts = self.drafts.read().await;
-            if let Some(draft) = drafts.get(device_id) {
-                if draft.ready_for_analysis(MIN_SAMPLES_FOR_ANALYSIS) {
-                    let draft_id = draft.id.clone();
-                    let device_id = draft.device_id.clone();
-                    let samples = draft.json_samples();
-                    drop(drafts);
+            if let Some(draft) = drafts.get(device_id)
+                && draft.ready_for_analysis(MIN_SAMPLES_FOR_ANALYSIS)
+            {
+                let draft_id = draft.id.clone();
+                let device_id = draft.device_id.clone();
+                let samples = draft.json_samples();
+                drop(drafts);
 
-                    let manager = self.clone_for_task();
-                    tokio::spawn(async move {
-                        if let Err(e) = manager.analyze_device(&draft_id, &device_id, samples).await
-                        {
-                            // A failed analysis would otherwise leave the draft
-                            // stuck on "Analyzing" until the 24h cleanup or a
-                            // restart. Flip it to Failed so the UI surfaces the
-                            // error and the user gets feedback.
-                            manager.mark_analysis_failed(&device_id).await;
-                            tracing::warn!(
-                                category = "discovery",
-                                error = %e,
-                                "Auto-onboard analysis failed for device '{}'",
-                                device_id
-                            );
-                        }
-                    });
-                }
+                let manager = self.clone_for_task();
+                tokio::spawn(async move {
+                    if let Err(e) = manager.analyze_device(&draft_id, &device_id, samples).await {
+                        // A failed analysis would otherwise leave the draft
+                        // stuck on "Analyzing" until the 24h cleanup or a
+                        // restart. Flip it to Failed so the UI surfaces the
+                        // error and the user gets feedback.
+                        manager.mark_analysis_failed(&device_id).await;
+                        tracing::warn!(
+                            category = "discovery",
+                            error = %e,
+                            "Auto-onboard analysis failed for device '{}'",
+                            device_id
+                        );
+                    }
+                });
             }
         }
 
@@ -900,28 +899,28 @@ impl AutoOnboardManager {
         // frame may miss optional fields (nulls are skipped above).
         {
             let drafts = self.drafts.read().await;
-            if let Some(draft) = drafts.get(device_id) {
-                if draft.samples.len() > analyzed_sample_count {
-                    let manager = self.clone_for_task();
-                    let draft_id_str = draft_id.to_string();
-                    let device_id_str = device_id.to_string();
-                    let samples = draft.json_samples();
-                    drop(drafts);
-                    tokio::spawn(async move {
-                        let _ = manager
-                            .analyze_device(&draft_id_str, &device_id_str, samples)
-                            .await;
-                    });
-                }
+            if let Some(draft) = drafts.get(device_id)
+                && draft.samples.len() > analyzed_sample_count
+            {
+                let manager = self.clone_for_task();
+                let draft_id_str = draft_id.to_string();
+                let device_id_str = device_id.to_string();
+                let samples = draft.json_samples();
+                drop(drafts);
+                tokio::spawn(async move {
+                    let _ = manager
+                        .analyze_device(&draft_id_str, &device_id_str, samples)
+                        .await;
+                });
             }
         }
 
         // Get the generated type from drafts
         let drafts = self.drafts.read().await;
-        if let Some(draft) = drafts.get(device_id) {
-            if let Some(ref gen_type) = draft.generated_type {
-                return Ok(gen_type.clone());
-            }
+        if let Some(draft) = drafts.get(device_id)
+            && let Some(ref gen_type) = draft.generated_type
+        {
+            return Ok(gen_type.clone());
         }
 
         Err(DiscoveryError::Parse(
@@ -1115,19 +1114,36 @@ impl AutoOnboardManager {
         })
     }
 
+    /// Resolve a draft map key by exact `device_id` key OR by `draft.id` (`draft-...`).
+    fn resolve_draft_key(
+        drafts: &std::collections::HashMap<String, DraftDevice>,
+        id_or_device_id: &str,
+    ) -> Option<String> {
+        if drafts.contains_key(id_or_device_id) {
+            return Some(id_or_device_id.to_string());
+        }
+        drafts
+            .iter()
+            .find(|(_, d)| d.id == id_or_device_id)
+            .map(|(k, _)| k.clone())
+    }
+
     /// Reject a draft device - completely removes it so it can be re-discovered later
     pub async fn reject_device(&self, device_id: &str, reason: &str) -> Result<()> {
         let mut drafts = self.drafts.write().await;
 
+        let resolved_key = Self::resolve_draft_key(&drafts, device_id).ok_or_else(|| {
+            DiscoveryError::InvalidData(format!("Draft not found: {}", device_id))
+        })?;
         // Get the draft info before removing (for logging and event)
-        let draft = drafts.get(device_id).ok_or_else(|| {
+        let draft = drafts.get(&resolved_key).ok_or_else(|| {
             DiscoveryError::InvalidData(format!("Draft not found: {}", device_id))
         })?;
         let draft_id = draft.id.clone();
 
         // Completely remove the draft instead of just marking as rejected
         // This allows the device to be re-discovered when it sends data again
-        drafts.remove(device_id);
+        drafts.remove(&resolved_key);
 
         // Publish event (fire-and-forget)
         let manager = self.clone();
@@ -1143,7 +1159,7 @@ impl AutoOnboardManager {
 
         tracing::info!(
             "Draft device '{}' rejected and removed: {}",
-            device_id,
+            resolved_key,
             reason
         );
 
@@ -1154,16 +1170,21 @@ impl AutoOnboardManager {
     pub async fn remove_draft(&self, device_id: &str) -> Result<()> {
         let mut drafts = self.drafts.write().await;
 
-        // Check if draft exists before removing
-        if drafts.contains_key(device_id) {
-            drafts.remove(device_id);
-            tracing::info!("Draft device '{}' removed after registration", device_id);
+        // Check if draft exists (by device_id key or draft.id) before removing
+        let resolved_key = Self::resolve_draft_key(&drafts, device_id);
+        if let Some(ref key) = resolved_key {
+            drafts.remove(key);
+            tracing::info!("Draft device '{}' removed after registration", key);
         }
         drop(drafts);
 
         // Clean up rate limiter for this device
         let mut limiters = self.rate_limiters.write().await;
-        limiters.remove(device_id);
+        if let Some(ref key) = resolved_key {
+            limiters.remove(key);
+        } else {
+            limiters.remove(device_id);
+        }
 
         Ok(())
     }
@@ -1208,7 +1229,10 @@ impl AutoOnboardManager {
     /// Set the status of a draft device
     pub async fn set_draft_status(&self, device_id: &str, status: DraftDeviceStatus) -> Result<()> {
         let mut drafts = self.drafts.write().await;
-        let draft = drafts.get_mut(device_id).ok_or_else(|| {
+        let resolved_key = Self::resolve_draft_key(&drafts, device_id).ok_or_else(|| {
+            DiscoveryError::InvalidData(format!("Draft not found: {}", device_id))
+        })?;
+        let draft = drafts.get_mut(&resolved_key).ok_or_else(|| {
             DiscoveryError::InvalidData(format!("Draft not found: {}", device_id))
         })?;
 
@@ -1224,10 +1248,11 @@ impl AutoOnboardManager {
         drafts.values().cloned().collect()
     }
 
-    /// Get a specific draft device
+    /// Get a specific draft device (matches `device_id` key or `draft.id`)
     pub async fn get_draft(&self, device_id: &str) -> Option<DraftDevice> {
         let drafts = self.drafts.read().await;
-        drafts.get(device_id).cloned()
+        let resolved_key = Self::resolve_draft_key(&drafts, device_id)?;
+        drafts.get(&resolved_key).cloned()
     }
 
     /// Update draft device (user edits)
@@ -1238,7 +1263,10 @@ impl AutoOnboardManager {
         description: Option<String>,
     ) -> Result<()> {
         let mut drafts = self.drafts.write().await;
-        let draft = drafts.get_mut(device_id).ok_or_else(|| {
+        let resolved_key = Self::resolve_draft_key(&drafts, device_id).ok_or_else(|| {
+            DiscoveryError::InvalidData(format!("Draft not found: {}", device_id))
+        })?;
+        let draft = drafts.get_mut(&resolved_key).ok_or_else(|| {
             DiscoveryError::InvalidData(format!("Draft not found: {}", device_id))
         })?;
 
@@ -1260,7 +1288,10 @@ impl AutoOnboardManager {
         enhanced_metrics: Vec<DiscoveredMetric>,
     ) -> Result<()> {
         let mut drafts = self.drafts.write().await;
-        let draft = drafts.get_mut(device_id).ok_or_else(|| {
+        let resolved_key = Self::resolve_draft_key(&drafts, device_id).ok_or_else(|| {
+            DiscoveryError::InvalidData(format!("Draft not found: {}", device_id))
+        })?;
+        let draft = drafts.get_mut(&resolved_key).ok_or_else(|| {
             DiscoveryError::InvalidData(format!("Draft not found: {}", device_id))
         })?;
 
@@ -1556,15 +1587,15 @@ impl AutoOnboardManager {
         }
 
         // Look up the device_type from the signature hash
-        if let Some((sig_hash, similarity)) = best_match {
-            if let Some(device_type) = type_signatures.get(&sig_hash) {
-                tracing::info!(
-                    "Found similar type '{}' with similarity {:.2}%",
-                    device_type,
-                    similarity * 100.0
-                );
-                return Some(device_type.clone());
-            }
+        if let Some((sig_hash, similarity)) = best_match
+            && let Some(device_type) = type_signatures.get(&sig_hash)
+        {
+            tracing::info!(
+                "Found similar type '{}' with similarity {:.2}%",
+                device_type,
+                similarity * 100.0
+            );
+            return Some(device_type.clone());
         }
 
         None
@@ -1662,10 +1693,10 @@ impl AutoOnboardManager {
         // Update signature -> device_type mapping
         {
             let mut signatures = self.type_signatures.write().await;
-            if let Some(existing_type) = signatures.get(&signature_hash) {
-                if existing_type == old_name {
-                    signatures.insert(signature_hash.clone(), new_name.to_string());
-                }
+            if let Some(existing_type) = signatures.get(&signature_hash)
+                && existing_type == old_name
+            {
+                signatures.insert(signature_hash.clone(), new_name.to_string());
             }
         }
 
@@ -2073,5 +2104,43 @@ mod tests {
 
         assert!(mgr.blocked_devices.read().await.is_empty());
         assert!(!mgr.rate_limiters.read().await.contains_key("pending-cam"));
+    }
+
+    #[tokio::test]
+    async fn draft_lookup_update_and_remove_resolve_both_device_id_and_draft_id() {
+        let manager = create_test_manager();
+        let draft = DraftDevice::new("gh-new-probe-09".into(), "mqtt".into(), 5);
+        let generated_draft_id = draft.id.clone();
+        manager
+            .drafts
+            .write()
+            .await
+            .insert("gh-new-probe-09".into(), draft);
+
+        // get_draft accepts draft.id and returns canonical device_id
+        let fetched_by_id = manager
+            .get_draft(&generated_draft_id)
+            .await
+            .expect("get_draft by draft.id");
+        assert_eq!(fetched_by_id.device_id, "gh-new-probe-09");
+        assert_eq!(fetched_by_id.id, generated_draft_id);
+
+        // update_draft accepts draft.id
+        manager
+            .update_draft(&generated_draft_id, Some("Probe 09".into()), None)
+            .await
+            .expect("update_draft by draft.id");
+        let updated = manager
+            .get_draft("gh-new-probe-09")
+            .await
+            .expect("get_draft by device_id");
+        assert_eq!(updated.user_name.as_deref(), Some("Probe 09"));
+
+        // remove_draft accepts draft.id
+        manager
+            .remove_draft(&generated_draft_id)
+            .await
+            .expect("remove_draft by draft.id");
+        assert!(manager.get_draft("gh-new-probe-09").await.is_none());
     }
 }

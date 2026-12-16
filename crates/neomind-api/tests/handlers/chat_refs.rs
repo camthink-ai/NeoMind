@@ -2,11 +2,11 @@
 //! server-side resolution, honest not-found/wrong-type reporting, the
 //! reference cap, and legacy (no-reference) compatibility.
 
-use neomind_api::handlers::chat_refs::{
-    compose_chat_message, prepare_chat_input, reference_preamble, CONTENT_VERSION_V1,
-    MAX_CONTENT_NODES, MAX_REFERENCES,
-};
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::chat_refs::{
+    CONTENT_VERSION_V1, MAX_CONTENT_NODES, MAX_REFERENCES, compose_chat_message,
+    prepare_chat_input, reference_preamble,
+};
 use neomind_api::models::{ChatContentNode, ChatReference};
 use neomind_rules::models::*;
 

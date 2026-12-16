@@ -302,11 +302,13 @@ async fn dry_run_blocks_extension_invocation_as_unverified() {
         "no metrics from a blocked preview"
     );
     // And nothing was recorded (dry-run invariant still holds).
-    assert!(store
-        .get_executions("dry-ext", 10)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        store
+            .get_executions("dry-ext", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

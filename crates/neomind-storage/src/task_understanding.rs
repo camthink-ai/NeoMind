@@ -212,8 +212,7 @@ fn lines_from(content: &str, from: usize) -> impl Iterator<Item = (usize, &str)>
 mod tests {
     use super::*;
 
-    const API_TEMPLATE: &str =
-        "# Task Understanding\n\n## Identity & Role\nYou are an IoT agent.\n\n\
+    const API_TEMPLATE: &str = "# Task Understanding\n\n## Identity & Role\nYou are an IoT agent.\n\n\
         ## Mission\nOLD MISSION\n\n## Bound Resources\nNone (free mode)\n\n## Schedule\n\
         Event-driven\n\n## Notes\nlearned notes\n";
     const EXECUTOR_TEMPLATE: &str = "# Task Understanding\n\n## Role\nagent\n\n## Mission\n\
@@ -221,8 +220,7 @@ mod tests {
         Update this file as you discover thresholds.\n";
     /// A file the operator reworked: their own section filed between the
     /// mission and the template's Resources.
-    const OPERATOR_FILE: &str =
-        "# Task Understanding\n\n## Mission\nOLD MISSION\n\n## Operator Notes\nKEEP-ME\n\n\
+    const OPERATOR_FILE: &str = "# Task Understanding\n\n## Mission\nOLD MISSION\n\n## Operator Notes\nKEEP-ME\n\n\
         ## Resources\nNone\n";
     /// A prompt with headings of its own.
     const HEADED_PROMPT: &str =
@@ -290,9 +288,11 @@ mod tests {
             repair.content,
             OPERATOR_FILE.replacen("OLD MISSION", "NEW MISSION", 1)
         );
-        assert!(repair
-            .content
-            .contains("## Operator Notes\nKEEP-ME\n\n## Resources"));
+        assert!(
+            repair
+                .content
+                .contains("## Operator Notes\nKEEP-ME\n\n## Resources")
+        );
     }
 
     /// The same edit for a prompt with headings of its own: matching the

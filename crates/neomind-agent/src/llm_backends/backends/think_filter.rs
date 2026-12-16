@@ -125,15 +125,17 @@ fn walk(text: &str, mut state: CodeState) -> (Option<(usize, usize, bool)>, Code
             }
             state.at_line_start = false;
         } else {
-            if c == '<' && state.fence.is_none() && state.inline.is_none() {
-                if let Some(is_open) = marker_kind_at(text, i) {
-                    let tag_len = if is_open {
-                        OPEN_TAG.len()
-                    } else {
-                        CLOSE_TAG.len()
-                    };
-                    return (Some((i, tag_len, is_open)), state);
-                }
+            if c == '<'
+                && state.fence.is_none()
+                && state.inline.is_none()
+                && let Some(is_open) = marker_kind_at(text, i)
+            {
+                let tag_len = if is_open {
+                    OPEN_TAG.len()
+                } else {
+                    CLOSE_TAG.len()
+                };
+                return (Some((i, tag_len, is_open)), state);
             }
             if c == '\n' {
                 // A blank line abandons an unclosed inline span, mirroring

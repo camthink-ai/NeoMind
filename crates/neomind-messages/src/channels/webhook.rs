@@ -97,13 +97,13 @@ fn validate_webhook_url_with_policy(url: &str, allow_loopback: bool) -> Result<r
         )));
     }
 
-    if let Ok(ip) = host_unbracketed.parse::<std::net::IpAddr>() {
-        if is_blocked_webhook_ip(&ip, allow_loopback) {
-            return Err(Error::InvalidConfiguration(format!(
-                "Webhook IP '{}' is blocked (link-local/metadata/loopback)",
-                ip
-            )));
-        }
+    if let Ok(ip) = host_unbracketed.parse::<std::net::IpAddr>()
+        && is_blocked_webhook_ip(&ip, allow_loopback)
+    {
+        return Err(Error::InvalidConfiguration(format!(
+            "Webhook IP '{}' is blocked (link-local/metadata/loopback)",
+            ip
+        )));
     }
 
     Ok(parsed)
@@ -352,12 +352,12 @@ impl super::ChannelFactory for WebhookChannelFactory {
 
         let mut channel = WebhookChannel::try_with_timeout(name, url.to_string(), timeout_secs)?;
 
-        if let Some(headers) = config.get("headers") {
-            if let Some(obj) = headers.as_object() {
-                for (key, value) in obj {
-                    if let Some(str_val) = value.as_str() {
-                        channel = channel.with_header(key.clone(), str_val.to_string());
-                    }
+        if let Some(headers) = config.get("headers")
+            && let Some(obj) = headers.as_object()
+        {
+            for (key, value) in obj {
+                if let Some(str_val) = value.as_str() {
+                    channel = channel.with_header(key.clone(), str_val.to_string());
                 }
             }
         }
@@ -423,7 +423,7 @@ mod tests {
 
     #[tokio::test]
     async fn webhook_non_2xx_includes_truncated_body() {
-        use axum::{http::StatusCode, routing::post, Router};
+        use axum::{Router, http::StatusCode, routing::post};
 
         let long_err = "E".repeat(700);
         let app = Router::new().route(

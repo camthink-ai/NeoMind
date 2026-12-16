@@ -16,11 +16,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::AgentEvent;
 use crate::agent::streaming::StreamSafeguards;
 use crate::testing_helpers::mock_llm::{MockLlmRuntime, MockResponse};
 use crate::toolkit::registry::ToolRegistry;
 use crate::toolkit::tool::{Tool, ToolOutput};
-use crate::AgentEvent;
 
 use neomind_core::llm::backend::{LlmInput, LlmRuntime};
 
@@ -563,7 +563,8 @@ async fn cross_window_synthesis_with_revisit_stays_coherent() {
     .with_max_context(32_768);
     let events = {
         let (iface, registry) = harness_with_state(&rt1);
-        let evs = collect(
+
+        collect(
             crate::agent::streaming::process_stream_events_with_safeguards(
                 iface,
                 state.clone(),
@@ -577,8 +578,7 @@ async fn cross_window_synthesis_with_revisit_stays_coherent() {
             .await
             .expect("stream"),
         )
-        .await;
-        evs
+        .await
     };
     let reads = tool_end_results(&events, "file_read");
     assert_eq!(reads.len(), 3, "w1, w2, revisit-w1");

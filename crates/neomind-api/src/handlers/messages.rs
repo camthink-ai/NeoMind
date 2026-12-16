@@ -9,16 +9,16 @@
 //! GET    /api/messages/stats        - Message statistics
 
 use axum::{
-    extract::{Path, Query, State},
     Json,
+    extract::{Path, Query, State},
 };
 use serde::Deserialize;
 
 use neomind_messages::{Message, MessageId, MessageSeverity};
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 
 // Import json macro for handler responses
@@ -93,20 +93,20 @@ pub async fn list_messages_handler(
     let filtered: Vec<&Message> = messages
         .iter()
         .filter(|m| {
-            if let Some(target_sev) = severity_filter {
-                if Some(m.severity) != target_sev {
-                    return false;
-                }
+            if let Some(target_sev) = severity_filter
+                && Some(m.severity) != target_sev
+            {
+                return false;
             }
-            if let Some(target_st) = status_filter {
-                if Some(m.status) != target_st {
-                    return false;
-                }
+            if let Some(target_st) = status_filter
+                && Some(m.status) != target_st
+            {
+                return false;
             }
-            if let Some(ref cat) = params.category {
-                if &m.category != cat {
-                    return false;
-                }
+            if let Some(ref cat) = params.category
+                && &m.category != cat
+            {
+                return false;
             }
             true
         })
@@ -169,7 +169,7 @@ pub async fn create_message_handler(
             return Err(ErrorResponse::bad_request(format!(
                 "Invalid severity '{}' — expected info | warning | critical | emergency",
                 other
-            )))
+            )));
         }
     };
 

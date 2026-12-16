@@ -2429,25 +2429,29 @@ mod handling_path {
         )));
         adapter.set_shared_device_registry(registry.clone()).await;
         adapter.install_test_broker_slot("disc-mqtt").await;
-        assert!(adapter
-            .mqtt_clients
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .is_session_ready());
+        assert!(
+            adapter
+                .mqtt_clients
+                .read()
+                .await
+                .values()
+                .next()
+                .unwrap()
+                .is_session_ready()
+        );
 
         // Simulate reconnect window: client retained, session not ready.
         adapter.set_test_session_ready("disc-mqtt", false).await;
-        assert!(!adapter
-            .mqtt_clients
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .is_session_ready());
+        assert!(
+            !adapter
+                .mqtt_clients
+                .read()
+                .await
+                .values()
+                .next()
+                .unwrap()
+                .is_session_ready()
+        );
         assert!(!adapter.list_brokers().await.is_empty());
 
         let service = DeviceService::new(registry.clone(), EventBus::new());
@@ -2650,12 +2654,14 @@ mod handling_path {
             .await
             .expect("retry after dual-fail recovery");
         assert!(ok.subscribe_ok && ok.old_source_cleanup_ok);
-        assert!(!registry
-            .get_device("B")
-            .unwrap()
-            .connection_config
-            .extra
-            .contains_key("mqtt_pending_unsub_adapters"));
+        assert!(
+            !registry
+                .get_device("B")
+                .unwrap()
+                .connection_config
+                .extra
+                .contains_key("mqtt_pending_unsub_adapters")
+        );
     }
 
     /// NM-196: pending-unsub persist failure propagates (not ignored).
@@ -3459,7 +3465,7 @@ async fn uplink_is_stored_before_any_metric_is_announced() {
     use crate::unified_extractor::ExtractedMetric;
     use std::collections::HashMap;
     use std::sync::Arc;
-    use tokio::sync::{broadcast, RwLock};
+    use tokio::sync::{RwLock, broadcast};
 
     let storage = Arc::new(RwLock::new(Some(Arc::new(
         crate::telemetry::TimeSeriesStorage::memory().expect("memory timeseries"),

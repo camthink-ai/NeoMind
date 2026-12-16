@@ -9,16 +9,16 @@ pub fn value_shows_overload(value: &serde_json::Value) -> bool {
         return b;
     }
     // Nested payloads (e.g. time-series wrapper).
-    if let Some(inner) = value.get("value") {
-        if let Some(b) = inner.get("overload").and_then(|v| v.as_bool()) {
-            return b;
-        }
+    if let Some(inner) = value.get("value")
+        && let Some(b) = inner.get("overload").and_then(|v| v.as_bool())
+    {
+        return b;
     }
     for key in ["note", "status", "message", "text"] {
-        if let Some(s) = value.get(key).and_then(|v| v.as_str()) {
-            if text_asserts_overload(s) {
-                return true;
-            }
+        if let Some(s) = value.get(key).and_then(|v| v.as_str())
+            && text_asserts_overload(s)
+        {
+            return true;
         }
     }
     false

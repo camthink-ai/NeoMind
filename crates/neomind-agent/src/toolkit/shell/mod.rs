@@ -14,7 +14,7 @@ use tokio::io::AsyncReadExt;
 use neomind_core::tools::ToolCategory;
 
 use super::error::{Result, ToolError};
-use super::tool::{object_schema, Tool, ToolOutput};
+use super::tool::{Tool, ToolOutput, object_schema};
 
 /// Shell tool configuration, stored as part of agent config.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +64,14 @@ pub(super) struct CommandOutput {
     /// unknown subcommand as a separate JSON field (never concatenated onto
     /// `stdout` or `stderr`).
     pub(super) usage_hint: Option<String>,
+    /// Set when a long-running subprocess was handed off to [`tasks::SessionTaskManager`].
+    pub(super) background_task_id: Option<String>,
+    /// Elapsed milliseconds recorded at handoff/completion when available.
+    pub(super) elapsed_ms: Option<u64>,
+    /// Remaining managed background TTL in seconds when running.
+    pub(super) ttl_remaining_secs: Option<u64>,
+    /// Path to the full output spill file when stdout/stderr exceeded `max_output_chars`.
+    pub(super) full_output_path: Option<String>,
 }
 
 impl CommandOutput {
@@ -80,6 +88,10 @@ impl CommandOutput {
             timed_out,
             domain_index: None,
             usage_hint: None,
+            background_task_id: None,
+            elapsed_ms: None,
+            ttl_remaining_secs: None,
+            full_output_path: None,
         }
     }
 }
@@ -126,42 +138,219 @@ pub struct ShellTool {
     /// `INDEX_INJECTED` static so Session A and Session B in a long-running
     /// server receive identical domain-index injection.
     index_injected: std::sync::atomic::AtomicBool,
+    /// Shared session background-task manager (wired by `SessionManager`).
+    task_manager: std::sync::RwLock<Option<std::sync::Arc<tasks::SessionTaskManager>>>,
+    /// Bound chat session ID (set on per-session clones via `for_chat_session`).
+    session_id: Option<String>,
 }
 
 impl ShellTool {
-    pub(super) fn command_timeout(&self, args: &Value) -> Result<Duration> {
+    pub(super) fn command_timeout_with_origin(&self, args: &Value) -> Result<(Duration, bool)> {
         // Resolve timeout: per-command override or config default, capped at 600s
         // Accepts both number and string forms (LLM may pass "30" as string)
-        let timeout = if let Some(user_timeout) = args.get("timeout") {
+        if let Some(user_timeout) = args.get("timeout") {
             let secs = user_timeout
                 .as_u64()
                 .or_else(|| user_timeout.as_str().and_then(|s| s.parse::<u64>().ok()))
                 .ok_or_else(|| {
                     ToolError::InvalidArguments("timeout must be a positive number".into())
                 })?;
-            Duration::from_secs(secs.min(crate::toolkit::timeouts::shell_max().as_secs()))
+            if secs == 0 {
+                return Err(ToolError::InvalidArguments(
+                    "timeout must be a positive number".into(),
+                ));
+            }
+            Ok((
+                Duration::from_secs(secs.min(crate::toolkit::timeouts::shell_max().as_secs())),
+                true,
+            ))
         } else {
-            Duration::from_secs(
-                self.config
-                    .timeout_secs
-                    .min(crate::toolkit::timeouts::shell_max().as_secs()),
-            )
-        };
+            Ok((
+                Duration::from_secs(
+                    self.config
+                        .timeout_secs
+                        .min(crate::toolkit::timeouts::shell_max().as_secs()),
+                ),
+                false,
+            ))
+        }
+    }
 
-        Ok(timeout)
+    pub(super) fn command_timeout(&self, args: &Value) -> Result<Duration> {
+        self.command_timeout_with_origin(args).map(|(d, _)| d)
     }
 
     pub fn new(config: ShellConfig) -> Self {
         Self {
             config,
             index_injected: std::sync::atomic::AtomicBool::new(false),
+            task_manager: std::sync::RwLock::new(None),
+            session_id: None,
+        }
+    }
+
+    /// Attach a shared background task manager (called by `SessionManager`).
+    pub fn set_task_manager(&self, tm: std::sync::Arc<tasks::SessionTaskManager>) {
+        *self.task_manager.write().unwrap_or_else(|e| e.into_inner()) = Some(tm);
+    }
+
+    /// Return the configured background task manager, if any.
+    pub fn task_manager(&self) -> Option<std::sync::Arc<tasks::SessionTaskManager>> {
+        self.task_manager
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Return the bound chat session ID, if any.
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// True if this session has running or unconsumed completed background tasks.
+    pub fn has_session_tasks(&self) -> bool {
+        match (self.task_manager(), self.session_id()) {
+            (Some(tm), Some(sid)) => tm.has_session_tasks(sid),
+            _ => false,
+        }
+    }
+
+    /// Drain unconsumed completed background task notifications (and any pending
+    /// user-initiated stop notifications) for this session's next user turn.
+    pub fn drain_completed_background_tasks(&self) -> Vec<tasks::CompletedTaskNotification> {
+        match (self.task_manager(), self.session_id()) {
+            (Some(tm), Some(sid)) => tm.drain_completions_for_user_turn(sid),
+            _ => Vec::new(),
+        }
+    }
+
+    /// List currently running background tasks for this chat session.
+    pub fn list_running_background_tasks(&self) -> Vec<tasks::BackgroundTaskSnapshot> {
+        match (self.task_manager(), self.session_id()) {
+            (Some(tm), Some(sid)) => tm.list_running(sid),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Record that a workspace write tool or host-mutating shell command ran in this
+    /// session so subsequent identical commands do not reuse stale completed task output.
+    pub fn mark_workspace_modified(&self) {
+        if let (Some(tm), Some(sid)) = (self.task_manager(), self.session_id()) {
+            tm.mark_workspace_modified(sid);
+        }
+    }
+
+    fn detect_task_command_misuse(&self, command: &str) -> Option<TaskCommandMisuse> {
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let tm_sid = self.task_manager().zip(self.session_id());
+        let active_ids = tm_sid
+            .as_ref()
+            .map(|(tm, sid)| tm.list_active_task_ids(sid))
+            .unwrap_or_default();
+
+        if is_literal_task_param_misuse(trimmed) {
+            let parsed_id = trimmed
+                .split(|c: char| {
+                    c.is_whitespace() || matches!(c, '=' | ':' | '(' | ')' | ',' | '"' | '\'')
+                })
+                .find_map(parse_task_id_token);
+            let parsed_action = trimmed
+                .split(|c: char| {
+                    c.is_whitespace() || matches!(c, '=' | ':' | '(' | ')' | ',' | '"' | '\'')
+                })
+                .find_map(parse_task_action_token)
+                .unwrap_or("status");
+            if let (Some(tid), Some((tm, sid))) = (parsed_id.as_ref(), tm_sid.as_ref())
+                && tm.has_task(sid, tid)
+            {
+                return Some(TaskCommandMisuse::Dispatch {
+                    task_id: tid.clone(),
+                    action: parsed_action,
+                });
+            }
+            let example_id = active_ids.first().map(String::as_str).unwrap_or("t1");
+            let active_hint = if active_ids.is_empty() {
+                String::new()
+            } else {
+                format!(" Active background tasks: {}.", active_ids.join(", "))
+            };
+            return Some(TaskCommandMisuse::RejectInvalid(format!(
+                "`{trimmed}` is a background-task field/syntax, not a shell command.{active_hint} Use the dedicated `task` tool with JSON arguments e.g. {{\"action\": \"status\", \"task_id\": \"{example_id}\"}} (or \"wait\" with optional \"until\", \"stop\", \"list\") — or simply finish your reply to resume automatically when background tasks finish."
+            )));
+        }
+
+        let (tm, sid) = tm_sid?;
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        match tokens.as_slice() {
+            [only] => {
+                let tid = parse_exact_task_id_token(only)?;
+                tm.has_task(sid, &tid)
+                    .then_some(TaskCommandMisuse::Dispatch {
+                        task_id: tid,
+                        action: "status",
+                    })
+            }
+            [first, second] => {
+                if let (Some(action), Some(tid)) = (
+                    parse_task_action_token(first),
+                    parse_exact_task_id_token(second),
+                ) && tm.has_task(sid, &tid)
+                {
+                    return Some(TaskCommandMisuse::Dispatch {
+                        task_id: tid,
+                        action,
+                    });
+                }
+                if let (Some(tid), Some(action)) = (
+                    parse_exact_task_id_token(first),
+                    parse_task_action_token(second),
+                ) && tm.has_task(sid, &tid)
+                {
+                    return Some(TaskCommandMisuse::Dispatch {
+                        task_id: tid,
+                        action,
+                    });
+                }
+                None
+            }
+            _ => None,
         }
     }
 
     /// Create an isolated `ShellTool` for a single chat session with fresh
     /// per-session injection state.
-    pub(crate) fn for_chat_session(&self, _session_id: &str) -> Self {
-        Self::new(self.config.clone())
+    pub(crate) fn for_chat_session(&self, session_id: &str) -> Self {
+        Self {
+            config: self.config.clone(),
+            index_injected: std::sync::atomic::AtomicBool::new(false),
+            task_manager: std::sync::RwLock::new(self.task_manager()),
+            session_id: Some(session_id.to_string()),
+        }
+    }
+
+    async fn execute_task_action(&self, task_id: &str, args: &Value) -> Result<ToolOutput> {
+        let tm = self.task_manager().ok_or_else(|| {
+            ToolError::Execution("Background task manager is not configured".to_string())
+        })?;
+        let session_id = self.session_id().ok_or_else(|| {
+            ToolError::Execution("Background tasks require an active chat session".to_string())
+        })?;
+        let mut eff_args = args.clone();
+        if let Some(obj) = eff_args.as_object_mut() {
+            obj.entry("task_id".to_string())
+                .or_insert_with(|| Value::String(task_id.to_string()));
+        }
+        crate::toolkit::task_tool::execute_background_task_action(
+            &tm,
+            session_id,
+            self.config.max_output_chars,
+            &eff_args,
+            "wait",
+        )
+        .await
     }
 
     /// Emit the cross-domain index card once per session.
@@ -183,9 +372,36 @@ mod dispatch;
 mod exec;
 mod extension_bind;
 mod subprocess;
+pub mod tasks;
 
 #[cfg(test)]
 mod tests;
+
+pub use tasks::{
+    AdoptOutcome, BackgroundTaskEvent, BackgroundTaskSnapshot, CommandTaskLookup,
+    CompletedTaskNotification, SessionTaskManager,
+};
+
+/// Per-task live stdout/stderr chunk sink used while streaming shell commands.
+/// Parameters: `(stream_name, chunk)` where `stream_name` is `"stdout"` or `"stderr"`.
+pub type LiveOutputCallback = std::sync::Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+tokio::task_local! {
+    static LIVE_OUTPUT_SINK: LiveOutputCallback;
+}
+
+/// Scope a live shell output callback to the current async task.
+pub async fn with_live_output_sink<F, T>(sink: LiveOutputCallback, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    LIVE_OUTPUT_SINK.scope(sink, fut).await
+}
+
+/// Snapshot the active live output callback (if any) before spawning child reader tasks.
+pub(super) fn current_live_output_sink() -> Option<LiveOutputCallback> {
+    LIVE_OUTPUT_SINK.try_with(std::sync::Arc::clone).ok()
+}
 
 pub(crate) use argv_normalize::tokenize_neomind_command;
 pub use argv_normalize::{
@@ -196,7 +412,8 @@ pub use argv_normalize::{
 pub(crate) use classify::is_proven_readonly_host_shell;
 pub(crate) use classify::{
     classify_shell_capability, classify_shell_capability_with_args,
-    is_proven_readonly_host_shell_args, not_in_process_uses_parsed_argv,
+    is_local_script_invocation_args, is_proven_readonly_host_shell_args,
+    not_in_process_uses_parsed_argv,
 };
 pub(crate) use extension_bind::extension_invoke_params_retry_tip;
 pub use extension_bind::{
@@ -205,6 +422,7 @@ pub use extension_bind::{
 pub(crate) use extension_bind::{normalize_leaked_shell_params_flags, strip_host_meta_from_argv};
 
 use extension_bind::*;
+pub(crate) use subprocess::spill_truncated_output;
 use subprocess::*;
 
 #[async_trait]
@@ -233,7 +451,8 @@ Quick reference (`neomind <domain> --help` or `skill`):
 - Extensions: `extension list`, `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>`.
 - NEVER guess IDs, metrics, or subcommands — read before write when missing or stale.
 - COMPLETE THE FULL FLOW and verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`)."#;
+- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
+- Long-running scripts or temporary services needed within this conversation: run directly (do NOT use `nohup`/`&`); commands exceeding the handoff window automatically move to managed background tasks controllable via `task` (default 300s hard TTL, or up to 600s when `timeout` is explicitly passed)."#;
         #[cfg(target_os = "windows")]
         static SLIM: &str = r#"PRIMARY tool for NeoMind `neomind` CLI (JSON default; omit `--json`) + host shell (Windows).
 
@@ -243,7 +462,8 @@ Quick reference (`neomind <domain> --help` or `skill`):
 - Extensions: `extension list`, `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>`.
 - NEVER guess IDs, metrics, or subcommands — read before write when missing or stale.
 - COMPLETE THE FULL FLOW and verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`)."#;
+- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
+- Long-running scripts or temporary services needed within this conversation: run directly; commands exceeding the handoff window automatically move to managed background tasks controllable via `task` (default 300s hard TTL, or up to 600s when `timeout` is explicitly passed)."#;
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         static SLIM: &str = r#"PRIMARY tool for NeoMind `neomind` CLI (JSON default; omit `--json`) + host shell (Linux).
 
@@ -253,39 +473,38 @@ Quick reference (`neomind <domain> --help` or `skill`):
 - Extensions: `extension list`, `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>`.
 - NEVER guess IDs, metrics, or subcommands — read before write when missing or stale.
 - COMPLETE THE FULL FLOW and verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`)."#;
+- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
+- Long-running scripts or temporary services needed within this conversation: run directly (do NOT use `nohup`/`&`); commands exceeding the handoff window automatically move to managed background tasks controllable via `task` (default 300s hard TTL, or up to 600s when `timeout` is explicitly passed)."#;
         SLIM
     }
 
     fn parameters(&self) -> Value {
-        object_schema(
-            serde_json::json!({
-                "command": {
-                    "type": "string",
-                    "description": "Command to run. neomind runs in-process (no pipes/redirects; use built-in filter flags); pipes/redirects work only with native host commands. Pass JSON flags via params below; never put _new_operation inside this command string."
-                },
-                "params": {
-                    "anyOf": [
-                        { "type": "object" },
-                        { "type": "array" }
-                    ],
-                    "description": "Structured JSON payload for the command's primary JSON flag (--params/--set/--components/--ids/--body/--input/--config). Do not duplicate the flag in command."
-                },
-                "timeout": {
-                    "type": "number",
-                    "description": "Timeout in seconds (max 600)."
-                },
-                "description": {
-                    "type": "string",
-                    "description": "Brief audit note (5-10 words)."
-                },
-                "working_dir": {
-                    "type": "string",
-                    "description": "Existing working directory path."
-                }
-            }),
-            vec!["command".to_string()],
-        )
+        let props = serde_json::json!({
+            "command": {
+                "type": "string",
+                "description": "Command to run. neomind runs in-process (no pipes/redirects; use built-in filter flags); pipes/redirects work only with native host commands. Pass JSON flags via params below; never put _new_operation inside this command string."
+            },
+            "params": {
+                "anyOf": [
+                    { "type": "object" },
+                    { "type": "array" }
+                ],
+                "description": "Structured JSON payload for the command's primary JSON flag (--params/--set/--components/--ids/--body/--input/--config). Do not duplicate the flag in command."
+            },
+            "timeout": {
+                "type": "number",
+                "description": "Timeout in seconds (max 600)."
+            },
+            "description": {
+                "type": "string",
+                "description": "Brief audit note (5-10 words)."
+            },
+            "working_dir": {
+                "type": "string",
+                "description": "Existing working directory path."
+            }
+        });
+        object_schema(props, vec!["command".to_string()])
     }
 
     fn category(&self) -> ToolCategory {
@@ -294,6 +513,10 @@ Quick reference (`neomind <domain> --help` or `skill`):
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn try_as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
 
     fn clone_for_chat_session(&self, session_id: &str) -> Option<super::tool::DynTool> {
@@ -309,6 +532,14 @@ Quick reference (`neomind <domain> --help` or `skill`):
         let mut normalized = args.clone();
         unwrap_nested_shell_json_args(&mut normalized);
         sanitize_leaked_xml_tool_fragments(&mut normalized);
+        if normalized
+            .get("task_id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            let wait_secs = crate::toolkit::task_tool::parse_wait_seconds(&normalized);
+            return Ok(Duration::from_secs(wait_secs + 5));
+        }
         Ok(self.command_timeout(&normalized)? + Duration::from_secs(5))
     }
 
@@ -316,6 +547,16 @@ Quick reference (`neomind <domain> --help` or `skill`):
         unwrap_nested_shell_json_args(&mut args);
         sanitize_leaked_xml_tool_fragments(&mut args);
         normalize_extension_invoke_dot_params(&mut args);
+
+        if let Some(task_id) = args
+            .get("task_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        {
+            return self.execute_task_action(&task_id, &args).await;
+        }
 
         let command = args
             .get("command")
@@ -334,6 +575,26 @@ Quick reference (`neomind <domain> --help` or `skill`):
             return Err(ToolError::InvalidArguments(
                 "command contains excessively nested JSON".into(),
             ));
+        }
+
+        match self.detect_task_command_misuse(command) {
+            Some(TaskCommandMisuse::Dispatch { task_id, action }) => {
+                let mut synth_args = serde_json::json!({
+                    "task_id": task_id,
+                    "action": action,
+                });
+                if let Some(wait_seconds) = args.get("wait_seconds") {
+                    synth_args["wait_seconds"] = wait_seconds.clone();
+                }
+                if let Some(until) = args.get("until") {
+                    synth_args["until"] = until.clone();
+                }
+                return self.execute_task_action(&task_id, &synth_args).await;
+            }
+            Some(TaskCommandMisuse::RejectInvalid(msg)) => {
+                return Err(ToolError::InvalidArguments(msg));
+            }
+            None => {}
         }
 
         if let Some(reason) = crate::toolkit::policy::deny_reason(command) {
@@ -356,10 +617,103 @@ Quick reference (`neomind <domain> --help` or `skill`):
             return Err(ToolError::InvalidArguments(msg));
         }
 
-        let timeout = self.command_timeout(&args)?;
+        let (timeout, explicit_timeout) = self.command_timeout_with_origin(&args)?;
 
         let working_dir = args.get("working_dir").and_then(|v| v.as_str());
         let description = args.get("description").and_then(|v| v.as_str());
+
+        let force_new_run = args
+            .get("_new_operation")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !force_new_run
+            && !command.trim_start().starts_with("neomind ")
+            && let (Some(tm), Some(sid)) = (self.task_manager(), self.session_id())
+        {
+            let normalized_wd =
+                working_dir.map(|raw| Self::expand_working_dir(raw).to_string_lossy().into_owned());
+            match tm.lookup_or_consume_by_command(sid, command, normalized_wd.as_deref()) {
+                Some(CommandTaskLookup::AlreadyRunning(res)) => {
+                    let (stdout, stderr, spill_path) = spill_truncated_output(
+                        &res.stdout,
+                        &res.stderr,
+                        self.config.max_output_chars,
+                    );
+                    let mut result = serde_json::json!({
+                        "status": "running",
+                        "background": true,
+                        "already_running": true,
+                        "task_id": res.snapshot.id,
+                        "command": res.snapshot.command,
+                        "elapsed_ms": res.snapshot.elapsed_ms,
+                        "stdout": stdout,
+                        "stderr": stderr,
+                        "exit_code": serde_json::Value::Null,
+                        "timed_out": false,
+                        "note": format!(
+                            "Task {} is ALREADY running this exact command ({:.1}s). Do NOT re-run it. If you have no other independent work, briefly inform the user and finish this reply now — you will be resumed automatically when {} completes. To inspect, wait for output, or stop early, call `task` with {{\"action\": \"status\"|\"wait\"|\"stop\", \"task_id\": \"{}\"}}.",
+                            res.snapshot.id,
+                            res.snapshot.elapsed_ms as f64 / 1000.0,
+                            res.snapshot.id,
+                            res.snapshot.id
+                        ),
+                    });
+                    if let Some(path) = spill_path {
+                        result["full_output_path"] =
+                            serde_json::Value::String(path.display().to_string());
+                    }
+                    if let Some(ttl) = res.snapshot.ttl_remaining_secs {
+                        result["ttl_remaining_secs"] = serde_json::Value::from(ttl);
+                    }
+                    if let Some(desc) = description {
+                        result["description"] = serde_json::Value::String(desc.to_string());
+                    }
+                    if let Some(dir) = working_dir {
+                        result["working_dir"] = serde_json::Value::String(dir.to_string());
+                    }
+                    return Ok(ToolOutput::success(result));
+                }
+                Some(CommandTaskLookup::CompletedUnconsumed(res)) => {
+                    let (stdout, stderr, spill_path) = spill_truncated_output(
+                        &res.stdout,
+                        &res.stderr,
+                        self.config.max_output_chars,
+                    );
+                    let mut result = serde_json::json!({
+                        "task_id": res.snapshot.id,
+                        "command": res.snapshot.command,
+                        "status": res.snapshot.status,
+                        "exit_code": res.snapshot.exit_code,
+                        "elapsed_ms": res.snapshot.elapsed_ms,
+                        "stdout": stdout,
+                        "stderr": stderr,
+                        "dropped_bytes": res.dropped_bytes,
+                        "timed_out": res.snapshot.status == "timed_out",
+                        "reused_completed_task": true,
+                        "note": format!(
+                            "Background task {} for this exact command already finished ({}); returning its final output directly instead of re-running.",
+                            res.snapshot.id,
+                            res.snapshot.status
+                        ),
+                    });
+                    if let Some(path) = spill_path {
+                        result["full_output_path"] =
+                            serde_json::Value::String(path.display().to_string());
+                    }
+                    if let Some(ttl) = res.snapshot.ttl_remaining_secs {
+                        result["ttl_remaining_secs"] = serde_json::Value::from(ttl);
+                    }
+                    if let Some(desc) = description {
+                        result["description"] = serde_json::Value::String(desc.to_string());
+                    }
+                    if let Some(dir) = working_dir {
+                        result["working_dir"] = serde_json::Value::String(dir.to_string());
+                    }
+                    return Ok(ToolOutput::success(result));
+                }
+                None => {}
+            }
+        }
 
         tracing::info!(
             command = %command,
@@ -371,11 +725,23 @@ Quick reference (`neomind <domain> --help` or `skill`):
         let host_ctx = extension_invoke_host_context_from_args(&args);
         let output = if let Some(ctx) = host_ctx {
             neomind_cli_ops::dispatch::with_extension_invoke_host_context(ctx, async {
-                self.execute_command(command, working_dir, timeout).await
+                self.execute_command_with_timeout_origin(
+                    command,
+                    working_dir,
+                    timeout,
+                    explicit_timeout,
+                )
+                .await
             })
             .await?
         } else {
-            self.execute_command(command, working_dir, timeout).await?
+            self.execute_command_with_timeout_origin(
+                command,
+                working_dir,
+                timeout,
+                explicit_timeout,
+            )
+            .await?
         };
 
         // execute_command already truncated subprocess output; in-process
@@ -395,6 +761,37 @@ Quick reference (`neomind <domain> --help` or `skill`):
             "Shell command completed"
         );
 
+        if let Some(bg_id) = output.background_task_id {
+            let mut result = serde_json::json!({
+                "status": "running",
+                "background": true,
+                "task_id": bg_id,
+                "command": command,
+                "elapsed_ms": output.elapsed_ms.unwrap_or(0),
+                "stdout": stdout,
+                "stderr": stderr,
+                "exit_code": serde_json::Value::Null,
+                "timed_out": false,
+                "note": format!(
+                    "Task {bg_id} is running in background ({:.1}s). Do NOT re-run this command. Check `stdout`/`stderr` above: if this is a long-running service/daemon and you already have the output you need (or need to stop/clean up), call `task` with {{\"action\": \"stop\", \"task_id\": \"{bg_id}\"}}. To wait for exit or a log pattern (`until`), call `task` with {{\"action\": \"wait\", \"task_id\": \"{bg_id}\"}}; otherwise, if it should finish on its own in the background, briefly inform the user and finish this reply now to be resumed automatically when {bg_id} exits.",
+                    output.elapsed_ms.unwrap_or(0) as f64 / 1000.0
+                )
+            });
+            if let Some(ttl) = output.ttl_remaining_secs {
+                result["ttl_remaining_secs"] = serde_json::Value::from(ttl);
+            }
+            if let Some(desc) = description {
+                result["description"] = serde_json::Value::String(desc.to_string());
+            }
+            if let Some(dir) = working_dir {
+                result["working_dir"] = serde_json::Value::String(dir.to_string());
+            }
+            if let Some(path) = output.full_output_path {
+                result["full_output_path"] = serde_json::Value::String(path);
+            }
+            return Ok(ToolOutput::success(result));
+        }
+
         let mut result = serde_json::json!({
             "exit_code": output.exit_code,
             "stdout": stdout,
@@ -402,6 +799,9 @@ Quick reference (`neomind <domain> --help` or `skill`):
             "command": command,
             "timed_out": output.timed_out
         });
+        if let Some(path) = output.full_output_path {
+            result["full_output_path"] = serde_json::Value::String(path);
+        }
         if let Some(desc) = description {
             result["description"] = serde_json::Value::String(desc.to_string());
         }
@@ -419,10 +819,10 @@ Quick reference (`neomind <domain> --help` or `skill`):
         let is_error = output.exit_code.unwrap_or(1) != 0;
         let has_usage_hint = result.get("usage_hint").is_some();
         if is_error {
-            if let Some(hint) = Self::recovery_hint(command, &stdout, &stderr) {
-                if !has_usage_hint || is_targeted_parse_hint(&hint) {
-                    result["suggestion"] = serde_json::Value::String(hint);
-                }
+            if let Some(hint) = Self::recovery_hint(command, &stdout, &stderr)
+                && (!has_usage_hint || is_targeted_parse_hint(&hint))
+            {
+                result["suggestion"] = serde_json::Value::String(hint);
             }
         } else if stdout.is_empty() && stderr.is_empty() {
             // Success but zero output — typical of GUI launchers (`open`,
@@ -434,6 +834,54 @@ Quick reference (`neomind <domain> --help` or `skill`):
         }
 
         Ok(ToolOutput::success(result))
+    }
+}
+
+enum TaskCommandMisuse {
+    Dispatch {
+        task_id: String,
+        action: &'static str,
+    },
+    RejectInvalid(String),
+}
+
+/// True when `command` is a literal background-task JSON field name or function-call
+/// pseudo-syntax (e.g. `"task_id"`, `"task_id=t1"`, `"shell(task_id=\"t1\", ...)"`).
+pub(super) fn is_literal_task_param_misuse(command: &str) -> bool {
+    let t = command.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    lower == "task_id"
+        || lower == "task_action"
+        || lower.starts_with("task_id=")
+        || lower.starts_with("task_id:")
+        || lower.starts_with("shell(task_id")
+        || lower.starts_with("shell (task_id")
+}
+
+fn parse_exact_task_id_token(tok: &str) -> Option<String> {
+    let lower = tok.to_ascii_lowercase();
+    let rest = lower.strip_prefix('t')?;
+    (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())).then_some(lower)
+}
+
+fn parse_task_id_token(tok: &str) -> Option<String> {
+    let stripped =
+        tok.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ')' | '(' | ';' | '`'));
+    parse_exact_task_id_token(stripped)
+}
+
+fn parse_task_action_token(tok: &str) -> Option<&'static str> {
+    let stripped = tok
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ')' | '(' | ';' | '`'))
+        .to_ascii_lowercase();
+    match stripped.as_str() {
+        "wait" => Some("wait"),
+        "status" => Some("status"),
+        "stop" => Some("stop"),
+        _ => None,
     }
 }
 

@@ -11,9 +11,9 @@ use neomind_agent::{LlmBackend, SessionManager};
 use neomind_core::config::{
     endpoints, env_vars, models, normalize_ollama_endpoint, normalize_openai_endpoint,
 };
+use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::Layer;
 
 // Clap command types now live in neomind_cli_ops::dispatch::commands
 use neomind_cli_ops::dispatch::commands::*;
@@ -490,6 +490,7 @@ async fn run_chat(session_id: Option<String>) -> Result<()> {
                         neomind_agent::AgentEvent::ToolCallStart { tool, .. } => {
                             println!("\n\n[Calling tool: {}]", tool);
                         }
+                        neomind_agent::AgentEvent::ToolOutputDelta { .. } => {}
                         neomind_agent::AgentEvent::ToolCallEnd { tool, success, .. } => {
                             if success {
                                 println!("[Tool {} completed]\n", tool);
@@ -694,14 +695,14 @@ async fn run_check_update() -> Result<()> {
                     .unwrap_or(false)
             });
 
-            if let Some(asset) = server_asset {
-                if let (Some(name), Some(size)) = (asset["name"].as_str(), asset["size"].as_u64()) {
-                    let size_mb = size as f64 / (1024.0 * 1024.0);
-                    println!(
-                        "\nServer binary for your platform: {} ({:.1} MB)",
-                        name, size_mb
-                    );
-                }
+            if let Some(asset) = server_asset
+                && let (Some(name), Some(size)) = (asset["name"].as_str(), asset["size"].as_u64())
+            {
+                let size_mb = size as f64 / (1024.0 * 1024.0);
+                println!(
+                    "\nServer binary for your platform: {} ({:.1} MB)",
+                    name, size_mb
+                );
             }
 
             println!("\nUpdate command:");
@@ -956,16 +957,16 @@ fn find_newest_log(log_dir: &Path) -> Result<std::path::PathBuf> {
             continue;
         }
         // Only consider neomind log files
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if !name.starts_with("neomind.log") {
-                continue;
-            }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && !name.starts_with("neomind.log")
+        {
+            continue;
         }
         let mtime = path.metadata().ok().and_then(|m| m.modified().ok());
-        if let Some(mtime) = mtime {
-            if newest.as_ref().is_none_or(|(_, prev)| mtime > *prev) {
-                newest = Some((path, mtime));
-            }
+        if let Some(mtime) = mtime
+            && newest.as_ref().is_none_or(|(_, prev)| mtime > *prev)
+        {
+            newest = Some((path, mtime));
         }
     }
 
@@ -1251,13 +1252,12 @@ async fn show_extension_info_offline(id_or_path: &str) -> Result<()> {
         if let Ok(entries) = fs::read_dir(search_dir) {
             for entry in entries.filter_map(|e| e.ok()) {
                 let entry_path = entry.path();
-                if entry_path.extension().is_some_and(|e| e == "nep") {
-                    if let Some(stem) = entry_path.file_stem() {
-                        if stem.to_str().unwrap_or("").contains(id_or_path) {
-                            found = Some(entry_path);
-                            break 'search;
-                        }
-                    }
+                if entry_path.extension().is_some_and(|e| e == "nep")
+                    && let Some(stem) = entry_path.file_stem()
+                    && stem.to_str().unwrap_or("").contains(id_or_path)
+                {
+                    found = Some(entry_path);
+                    break 'search;
                 }
             }
         }
@@ -1346,12 +1346,11 @@ async fn uninstall_extension_offline(id: &str, yes: bool) -> Result<()> {
         if let Ok(entries) = fs::read_dir(search_dir) {
             for entry in entries.filter_map(|e| e.ok()) {
                 let path = entry.path();
-                if path.extension().is_some_and(|e| e == "nep") {
-                    if let Some(stem) = path.file_stem() {
-                        if stem.to_str().unwrap_or("").contains(id) {
-                            found.push(path);
-                        }
-                    }
+                if path.extension().is_some_and(|e| e == "nep")
+                    && let Some(stem) = path.file_stem()
+                    && stem.to_str().unwrap_or("").contains(id)
+                {
+                    found.push(path);
                 }
             }
         }

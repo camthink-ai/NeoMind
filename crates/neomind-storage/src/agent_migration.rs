@@ -10,10 +10,10 @@
 use redb::{Database, ReadableTable, TableDefinition};
 
 use crate::agent_store::{
-    ensure_agent_tables, AgentRuntimeRecord, AgentRuntimeStats, AgentSpecRecord, InputContract,
-    NotifyPolicy, OutputContract, PacingPolicy, ToolPolicy, TriggerSpec, AGENT_EXECUTIONS_TABLE,
-    AGENT_MEMORY_TABLE, AGENT_RUNTIME_TABLE, AGENT_SPECS_TABLE, AGENT_USER_MESSAGES_TABLE,
-    LEGACY_AGENTS_TABLE,
+    AGENT_EXECUTIONS_TABLE, AGENT_MEMORY_TABLE, AGENT_RUNTIME_TABLE, AGENT_SPECS_TABLE,
+    AGENT_USER_MESSAGES_TABLE, AgentRuntimeRecord, AgentRuntimeStats, AgentSpecRecord,
+    InputContract, LEGACY_AGENTS_TABLE, NotifyPolicy, OutputContract, PacingPolicy, ToolPolicy,
+    TriggerSpec, ensure_agent_tables,
 };
 use crate::agents::{
     AgentMemory, AgentNotify, AgentResource, AgentSchedule, AgentStats, AgentToolConfig, AiAgent,

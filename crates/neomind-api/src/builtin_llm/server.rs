@@ -207,12 +207,17 @@ fn kill_pid_force(pid: u32) {
 fn kill_pid_force(_pid: u32) {}
 
 fn kill_server_handle(s: LlamaServerProcess) {
-    if let Ok(mut child) = s.child.try_lock() {
-        let _ = child.start_kill();
-    } else if let Some(pid) = s.pid {
-        // Fallback when another task currently holds the Child mutex (e.g.
-        // wait_healthy): kill by stored pid so no server is left orphaned.
-        kill_pid_force(pid);
+    match s.child.try_lock() {
+        Ok(mut child) => {
+            let _ = child.start_kill();
+        }
+        _ => {
+            if let Some(pid) = s.pid {
+                // Fallback when another task currently holds the Child mutex (e.g.
+                // wait_healthy): kill by stored pid so no server is left orphaned.
+                kill_pid_force(pid);
+            }
+        }
     }
 }
 
@@ -238,11 +243,16 @@ pub async fn stop_all_llama_servers_and_wait(timeout: Duration) {
         std::mem::take(&mut *guard)
     };
     for s in servers {
-        if let Ok(mut child) = s.child.try_lock() {
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(timeout, child.wait()).await;
-        } else if let Some(pid) = s.pid {
-            kill_pid_force(pid);
+        match s.child.try_lock() {
+            Ok(mut child) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(timeout, child.wait()).await;
+            }
+            _ => {
+                if let Some(pid) = s.pid {
+                    kill_pid_force(pid);
+                }
+            }
         }
     }
 }
@@ -694,13 +704,13 @@ impl LlamaServerProcess {
         // message always blamed the timeout, which sent the b11609 SIGILL
         // investigation down the wrong path ("slow to load").
         let mut why = format!("did not become healthy in {:?}", timeout);
-        if let Ok(mut child) = self.child.try_lock() {
-            if let Ok(Some(status)) = child.try_wait() {
-                why = format!(
-                    "exited during startup: {} (see server-{}.log beside the binary)",
-                    status, self.port
-                );
-            }
+        if let Ok(mut child) = self.child.try_lock()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            why = format!(
+                "exited during startup: {} (see server-{}.log beside the binary)",
+                status, self.port
+            );
         }
         anyhow::bail!("llama-server on :{} {}", self.port, why)
     }
@@ -761,7 +771,7 @@ impl LlamaServerProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{routing::get, Router};
+    use axum::{Router, routing::get};
     use std::time::Duration;
 
     const GB: u64 = 1024 * 1024 * 1024;
@@ -825,9 +835,11 @@ mod tests {
         assert!(!joined.contains("--ckpt-interval"));
 
         cfg.repeat_penalty = Some(1.05);
-        assert!(build_rknn3_args(&cfg, &rk)
-            .join(" ")
-            .contains("--repeat-penalty 1.05"));
+        assert!(
+            build_rknn3_args(&cfg, &rk)
+                .join(" ")
+                .contains("--repeat-penalty 1.05")
+        );
     }
 
     #[test]

@@ -6,8 +6,8 @@ use serde_json::json;
 use super::models::ExternalBrokerConnectionDto;
 use super::models::MqttStatusDto;
 use crate::handlers::{
-    common::{get_server_host, ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, get_server_host, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -28,11 +28,11 @@ pub async fn get_mqtt_status_handler(
     use neomind_devices::adapter::ConnectionStatus;
 
     // Get connection status from the MQTT adapter
-    let connected = if let Some(adapter) = state.devices.service.get_adapter("internal-mqtt").await
-    {
-        matches!(adapter.connection_status(), ConnectionStatus::Connected)
-    } else {
-        false
+    let connected = match state.devices.service.get_adapter("internal-mqtt").await {
+        Some(adapter) => {
+            matches!(adapter.connection_status(), ConnectionStatus::Connected)
+        }
+        _ => false,
     };
 
     // Set last error based on connection state

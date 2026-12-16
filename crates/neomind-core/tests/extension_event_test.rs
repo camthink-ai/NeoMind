@@ -20,8 +20,8 @@ use neomind_core::extension::system::{
     Extension, ExtensionCommand, ExtensionMetadata, MetricDescriptor, Result,
 };
 use serde_json::json;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ============================================================================
 // Event Recording Extension

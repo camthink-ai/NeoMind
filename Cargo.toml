@@ -22,8 +22,8 @@ resolver = "2"
 
 [workspace.package]
 version = "1.5.0"
-edition = "2021"
-rust-version = "1.85"
+edition = "2024"
+rust-version = "1.91"
 authors = ["NeoMind Contributors"]
 license = "Apache-2.0"
 repository = "https://github.com/camthink-ai/NeoMind"

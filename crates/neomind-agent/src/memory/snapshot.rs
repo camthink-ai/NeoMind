@@ -72,11 +72,7 @@ impl MemorySnapshot {
             let trimmed = line.trim();
             !trimmed.is_empty() && !trimmed.starts_with("## ") && !trimmed.starts_with("### ")
         });
-        if has_content {
-            Some(snapshot)
-        } else {
-            None
-        }
+        if has_content { Some(snapshot) } else { None }
     }
 
     /// Render as a prompt section ready for injection.
@@ -120,34 +116,34 @@ fn truncate_with_priority(content: &str, max_chars: usize) -> String {
     }
 
     // Add Knowledge section (truncate if needed)
-    if remaining > 0 {
-        if let Some(knowledge) = sections.get("Knowledge") {
-            let alloc = remaining.min(knowledge_len);
-            if knowledge_len <= remaining {
-                result.push_str("\n\n## Knowledge\n");
-                result.push_str(knowledge);
-                remaining =
-                    remaining.saturating_sub("\n\n## Knowledge\n".chars().count() + knowledge_len);
-            } else {
-                let truncated = truncate_chars(knowledge, alloc.saturating_sub(20));
-                result.push_str("\n\n## Knowledge\n");
-                result.push_str(&truncated);
-                remaining = 0;
-            }
+    if remaining > 0
+        && let Some(knowledge) = sections.get("Knowledge")
+    {
+        let alloc = remaining.min(knowledge_len);
+        if knowledge_len <= remaining {
+            result.push_str("\n\n## Knowledge\n");
+            result.push_str(knowledge);
+            remaining =
+                remaining.saturating_sub("\n\n## Knowledge\n".chars().count() + knowledge_len);
+        } else {
+            let truncated = truncate_chars(knowledge, alloc.saturating_sub(20));
+            result.push_str("\n\n## Knowledge\n");
+            result.push_str(&truncated);
+            remaining = 0;
         }
     }
 
     // Add Procedures section with whatever budget remains
-    if remaining > 0 {
-        if let Some(procedures) = sections.get("Procedures") {
-            if procedures_len <= remaining {
-                result.push_str("\n\n## Procedures\n");
-                result.push_str(procedures);
-            } else {
-                let truncated = truncate_chars(procedures, remaining.saturating_sub(20));
-                result.push_str("\n\n## Procedures\n");
-                result.push_str(&truncated);
-            }
+    if remaining > 0
+        && let Some(procedures) = sections.get("Procedures")
+    {
+        if procedures_len <= remaining {
+            result.push_str("\n\n## Procedures\n");
+            result.push_str(procedures);
+        } else {
+            let truncated = truncate_chars(procedures, remaining.saturating_sub(20));
+            result.push_str("\n\n## Procedures\n");
+            result.push_str(&truncated);
         }
     }
 

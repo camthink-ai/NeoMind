@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 use neomind_core::brand::APP_VERSION;
 use neomind_core::builtin_llm::find::find_runtime_server_for_variant;
 use neomind_core::builtin_llm::runtime::{
-    detect_host_hardware, llama_asset_is_zip, llama_asset_name, llama_pin_for,
+    RuntimeVariant, detect_host_hardware, llama_asset_is_zip, llama_asset_name, llama_pin_for,
     llama_runtime_expected_sha, llama_server_cache_dir_for_tag, llama_server_url_for,
     parse_runtime_cache_name, tag_cmp, try_llama_server_url_for_tag, validate_semver_tag,
-    validate_tag, validate_tag_for_variant, RuntimeVariant,
+    validate_tag, validate_tag_for_variant,
 };
 use neomind_core::event::NeoMindEvent;
 use neomind_core::eventbus::EventBus;
@@ -193,10 +193,10 @@ pub fn cache_entries(data_dir: &Path) -> Vec<(String, RuntimeVariant, PathBuf)> 
     if let Ok(rd) = std::fs::read_dir(&root) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if let Some((tag, variant)) = parse_runtime_cache_name(&name) {
-                if e.path().is_dir() {
-                    out.push((tag, variant, e.path()));
-                }
+            if let Some((tag, variant)) = parse_runtime_cache_name(&name)
+                && e.path().is_dir()
+            {
+                out.push((tag, variant, e.path()));
             }
         }
     }
@@ -301,10 +301,10 @@ pub fn invalidate_resolution_caches() {
 pub async fn bundled_tag(path: &Path) -> Option<String> {
     {
         let guard = bundled_tag_slot().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((cached_path, cached_tag)) = guard.as_ref() {
-            if cached_path == path {
-                return cached_tag.clone();
-            }
+        if let Some((cached_path, cached_tag)) = guard.as_ref()
+            && cached_path == path
+        {
+            return cached_tag.clone();
         }
     }
     let probed = exec_version_tag(path).await;
@@ -597,12 +597,11 @@ pub fn peek_channel() -> Option<Arc<RuntimeChannelDoc>> {
 pub async fn fetch_channel(force: bool) -> Option<Arc<RuntimeChannelDoc>> {
     {
         let slot = channel_slot().lock().unwrap_or_else(|e| e.into_inner());
-        if !force {
-            if let Some((at, doc)) = slot.as_ref() {
-                if at.elapsed() < CHANNEL_TTL {
-                    return doc.clone();
-                }
-            }
+        if !force
+            && let Some((at, doc)) = slot.as_ref()
+            && at.elapsed() < CHANNEL_TTL
+        {
+            return doc.clone();
         }
     }
     let fetched = fetch_channel_now().await;
@@ -694,7 +693,7 @@ pub async fn effective_pin(variant: RuntimeVariant) -> EffectivePin {
                     url: t.url,
                     sha256: t.sha256,
                     source: "channel",
-                }
+                };
             }
             Err(e) => {
                 tracing::warn!(
@@ -739,7 +738,9 @@ pub fn resolve_upgrade_target(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                format!("channel entry '{key}' has no sha256 — refusing an unpinned executable download")
+                format!(
+                    "channel entry '{key}' has no sha256 — refusing an unpinned executable download"
+                )
             })?
             .to_string();
         let url = if let Some(u) = entry
@@ -830,13 +831,12 @@ pub fn channel_platform_gate(doc: &RuntimeChannelDoc) -> Result<(), String> {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        && crate::upgrade::common::is_newer(min, APP_VERSION)
     {
-        if crate::upgrade::common::is_newer(min, APP_VERSION) {
-            return Err(format!(
-                "the channel recommends a runtime that needs platform version >= {min} \
+        return Err(format!(
+            "the channel recommends a runtime that needs platform version >= {min} \
                  (current {APP_VERSION}) — upgrade NeoMind first"
-            ));
-        }
+        ));
     }
     Ok(())
 }
@@ -1078,12 +1078,12 @@ pub async fn upgrade_runtime(
         .ok_or_else(|| "update channel unreachable — cannot check for a new runtime".to_string())?;
     channel_platform_gate(&doc)?;
     let target = resolve_upgrade_target(&doc, variant)?;
-    if let Some(cur) = current_tag.as_deref() {
-        if tag_cmp(&target.tag, cur) != std::cmp::Ordering::Greater {
-            return Err(format!(
-                "recommended runtime {cur} is not newer than the active one — nothing to do"
-            ));
-        }
+    if let Some(cur) = current_tag.as_deref()
+        && tag_cmp(&target.tag, cur) != std::cmp::Ordering::Greater
+    {
+        return Err(format!(
+            "recommended runtime {cur} is not newer than the active one — nothing to do"
+        ));
     }
     if !disk_space_ok(data_dir, variant) {
         let min_mb = min_free_bytes_for_variant(variant) / (1024 * 1024);
@@ -1657,18 +1657,24 @@ mod tests {
 
         // Point the channel + variant at the fixture (serial: env + global
         // channel cache are process-wide).
-        std::env::set_var(
-            "NEOMIND_RUNTIME_CHANNEL_URL",
-            format!("http://{addr}/runtimes.json"),
-        );
-        std::env::set_var("NEOMIND_BUILTIN_RUNTIME_VARIANT", "cpu");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe {
+            std::env::set_var(
+                "NEOMIND_RUNTIME_CHANNEL_URL",
+                format!("http://{addr}/runtimes.json"),
+            )
+        };
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_RUNTIME_VARIANT", "cpu") };
 
         let tmp = tempfile::tempdir().unwrap();
         let result = upgrade_runtime(tmp.path(), None).await;
 
         // Cleanup first so a failed assertion doesn't leak env/channel state.
-        std::env::remove_var("NEOMIND_RUNTIME_CHANNEL_URL");
-        std::env::remove_var("NEOMIND_BUILTIN_RUNTIME_VARIANT");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_RUNTIME_CHANNEL_URL") };
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_BUILTIN_RUNTIME_VARIANT") };
         *channel_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
         invalidate_resolution_caches();
         server.abort();
@@ -1680,9 +1686,11 @@ mod tests {
         assert!(super::super::runtime::find_runtime_binary(&cache).is_some());
         // And resolution now picks it up (no bundled binary in the test env,
         // so the new cache is simply the newest candidate).
-        assert!(entries_for_variant(tmp.path(), RuntimeVariant::Cpu)
-            .first()
-            .is_some_and(|(t, _)| t == tag));
+        assert!(
+            entries_for_variant(tmp.path(), RuntimeVariant::Cpu)
+                .first()
+                .is_some_and(|(t, _)| t == tag)
+        );
     }
 
     #[test]

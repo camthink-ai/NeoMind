@@ -547,12 +547,11 @@ impl TaskState {
             obs.operation_id = None;
         }
         // Constrained target: ignore evidence for a different device (type+id).
-        if let (Some(need), Some(got)) = (&self.object, &obs.device_id) {
-            if !goal_objects_equivalent(need, got)
-                && obs.level >= GoalEvidenceLevel::CommandDispatched
-            {
-                return;
-            }
+        if let (Some(need), Some(got)) = (&self.object, &obs.device_id)
+            && !goal_objects_equivalent(need, got)
+            && obs.level >= GoalEvidenceLevel::CommandDispatched
+        {
+            return;
         }
         // Ordinary NL → executed device_command: bind a lightweight charter so
         // End.goalStatus is useful without hand-seeded SetGoal / TaskState.
@@ -561,10 +560,10 @@ impl TaskState {
                 let cmd = obs.command.as_deref().unwrap_or("command");
                 self.goal = Some(format!("device_command:{cmd}"));
             }
-            if self.object.is_none() {
-                if let Some(ref id) = obs.device_id {
-                    self.object = Some(id.clone());
-                }
+            if self.object.is_none()
+                && let Some(ref id) = obs.device_id
+            {
+                self.object = Some(id.clone());
             }
             if self.method.is_none()
                 && !self
@@ -792,18 +791,18 @@ fn evidence_from_device_control_shell(
     }
     // CLI stdout must be parseable JSON with an exact delivery enum —
     // natural-language substrings ("physical effect verified", …) are ignored.
-    if let Some(stdout) = result_data.get("stdout").and_then(|v| v.as_str()) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(stdout) {
-            let mut args = serde_json::json!({});
-            if let Some(id) = device_id_from_control_cmd(cmd_lower) {
-                args["device"] = serde_json::json!(id);
-            }
-            if let Some(c) = command_from_control_cmd(cmd_lower) {
-                args["command"] = serde_json::json!(c);
-            }
-            if let Some(ev) = evidence_from_device_command_result(&args, &v) {
-                return Some(ev);
-            }
+    if let Some(stdout) = result_data.get("stdout").and_then(|v| v.as_str())
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(stdout)
+    {
+        let mut args = serde_json::json!({});
+        if let Some(id) = device_id_from_control_cmd(cmd_lower) {
+            args["device"] = serde_json::json!(id);
+        }
+        if let Some(c) = command_from_control_cmd(cmd_lower) {
+            args["command"] = serde_json::json!(c);
+        }
+        if let Some(ev) = evidence_from_device_command_result(&args, &v) {
+            return Some(ev);
         }
     }
     // exit 0 with no structured delivery → at most dispatched, and only
@@ -860,18 +859,18 @@ pub(super) fn parse_exact_delivery(raw: Option<&serde_json::Value>) -> ExactDeli
             other => ExactDelivery::Unknown(other.to_string()),
         };
     }
-    if let Some(obj) = v.as_object() {
-        if obj.len() == 1 {
-            let key = obj.keys().next().map(|s| s.as_str()).unwrap_or("");
-            return match key {
-                "adapter_accepted" => ExactDelivery::AdapterAccepted,
-                "extension_accepted" => ExactDelivery::ExtensionAccepted,
-                "device_acknowledged" => ExactDelivery::DeviceAcknowledged,
-                "physical_effect_verified" => ExactDelivery::PhysicalEffectVerified,
-                "" => ExactDelivery::Missing,
-                other => ExactDelivery::Unknown(other.to_string()),
-            };
-        }
+    if let Some(obj) = v.as_object()
+        && obj.len() == 1
+    {
+        let key = obj.keys().next().map(|s| s.as_str()).unwrap_or("");
+        return match key {
+            "adapter_accepted" => ExactDelivery::AdapterAccepted,
+            "extension_accepted" => ExactDelivery::ExtensionAccepted,
+            "device_acknowledged" => ExactDelivery::DeviceAcknowledged,
+            "physical_effect_verified" => ExactDelivery::PhysicalEffectVerified,
+            "" => ExactDelivery::Missing,
+            other => ExactDelivery::Unknown(other.to_string()),
+        };
     }
     // Non-string / multi-key / number → treat as unknown, not Missing,
     // so callers don't invent a level from `sent` alone without a tag

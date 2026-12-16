@@ -520,7 +520,7 @@ impl PushScheduler {
                         // [backpressure] same as the batch-full branch: the
                         // interval flush must not run the retry loop inline
                         // or a slow endpoint stalls event consumption.
-                        if let Ok(_permit) = delivery_permits.clone().try_acquire_owned() {
+                        match delivery_permits.clone().try_acquire_owned() { Ok(_permit) => {
                             let batch = std::mem::take(&mut buffer);
                             let target = target.clone();
                             let store = store.clone();
@@ -538,13 +538,13 @@ impl PushScheduler {
                             // events (buffer kept them, but the next attempt
                             // was a full interval away).
                             flush_timer = tokio::time::Instant::now() + batch_interval;
-                        } else {
+                        } _ => {
                             // Permit cap saturated: retry shortly, keeping
                             // the buffered events (drop policy stays with
                             // the buffer cap).
                             flush_timer = tokio::time::Instant::now()
                                 + std::time::Duration::from_secs(2);
-                        }
+                        }}
                     }
                 }
             }
@@ -628,8 +628,8 @@ impl PushScheduler {
                             }
                             return;
                         }
-                        if let Some((event, _metadata)) = result {
-                            if let Some((source_id, mut value, ts, is_virtual)) = extract_event_data(&event) {
+                        if let Some((event, _metadata)) = result
+                            && let Some((source_id, mut value, ts, is_virtual)) = extract_event_data(&event) {
                                 if !connectivity_allowed(&event, &source_id, None, &target.data_filter) {
                                     continue;
                                 }
@@ -659,7 +659,6 @@ impl PushScheduler {
                                     }
                                 }
                             }
-                        }
                     }
                     _ = flush_timer.tick() => {
                         // [backpressure] the flush must not run the retry
@@ -677,7 +676,7 @@ impl PushScheduler {
                             let renderer_c = renderer.clone();
                             let dest_c = dest.clone();
                             let cancel_c = cancel.clone();
-                            if let Ok(_permit) = delivery_permits().try_acquire() {
+                            match delivery_permits().try_acquire() { Ok(_permit) => {
                                 tokio::spawn(async move {
                                     let _permit = _permit;
                                     let mut batch = batch;
@@ -691,12 +690,12 @@ impl PushScheduler {
                                     )
                                     .await;
                                 });
-                            } else {
+                            } _ => {
                                 // Cap saturated: put the events back so the
                                 // next tick retries (drop policy stays with
                                 // the buffer cap, not the permit cap).
                                 buffer = batch;
-                            }
+                            }}
                         }
                     }
                 }
@@ -958,10 +957,10 @@ fn is_duplicate_virtual(
     // same second-granularity timestamp used to collide and the second was
     // silently dropped.
     let key = (source_id.to_string(), value_str.to_string(), ts);
-    if let Some(seen) = recent.get(&key) {
-        if now.duration_since(*seen) < window {
-            return true;
-        }
+    if let Some(seen) = recent.get(&key)
+        && now.duration_since(*seen) < window
+    {
+        return true;
     }
 
     // VirtualMetricPublisher double-publishes each transform output: first as
@@ -975,10 +974,10 @@ fn is_duplicate_virtual(
             ts,
         );
         if ns == "device" {
-            if let Some(seen) = recent.remove(&alias_key) {
-                if now.duration_since(seen) < window {
-                    return true;
-                }
+            if let Some(seen) = recent.remove(&alias_key)
+                && now.duration_since(seen) < window
+            {
+                return true;
             }
         } else if ns == "transform" {
             recent.insert(alias_key, now);

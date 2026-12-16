@@ -1,5 +1,5 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 
 /// Export full system configuration
@@ -12,10 +12,9 @@ fn unwrap_cli_config_envelope(val: serde_json::Value) -> serde_json::Value {
     if let serde_json::Value::Object(mut map) = val {
         if map.get("success") == Some(&serde_json::Value::Bool(true))
             && map.get("data").is_some_and(|d| d.is_object())
+            && let Some(inner) = map.remove("data")
         {
-            if let Some(inner) = map.remove("data") {
-                return inner;
-            }
+            return inner;
         }
         serde_json::Value::Object(map)
     } else {

@@ -10,10 +10,10 @@ pub(crate) fn extract_array(
     }
 
     // Then try to get it from a truncated structure
-    if let Some(obj) = json_value.get(key).and_then(|v| v.as_object()) {
-        if let Some(items) = obj.get("items").and_then(|i| i.as_array()) {
-            return Some(items.clone());
-        }
+    if let Some(obj) = json_value.get(key).and_then(|v| v.as_object())
+        && let Some(items) = obj.get("items").and_then(|i| i.as_array())
+    {
+        return Some(items.clone());
     }
 
     None
@@ -110,40 +110,40 @@ pub(crate) fn format_cli_tool_result(
     }
 
     // Device get with metrics: has "id"/"name" + "type" + "metrics" array with values
-    if json.get("name").is_some() && json.get("type").is_some() {
-        if let Some(metrics) = json.get("metrics").and_then(|m| m.as_array()) {
-            let name = json
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or("unknown");
-            let device_type = json
-                .get("type")
-                .and_then(|t| t.as_str())
-                .unwrap_or("unknown");
-            response.push_str(&format!("## {} ({})\n\n", name, device_type));
+    if json.get("name").is_some()
+        && json.get("type").is_some()
+        && let Some(metrics) = json.get("metrics").and_then(|m| m.as_array())
+    {
+        let name = json
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("unknown");
+        let device_type = json
+            .get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("unknown");
+        response.push_str(&format!("## {} ({})\n\n", name, device_type));
 
-            for metric in metrics {
-                let display_name = metric
-                    .get("display_name")
-                    .and_then(|d| d.as_str())
-                    .or_else(|| metric.get("name").and_then(|n| n.as_str()))
-                    .unwrap_or("unknown");
-                let unit = metric.get("unit").and_then(|u| u.as_str()).unwrap_or("");
+        for metric in metrics {
+            let display_name = metric
+                .get("display_name")
+                .and_then(|d| d.as_str())
+                .or_else(|| metric.get("name").and_then(|n| n.as_str()))
+                .unwrap_or("unknown");
+            let unit = metric.get("unit").and_then(|u| u.as_str()).unwrap_or("");
 
-                if let Some(value) = metric.get("value") {
-                    let value_str = value.to_string().trim_matches('"').to_string();
-                    if unit.is_empty() {
-                        response.push_str(&format!("- **{}**: {}\n", display_name, value_str));
-                    } else {
-                        response
-                            .push_str(&format!("- **{}**: {} {}\n", display_name, value_str, unit));
-                    }
+            if let Some(value) = metric.get("value") {
+                let value_str = value.to_string().trim_matches('"').to_string();
+                if unit.is_empty() {
+                    response.push_str(&format!("- **{}**: {}\n", display_name, value_str));
                 } else {
-                    response.push_str(&format!("- **{}**: 无数据\n", display_name));
+                    response.push_str(&format!("- **{}**: {} {}\n", display_name, value_str, unit));
                 }
+            } else {
+                response.push_str(&format!("- **{}**: 无数据\n", display_name));
             }
-            return;
         }
+        return;
     }
 
     // Metric not found with suggestions: has "error" + "available_metrics"
@@ -274,10 +274,10 @@ pub(crate) fn format_cli_tool_result(
             .unwrap_or("unknown");
         response.push_str(&format!("## Agent: {}\n\n", name));
         response.push_str(&format!("**Status**: {}\n", status));
-        if let Some(stats) = json.get("stats") {
-            if let Some(total) = stats.get("total_executions").and_then(|t| t.as_u64()) {
-                response.push_str(&format!("**Total Executions**: {}\n", total));
-            }
+        if let Some(stats) = json.get("stats")
+            && let Some(total) = stats.get("total_executions").and_then(|t| t.as_u64())
+        {
+            response.push_str(&format!("**Total Executions**: {}\n", total));
         }
         return;
     }
@@ -311,13 +311,13 @@ pub(crate) fn format_cli_tool_result(
                 let avg_sec = avg_ms as f64 / 1000.0;
                 response.push_str(&format!("- **Avg Duration**: {:.1}s\n", avg_sec));
             }
-            if let Some(last_ms) = stats.get("last_duration_ms").and_then(|d| d.as_u64()) {
-                if last_ms > 0 {
-                    response.push_str(&format!(
-                        "- **Last Duration**: {:.1}s\n",
-                        last_ms as f64 / 1000.0
-                    ));
-                }
+            if let Some(last_ms) = stats.get("last_duration_ms").and_then(|d| d.as_u64())
+                && last_ms > 0
+            {
+                response.push_str(&format!(
+                    "- **Last Duration**: {:.1}s\n",
+                    last_ms as f64 / 1000.0
+                ));
             }
         }
         return;
@@ -464,10 +464,11 @@ pub(crate) fn format_agent_list(json: &serde_json::Value, response: &mut String)
                 };
                 response.push_str(&format!("- {} **{}** ({})\n", icon, name, status));
 
-                if let Some(desc) = agent.get("description").and_then(|d| d.as_str()) {
-                    if !desc.is_empty() && desc != "null" {
-                        response.push_str(&format!("  {}\n", desc));
-                    }
+                if let Some(desc) = agent.get("description").and_then(|d| d.as_str())
+                    && !desc.is_empty()
+                    && desc != "null"
+                {
+                    response.push_str(&format!("  {}\n", desc));
                 }
             }
         }
@@ -587,15 +588,15 @@ pub fn format_tool_results(tool_results: &[(String, String)]) -> String {
                 if let Some(exit_code) = json_value.get("exit_code") {
                     response.push_str(&format!("**Exit code**: {}\n", exit_code));
                 }
-                if let Some(stdout) = json_value.get("stdout").and_then(|s| s.as_str()) {
-                    if !stdout.is_empty() {
-                        response.push_str(&format!("```\n{}\n```\n", stdout));
-                    }
+                if let Some(stdout) = json_value.get("stdout").and_then(|s| s.as_str())
+                    && !stdout.is_empty()
+                {
+                    response.push_str(&format!("```\n{}\n```\n", stdout));
                 }
-                if let Some(stderr) = json_value.get("stderr").and_then(|s| s.as_str()) {
-                    if !stderr.is_empty() {
-                        response.push_str(&format!("**stderr:**\n```\n{}\n```\n", stderr));
-                    }
+                if let Some(stderr) = json_value.get("stderr").and_then(|s| s.as_str())
+                    && !stderr.is_empty()
+                {
+                    response.push_str(&format!("**stderr:**\n```\n{}\n```\n", stderr));
                 }
             } else {
                 // Non-shell JSON — detect structure for formatting

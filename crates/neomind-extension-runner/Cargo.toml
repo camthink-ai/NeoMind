@@ -1,7 +1,8 @@
 [package]
 name = "neomind-extension-runner"
 version.workspace = true
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 description = "Standalone extension process runner for process-isolated extensions"
 authors = ["NeoMind Team"]
 license = "MIT"

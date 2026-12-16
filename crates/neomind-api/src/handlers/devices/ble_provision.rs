@@ -6,12 +6,12 @@
 
 use std::collections::HashMap;
 
-use axum::{extract::State, Json};
+use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config;
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::handlers::devices::auto_onboard::get_auto_onboard_manager;
 use crate::models::ErrorResponse;
 use crate::server::types::ServerState;

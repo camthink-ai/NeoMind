@@ -16,8 +16,8 @@ use crate::model::{
 };
 use crate::ports::{CapabilityClass, ClockPort};
 use crate::runner::{
-    apply_outcome, prompt_with_caller_input, prompt_with_memory_context,
-    prompt_with_operator_notes, AgentRunner, MemoryContext,
+    AgentRunner, MemoryContext, apply_outcome, prompt_with_caller_input,
+    prompt_with_memory_context, prompt_with_operator_notes,
 };
 use crate::side_effects::SideEffectBoundary;
 use crate::store::InMemoryAgentStore;
@@ -221,29 +221,29 @@ impl AgentApplicationService {
         validate_spec(&spec)?;
 
         let mut requirements = spec.input.requirements.clone();
-        if let Some(ref c) = options.caller {
-            if let Some(ref data) = c.data {
-                let ev_report_id = data.get("report_id").and_then(|v| v.as_str());
-                let ev_ts = data.get("report_timestamp").and_then(|v| v.as_i64());
-                for req in &mut requirements {
-                    if matches!(req.freshness, crate::model::FreshnessPolicy::SameReport) {
-                        if !req.params.is_object() {
-                            req.params = serde_json::json!({});
+        if let Some(ref c) = options.caller
+            && let Some(ref data) = c.data
+        {
+            let ev_report_id = data.get("report_id").and_then(|v| v.as_str());
+            let ev_ts = data.get("report_timestamp").and_then(|v| v.as_i64());
+            for req in &mut requirements {
+                if matches!(req.freshness, crate::model::FreshnessPolicy::SameReport) {
+                    if !req.params.is_object() {
+                        req.params = serde_json::json!({});
+                    }
+                    if let Some(obj) = req.params.as_object_mut() {
+                        if !obj.contains_key("report_id")
+                            && let Some(rid) = ev_report_id
+                        {
+                            obj.insert(
+                                "report_id".into(),
+                                serde_json::Value::String(rid.to_string()),
+                            );
                         }
-                        if let Some(obj) = req.params.as_object_mut() {
-                            if !obj.contains_key("report_id") {
-                                if let Some(rid) = ev_report_id {
-                                    obj.insert(
-                                        "report_id".into(),
-                                        serde_json::Value::String(rid.to_string()),
-                                    );
-                                }
-                            }
-                            if !obj.contains_key("anchor_ts") {
-                                if let Some(ts) = ev_ts {
-                                    obj.insert("anchor_ts".into(), serde_json::json!(ts));
-                                }
-                            }
+                        if !obj.contains_key("anchor_ts")
+                            && let Some(ts) = ev_ts
+                        {
+                            obj.insert("anchor_ts".into(), serde_json::json!(ts));
                         }
                     }
                 }
@@ -309,10 +309,10 @@ impl AgentApplicationService {
             run_spec.user_prompt =
                 prompt_with_operator_notes(&run_spec.user_prompt, &options.operator_notes);
         }
-        if let Some(ref c) = options.caller {
-            if !c.is_empty() {
-                run_spec.user_prompt = prompt_with_caller_input(&run_spec.user_prompt, c);
-            }
+        if let Some(ref c) = options.caller
+            && !c.is_empty()
+        {
+            run_spec.user_prompt = prompt_with_caller_input(&run_spec.user_prompt, c);
         }
 
         let run_result = self
@@ -458,29 +458,29 @@ impl AgentApplicationService {
         let cancel = cancel_guard.token();
 
         let mut requirements = spec.input.requirements.clone();
-        if let Some(ref c) = options.caller {
-            if let Some(ref data) = c.data {
-                let ev_report_id = data.get("report_id").and_then(|v| v.as_str());
-                let ev_ts = data.get("report_timestamp").and_then(|v| v.as_i64());
-                for req in &mut requirements {
-                    if matches!(req.freshness, crate::model::FreshnessPolicy::SameReport) {
-                        if !req.params.is_object() {
-                            req.params = serde_json::json!({});
+        if let Some(ref c) = options.caller
+            && let Some(ref data) = c.data
+        {
+            let ev_report_id = data.get("report_id").and_then(|v| v.as_str());
+            let ev_ts = data.get("report_timestamp").and_then(|v| v.as_i64());
+            for req in &mut requirements {
+                if matches!(req.freshness, crate::model::FreshnessPolicy::SameReport) {
+                    if !req.params.is_object() {
+                        req.params = serde_json::json!({});
+                    }
+                    if let Some(obj) = req.params.as_object_mut() {
+                        if !obj.contains_key("report_id")
+                            && let Some(rid) = ev_report_id
+                        {
+                            obj.insert(
+                                "report_id".into(),
+                                serde_json::Value::String(rid.to_string()),
+                            );
                         }
-                        if let Some(obj) = req.params.as_object_mut() {
-                            if !obj.contains_key("report_id") {
-                                if let Some(rid) = ev_report_id {
-                                    obj.insert(
-                                        "report_id".into(),
-                                        serde_json::Value::String(rid.to_string()),
-                                    );
-                                }
-                            }
-                            if !obj.contains_key("anchor_ts") {
-                                if let Some(ts) = ev_ts {
-                                    obj.insert("anchor_ts".into(), serde_json::json!(ts));
-                                }
-                            }
+                        if !obj.contains_key("anchor_ts")
+                            && let Some(ts) = ev_ts
+                        {
+                            obj.insert("anchor_ts".into(), serde_json::json!(ts));
                         }
                     }
                 }
@@ -570,10 +570,10 @@ impl AgentApplicationService {
             run_spec.user_prompt =
                 prompt_with_operator_notes(&run_spec.user_prompt, &options.operator_notes);
         }
-        if let Some(ref c) = options.caller {
-            if !c.is_empty() {
-                run_spec.user_prompt = prompt_with_caller_input(&run_spec.user_prompt, c);
-            }
+        if let Some(ref c) = options.caller
+            && !c.is_empty()
+        {
+            run_spec.user_prompt = prompt_with_caller_input(&run_spec.user_prompt, c);
         }
 
         let run_result = self
@@ -821,10 +821,10 @@ impl AgentApplicationService {
         } else if let Some(err) = &exec.error {
             lines.push(format!("Error: {err}"));
         } else {
-            if let Some(sr) = &exec.structured_result {
-                if !sr.as_object().is_some_and(|m| m.is_empty()) {
-                    lines.push(format!("Output: {sr}"));
-                }
+            if let Some(sr) = &exec.structured_result
+                && !sr.as_object().is_some_and(|m| m.is_empty())
+            {
+                lines.push(format!("Output: {sr}"));
             }
             if let Some(c) = &exec.conclusion {
                 let cleaned =
@@ -941,13 +941,13 @@ fn validate_spec(spec: &AgentSpec) -> Result<()> {
 fn validate_output_contract(output: &crate::model::OutputContract) -> Result<()> {
     for field in &output.fields {
         for wt in &field.write_targets {
-            if let crate::model::DeviceTargetRef::Device { device_id } = &wt.target {
-                if device_id.trim().is_empty() {
-                    return Err(AgentError::InvalidConfig(format!(
-                        "output field '{}' has write_target with empty device_id",
-                        field.name
-                    )));
-                }
+            if let crate::model::DeviceTargetRef::Device { device_id } = &wt.target
+                && device_id.trim().is_empty()
+            {
+                return Err(AgentError::InvalidConfig(format!(
+                    "output field '{}' has write_target with empty device_id",
+                    field.name
+                )));
             }
             let effective_metric = wt
                 .metric
@@ -992,24 +992,24 @@ fn validate_common_fields(
             "agent name exceeds 120 characters".into(),
         ));
     }
-    if let Some(desc) = description {
-        if desc.chars().count() > 2_000 {
-            return Err(AgentError::InvalidConfig(
-                "agent description exceeds 2000 characters".into(),
-            ));
-        }
+    if let Some(desc) = description
+        && desc.chars().count() > 2_000
+    {
+        return Err(AgentError::InvalidConfig(
+            "agent description exceeds 2000 characters".into(),
+        ));
     }
     if user_prompt.chars().count() > 32_000 {
         return Err(AgentError::InvalidConfig(
             "user_prompt exceeds 32000 characters".into(),
         ));
     }
-    if let TriggerSpec::Interval { every_secs } = trigger {
-        if *every_secs == 0 {
-            return Err(AgentError::InvalidConfig(
-                "interval every_secs must be >= 1".into(),
-            ));
-        }
+    if let TriggerSpec::Interval { every_secs } = trigger
+        && *every_secs == 0
+    {
+        return Err(AgentError::InvalidConfig(
+            "interval every_secs must be >= 1".into(),
+        ));
     }
     if let TriggerSpec::Cron { expr, .. } = trigger {
         let normalized = neomind_core::cron::normalize(expr);
@@ -1181,7 +1181,7 @@ mod tests {
     use crate::model::{
         InputContract, NotifyPolicy, OutputContract, PacingPolicy, ToolPolicy, TriggerSpec,
     };
-    use crate::runner::{AgentRunner, RunOutcome, LOCAL_BRIEF_BACKEND};
+    use crate::runner::{AgentRunner, LOCAL_BRIEF_BACKEND, RunOutcome};
 
     struct SlowCancelableRunner {
         started: tokio::sync::Notify,

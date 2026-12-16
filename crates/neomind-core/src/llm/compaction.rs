@@ -1136,10 +1136,12 @@ mod protection_cap_tests {
             .iter()
             .find(|m| m.role == MessageRole::Assistant)
             .expect("compacted assistant message kept");
-        assert!(compacted
-            .content
-            .as_text()
-            .starts_with("[Previous tool result:"));
+        assert!(
+            compacted
+                .content
+                .as_text()
+                .starts_with("[Previous tool result:")
+        );
         assert!(compacted.native_assistant_text.is_none());
         assert!(compacted.tool_calls.is_none());
         assert!(compacted.reasoning_content.is_none());

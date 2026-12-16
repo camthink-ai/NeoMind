@@ -365,9 +365,8 @@ pub fn evaluate_mutating_gate(
                 } else {
                     format!(
                         "PreferKnown: prior failure reused — not re-executed. \
-                         Last error: {}. Retrying the identical failing command is blocked; \
-                         fix the command, arguments, or quoting (e.g. quote paths with spaces) \
-                         rather than repeating it unchanged.",
+                         Last error: {}. No workspace file edit was recorded since this failure, so repeating the identical failing command unchanged is blocked. \
+                         Fix the underlying code/file with `file_edit`/`file_write` (which automatically unlocks re-running this command) or adjust the command, arguments, or quoting before retrying.",
                         result.summary
                     )
                 }
@@ -531,24 +530,27 @@ pub fn finalize_operation_from_tool_result(
     if operation_id.is_empty() {
         return;
     }
-    let (target, readonly_host_shell) = match state.operation(operation_id) {
+    let (target, non_unknown_host_shell) = match state.operation(operation_id) {
         Some(op) => {
-            let is_ro = crate::tools::resolve_tool_name(tool_name) == "shell"
+            let is_local = crate::tools::resolve_tool_name(tool_name) == "shell"
                 && serde_json::from_str::<serde_json::Value>(&op.arguments)
                     .ok()
-                    .is_some_and(|v| crate::toolkit::shell::is_proven_readonly_host_shell_args(&v));
-            (op.target.clone(), is_ro)
+                    .is_some_and(|v| {
+                        crate::toolkit::shell::is_proven_readonly_host_shell_args(&v)
+                            || crate::toolkit::shell::is_local_script_invocation_args(&v)
+                    });
+            (op.target.clone(), is_local)
         }
         None => (None, false),
     };
     if outcome_is_unknown(result) {
-        if readonly_host_shell {
+        if non_unknown_host_shell {
             let (body, err) = match result {
                 Ok(out) => (
                     out.data.to_string(),
                     out.error
                         .clone()
-                        .unwrap_or_else(|| "Read-only shell command timed out".into()),
+                        .unwrap_or_else(|| "Local host shell command timed out".into()),
                 ),
                 Err(e) => {
                     let s = e.to_string();
@@ -614,10 +616,7 @@ pub fn finalize_operation_from_tool_result(
         }
         Ok(out) => {
             let body = out.data.to_string();
-            let err = out
-                .error
-                .clone()
-                .unwrap_or_else(|| "tool reported failure".into());
+            let err = extract_diagnostic_error(out);
             let rejected = outcome_is_pre_submission_rejection(tool_name, result);
             let structured = build_structured_result_with_cache(
                 cache,
@@ -655,6 +654,36 @@ pub fn finalize_operation_from_tool_result(
             }
         }
     }
+}
+
+fn extract_diagnostic_error(out: &crate::toolkit::tool::ToolOutput) -> String {
+    if let Some(err) = out
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return err.to_string();
+    }
+    if let Some(stderr_tail) = out
+        .data
+        .get("stderr")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.lines().rev().map(str::trim).find(|l| !l.is_empty()))
+    {
+        return stderr_tail.chars().take(160).collect();
+    }
+    if let Some(msg) = out
+        .data
+        .get("error")
+        .or_else(|| out.data.get("message"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return msg.chars().take(160).collect();
+    }
+    "tool reported failure".to_string()
 }
 
 /// True when a non-unknown failure is guaranteed to have been rejected BEFORE
@@ -857,7 +886,10 @@ fn text_indicates_outcome_unknown(text: &str) -> bool {
         || l.contains("http_timeout:")
         || l.contains("http_transport:")
         || l.contains("timed out")
-        || l.contains("timeout")
+        || l.contains("request timeout")
+        || l.contains("gateway timeout")
+        || l.contains("read timeout")
+        || l.contains("deadline elapsed")
 }
 
 // ─── G3: loop classification / halt honesty ───────────────────────────────
@@ -927,9 +959,67 @@ pub fn loop_halt_decision(identical_rounds: usize, limit: usize) -> Option<LoopH
 /// Repeating with **identical** results is no-progress (see [`classify_round`]).
 pub fn looks_like_status_poll(call_fingerprint: &str) -> bool {
     let f = call_fingerprint.to_lowercase();
-    f.contains("status")
-        || f.contains("|get")
-        || f.contains("list")
-        || f.contains("sysinfo")
-        || f.contains("health")
+    let (tool, body) = f.split_once('|').unwrap_or(("", f.as_str()));
+    if matches!(
+        tool.trim(),
+        "file_write" | "file_edit" | "file_read" | "memory" | "web_search" | "web_fetch"
+    ) {
+        return false;
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        return false;
+    }
+    if tool.trim() == "task" {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+            return matches!(
+                v.get("action")
+                    .or_else(|| v.get("task_action"))
+                    .and_then(|s| s.as_str()),
+                Some("wait" | "status" | "list")
+            );
+        }
+        return body
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .any(|t| matches!(t, "wait" | "status" | "list"));
+    }
+    let first_word = body.split_whitespace().next().unwrap_or("");
+    if matches!(
+        first_word,
+        "python" | "python3" | "node" | "sh" | "bash" | "zsh" | "ruby" | "perl"
+    ) {
+        return false;
+    }
+    let tokens: Vec<&str> = body
+        .split_whitespace()
+        .filter(|w| !w.contains('/') && !w.contains('.'))
+        .flat_map(|w| w.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.iter().any(|t| {
+        matches!(
+            *t,
+            "create"
+                | "delete"
+                | "remove"
+                | "update"
+                | "set"
+                | "control"
+                | "invoke"
+                | "send"
+                | "write"
+                | "edit"
+        )
+    }) {
+        return false;
+    }
+    if body == "get" || body.starts_with("get ") || body.starts_with("get|") {
+        return true;
+    }
+    tokens.iter().any(|t| {
+        matches!(
+            *t,
+            "status" | "list" | "sysinfo" | "health" | "system-info" | "get"
+        )
+    })
 }

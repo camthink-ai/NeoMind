@@ -986,12 +986,18 @@ mod tests {
         let bin = llama_server_url("win-cuda-12.4-x64");
         assert_eq!(
             bin,
-            format!("https://github.com/ggml-org/llama.cpp/releases/download/{0}/llama-{0}-bin-win-cuda-12.4-x64.zip", LLAMA_CPP_VERSION)
+            format!(
+                "https://github.com/ggml-org/llama.cpp/releases/download/{0}/llama-{0}-bin-win-cuda-12.4-x64.zip",
+                LLAMA_CPP_VERSION
+            )
         );
         let cudart = llama_cudart_url("win-cuda-12.4-x64").expect("cudart for win-cuda");
         assert_eq!(
             cudart,
-            format!("https://github.com/ggml-org/llama.cpp/releases/download/{0}/cudart-llama-bin-win-cuda-12.4-x64.zip", LLAMA_CPP_VERSION)
+            format!(
+                "https://github.com/ggml-org/llama.cpp/releases/download/{0}/cudart-llama-bin-win-cuda-12.4-x64.zip",
+                LLAMA_CPP_VERSION
+            )
         );
         // CPU assets carry no cudart bundle.
         assert!(llama_cudart_url("win-cpu-x64").is_none());

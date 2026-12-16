@@ -43,7 +43,7 @@ pub struct ToolRegistry {
 impl ToolRegistry {
     /// Host-privileged tools restricted to `UserRole::Admin` in multi-user chat sessions.
     pub const HOST_PRIVILEGED_TOOLS: &'static [&'static str] =
-        &["shell", "file_read", "file_write", "file_edit"];
+        &["shell", "task", "file_read", "file_write", "file_edit"];
 
     /// Create a new tool registry.
     pub fn new() -> Self {
@@ -201,6 +201,7 @@ impl ToolRegistry {
             "file_read",
             "file_write",
             "file_edit",
+            "task",
         ];
         defs.sort_by_key(|d| {
             (
@@ -436,14 +437,13 @@ impl ToolRegistry {
     /// the global-handle race (where a concurrent session overwrites the ID
     /// between handler-set and tool-read).
     pub async fn set_memory_session_id(&self, session_id: String) {
-        if let Some(tool_arc) = self.tools.get("memory") {
-            if let Some(mem_tool) = tool_arc
+        if let Some(tool_arc) = self.tools.get("memory")
+            && let Some(mem_tool) = tool_arc
                 .as_ref()
                 .as_any()
                 .downcast_ref::<super::memory_tool::MemoryTool>()
-            {
-                mem_tool.set_session_id(session_id).await;
-            }
+        {
+            mem_tool.set_session_id(session_id).await;
         }
     }
 }
@@ -563,15 +563,20 @@ impl ToolRegistryBuilder {
     // Domain Tools
     // ============================================================================
 
-    /// Add shell tool for system command execution.
+    /// Add shell tool (and its companion background `task` tool) for system command execution.
     ///
-    /// Only registers the tool when config is `Some` and `enabled: true`.
+    /// Only registers the tools when config is `Some` and `enabled: true`.
     pub fn with_shell_tool(mut self, config: Option<super::shell::ShellConfig>) -> Self {
-        if let Some(shell_config) = config {
-            if shell_config.enabled {
-                self.registry
-                    .register(Arc::new(super::shell::ShellTool::new(shell_config)));
-            }
+        if let Some(shell_config) = config
+            && shell_config.enabled
+        {
+            let max_output = shell_config.max_output_chars;
+            self.registry
+                .register(Arc::new(super::shell::ShellTool::new(shell_config)));
+            self.registry
+                .register(Arc::new(super::task_tool::TaskTool::with_max_output_chars(
+                    max_output,
+                )));
         }
         self
     }
@@ -724,7 +729,8 @@ mod tests {
     #[tokio::test]
     async fn with_extensions_scanned_skips_when_cli_only_env() {
         let prev = std::env::var_os("NEOMIND_EXTENSION_DIRECT_TOOLS");
-        std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "0");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "0") };
         let registry = ToolRegistryBuilder::new()
             .with_extension_registry(Arc::new(
                 neomind_core::extension::registry::ExtensionRegistry::new(),
@@ -738,8 +744,10 @@ mod tests {
             "CLI-only must not register extension tools"
         );
         match prev {
-            Some(v) => std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", v),
-            None => std::env::remove_var("NEOMIND_EXTENSION_DIRECT_TOOLS"),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var("NEOMIND_EXTENSION_DIRECT_TOOLS") },
         }
     }
 

@@ -7,8 +7,8 @@ use serde_json::json;
 use std::io::Write;
 use tracing::{debug, error, warn};
 
-use crate::ipc_routing::{get_pending_requests, register_pending_request};
 use crate::STDOUT_WRITE_MUTEX;
+use crate::ipc_routing::{get_pending_requests, register_pending_request};
 
 /// Synchronous IPC client for capability invocation
 ///

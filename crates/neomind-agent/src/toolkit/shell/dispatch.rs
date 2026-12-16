@@ -71,32 +71,31 @@ impl ShellTool {
         // Prefer the SUBCOMMAND's help — it lists the exact flags/args the
         // model guessed wrong (`device list --all`, `rule create --id=...`,
         // `dashboard update-component --bad-flag`).
-        if let Some(sub) = subcommand.filter(|s| !s.starts_with('-')) {
-            if let Some(sub_cmd) = domain_cmd
+        if let Some(sub) = subcommand.filter(|s| !s.starts_with('-'))
+            && let Some(sub_cmd) = domain_cmd
                 .get_subcommands_mut()
                 .find(|c| c.get_name() == sub || c.get_all_aliases().any(|a| a == sub))
-            {
-                let body = Self::prefer_usage_sections(&sub_cmd.render_help().to_string(), 28);
-                if !body.trim().is_empty() {
-                    let mut hint = format!(
-                        "[Reference — `neomind {} {}` — {}]:\n{}",
-                        domain, sub, note, body
-                    );
-                    if let Some(tip) = Self::structured_params_retry_tip(domain, Some(sub)) {
-                        hint.push('\n');
-                        hint.push_str(&tip);
-                    }
-                    if let Some(contract) =
-                        neomind_cli_ops::json_arg::find_domain_command_contract(domain, sub)
-                    {
-                        hint.push('\n');
-                        hint.push_str(&format!(
-                            "[Contract — neomind {} {}]: {}",
-                            domain, sub, contract.guidance
-                        ));
-                    }
-                    return Some(hint);
+        {
+            let body = Self::prefer_usage_sections(&sub_cmd.render_help().to_string(), 28);
+            if !body.trim().is_empty() {
+                let mut hint = format!(
+                    "[Reference — `neomind {} {}` — {}]:\n{}",
+                    domain, sub, note, body
+                );
+                if let Some(tip) = Self::structured_params_retry_tip(domain, Some(sub)) {
+                    hint.push('\n');
+                    hint.push_str(&tip);
                 }
+                if let Some(contract) =
+                    neomind_cli_ops::json_arg::find_domain_command_contract(domain, sub)
+                {
+                    hint.push('\n');
+                    hint.push_str(&format!(
+                        "[Contract — neomind {} {}]: {}",
+                        domain, sub, contract.guidance
+                    ));
+                }
+                return Some(hint);
             }
         }
 
@@ -518,11 +517,15 @@ impl ShellTool {
         // Without this the pipes fall back to a subprocess whose CLI goes
         // through the HTTP API — an auth dependency pure data queries don't
         // need. Unsupported stages (grep/sort/…) return None → subprocess.
-        let (base, merge_stderr, truncation) = split_truncation_pipeline(command.trim())?;
+        let (base, stderr_redirect, truncation) = split_truncation_pipeline(command.trim())?;
         let output = self
             .dispatch_in_process(&base, working_dir, timeout)
             .await?;
-        Some(apply_truncation_pipeline(output, merge_stderr, &truncation))
+        Some(apply_truncation_pipeline(
+            output,
+            stderr_redirect,
+            &truncation,
+        ))
     }
 
     /// In-process dispatch of a single (pipe-free) neomind command line.
@@ -582,6 +585,10 @@ impl ShellTool {
                                     timed_out: true,
                                     domain_index,
                                     usage_hint,
+                                    background_task_id: None,
+                                    elapsed_ms: None,
+                                    ttl_remaining_secs: None,
+                                    full_output_path: None,
                                 });
                             }
                             // `&&` stops on failure; `;` always continues.
@@ -593,6 +600,10 @@ impl ShellTool {
                                     timed_out: false,
                                     domain_index,
                                     usage_hint,
+                                    background_task_id: None,
+                                    elapsed_ms: None,
+                                    ttl_remaining_secs: None,
+                                    full_output_path: None,
                                 });
                             }
                         }
@@ -606,6 +617,10 @@ impl ShellTool {
                     timed_out: false,
                     domain_index,
                     usage_hint,
+                    background_task_id: None,
+                    elapsed_ms: None,
+                    ttl_remaining_secs: None,
+                    full_output_path: None,
                 });
             }
             // Mixed neomind/non-neomind with && or ; → let /bin/sh handle it.
@@ -715,6 +730,10 @@ impl ShellTool {
                     timed_out: false,
                     domain_index,
                     usage_hint: None,
+                    background_task_id: None,
+                    elapsed_ms: None,
+                    ttl_remaining_secs: None,
+                    full_output_path: None,
                 })
             }
             Ok(Err(neomind_cli_ops::dispatch::DispatchError::NotInProcess)) => {
@@ -805,6 +824,10 @@ impl ShellTool {
                     timed_out: false,
                     domain_index,
                     usage_hint,
+                    background_task_id: None,
+                    elapsed_ms: None,
+                    ttl_remaining_secs: None,
+                    full_output_path: None,
                 })
             }
             Ok(Err(neomind_cli_ops::dispatch::DispatchError::Api(msg))) => {
@@ -816,6 +839,10 @@ impl ShellTool {
                     timed_out: false,
                     domain_index,
                     usage_hint: None,
+                    background_task_id: None,
+                    elapsed_ms: None,
+                    ttl_remaining_secs: None,
+                    full_output_path: None,
                 })
             }
             // Timeout (outer Err = elapsed) — mirror the subprocess timeout behavior.

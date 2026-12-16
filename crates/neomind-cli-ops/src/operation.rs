@@ -4,8 +4,8 @@
 //! so long-running or timed-out (`unknown`) operations can be checked safely
 //! without blindly replaying side effects.
 
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 
 /// Get one operation's persisted status by `operation_id`.

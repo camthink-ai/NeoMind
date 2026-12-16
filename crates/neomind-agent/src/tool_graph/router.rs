@@ -16,8 +16,8 @@ use super::catalog::{
     skip_wrapper_prefixes, split_shell_segments, split_shell_tokens, strip_heredoc_bodies,
 };
 use super::types::{
-    first_positional_arg, is_boolean_cli_flag, second_positional_arg, ActionEffect,
-    EntityBlackboard, EntityKind, IntentClarity, IntentTier,
+    ActionEffect, EntityBlackboard, EntityKind, IntentClarity, IntentTier, first_positional_arg,
+    is_boolean_cli_flag, second_positional_arg,
 };
 
 /// Feature toggle (default enabled; set `NEOMIND_TOOL_GRAPH=0|false|off` to disable).
@@ -289,7 +289,14 @@ pub fn check_precondition_gate(
     let parsed_actions = parse_all_neomind_actions(cmd);
     let invokes_neomind =
         !parsed_actions.is_empty() || super::types::has_raw_neomind_cli_segment(cmd);
-    if invokes_neomind && is_pure_local_workspace_file_task(user_message) {
+    let session_has_platform_context = !blackboard.known.is_empty()
+        || !blackboard.verified_device_ids.is_empty()
+        || !blackboard.loaded_skills.is_empty()
+        || blackboard.platform_intent_seen;
+    if invokes_neomind
+        && !session_has_platform_context
+        && is_pure_local_workspace_file_task(user_message)
+    {
         return Some(if crate::agent::text_prefers_chinese(user_message) {
             "[Tool Graph Gate 3] 当前任务仅涉及本地工作区文件/脚本，与 NeoMind 平台资源无关，不要调用 `neomind` CLI。如果目标文件已完成读取/修改/运行验证，请立即停止调用任何工具，直接向用户输出最终结论。".to_string()
         } else {
@@ -376,20 +383,18 @@ pub fn check_precondition_gate(
             }
         }
 
-        if node.id == "rule:create" {
-            if let Some(dev_arg) = flag_value(&parsed.rest, "--trigger-device") {
-                if !blackboard.verified_device_ids.contains(&dev_arg)
-                    && !user_message.contains(dev_arg.as_str())
-                {
-                    let producer = producers_for(EntityKind::DeviceId)
-                        .first()
-                        .map(|n| n.cli_template)
-                        .unwrap_or("neomind device list");
-                    return Some(format!(
-                        "[Tool Graph Gate 3] Device `{dev_arg}` has not been verified from platform inventory. Run `{producer}` first to confirm exact device IDs and metrics."
-                    ));
-                }
-            }
+        if node.id == "rule:create"
+            && let Some(dev_arg) = flag_value(&parsed.rest, "--trigger-device")
+            && !blackboard.verified_device_ids.contains(&dev_arg)
+            && !user_message.contains(dev_arg.as_str())
+        {
+            let producer = producers_for(EntityKind::DeviceId)
+                .first()
+                .map(|n| n.cli_template)
+                .unwrap_or("neomind device list");
+            return Some(format!(
+                "[Tool Graph Gate 3] Device `{dev_arg}` has not been verified from platform inventory. Run `{producer}` first to confirm exact device IDs and metrics."
+            ));
         }
     }
 
@@ -436,24 +441,30 @@ pub fn build_frontier_hint_for_turn(
         let key = format!("not_found:{missing}");
         if blackboard.mark_hint_emitted(&key) {
             return Some(if zh {
-                format!("[Tool Graph] 目标 `{missing}` 未找到（不存在）。除非用户明确要求新建，否则请如实告知不存在，不要伪造或替换为其他目标。")
+                format!(
+                    "[Tool Graph] 目标 `{missing}` 未找到（不存在）。除非用户明确要求新建，否则请如实告知不存在，不要伪造或替换为其他目标。"
+                )
             } else {
-                format!("[Tool Graph] Target `{missing}` was not found. Report its absence honestly instead of fabricating or substituting another target unless asked to create it.")
+                format!(
+                    "[Tool Graph] Target `{missing}` was not found. Report its absence honestly instead of fabricating or substituting another target unless asked to create it."
+                )
             });
         }
     }
 
-    if let Some(op_id) = blackboard.pending_unknown_operation_id.clone() {
-        if blackboard.mark_hint_emitted(&format!("unknown_op:{op_id}")) {
-            let inspect = lookup_readback_node("operation", None)
-                .map(|n| n.cli_template)
-                .unwrap_or("neomind operation get <op_id>");
-            return Some(if zh {
-                format!("[Tool Graph] 操作 `{op_id}` 状态为 Unknown，请先用 `{inspect}` 核实终态。")
-            } else {
-                format!("[Tool Graph] Operation `{op_id}` returned Unknown; verify its terminal state with `{inspect}` before concluding.")
-            });
-        }
+    if let Some(op_id) = blackboard.pending_unknown_operation_id.clone()
+        && blackboard.mark_hint_emitted(&format!("unknown_op:{op_id}"))
+    {
+        let inspect = lookup_readback_node("operation", None)
+            .map(|n| n.cli_template)
+            .unwrap_or("neomind operation get <op_id>");
+        return Some(if zh {
+            format!("[Tool Graph] 操作 `{op_id}` 状态为 Unknown，请先用 `{inspect}` 核实终态。")
+        } else {
+            format!(
+                "[Tool Graph] Operation `{op_id}` returned Unknown; verify its terminal state with `{inspect}` before concluding."
+            )
+        });
     }
 
     if blackboard.platform_device_list_empty
@@ -506,90 +517,86 @@ pub fn build_frontier_hint_for_turn(
         && known.contains(&EntityKind::ImageUrl)
         && !blackboard.completed_nodes.contains("native:vision")
         && (blackboard.image_captured_this_turn || asks_about_image)
+        && let Some(vision_node) = native_consumers_of(EntityKind::ImageUrl).first()
     {
-        if let Some(vision_node) = native_consumers_of(EntityKind::ImageUrl).first() {
-            let candidate_url = blackboard
-                .known
-                .get(&EntityKind::ImageUrl)
-                .and_then(|urls| {
-                    let matching_dev = if !blackboard.image_captured_this_turn {
-                        urls.iter().rev().find(|u| {
-                            !blackboard.analyzed_image_urls.contains(u.as_str())
-                                && u.strip_prefix("/api/images/")
-                                    .and_then(|rest| rest.split('/').next())
-                                    .is_some_and(|dev| {
-                                        contains_device_id_mention(user_message, dev)
-                                    })
-                        })
-                    } else {
-                        None
-                    };
-                    matching_dev
-                        .or_else(|| {
-                            urls.iter()
-                                .rev()
-                                .find(|u| !blackboard.analyzed_image_urls.contains(u.as_str()))
-                        })
-                        .or_else(|| {
-                            if blackboard.image_captured_this_turn {
-                                urls.last()
-                            } else {
-                                None
-                            }
-                        })
-                })
-                .map(String::as_str);
+        let candidate_url = blackboard
+            .known
+            .get(&EntityKind::ImageUrl)
+            .and_then(|urls| {
+                let matching_dev = if !blackboard.image_captured_this_turn {
+                    urls.iter().rev().find(|u| {
+                        !blackboard.analyzed_image_urls.contains(u.as_str())
+                            && u.strip_prefix("/api/images/")
+                                .and_then(|rest| rest.split('/').next())
+                                .is_some_and(|dev| contains_device_id_mention(user_message, dev))
+                    })
+                } else {
+                    None
+                };
+                matching_dev
+                    .or_else(|| {
+                        urls.iter()
+                            .rev()
+                            .find(|u| !blackboard.analyzed_image_urls.contains(u.as_str()))
+                    })
+                    .or_else(|| {
+                        if blackboard.image_captured_this_turn {
+                            urls.last()
+                        } else {
+                            None
+                        }
+                    })
+            })
+            .map(String::as_str);
 
-            let cross_device_stale = !blackboard.image_captured_this_turn
-                && candidate_url.is_some_and(|url| {
-                    let Some(rest) = url.strip_prefix("/api/images/") else {
-                        return false;
-                    };
-                    let mut segs = rest.split('/');
-                    let (Some(url_dev), Some(_), Some(_), None) =
-                        (segs.next(), segs.next(), segs.next(), segs.next())
-                    else {
-                        return false;
-                    };
-                    if contains_device_id_mention(user_message, url_dev) {
-                        return false;
-                    }
-                    mentions_different_device_id(user_message, url_dev)
-                        || blackboard
-                            .verified_device_ids
-                            .iter()
-                            .chain(
-                                blackboard
-                                    .known
-                                    .get(&EntityKind::DeviceId)
-                                    .into_iter()
-                                    .flat_map(|v| v.iter()),
-                            )
-                            .any(|other| {
-                                !other.eq_ignore_ascii_case(url_dev)
-                                    && other.len() >= 2
-                                    && contains_device_id_mention(user_message, other)
-                            })
-                });
-
-            if let Some(latest_url) = candidate_url
-                .filter(|_| !cross_device_stale)
-                .map(str::to_string)
-            {
-                if blackboard.mark_hint_emitted("vision_next") {
-                    return Some(if zh {
-                        format!(
-                            "[Tool Graph] 已捕获图片 `{latest_url}`，可调用 `{}` 进行视觉理解。",
-                            vision_node.tool_name
-                        )
-                    } else {
-                        format!(
-                            "[Tool Graph] Image `{latest_url}` captured; call `{}` to inspect visual content.",
-                            vision_node.tool_name
-                        )
-                    });
+        let cross_device_stale = !blackboard.image_captured_this_turn
+            && candidate_url.is_some_and(|url| {
+                let Some(rest) = url.strip_prefix("/api/images/") else {
+                    return false;
+                };
+                let mut segs = rest.split('/');
+                let (Some(url_dev), Some(_), Some(_), None) =
+                    (segs.next(), segs.next(), segs.next(), segs.next())
+                else {
+                    return false;
+                };
+                if contains_device_id_mention(user_message, url_dev) {
+                    return false;
                 }
-            }
+                mentions_different_device_id(user_message, url_dev)
+                    || blackboard
+                        .verified_device_ids
+                        .iter()
+                        .chain(
+                            blackboard
+                                .known
+                                .get(&EntityKind::DeviceId)
+                                .into_iter()
+                                .flat_map(|v| v.iter()),
+                        )
+                        .any(|other| {
+                            !other.eq_ignore_ascii_case(url_dev)
+                                && other.len() >= 2
+                                && contains_device_id_mention(user_message, other)
+                        })
+            });
+
+        if let Some(latest_url) = candidate_url
+            .filter(|_| !cross_device_stale)
+            .map(str::to_string)
+            && blackboard.mark_hint_emitted("vision_next")
+        {
+            return Some(if zh {
+                format!(
+                    "[Tool Graph] 已捕获图片 `{latest_url}`，可调用 `{}` 进行视觉理解。",
+                    vision_node.tool_name
+                )
+            } else {
+                format!(
+                    "[Tool Graph] Image `{latest_url}` captured; call `{}` to inspect visual content.",
+                    vision_node.tool_name
+                )
+            });
         }
     }
 
@@ -613,63 +620,79 @@ pub fn build_frontier_hint_for_turn(
         }
     }
 
-    if let Some(dev) = blackboard.last_created_webhook_device.clone() {
-        if blackboard.mark_hint_emitted(&format!("webhook_verify:{dev}")) {
-            let tpl = lookup_action_node("device", "write-metric", None)
-                .map(|n| n.cli_template)
-                .unwrap_or("neomind device write-metric <id> --data '<json>'");
-            return Some(if zh {
-                format!("[Tool Graph] Webhook 设备 `{dev}` 已创建，可用 `{tpl}` 写入一条模拟指标并验证在线状态。")
-            } else {
-                format!("[Tool Graph] Webhook device `{dev}` created; verify it by pushing simulated telemetry via `{tpl}`.")
-            });
-        }
+    if let Some(dev) = blackboard.last_created_webhook_device.clone()
+        && blackboard.mark_hint_emitted(&format!("webhook_verify:{dev}"))
+    {
+        let tpl = lookup_action_node("device", "write-metric", None)
+            .map(|n| n.cli_template)
+            .unwrap_or("neomind device write-metric <id> --data '<json>'");
+        return Some(if zh {
+            format!(
+                "[Tool Graph] Webhook 设备 `{dev}` 已创建，可用 `{tpl}` 写入一条模拟指标并验证在线状态。"
+            )
+        } else {
+            format!(
+                "[Tool Graph] Webhook device `{dev}` created; verify it by pushing simulated telemetry via `{tpl}`."
+            )
+        });
     }
 
-    if let Some(rule_id) = blackboard.last_created_rule_disabled_id.clone() {
-        if blackboard.mark_hint_emitted(&format!("rule_enable:{rule_id}")) {
-            return Some(if zh {
-                format!("[Tool Graph] 规则 `{rule_id}` 当前未启用，若需求要求生效请执行 `neomind rule enable {rule_id}`。")
-            } else {
-                format!("[Tool Graph] Rule `{rule_id}` is currently disabled; run `neomind rule enable {rule_id}` if it should be active.")
-            });
-        }
+    if let Some(rule_id) = blackboard.last_created_rule_disabled_id.clone()
+        && blackboard.mark_hint_emitted(&format!("rule_enable:{rule_id}"))
+    {
+        return Some(if zh {
+            format!(
+                "[Tool Graph] 规则 `{rule_id}` 当前未启用，若需求要求生效请执行 `neomind rule enable {rule_id}`。"
+            )
+        } else {
+            format!(
+                "[Tool Graph] Rule `{rule_id}` is currently disabled; run `neomind rule enable {rule_id}` if it should be active."
+            )
+        });
     }
 
-    if let Some(agent_id) = blackboard.last_agent_invoke_async_executing.clone() {
-        if blackboard.mark_hint_emitted(&format!("agent_exec:{agent_id}")) {
-            let tpl = lookup_action_node("agent", "latest-execution", None)
-                .map(|n| n.cli_template)
-                .unwrap_or("neomind agent latest-execution <id>");
-            return Some(if zh {
-                format!("[Tool Graph] Agent `{agent_id}` 正在异步执行，请调用 `{tpl}` 查询最新执行结果。")
-            } else {
-                format!("[Tool Graph] Agent `{agent_id}` is executing asynchronously; inspect its outcome via `{tpl}`.")
-            });
-        }
+    if let Some(agent_id) = blackboard.last_agent_invoke_async_executing.clone()
+        && blackboard.mark_hint_emitted(&format!("agent_exec:{agent_id}"))
+    {
+        let tpl = lookup_action_node("agent", "latest-execution", None)
+            .map(|n| n.cli_template)
+            .unwrap_or("neomind agent latest-execution <id>");
+        return Some(if zh {
+            format!(
+                "[Tool Graph] Agent `{agent_id}` 正在异步执行，请调用 `{tpl}` 查询最新执行结果。"
+            )
+        } else {
+            format!(
+                "[Tool Graph] Agent `{agent_id}` is executing asynchronously; inspect its outcome via `{tpl}`."
+            )
+        });
     }
 
-    if let Some(dash_id) = blackboard.last_created_dashboard_id.clone() {
-        if blackboard.mark_hint_emitted(&format!("dash_add:{dash_id}")) {
-            let tpl = lookup_action_node("dashboard", "add-components", None)
-                .map(|n| n.cli_template)
-                .unwrap_or("neomind dashboard add-components <id> --components '<json>'");
-            return Some(if zh {
-                format!("[Tool Graph] 仪表盘 `{dash_id}` 已创建，如需挂载组件请继续 `{tpl}`。")
-            } else {
-                format!("[Tool Graph] Dashboard `{dash_id}` created; attach widgets via `{tpl}` if requested.")
-            });
-        }
+    if let Some(dash_id) = blackboard.last_created_dashboard_id.clone()
+        && blackboard.mark_hint_emitted(&format!("dash_add:{dash_id}"))
+    {
+        let tpl = lookup_action_node("dashboard", "add-components", None)
+            .map(|n| n.cli_template)
+            .unwrap_or("neomind dashboard add-components <id> --components '<json>'");
+        return Some(if zh {
+            format!("[Tool Graph] 仪表盘 `{dash_id}` 已创建，如需挂载组件请继续 `{tpl}`。")
+        } else {
+            format!(
+                "[Tool Graph] Dashboard `{dash_id}` created; attach widgets via `{tpl}` if requested."
+            )
+        });
     }
 
-    if let Some(edited) = blackboard.last_edited_file.clone() {
-        if blackboard.mark_hint_emitted(&format!("verify_edit:{edited}")) {
-            return Some(if zh {
-                format!("[Tool Graph] `{edited}` 已修改，建议复核或运行轻量校验确认无误。")
-            } else {
-                format!("[Tool Graph] `{edited}` was modified; verify content or run a quick check before concluding.")
-            });
-        }
+    if let Some(edited) = blackboard.last_edited_file.clone()
+        && blackboard.mark_hint_emitted(&format!("verify_edit:{edited}"))
+    {
+        return Some(if zh {
+            format!("[Tool Graph] `{edited}` 已修改，建议复核或运行轻量校验确认无误。")
+        } else {
+            format!(
+                "[Tool Graph] `{edited}` was modified; verify content or run a quick check before concluding."
+            )
+        });
     }
 
     if blackboard.ambiguous_write_turn
@@ -946,10 +969,101 @@ const LOCAL_CODE_FILE_EXTS: &[&str] = &[
     ".sql", ".ini", ".conf", ".cfg", ".env", ".log", ".xml",
 ];
 
-/// True when the prompt clearly targets only local workspace files/scripts and
-/// carries zero NeoMind platform-entity/domain intent.
-pub fn is_pure_local_workspace_file_task(user_message: &str) -> bool {
-    let lower = user_message.to_ascii_lowercase();
+const CJK_PLATFORM_CUES: &[&str] = &[
+    "设备",
+    "智能体",
+    "告警",
+    "规则",
+    "仪表盘",
+    "仪表板",
+    "组件",
+    "扩展",
+    "插件",
+    "转换",
+    "连接器",
+    "推送",
+    "渠道",
+    "子系统",
+    "消息中心",
+    "草稿",
+    "接入",
+    "平台",
+    "技能",
+    "模型列表",
+    "遥测",
+    "历史数据",
+    "系统信息",
+    "系统状态",
+    "数据保留",
+    "webhook",
+    "mqtt",
+];
+
+const ASCII_PLATFORM_TOKENS: &[&str] = &[
+    "neomind",
+    "device",
+    "devices",
+    "agent",
+    "agents",
+    "rule",
+    "rules",
+    "alert",
+    "alerts",
+    "dashboard",
+    "dashboards",
+    "widget",
+    "widgets",
+    "extension",
+    "extensions",
+    "transform",
+    "transforms",
+    "connector",
+    "connectors",
+    "subsystem",
+    "subsystems",
+    "broker",
+    "brokers",
+    "draft",
+    "drafts",
+    "onboard",
+    "onboarding",
+    "webhook",
+    "mqtt",
+    "skill",
+    "skills",
+    "llm",
+    "platform",
+    "telemetry",
+    "retention",
+    "apikey",
+    "api-key",
+];
+
+const CJK_SESSION_PLATFORM_CUES: &[&str] = &[
+    "平台",
+    "子系统",
+    "仪表盘",
+    "仪表板",
+    "智能体",
+    "连接器",
+    "消息中心",
+    "数据保留",
+    "系统信息",
+    "系统状态",
+];
+
+const ASCII_SESSION_PLATFORM_TOKENS: &[&str] = &[
+    "neomind",
+    "subsystem",
+    "subsystems",
+    "dashboard",
+    "dashboards",
+    "connector",
+    "connectors",
+    "platform",
+];
+
+fn strip_local_code_paths(lower: &str) -> (bool, String) {
     let mut has_filename_ext = false;
     let mut cleaned = String::with_capacity(lower.len());
     let mut last_copied = 0usize;
@@ -986,6 +1100,48 @@ pub fn is_pure_local_workspace_file_task(user_message: &str) -> bool {
         }
     }
     cleaned.push_str(&lower[last_copied..]);
+    (has_filename_ext, cleaned)
+}
+
+fn has_platform_domain_cue_in_cleaned(cleaned: &str) -> bool {
+    if CJK_PLATFORM_CUES.iter().any(|c| cleaned.contains(c)) {
+        return true;
+    }
+    cleaned
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|tok| !tok.is_empty() && ASCII_PLATFORM_TOKENS.contains(&tok))
+}
+
+/// True when `user_message` expresses explicit NeoMind platform-entity/domain intent
+/// (ignoring domain-like substrings inside local file paths such as `alerts.json`).
+pub fn has_platform_domain_cue(user_message: &str) -> bool {
+    let lower = user_message.to_ascii_lowercase();
+    let (_, cleaned) = strip_local_code_paths(&lower);
+    has_platform_domain_cue_in_cleaned(&cleaned)
+}
+
+/// True only when `user_message` explicitly targets the NeoMind platform or a
+/// platform subsystem (safe to persist across turns without causing single-turn
+/// coding terms to disable local workspace Gate 3 for the rest of the session).
+pub fn has_explicit_session_platform_cue(user_message: &str) -> bool {
+    let lower = user_message.to_ascii_lowercase();
+    let (_, cleaned) = strip_local_code_paths(&lower);
+    if CJK_SESSION_PLATFORM_CUES
+        .iter()
+        .any(|c| cleaned.contains(c))
+    {
+        return true;
+    }
+    cleaned
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|tok| !tok.is_empty() && ASCII_SESSION_PLATFORM_TOKENS.contains(&tok))
+}
+
+/// True when the prompt clearly targets only local workspace files/scripts and
+/// carries zero NeoMind platform-entity/domain intent.
+pub fn is_pure_local_workspace_file_task(user_message: &str) -> bool {
+    let lower = user_message.to_ascii_lowercase();
+    let (has_filename_ext, cleaned) = strip_local_code_paths(&lower);
 
     let has_local_phrase = [
         "file_read",
@@ -1002,87 +1158,7 @@ pub fn is_pure_local_workspace_file_task(user_message: &str) -> bool {
         return false;
     }
 
-    const CJK_PLATFORM_CUES: &[&str] = &[
-        "设备",
-        "智能体",
-        "告警",
-        "规则",
-        "仪表盘",
-        "仪表板",
-        "组件",
-        "扩展",
-        "插件",
-        "转换",
-        "连接器",
-        "推送",
-        "渠道",
-        "草稿",
-        "接入",
-        "平台",
-        "技能",
-        "模型列表",
-        "遥测",
-        "在线",
-        "离线",
-        "控制",
-        "历史数据",
-        "系统信息",
-        "系统状态",
-        "数据保留",
-        "设置",
-        "webhook",
-        "mqtt",
-    ];
-    if CJK_PLATFORM_CUES.iter().any(|c| cleaned.contains(c)) {
-        return false;
-    }
-
-    const ASCII_PLATFORM_TOKENS: &[&str] = &[
-        "neomind",
-        "device",
-        "devices",
-        "agent",
-        "agents",
-        "rule",
-        "rules",
-        "alert",
-        "alerts",
-        "dashboard",
-        "dashboards",
-        "widget",
-        "widgets",
-        "extension",
-        "extensions",
-        "transform",
-        "transforms",
-        "connector",
-        "connectors",
-        "push",
-        "channel",
-        "channels",
-        "draft",
-        "drafts",
-        "onboard",
-        "onboarding",
-        "webhook",
-        "mqtt",
-        "skill",
-        "skills",
-        "llm",
-        "platform",
-        "telemetry",
-        "retention",
-        "settings",
-        "apikey",
-        "api-key",
-        "online",
-        "offline",
-        "control",
-    ];
-    let has_ascii_cue = cleaned
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-        .any(|tok| !tok.is_empty() && ASCII_PLATFORM_TOKENS.contains(&tok));
-    !has_ascii_cue
+    !has_platform_domain_cue_in_cleaned(&cleaned)
 }
 
 fn is_catastrophic_host_mutation(cmd: &str) -> bool {
@@ -1396,10 +1472,10 @@ fn segment_is_catastrophic(tokens: &[String], depth: usize) -> bool {
         .next()
         .unwrap_or(cmd_tok.as_str())
         .to_ascii_lowercase();
-    if bin == "env" {
-        if let Some(script) = extract_env_s_script(tokens, i) {
-            return is_catastrophic_host_mutation_depth(script, depth + 1);
-        }
+    if bin == "env"
+        && let Some(script) = extract_env_s_script(tokens, i)
+    {
+        return is_catastrophic_host_mutation_depth(script, depth + 1);
     }
     let rest = &tokens[i + 1..];
 

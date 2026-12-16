@@ -2,7 +2,7 @@
 
 use neomind_ai_agent::harness::build_harness;
 use neomind_ai_agent::model::{
-    partial_meter_draft, AlertVerdict, EvidenceQuality, ExecutionStatus,
+    AlertVerdict, EvidenceQuality, ExecutionStatus, partial_meter_draft,
 };
 use neomind_ai_agent::ports::SourceReadResult;
 
@@ -102,16 +102,17 @@ async fn t13_model_omitted_deps_still_blocked_by_frozen_spec() {
     h.notify.reset();
     let resp = h.service.invoke(&spec.id).await.unwrap();
     assert_eq!(h.writes.call_count(), 0);
-    assert!(resp
-        .execution
-        .unwrap()
-        .deliveries
-        .iter()
-        .any(|d| d.destination == "ext-write-1"
-            && matches!(
-                d.state,
-                neomind_ai_agent::model::DeliveryState::Rejected { .. }
-            )));
+    assert!(
+        resp.execution
+            .unwrap()
+            .deliveries
+            .iter()
+            .any(|d| d.destination == "ext-write-1"
+                && matches!(
+                    d.state,
+                    neomind_ai_agent::model::DeliveryState::Rejected { .. }
+                ))
+    );
 }
 
 #[tokio::test]

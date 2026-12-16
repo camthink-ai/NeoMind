@@ -65,10 +65,10 @@ impl ChannelFilter {
         }
 
         // Filter by min_severity
-        if let Some(min_sev) = self.min_severity {
-            if message.severity < min_sev {
-                return false;
-            }
+        if let Some(min_sev) = self.min_severity
+            && message.severity < min_sev
+        {
+            return false;
         }
 
         true

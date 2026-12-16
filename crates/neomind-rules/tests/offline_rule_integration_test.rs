@@ -30,8 +30,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use neomind_core::datasource::DataSourceId;
 use neomind_core::EventBus;
+use neomind_core::datasource::DataSourceId;
 use neomind_devices::{
     ConnectionConfig, DeviceConfig, DeviceRegistry, DeviceService, DeviceTypeTemplate,
 };

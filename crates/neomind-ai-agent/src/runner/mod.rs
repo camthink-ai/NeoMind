@@ -12,10 +12,10 @@ pub use alert::{
     value_shows_overload,
 };
 pub use prompt_builder::{
-    build_evidence_prompt, build_evidence_prompt_with_media, prompt_with_caller_input,
-    prompt_with_memory_context, prompt_with_operator_notes, MemoryContext,
+    MemoryContext, build_evidence_prompt, build_evidence_prompt_with_media,
+    prompt_with_caller_input, prompt_with_memory_context, prompt_with_operator_notes,
 };
-pub use single_pass::{SinglePassRunner, LOCAL_BRIEF_BACKEND};
+pub use single_pass::{LOCAL_BRIEF_BACKEND, SinglePassRunner};
 pub use structured::{
     clean_model_response, extract_json_for_fields, extract_json_object, project_output_fields,
     structured_system_addon, structured_system_addon_with_alert,
@@ -217,9 +217,10 @@ mod tests {
         };
         let out = apply_outcome(exec, outcome);
         assert_eq!(out.status, ExecutionStatus::Failed);
-        assert!(out
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("all sources missing")));
+        assert!(
+            out.error
+                .as_deref()
+                .is_some_and(|e| e.contains("all sources missing"))
+        );
     }
 }

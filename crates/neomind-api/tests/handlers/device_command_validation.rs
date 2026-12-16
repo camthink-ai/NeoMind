@@ -8,15 +8,15 @@
 
 use axum::extract::{Path, State};
 use futures::Stream;
+use neomind_api::handlers::ServerState;
 use neomind_api::handlers::devices::models::SendCommandRequest;
 use neomind_api::handlers::send_command_handler;
-use neomind_api::handlers::ServerState;
-use neomind_devices::adapter::{ConnectionStatus, DeviceAdapter, DeviceEvent};
 use neomind_devices::AdapterResult;
-use serde_json::{json, Value};
+use neomind_devices::adapter::{ConnectionStatus, DeviceAdapter, DeviceEvent};
+use serde_json::{Value, json};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn setup() -> ServerState {
     let state = crate::common::create_test_server_state().await;
@@ -209,11 +209,13 @@ async fn missing_required_param_returns_command_schema() {
     let hint = hint_json(&err);
     assert_eq!(hint["command"], "render_text");
     assert_eq!(hint["params_example"]["text"], "Hello");
-    assert!(hint["parameters"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|p| p["name"] == "text" && p["required"] == true));
+    assert!(
+        hint["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "text" && p["required"] == true)
+    );
 }
 
 #[tokio::test]
@@ -276,11 +278,13 @@ async fn enum_violation_returns_allowed_values() {
         .unwrap_err();
     assert!(err.message.contains("allowed_values"), "{}", err.message);
     let hint = hint_json(&err);
-    assert!(hint["parameters"][0]["allowed_values"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|v| v == "manual"));
+    assert!(
+        hint["parameters"][0]["allowed_values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "manual")
+    );
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::handlers::ServerState;
 
@@ -296,10 +296,10 @@ impl TurnAttachmentCollector {
                         .insert(out_path.to_string(), root_key.clone());
                     self.edit_lineage.insert(norm_path, root_key.clone());
                 }
-                if let Some(prev_url) = self.edit_latest_by_root.insert(root_key, out_url.clone()) {
-                    if prev_url != out_url {
-                        self.images.remove(&prev_url);
-                    }
+                if let Some(prev_url) = self.edit_latest_by_root.insert(root_key, out_url.clone())
+                    && prev_url != out_url
+                {
+                    self.images.remove(&prev_url);
                 }
                 self.upsert_image(out_url, derive_image_source_label(tool, &args));
             }
@@ -324,12 +324,11 @@ impl TurnAttachmentCollector {
             self.record_file_edit(&args, result);
         } else if tool == "shell" {
             // 3. Extract entity candidate from `shell` (neomind CLI) or direct domain tool.
-            if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
-                if let Some((kind, action, entity_id, fallback_title, extra_subtitle)) =
+            if let Some(cmd) = args.get("command").and_then(|v| v.as_str())
+                && let Some((kind, action, entity_id, fallback_title, extra_subtitle)) =
                     extract_from_shell_command(cmd, result)
-                {
-                    self.upsert_entity(kind, entity_id, action, fallback_title, extra_subtitle);
-                }
+            {
+                self.upsert_entity(kind, entity_id, action, fallback_title, extra_subtitle);
             }
         } else if let Some((kind, action, entity_id, fallback_title)) =
             extract_from_domain_tool(tool, &args, result)
@@ -400,6 +399,21 @@ impl TurnAttachmentCollector {
             .trim_start_matches("./")
             .to_string();
         if key.is_empty() {
+            return;
+        }
+        // Temporary scratch scripts (e.g. `tmp/scan_lan.py` or `/tmp/probe.py`)
+        // already appear in the execution timeline step and must not clutter the
+        // reply's Changed files footer. `<data_dir>/tmp/...` is filtered after
+        // path resolution in `finalize_turn_attachments` so nested `tmp` folders
+        // inside legitimate project subdirectories (e.g. `scripts/tmp/foo.py`)
+        // are preserved.
+        let is_tmp_scratch = key == "tmp"
+            || key.starts_with("tmp/")
+            || ((key.starts_with("/tmp/") || key.starts_with("/private/tmp/"))
+                && !key.contains("/.tmp")
+                && !key.starts_with("/tmp/neomind-")
+                && !key.starts_with("/private/tmp/neomind-"));
+        if is_tmp_scratch {
             return;
         }
         self.seq += 1;
@@ -588,6 +602,8 @@ pub async fn finalize_turn_attachments(
             order: usize,
         }
 
+        let data_tmp = state.data_dir.join("tmp");
+        let canonical_data_tmp = data_tmp.canonicalize().ok();
         let mut by_canonical: HashMap<String, MergedFile> = HashMap::new();
         for cand in file_candidates {
             let Ok(resolved) =
@@ -595,6 +611,15 @@ pub async fn finalize_turn_attachments(
             else {
                 continue;
             };
+            if resolved.display_path == "tmp"
+                || resolved.display_path.starts_with("tmp/")
+                || resolved.absolute_path.starts_with(&data_tmp)
+                || canonical_data_tmp
+                    .as_ref()
+                    .is_some_and(|ct| resolved.absolute_path.starts_with(ct))
+            {
+                continue;
+            }
             let canonical_key = resolved.display_path.clone();
             match by_canonical.get_mut(&canonical_key) {
                 Some(existing) => {
@@ -1134,20 +1159,20 @@ fn tool_result_succeeded(tool: &str, result: &str) -> bool {
         if obj.get("timed_out").and_then(|v| v.as_bool()) == Some(true) {
             return false;
         }
-        if let Some(code) = obj.get("exit_code").and_then(|v| v.as_i64()) {
-            if code != 0 {
-                return false;
-            }
+        if let Some(code) = obj.get("exit_code").and_then(|v| v.as_i64())
+            && code != 0
+        {
+            return false;
         }
         // Check inner CLI JSON envelope in stdout if present.
-        if let Some(stdout) = obj.get("stdout").and_then(|v| v.as_str()) {
-            if let Ok(inner) = serde_json::from_str::<Value>(stdout.trim()) {
-                if inner.get("success").and_then(|v| v.as_bool()) == Some(false) {
-                    return false;
-                }
-                if json_reports_sent_false(&inner) {
-                    return false;
-                }
+        if let Some(stdout) = obj.get("stdout").and_then(|v| v.as_str())
+            && let Ok(inner) = serde_json::from_str::<Value>(stdout.trim())
+        {
+            if inner.get("success").and_then(|v| v.as_bool()) == Some(false) {
+                return false;
+            }
+            if json_reports_sent_false(&inner) {
+                return false;
             }
         }
     }
@@ -1157,10 +1182,11 @@ fn tool_result_succeeded(tool: &str, result: &str) -> bool {
     if json_reports_sent_false(&val) {
         return false;
     }
-    if let Some(err) = obj.get("error") {
-        if err.is_string() && !err.as_str().unwrap_or("").is_empty() {
-            return false;
-        }
+    if let Some(err) = obj.get("error")
+        && err.is_string()
+        && !err.as_str().unwrap_or("").is_empty()
+    {
+        return false;
     }
     true
 }
@@ -1217,15 +1243,16 @@ fn derive_image_source_label(tool: &str, args: &Value) -> Option<String> {
     if tool == "image_edit" {
         return Some("Edited image".to_string());
     }
-    if tool == "shell" {
-        if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
-            let tokens = tokenize_simple_command(cmd)?;
-            let dom_idx = neomind_domain_index(&tokens)?;
-            if tokens.len() >= dom_idx + 3 && tokens[dom_idx] == "device" {
-                if let Some(dev_id) = first_positional_after(&tokens, dom_idx + 2) {
-                    return Some(dev_id);
-                }
-            }
+    if tool == "shell"
+        && let Some(cmd) = args.get("command").and_then(|v| v.as_str())
+    {
+        let tokens = tokenize_simple_command(cmd)?;
+        let dom_idx = neomind_domain_index(&tokens)?;
+        if tokens.len() >= dom_idx + 3
+            && tokens[dom_idx] == "device"
+            && let Some(dev_id) = first_positional_after(&tokens, dom_idx + 2)
+        {
+            return Some(dev_id);
         }
     }
     None
@@ -1269,7 +1296,7 @@ fn extract_from_shell_command(cmd: &str, result: &str) -> Option<ShellAttachment
     let action = match verb {
         // List queries never expand into individual entity cards.
         "list" | "types" | "virtual-metrics" | "data-sources" | "plan-preview" | "drafts" => {
-            return None
+            return None;
         }
         "get" | "latest" | "metrics" | "history" | "telemetry" | "latest-execution"
         | "executions" | "explain" | "memory" | "conversation" | "status" | "snapshot" => {
@@ -1349,15 +1376,14 @@ fn extract_from_domain_tool(
     let action = match verb {
         "list" | "search" => return None,
         "load" if kind == ChatAttachmentKind::Skill => {
-            if let Some(val) = parsed.as_ref() {
-                if val.get("loaded").and_then(Value::as_bool) == Some(false)
+            if let Some(val) = parsed.as_ref()
+                && (val.get("loaded").and_then(Value::as_bool) == Some(false)
                     || matches!(
                         val.get("status").and_then(Value::as_str),
                         Some("not_found" | "needs_selection")
-                    )
-                {
-                    return None;
-                }
+                    ))
+            {
+                return None;
             }
             ChatAttachmentAction::Queried
         }
@@ -1388,10 +1414,10 @@ fn extract_from_domain_tool(
 }
 
 fn extract_shell_stdout(result: &str) -> Option<String> {
-    if let Ok(val) = serde_json::from_str::<Value>(result) {
-        if let Some(s) = val.get("stdout").and_then(|v| v.as_str()) {
-            return Some(s.to_string());
-        }
+    if let Ok(val) = serde_json::from_str::<Value>(result)
+        && let Some(s) = val.get("stdout").and_then(|v| v.as_str())
+    {
+        return Some(s.to_string());
     }
     Some(result.to_string())
 }
@@ -2377,5 +2403,57 @@ mod tests {
             .filter_map(|a| a.image_url.as_deref())
             .collect();
         assert_eq!(upload_urls, vec![edit_b1, edit_a2]);
+    }
+
+    #[tokio::test]
+    async fn collector_excludes_tmp_scratch_scripts_from_file_attachments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().to_path_buf();
+        std::fs::create_dir_all(data_dir.join("tmp")).unwrap();
+        std::fs::create_dir_all(data_dir.join("scripts/tmp")).unwrap();
+        std::fs::write(data_dir.join("tmp/scan_lan.py"), "print(1)\n").unwrap();
+        std::fs::write(data_dir.join("tmp/abs_scratch.py"), "print(4)\n").unwrap();
+        std::fs::write(data_dir.join("scripts/report.py"), "print(3)\n").unwrap();
+        std::fs::write(data_dir.join("scripts/tmp/keep.py"), "print(5)\n").unwrap();
+        let abs_scratch = data_dir
+            .join("tmp/abs_scratch.py")
+            .to_string_lossy()
+            .to_string();
+        let nested_keep = data_dir
+            .join("scripts/tmp/keep.py")
+            .to_string_lossy()
+            .to_string();
+
+        let mut state = crate::server::types::ServerState::new_for_testing().await;
+        state.data_dir = data_dir;
+        let mut c = TurnAttachmentCollector::new();
+        for p in [
+            "tmp/scan_lan.py",
+            "/tmp/probe.py",
+            abs_scratch.as_str(),
+            "scripts/report.py",
+            nested_keep.as_str(),
+        ] {
+            c.record_tool_start("file_write", &json!({"path": p, "content": "print(1)"}));
+            c.record_tool_end(
+                "file_write",
+                &json!({"path": p, "created": true, "bytes_written": 8}).to_string(),
+                true,
+            );
+        }
+
+        let attachments = finalize_turn_attachments(&state, c, "Done").await;
+        let titles: Vec<&str> = attachments.iter().map(|a| a.title.as_str()).collect();
+        assert!(
+            !titles.iter().any(|t| t.contains("scan_lan")
+                || t.contains("probe")
+                || t.contains("abs_scratch")),
+            "tmp scratch scripts must not become file attachments: {titles:?}"
+        );
+        assert!(
+            titles.iter().any(|t| t.contains("report.py"))
+                && titles.iter().any(|t| t.contains("keep.py")),
+            "non-root nested subdirectories named tmp must still be collected: {titles:?}"
+        );
     }
 }

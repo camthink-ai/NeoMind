@@ -51,15 +51,15 @@ pub fn compose_chat_message(
     reference_preamble: Option<String>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(p) = reference_preamble {
-        if !p.is_empty() {
-            parts.push(p);
-        }
+    if let Some(p) = reference_preamble
+        && !p.is_empty()
+    {
+        parts.push(p);
     }
-    if let Some(ctx) = page_context {
-        if !ctx.is_empty() {
-            parts.push(ctx.to_string());
-        }
+    if let Some(ctx) = page_context
+        && !ctx.is_empty()
+    {
+        parts.push(ctx.to_string());
     }
     parts.push(message.to_string());
     parts.join("\n\n")
@@ -179,15 +179,15 @@ pub fn nodes_for_persistence(
     content_version: Option<u32>,
     references: Option<&[ChatReference]>,
 ) -> Option<(Vec<serde_json::Value>, u32)> {
-    if let Some(nodes) = content_nodes {
-        if !nodes.is_empty() {
-            // Persist path must honor the same MAX_REFERENCES discipline as
-            // prepare/model context — never store an uncapped chip dump while
-            // the LLM only saw the first 20.
-            let values = persistable_content_node_values(nodes);
-            if !values.is_empty() {
-                return Some((values, content_version.unwrap_or(CONTENT_VERSION_V1)));
-            }
+    if let Some(nodes) = content_nodes
+        && !nodes.is_empty()
+    {
+        // Persist path must honor the same MAX_REFERENCES discipline as
+        // prepare/model context — never store an uncapped chip dump while
+        // the LLM only saw the first 20.
+        let values = persistable_content_node_values(nodes);
+        if !values.is_empty() {
+            return Some((values, content_version.unwrap_or(CONTENT_VERSION_V1)));
         }
     }
     let refs = references.filter(|r| !r.is_empty())?;
@@ -311,21 +311,19 @@ pub async fn prepare_chat_input(
     content_version: Option<u32>,
     content_nodes: Option<&[ChatContentNode]>,
 ) -> Result<PreparedChatInput, PrepareError> {
-    if let Some(nodes) = content_nodes {
-        if !nodes.is_empty() {
-            let ver = content_version.unwrap_or(CONTENT_VERSION_V1);
-            if ver != CONTENT_VERSION_V1 {
-                return Err(PrepareError {
-                    code: "unsupported_content_version".into(),
-                    message: format!(
-                        "contentVersion {ver} is not supported; use {CONTENT_VERSION_V1}"
-                    ),
-                    limit: None,
-                    actual: Some(ver as usize),
-                });
-            }
-            return prepare_from_content_nodes(state, page_context, nodes).await;
+    if let Some(nodes) = content_nodes
+        && !nodes.is_empty()
+    {
+        let ver = content_version.unwrap_or(CONTENT_VERSION_V1);
+        if ver != CONTENT_VERSION_V1 {
+            return Err(PrepareError {
+                code: "unsupported_content_version".into(),
+                message: format!("contentVersion {ver} is not supported; use {CONTENT_VERSION_V1}"),
+                limit: None,
+                actual: Some(ver as usize),
+            });
         }
+        return prepare_from_content_nodes(state, page_context, nodes).await;
     }
 
     let (refs_preamble, resolutions) = match references {
@@ -660,9 +658,7 @@ async fn resolve_one_inline(state: &ServerState, r: &ChatReference) -> (bool, St
         other => (
             false,
             format!("unknown type {other}"),
-            format!(
-                "【`{safe_id}`: UNKNOWN REFERENCE TYPE \"{safe_type}\" — Do NOT substitute】"
-            ),
+            format!("【`{safe_id}`: UNKNOWN REFERENCE TYPE \"{safe_type}\" — Do NOT substitute】"),
         ),
     }
 }
@@ -713,7 +709,11 @@ async fn resolve_one(state: &ServerState, r: &ChatReference) -> String {
                         "- transform `{}` \"{}\": {}, scope {}",
                         sanitize_id(&r.id),
                         sanitize_text(&t.metadata.name, 60),
-                        if t.metadata.enabled { "enabled" } else { "disabled" },
+                        if t.metadata.enabled {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        },
                         t.scope.as_str()
                     ),
                     Ok(None) => not_found(r, "no transform with this id"),

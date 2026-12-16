@@ -28,7 +28,8 @@ impl CredDir {
     async fn setup() -> Self {
         let guard = ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("NEOMIND_CONFIG_DIR", dir.path());
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_CONFIG_DIR", dir.path()) };
         Self {
             _guard: guard,
             _dir: dir,
@@ -37,7 +38,8 @@ impl CredDir {
 }
 impl Drop for CredDir {
     fn drop(&mut self) {
-        std::env::remove_var("NEOMIND_CONFIG_DIR");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_CONFIG_DIR") };
     }
 }
 

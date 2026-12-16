@@ -1552,11 +1552,11 @@ pub enum RuleCommand {
         /// New rule name.
         #[arg(short, long)]
         name: Option<String>,
-        /// Re-target: device whose metric the rule watches (with --metric).
-        #[arg(long, requires = "metric", conflicts_with = "source")]
+        /// Re-target: device whose metric the rule watches (with --metric, or inherits existing metric).
+        #[arg(long, conflicts_with = "source")]
         trigger_device: Option<String>,
-        /// Re-target: metric name on the trigger device (or `__online`, `__transport_connected`, `__last_seen_age_secs`).
-        #[arg(long, requires = "trigger_device")]
+        /// Re-target: metric name on the trigger device (inherits existing source prefix when `--trigger-device` is omitted).
+        #[arg(long, conflicts_with = "source")]
         metric: Option<String>,
         /// Re-target: full source form (`extension:<id>:<metric>`, `extension:<id>:__online`,
         /// `transform:<id>:<field>`, `system:<scope>:<metric>`, or `ai:<agent_id>:<metric>`).
@@ -2916,21 +2916,18 @@ pub enum SettingsCommand {
     SetRetention {
         /// Enable or disable automatic retention cleanup.
         /// Accepts bare `--enabled` (true) and `--enabled=true|false` /
-        /// `--enabled true|false` — models habitually pass `=true`; clap's
-        /// default flag form rejected it (`unexpected value 'true'`) and
-        /// burned Day9 overnight `settings-retention`.
+        /// `--enabled true|false`. Omit to preserve the current setting.
         #[arg(
             long,
             num_args = 0..=1,
             default_missing_value = "true",
-            default_value_t = false,
             action = clap::ArgAction::Set,
             value_parser = clap::builder::BoolishValueParser::new()
         )]
-        enabled: bool,
-        /// Cleanup interval in hours (must be greater than 0).
+        enabled: Option<bool>,
+        /// Cleanup interval in hours (must be greater than 0; omit to preserve existing).
         #[arg(long)]
-        interval_hours: u64,
+        interval_hours: Option<u64>,
         /// Default retention limit in hours for telemetry points.
         #[arg(long)]
         default_retention: Option<u64>,
@@ -3243,6 +3240,31 @@ mod rule_threshold_hyphen_tests {
                         threshold: Some(t), ..
                     },
             } => assert!((t - (-18.0)).abs() < f64::EPSILON, "got {t}"),
+            other => panic!("expected Rule::Update, got {other:?}"),
+        }
+
+        let metric_only = Args::try_parse_from([
+            "neomind",
+            "rule",
+            "update",
+            "r1",
+            "--metric",
+            "temp_cal",
+            "--operator",
+            "greater_than",
+            "--threshold",
+            "-15.0",
+        ])
+        .expect("rule update --metric without --trigger-device must parse");
+        match metric_only.command {
+            Command::Rule {
+                rule_cmd:
+                    RuleCommand::Update {
+                        trigger_device: None,
+                        metric: Some(m),
+                        ..
+                    },
+            } => assert_eq!(m, "temp_cal"),
             other => panic!("expected Rule::Update, got {other:?}"),
         }
     }
@@ -3602,12 +3624,37 @@ mod day9_rejected_args_contract_tests {
                             ..
                         },
                 } => {
-                    assert_eq!(interval_hours, 1, "argv={argv:?}");
-                    let expect_enabled = !argv.contains(&"--enabled=false");
+                    assert_eq!(interval_hours, Some(1), "argv={argv:?}");
+                    let expect_enabled = Some(!argv.contains(&"--enabled=false"));
                     assert_eq!(enabled, expect_enabled, "argv={argv:?}");
                 }
                 other => panic!("expected Settings::SetRetention, got {other:?}"),
             }
+        }
+
+        let partial = Args::try_parse_from([
+            "neomind",
+            "settings",
+            "set-retention",
+            "--default-retention",
+            "720",
+        ])
+        .expect("partial set-retention without --enabled/--interval-hours must parse");
+        match partial.command {
+            Command::Settings {
+                settings_cmd:
+                    SettingsCommand::SetRetention {
+                        enabled,
+                        interval_hours,
+                        default_retention,
+                        ..
+                    },
+            } => {
+                assert_eq!(enabled, None);
+                assert_eq!(interval_hours, None);
+                assert_eq!(default_retention, Some(720));
+            }
+            other => panic!("expected Settings::SetRetention, got {other:?}"),
         }
     }
 }
@@ -3695,7 +3742,12 @@ mod rule_update_id_flag_tests {
 
     #[test]
     fn both_forms_conflict_and_neither_fails() {
-        assert!(parse(&["rule", "update", "rule-001", "--id", "other", "--body", "{}"]).is_err());
+        assert!(
+            parse(&[
+                "rule", "update", "rule-001", "--id", "other", "--body", "{}"
+            ])
+            .is_err()
+        );
         assert!(parse(&["rule", "update", "--body", "{}"]).is_err());
     }
 }

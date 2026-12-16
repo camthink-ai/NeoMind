@@ -194,11 +194,10 @@ async fn process_event(payload: &[u8], bus: &EventBus) -> EventOutcome {
         .get("header")
         .and_then(|h| h.get("event_type"))
         .and_then(|x| x.as_str())
+        && event_type != "im.message.receive_v1"
     {
-        if event_type != "im.message.receive_v1" {
-            tracing::debug!(event_type = %event_type, "feishu non-message event_type ignored");
-            return EventOutcome::Ignored;
-        }
+        tracing::debug!(event_type = %event_type, "feishu non-message event_type ignored");
+        return EventOutcome::Ignored;
     }
 
     let message_type = message
@@ -362,16 +361,15 @@ fn extract_post_text(content: &Value) -> Option<String> {
                             .or_else(|| elem.get("user_id"))
                             .and_then(|v| v.as_str())
                             .filter(|s| !s.is_empty())
+                            && !name.starts_with("@_user_")
                         {
-                            if !name.starts_with("@_user_") {
-                                if !line.is_empty() && !line.ends_with(' ') {
-                                    line.push(' ');
-                                }
-                                if !name.starts_with('@') {
-                                    line.push('@');
-                                }
-                                line.push_str(name);
+                            if !line.is_empty() && !line.ends_with(' ') {
+                                line.push(' ');
                             }
+                            if !name.starts_with('@') {
+                                line.push('@');
+                            }
+                            line.push_str(name);
                         }
                     }
                     _ => {}
@@ -460,13 +458,13 @@ fn extract_message_fields(root: &Value, message_type: &str) -> Option<ParsedText
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
+    use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
     use neomind_core::event::NeoMindEvent;
     use neomind_core::eventbus::EventBus;
     use std::net::SocketAddr;
     use std::sync::{
-        atomic::{AtomicI64, AtomicU64, Ordering},
         Arc, Mutex,
+        atomic::{AtomicI64, AtomicU64, Ordering},
     };
     use std::time::Duration;
     use tokio::net::TcpListener;

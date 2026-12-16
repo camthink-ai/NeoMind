@@ -5,10 +5,10 @@
 //! credential management.
 
 use axum::{
-    extract::State,
-    http::{header, StatusCode},
-    response::IntoResponse,
     Json,
+    extract::State,
+    http::{StatusCode, header},
+    response::IntoResponse,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -17,7 +17,7 @@ use neomind_devices::EmbeddedBrokerConfig;
 use neomind_storage::settings::MqttCredential;
 
 use crate::config;
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::handlers::mqtt::cert_gen;
 use crate::models::ErrorResponse;
 use crate::server::types::ServerState;
@@ -218,9 +218,10 @@ pub async fn update_broker_config_handler(
     if let Some(listen) = req.listen {
         // Validate listen address is a valid IP (or "0.0.0.0" / "::")
         if listen.parse::<std::net::IpAddr>().is_err() {
-            return Err(ErrorResponse::bad_request(
-                format!("Invalid listen address: '{}'. Must be a valid IP address (e.g. 0.0.0.0, 127.0.0.1, ::)", listen)
-            ));
+            return Err(ErrorResponse::bad_request(format!(
+                "Invalid listen address: '{}'. Must be a valid IP address (e.g. 0.0.0.0, 127.0.0.1, ::)",
+                listen
+            )));
         }
         config.listen = listen;
     }
@@ -644,9 +645,9 @@ fn validate_pem(pem: &str, label: &str) -> Result<(), ErrorResponse> {
                 && !lower.contains("-----begin ec private key-----") =>
         {
             return Err(ErrorResponse::bad_request(format!(
-                    "{} must contain a valid private key block (-----BEGIN PRIVATE KEY-----, RSA PRIVATE KEY, or EC PRIVATE KEY)",
-                    label
-                )));
+                "{} must contain a valid private key block (-----BEGIN PRIVATE KEY-----, RSA PRIVATE KEY, or EC PRIVATE KEY)",
+                label
+            )));
         }
         _ => {}
     }
@@ -790,16 +791,20 @@ mod pem_validation_tests {
         assert!(validate_pem(CERT, "certificate").is_ok());
         assert!(validate_pem(KEY, "private key").is_ok());
         // EC + RSA key headers are accepted variants.
-        assert!(validate_pem(
-            &CERT.replace("CERTIFICATE", "EC PRIVATE KEY"),
-            "private key"
-        )
-        .is_ok());
-        assert!(validate_pem(
-            &CERT.replace("CERTIFICATE", "RSA PRIVATE KEY"),
-            "private key"
-        )
-        .is_ok());
+        assert!(
+            validate_pem(
+                &CERT.replace("CERTIFICATE", "EC PRIVATE KEY"),
+                "private key"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_pem(
+                &CERT.replace("CERTIFICATE", "RSA PRIVATE KEY"),
+                "private key"
+            )
+            .is_ok()
+        );
         // CA certificate label shares the certificate branch.
         assert!(validate_pem(CERT, "CA certificate").is_ok());
     }

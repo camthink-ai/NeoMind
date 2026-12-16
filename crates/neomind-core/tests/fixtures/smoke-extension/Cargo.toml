@@ -2,6 +2,7 @@
 name = "neomind-smoke-extension"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Smoke test extension for verifying extension system functionality"
 
 [lib]

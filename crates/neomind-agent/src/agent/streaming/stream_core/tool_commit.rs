@@ -6,8 +6,9 @@ use neomind_llm_loop::result_sanitizer::sanitize_tool_result_for_prompt;
 use std::pin::Pin;
 
 use super::loop_guards::{
-    extract_last_device_image_url, failing_or_similar_shell_streak, image_failure_progress,
-    is_bulk_shell_list_command, shell_loop_hint_for_command, synthesize_device_control_mutation,
+    extract_last_device_image_url, failing_or_similar_shell_streak, file_rewrite_loop_hint,
+    image_failure_progress, is_bulk_shell_list_command, shell_loop_hint_for_command,
+    synthesize_device_control_mutation,
 };
 use super::state::*;
 use super::tool_batch::ToolBatchExecuted;
@@ -34,6 +35,7 @@ pub(super) fn run_tool_commit<'a>(
             tool_calls_to_execute,
             tool_results_executed,
             pre_observed_indices,
+            pre_invalidated_indices,
         } = batch;
                 let mut tool_calls_with_results: Vec<ToolCall> = Vec::new();
                 let mut tool_call_results: Vec<(String, String)> = Vec::new();
@@ -45,6 +47,9 @@ pub(super) fn run_tool_commit<'a>(
                 let mut round_other_progress = false;
                 let mut round_had_skill = false;
                 let mut round_had_successful_mutation = false;
+                let mut round_edited_paths: Vec<String> = Vec::new();
+                let mut round_had_shell_success = false;
+                let mut round_had_shell_failure = false;
                 let mut this_round_success_sigs: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
                 for (idx, name, execution) in tool_results_executed {
@@ -64,33 +69,42 @@ pub(super) fn run_tool_commit<'a>(
                     );
                     let is_new_call = rt.seen_tool_sigs.insert(canonical_sig.clone());
                     if crate::tool_graph::is_enabled() && !pre_observed_indices.contains(&idx) {
-                        if let Err(crate::toolkit::error::ToolError::Execution(msg)) = &execution.result {
-                            if msg.contains("Catastrophic host reset/reboot") {
+                        if let Err(crate::toolkit::error::ToolError::Execution(msg)) = &execution.result
+                            && msg.contains("Catastrophic host reset/reboot") {
                                 rt.tool_graph_bb.pending_host_mutation_turn =
                                     Some(u32::try_from(rt.call_site_turn).unwrap_or(u32::MAX));
                             }
-                        }
                         let (tg_ok, tg_stdout) =
                             extract_tool_graph_observation(&real_name, &execution.result);
                         rt.tool_graph_bb.observe_tool_result(&name, &exec_arguments, tg_ok, &tg_stdout);
                     }
-                    yield PhaseItem::Event(AgentEvent::tool_call_start_round(&name, exec_arguments.clone(), rt.tool_iteration_count + 1));
+                    if !execution.start_emitted {
+                        yield PhaseItem::Event(AgentEvent::tool_call_start_round(
+                            &name,
+                            exec_arguments.clone(),
+                            rt.tool_iteration_count + 1,
+                        ));
+                    }
 
                     let resumed = matches!(
                         &execution.result,
                         Ok(out) if out.data.get("_operation_resume").and_then(|v| v.as_bool()) == Some(true)
                             || out.data.get("_not_reexecuted").and_then(|v| v.as_bool()) == Some(true)
                     );
+                    let is_background_handoff = real_name == "shell"
+                        && matches!(
+                            &execution.result,
+                            Ok(out) if out.data.get("background").and_then(|v| v.as_bool()) == Some(true)
+                        );
 
                     // Mutation-flavored SHELL commands that effectively
                     // SUCCEEDED this turn (and were actually executed, not
-                    // PreferKnown resumes), as raw strings — feeds the
-                    // turn-end completeness note.
-                    if !resumed && real_name == "shell" {
+                    // PreferKnown resumes or background handoffs still running),
+                    // as raw strings — feeds the turn-end completeness note.
+                    if !resumed && !is_background_handoff && real_name == "shell" {
                         if let Some(cmd) =
                             exec_arguments.get("command").and_then(|v| v.as_str())
-                        {
-                            if matches!(
+                            && matches!(
                                 &execution.result,
                                 Ok(out) if crate::toolkit::tool::effective_success("shell", out)
                             ) {
@@ -106,7 +120,6 @@ pub(super) fn run_tool_commit<'a>(
                                     }
                                 }
                             }
-                        }
                     } else if !resumed
                         && real_name == "device_command"
                         && matches!(
@@ -123,9 +136,30 @@ pub(super) fn run_tool_commit<'a>(
                         {
                             rt.successful_mutations.push(synth);
                         }
+                    } else if !resumed
+                        && matches!(real_name.as_str(), "file_write" | "file_edit")
+                        && matches!(
+                            &execution.result,
+                            Ok(out)
+                                if crate::toolkit::tool::effective_success(&real_name, out)
+                                    && out
+                                        .data
+                                        .get("identical")
+                                        .and_then(|v| v.as_bool())
+                                        != Some(true)
+                        )
+                    {
+                        let path = exec_arguments
+                            .get("path")
+                            .or_else(|| exec_arguments.get("file_path"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        rt.successful_mutations
+                            .push(format!("{real_name} {path}").trim().to_string());
                     }
                     // Round 2: finalize Operation status + confirm steps.
                     // PreferKnown resume skips finalize (already terminal).
+                    let mut workspace_modified = false;
                     {
                         let mut state = rt.internal_state.write().await;
                         if crate::tool_graph::is_enabled() {
@@ -136,7 +170,13 @@ pub(super) fn run_tool_commit<'a>(
                                 &execution.result,
                                 Ok(out) if out.data.get("_operation_in_progress").and_then(|v| v.as_bool()) == Some(true)
                             );
-                            if !resumed && !in_progress {
+                            if !resumed && is_background_handoff {
+                                // Still running asynchronously — release the write lease
+                                // without locking `Succeeded` or turning into `Unknown`.
+                                if state.task_state.release_background_handoff_operation(op_id) {
+                                    state.persist_op_ledger_terminal_best_effort();
+                                }
+                            } else if !resumed && !in_progress {
                                 let mut cache =
                                     std::mem::take(&mut state.large_data_cache);
                                 crate::agent::task_continuity::finalize_operation_from_tool_result(
@@ -153,6 +193,7 @@ pub(super) fn run_tool_commit<'a>(
                             }
                         }
                         if !resumed
+                            && !is_background_handoff
                             && matches!(
                                 &execution.result,
                                 Ok(out) if crate::toolkit::tool::effective_success(
@@ -196,11 +237,17 @@ pub(super) fn run_tool_commit<'a>(
                                         !cmd.trim_start().starts_with("neomind ")
                                             && super::super::intent::is_mutation_command(&cmd.to_lowercase())
                                     });
-                            if (matches!(real_name.as_str(), "file_write" | "file_edit")
-                                && !is_identical_noop_write)
-                                || is_host_mutating_shell
+                            let is_workspace_file_mutation =
+                                matches!(real_name.as_str(), "file_write" | "file_edit")
+                                    && !is_identical_noop_write;
+                            if !pre_invalidated_indices.contains(&idx)
+                                && (is_workspace_file_mutation || is_host_mutating_shell)
                             {
                                 state.task_state.invalidate_failed_shell_operations();
+                                state
+                                    .task_state
+                                    .invalidate_succeeded_workspace_shell_operations();
+                                workspace_modified = true;
                             }
                             if let Ok(out) = &execution.result {
                                 let op_id = execution.operation_id.clone();
@@ -222,6 +269,18 @@ pub(super) fn run_tool_commit<'a>(
                                     state.persist_op_ledger_terminal_best_effort();
                                 }
                             }
+                        }
+                    }
+                    if workspace_modified {
+                        rt.failed_tool_signatures
+                            .lock()
+                            .unwrap()
+                            .retain(|k, _| !is_workspace_shell_failure_key(k));
+                        if let Some(shell) = rt.tools.get("shell").and_then(|t| {
+                            t.try_as_any()
+                                .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                        }) {
+                            shell.mark_workspace_modified();
                         }
                     }
                     // Drain any confirm-removed notices emitted by operation reconciliation.
@@ -251,7 +310,10 @@ pub(super) fn run_tool_commit<'a>(
                     // Duplicate-call advisory (read-only layer, canonical fingerprint):
                     // non-reusable tool, identical canonical signature, succeeded LAST
                     // round. Tag the result value; execution already happened.
+                    let is_bg_task_action =
+                        super::loop_guards::is_background_task_action(&real_name, &exec_arguments);
                     let was_dup = !REUSABLE_TOOLS.contains(&real_name.as_str())
+                        && !is_bg_task_action
                         && rt.last_round_success_sigs.contains(&canonical_sig);
 
                     let outcome = match &execution.result {
@@ -277,6 +339,31 @@ pub(super) fn run_tool_commit<'a>(
                         && execution.result.as_ref().is_ok_and(|out| {
                             out.data.get("identical").and_then(|v| v.as_bool()) == Some(true)
                         });
+                    if real_name == "shell" {
+                        if succeeded {
+                            round_had_shell_success = true;
+                        } else {
+                            round_had_shell_failure = true;
+                        }
+                    } else if succeeded
+                        && !is_identical_noop_write
+                        && matches!(real_name.as_str(), "file_edit" | "file_write")
+                        && let Some(p) = execution
+                            .result
+                            .as_ref()
+                            .ok()
+                            .and_then(|out| out.data.get("path").and_then(|v| v.as_str()))
+                            .or_else(|| {
+                                exec_arguments
+                                    .get("path")
+                                    .or_else(|| exec_arguments.get("file_path"))
+                                    .and_then(|v| v.as_str())
+                            })
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        round_edited_paths.push(p.to_string());
+                    }
                     let (
                         mut edit_input_img,
                         mut edit_stacked_same_turn,
@@ -355,14 +442,14 @@ pub(super) fn run_tool_commit<'a>(
                                     .large_data_cache
                                     .store_source_image_ref(img_ref);
                             }
-                        } else if real_name == "shell" {
-                            if let Ok(output) = &execution.result {
+                        } else if real_name == "shell"
+                            && let Ok(output) = &execution.result {
                                 let cmd = exec_arguments
                                     .get("command")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("");
-                                if !is_bulk_shell_list_command(cmd) {
-                                    if let Some(dev_img) =
+                                if !is_bulk_shell_list_command(cmd)
+                                    && let Some(dev_img) =
                                         extract_last_device_image_url(&output.data)
                                     {
                                         rt.internal_state
@@ -371,9 +458,7 @@ pub(super) fn run_tool_commit<'a>(
                                             .large_data_cache
                                             .store_source_image_ref(&dev_img);
                                     }
-                                }
                             }
-                        }
                         if real_name == "skill" && !is_skill_mutation {
                             round_had_skill = true;
                             if let Ok(output) = &execution.result {
@@ -389,7 +474,7 @@ pub(super) fn run_tool_commit<'a>(
                                 format!("{}|{}", canonical_sig, outcome)
                             };
                             round_other_progress |= rt.seen_non_skill_outcomes.insert(progress_key);
-                            if !resumed {
+                            if !resumed && !is_background_handoff {
                                 round_had_successful_mutation |= (real_name == "shell" && super::super::intent::is_mutation_command(&command.to_lowercase()))
                                     || matches!(real_name.as_str(), "run_now" | "file_write" | "file_edit" | "image_edit")
                                     || is_skill_mutation;
@@ -413,16 +498,15 @@ pub(super) fn run_tool_commit<'a>(
                                 this_round_success_sigs.insert(canonical_sig.clone());
                             }
                             let mut result_value = output.prompt_value();
-                            if real_name == "image_edit" && succeeded && !edit_is_reused {
-                                if let Some(obj) = result_value.as_object_mut() {
-                                    if let Some(orig) = edit_orig_ref.as_deref() {
-                                        if !orig.is_empty() && orig != edit_input_img {
+                            if real_name == "image_edit" && succeeded && !edit_is_reused
+                                && let Some(obj) = result_value.as_object_mut() {
+                                    if let Some(orig) = edit_orig_ref.as_deref()
+                                        && !orig.is_empty() && orig != edit_input_img {
                                             obj.insert(
                                                 "original_source_image".into(),
                                                 serde_json::json!(orig),
                                             );
                                         }
-                                    }
                                     let note_text = if edit_stacked_same_turn {
                                         match edit_orig_ref.as_deref() {
                                             Some(orig) => format!(
@@ -469,7 +553,6 @@ pub(super) fn run_tool_commit<'a>(
                                         obj.entry("_note").or_insert(serde_json::json!(note_text));
                                     }
                                 }
-                            }
                             if was_dup {
                                 let advisory = serde_json::json!(
                                     "you made this EXACT call (same tool + arguments) last round and it already succeeded — if you are verifying a change, state what changed; otherwise do NOT repeat it again / 你上一轮已做过完全相同的调用且已成功；若在验证改动请说明差异，否则不要重复"
@@ -544,13 +627,20 @@ pub(super) fn run_tool_commit<'a>(
                             .unwrap_or_else(|_| result_value.clone());
                             tool_calls_with_results.push(ToolCall {
                                 name: name.clone(),
-                                id: String::new(),
+                                id: execution.call_id.clone(),
                                 arguments: exec_arguments,
                                 result: Some(stored_result),
                                 round: Some(rt.tool_iteration_count + 1),
                             });
 
-                            yield PhaseItem::Event(AgentEvent::tool_call_end_round(&name, &display_str, succeeded, rt.tool_iteration_count + 1));
+                            yield PhaseItem::Event(AgentEvent::tool_call_end_with_id(
+                                &name,
+                                &display_str,
+                                succeeded,
+                                rt.tool_iteration_count + 1,
+                                (!execution.call_id.is_empty()).then(|| execution.call_id.clone()),
+                                Some(execution.duration_ms),
+                            ));
 
                             tool_call_results.push((name.clone(), sanitized_str));
                         }
@@ -568,13 +658,20 @@ pub(super) fn run_tool_commit<'a>(
 
                             tool_calls_with_results.push(ToolCall {
                                 name: name.clone(),
-                                id: String::new(),
+                                id: execution.call_id.clone(),
                                 arguments: exec_arguments,
                                 result: Some(error_value.clone()),
                                 round: Some(rt.tool_iteration_count + 1),
                             });
 
-                            yield PhaseItem::Event(AgentEvent::tool_call_end_round(&name, &error_msg, false, rt.tool_iteration_count + 1));
+                            yield PhaseItem::Event(AgentEvent::tool_call_end_with_id(
+                                &name,
+                                &error_msg,
+                                false,
+                                rt.tool_iteration_count + 1,
+                                (!execution.call_id.is_empty()).then(|| execution.call_id.clone()),
+                                Some(execution.duration_ms),
+                            ));
                             tool_call_results.push((name.clone(), error_msg));
                         }
                     }
@@ -584,6 +681,7 @@ pub(super) fn run_tool_commit<'a>(
                 if !round_has_errors && round_had_recovery_success {
                     rt.has_unrecovered_tool_failure = false;
                     rt.recent_failed_tool_calls = 0;
+                    rt.post_failure_foreshadow_continues = 0;
                 }
                 // Update recently executed tools list (for multi-round context)
                 rt.all_round_tool_results.extend(tool_call_results.iter().cloned());
@@ -600,14 +698,29 @@ pub(super) fn run_tool_commit<'a>(
                     .iter()
                     .any(|tc| tc.name == "shell");
                 for tc in &tool_calls_to_execute {
-                    if tc.name == "shell" {
-                        if let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str()) {
+                    if tc.name == "shell"
+                        && let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str()) {
                             rt.recently_executed_commands.push_back(cmd.to_string());
                             if rt.recently_executed_commands.len() > 20 {
                                 rt.recently_executed_commands.pop_front();
                             }
                         }
-                    }
+                }
+                if shell_ran_this_round {
+                    rt.unverified_edited_file = None;
+                    rt.unverified_edit_nudges = 0;
+                    rt.had_shell_failure_before_edit =
+                        round_had_shell_failure && !round_had_shell_success;
+                } else if !round_edited_paths.is_empty()
+                    && let Some(edited) = round_edited_paths.iter().find(|p| {
+                        rt.had_shell_failure_before_edit
+                            || rt.recently_executed_commands
+                                .iter()
+                                .any(|cmd| shell_cmd_references_path(cmd, p))
+                    })
+                {
+                    rt.unverified_edited_file = Some(edited.clone());
+                    rt.unverified_edit_nudges = 0;
                 }
 
                 // [loop-steering hint] Non-aborting nudge when the model keeps
@@ -618,8 +731,8 @@ pub(super) fn run_tool_commit<'a>(
                 // with the next prompt. Deliberately a HINT, not a stop — chat
                 // never force-aborts (by-design; hard brakes are for scheduled
                 // agents only). Fires at streak 4 and every +4 after that.
-                if shell_ran_this_round {
-                    if let Some((key, streak)) =
+                if shell_ran_this_round
+                    && let Some((key, streak)) =
                         failing_or_similar_shell_streak(&rt.recently_executed_commands, round_has_errors)
                     {
                         let is_neomind_cli = rt.recently_executed_commands
@@ -630,8 +743,8 @@ pub(super) fn run_tool_commit<'a>(
                             streak,
                             round_has_errors,
                             is_neomind_cli,
-                        ) {
-                            if let Some(last_shell) = tool_call_results
+                        )
+                            && let Some(last_shell) = tool_call_results
                                 .iter_mut()
                                 .rev()
                                 .find(|(n, _)| n == "shell")
@@ -642,7 +755,41 @@ pub(super) fn run_tool_commit<'a>(
                                     streak, key, round_has_errors
                                 );
                             }
-                        }
+                    }
+
+                if shell_ran_this_round {
+                    rt.consecutive_same_file_write = None;
+                } else if let Some(raw_path) = tool_calls_to_execute.iter().rev().find_map(|tc| {
+                    (tc.name == "file_write").then(|| {
+                        tc.arguments
+                            .get("path")
+                            .or_else(|| tc.arguments.get("file_path"))
+                            .and_then(|v| v.as_str())
+                    })?
+                }) {
+                    let norm_key = std::path::Path::new(raw_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(raw_path)
+                        .trim()
+                        .to_ascii_lowercase();
+                    let streak = match &rt.consecutive_same_file_write {
+                        Some((prev_key, prev_streak)) if prev_key == &norm_key => prev_streak + 1,
+                        _ => 1,
+                    };
+                    rt.consecutive_same_file_write = Some((norm_key, streak));
+                    if let Some(hint) = file_rewrite_loop_hint(raw_path, streak)
+                        && let Some(last_write) = tool_call_results
+                            .iter_mut()
+                            .rev()
+                            .find(|(n, _)| n == "file_write")
+                    {
+                        last_write.1.push_str(&hint);
+                        tracing::info!(
+                            "[streaming] file-rewrite loop hint injected (streak {} of '{}')",
+                            streak,
+                            raw_path
+                        );
                     }
                 }
 
@@ -762,6 +909,7 @@ pub(super) fn run_tool_commit<'a>(
                         .set_new_operation_protocol_tools(new_op_tools)
                         .await;
                 }
+                // Tool schemas (`shell` + `task`) are static; only `_new_operation` changes above.
 
                 // Tools in a batch execute concurrently. Decide progress only
                 // after ALL results, independent of their emission order.
@@ -899,4 +1047,24 @@ pub(super) fn run_tool_commit<'a>(
             skill_exploration_exhausted,
         }));
     })
+}
+
+fn shell_cmd_references_path(cmd: &str, path: &str) -> bool {
+    if crate::agent::task_continuity::contains_path_token(cmd, path) {
+        return true;
+    }
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| {
+            name.len() >= 4 && crate::agent::task_continuity::contains_path_token(cmd, name)
+        })
+}
+
+pub(super) fn is_workspace_shell_failure_key(k: &str) -> bool {
+    let body = k
+        .strip_prefix("family:")
+        .unwrap_or(k)
+        .strip_prefix("shell|");
+    matches!(body, Some(cmd) if !cmd.trim_start().starts_with("neomind "))
 }

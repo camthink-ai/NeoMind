@@ -7,17 +7,17 @@
 //! NM-407: list / single / batch detail must agree on trigger_type + input_summary
 //! for V2-only history (Monitor card batch previously hit the legacy store only).
 
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use neomind_ai_agent::model::{
     AgentSpecDraft, InputContract, OutputContract, ToolPolicy, TriggerSpec,
 };
-use neomind_api::handlers::agents::{
-    batch_get_executions, create_agent, get_agent_executions, get_execution, BatchExecutionIds,
-};
 use neomind_api::handlers::ServerState;
-use neomind_storage::agent_store::{AgentExecutionRow, AgentExecutionStatus};
+use neomind_api::handlers::agents::{
+    BatchExecutionIds, batch_get_executions, create_agent, get_agent_executions, get_execution,
+};
 use neomind_storage::AgentRecordStore;
+use neomind_storage::agent_store::{AgentExecutionRow, AgentExecutionStatus};
 use serde_json::json;
 
 fn vision_evidence() -> serde_json::Value {

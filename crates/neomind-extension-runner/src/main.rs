@@ -32,7 +32,7 @@ use tracing::{debug, error};
 
 // Resource limits module
 mod resource_limits;
-use resource_limits::{setup_resource_limits, ResourceLimitsConfig};
+use resource_limits::{ResourceLimitsConfig, setup_resource_limits};
 
 // Dylib validation module
 mod dylib_validation;

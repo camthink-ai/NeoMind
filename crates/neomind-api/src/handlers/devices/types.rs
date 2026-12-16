@@ -1,8 +1,8 @@
 //! Device type management.
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -16,8 +16,8 @@ use super::models::{
     CommandDefinitionDto, DeviceTypeDto, MetricDefinitionDto, ParameterDefinitionDto,
 };
 use crate::handlers::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -282,13 +282,13 @@ pub async fn validate_device_type_handler(
             neomind_devices::MetricDataType::Integer | neomind_devices::MetricDataType::Float
         ) {
             let (min, max) = (metric.min, metric.max);
-            if let (Some(min_val), Some(max_val)) = (min, max) {
-                if min_val > max_val {
-                    errors.push(format!(
-                        "metrics[{}]: min ({}) 不能大于 max ({})",
-                        idx, min_val, max_val
-                    ));
-                }
+            if let (Some(min_val), Some(max_val)) = (min, max)
+                && min_val > max_val
+            {
+                errors.push(format!(
+                    "metrics[{}]: min ({}) 不能大于 max ({})",
+                    idx, min_val, max_val
+                ));
             }
         }
     }
@@ -396,13 +396,13 @@ async fn read_capped_bytes(
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
-    if let Some(len) = response.content_length() {
-        if len > max_bytes as u64 {
-            return Err(format!(
-                "Response too large ({} bytes, max {})",
-                len, max_bytes
-            ));
-        }
+    if let Some(len) = response.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(format!(
+            "Response too large ({} bytes, max {})",
+            len, max_bytes
+        ));
     }
     let mut buf = Vec::new();
     while let Some(chunk) = response
@@ -495,10 +495,10 @@ pub async fn list_cloud_device_types_handler(
     // Serve from 5-minute in-memory TTL cache to avoid outbound GitHub amplification
     {
         let cache = cloud_list_cache().read().await;
-        if let Some(entry) = cache.as_ref() {
-            if entry.fetched_at.elapsed() < CLOUD_LIST_CACHE_TTL {
-                return ok(entry.payload.clone());
-            }
+        if let Some(entry) = cache.as_ref()
+            && entry.fetched_at.elapsed() < CLOUD_LIST_CACHE_TTL
+        {
+            return ok(entry.payload.clone());
         }
     }
 

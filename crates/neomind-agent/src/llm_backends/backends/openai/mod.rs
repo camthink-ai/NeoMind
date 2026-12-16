@@ -197,10 +197,10 @@ impl LlmRuntime for CloudRuntime {
         if let Some(max) = self.config.max_context {
             return max;
         }
-        if let Some(ref caps) = self.capabilities_override {
-            if caps.max_context > 0 {
-                return caps.max_context;
-            }
+        if let Some(ref caps) = self.capabilities_override
+            && caps.max_context > 0
+        {
+            return caps.max_context;
         }
         if let Some(tokens) = neomind_core::llm::registry::lookup_max_input_tokens(&self.model) {
             return tokens;

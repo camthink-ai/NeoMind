@@ -12,8 +12,8 @@
 
 #![cfg(feature = "test-utils")]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -25,14 +25,14 @@ use neomind_agent::agent::task_continuity::{
     OperationRecord, OperationStatus, TaskState, TaskStatus,
 };
 use neomind_agent::agent::types::{AgentEvent, AgentInternalState, AgentMessage};
-use neomind_agent::agent::{process_stream_events_with_safeguards, StreamSafeguards};
+use neomind_agent::agent::{StreamSafeguards, process_stream_events_with_safeguards};
 use neomind_agent::llm::LlmInterface;
 use neomind_agent::testing_helpers::mock_llm::{MockLlmRuntime, MockResponse};
 use neomind_agent::toolkit::error::ToolError;
 use neomind_agent::toolkit::registry::ToolRegistry;
 use neomind_agent::toolkit::tool::{Tool, ToolOutput};
-use neomind_core::llm::backend::{FinishReason, LlmInput, LlmRuntime, ToolChoice, ToolDefinition};
 use neomind_core::Message;
+use neomind_core::llm::backend::{FinishReason, LlmInput, LlmRuntime, ToolChoice, ToolDefinition};
 
 struct EchoTool;
 
@@ -720,9 +720,11 @@ async fn matrix_09_continuation_advances_pending_goal_without_replaying_complete
         st.memory.push(AgentMessage::user("创建并验证规则"));
         st.memory
             .push(AgentMessage::assistant("已创建规则，准备继续验证。"));
-        let mut ts = TaskState::default();
-        ts.goal = Some("创建并验证规则".to_string());
-        ts.status = TaskStatus::Active;
+        let mut ts = TaskState {
+            goal: Some("创建并验证规则".to_string()),
+            status: TaskStatus::Active,
+            ..Default::default()
+        };
         ts.operations.push(OperationRecord {
             operation_id: "op_create_1".to_string(),
             origin_turn_id: 1,
@@ -1097,8 +1099,7 @@ async fn restore_degenerate_nudge_yields_content_matching_persisted_history() {
         .collect();
     let persisted = last_assistant_memory(&state);
     assert_eq!(
-        post_transient_content,
-        "暂时无法读取设备 dev-1 的详情，请稍后重试。",
+        post_transient_content, "暂时无法读取设备 dev-1 的详情，请稍后重试。",
         "recovered summary content must be streamed after TransientIntermediateEnd: {post_transient_content:?}"
     );
     assert_eq!(

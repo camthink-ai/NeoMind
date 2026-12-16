@@ -20,21 +20,27 @@ fn permanent_llm_error_classified_correctly() {
     };
     assert!(quota_err.is_permanent(), "403 should be permanent");
 
-    assert!(LlmError::Api {
-        status: 400,
-        body: "".into()
-    }
-    .is_permanent());
-    assert!(LlmError::Api {
-        status: 401,
-        body: "".into()
-    }
-    .is_permanent());
-    assert!(LlmError::Api {
-        status: 404,
-        body: "".into()
-    }
-    .is_permanent());
+    assert!(
+        LlmError::Api {
+            status: 400,
+            body: "".into()
+        }
+        .is_permanent()
+    );
+    assert!(
+        LlmError::Api {
+            status: 401,
+            body: "".into()
+        }
+        .is_permanent()
+    );
+    assert!(
+        LlmError::Api {
+            status: 404,
+            body: "".into()
+        }
+        .is_permanent()
+    );
 }
 
 #[test]
@@ -43,21 +49,27 @@ fn transient_llm_error_classified_correctly() {
     let timeout_err = LlmError::Timeout(60);
     assert!(!timeout_err.is_permanent(), "timeout should be transient");
 
-    assert!(!LlmError::Api {
-        status: 429,
-        body: "rate limited".into()
-    }
-    .is_permanent());
-    assert!(!LlmError::Api {
-        status: 500,
-        body: "".into()
-    }
-    .is_permanent());
-    assert!(!LlmError::Api {
-        status: 503,
-        body: "".into()
-    }
-    .is_permanent());
+    assert!(
+        !LlmError::Api {
+            status: 429,
+            body: "rate limited".into()
+        }
+        .is_permanent()
+    );
+    assert!(
+        !LlmError::Api {
+            status: 500,
+            body: "".into()
+        }
+        .is_permanent()
+    );
+    assert!(
+        !LlmError::Api {
+            status: 503,
+            body: "".into()
+        }
+        .is_permanent()
+    );
     assert!(!LlmError::Network("connection refused".into()).is_permanent());
 }
 

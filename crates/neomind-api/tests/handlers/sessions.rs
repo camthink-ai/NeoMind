@@ -1,10 +1,10 @@
 //! Tests for sessions handlers.
 
-use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
+use axum::extract::{Extension, Path, Query, State};
 use neomind_api::auth_users::{SessionInfo as AuthSessionInfo, UserRole};
-use neomind_api::handlers::sessions::*;
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::sessions::*;
 use neomind_api::models::ChatRequest;
 
 fn test_admin_extension() -> Option<Extension<AuthSessionInfo>> {

@@ -283,29 +283,32 @@ impl ExtensionRegistry {
     /// Get current metric values from an extension.
     /// This calls the extension's `produce_metrics()` method and returns the current values.
     pub async fn get_current_metrics(&self, id: &str) -> Vec<super::system::ExtensionMetricValue> {
-        if let Some(ext) = self.get(id).await {
-            let ext = ext.read().await;
-            // Call produce_metrics with panic handling
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ext.produce_metrics())) {
-                Ok(Ok(metrics)) => metrics,
-                Ok(Err(e)) => {
-                    tracing::warn!(
-                        extension_id = %id,
-                        error = %e,
-                        "[ExtensionRegistry] Extension failed to produce metrics"
-                    );
-                    Vec::new()
-                }
-                Err(_) => {
-                    tracing::error!(
-                        extension_id = %id,
-                        "[ExtensionRegistry] Extension panicked while producing metrics"
-                    );
-                    Vec::new()
+        match self.get(id).await {
+            Some(ext) => {
+                let ext = ext.read().await;
+                // Call produce_metrics with panic handling
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ext.produce_metrics()
+                })) {
+                    Ok(Ok(metrics)) => metrics,
+                    Ok(Err(e)) => {
+                        tracing::warn!(
+                            extension_id = %id,
+                            error = %e,
+                            "[ExtensionRegistry] Extension failed to produce metrics"
+                        );
+                        Vec::new()
+                    }
+                    Err(_) => {
+                        tracing::error!(
+                            extension_id = %id,
+                            "[ExtensionRegistry] Extension panicked while producing metrics"
+                        );
+                        Vec::new()
+                    }
                 }
             }
-        } else {
-            Vec::new()
+            _ => Vec::new(),
         }
     }
 
@@ -315,26 +318,27 @@ impl ExtensionRegistry {
         &self,
         id: &str,
     ) -> std::result::Result<super::system::ExtensionStats, ExtensionError> {
-        if let Some(ext) = self.get(id).await {
-            let ext = ext.read().await;
-            // Call get_stats with panic handling
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ext.get_stats())) {
-                Ok(stats) => Ok(stats),
-                Err(_) => {
-                    tracing::error!(
-                        extension_id = %id,
-                        "[ExtensionRegistry] Extension panicked while getting stats"
-                    );
-                    Err(ExtensionError::ExecutionFailed(
-                        "Extension panicked while getting stats".to_string(),
-                    ))
+        match self.get(id).await {
+            Some(ext) => {
+                let ext = ext.read().await;
+                // Call get_stats with panic handling
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ext.get_stats())) {
+                    Ok(stats) => Ok(stats),
+                    Err(_) => {
+                        tracing::error!(
+                            extension_id = %id,
+                            "[ExtensionRegistry] Extension panicked while getting stats"
+                        );
+                        Err(ExtensionError::ExecutionFailed(
+                            "Extension panicked while getting stats".to_string(),
+                        ))
+                    }
                 }
             }
-        } else {
-            Err(ExtensionError::NotFound(format!(
+            _ => Err(ExtensionError::NotFound(format!(
                 "Extension {} not found",
                 id
-            )))
+            ))),
         }
     }
 
@@ -558,11 +562,11 @@ impl ExtensionRegistry {
             .ok_or_else(|| ExtensionError::NotFound(id.to_string()))?;
 
         let ext_clone = Arc::clone(&ext);
-        let result = {
+
+        {
             let ext_guard = ext_clone.read().await;
             ext_guard.health_check().await
-        };
-        result
+        }
     }
 
     /// Check if an extension is registered.
@@ -638,16 +642,19 @@ impl ExtensionRegistryTrait for ExtensionRegistry {
     }
 
     async fn get_metrics(&self, extension_id: &str) -> Vec<super::system::MetricDescriptor> {
-        if let Some(ext) = self.get(extension_id).await {
-            // Clone the Arc to avoid holding the lock
-            let ext_clone = Arc::clone(&ext);
-            let metrics = {
-                let ext_guard = ext_clone.read().await;
-                ext_guard.metrics().to_vec()
-            };
-            metrics
-        } else {
-            vec![]
+        match self.get(extension_id).await {
+            Some(ext) => {
+                // Clone the Arc to avoid holding the lock
+                let ext_clone = Arc::clone(&ext);
+
+                {
+                    let ext_guard = ext_clone.read().await;
+                    ext_guard.metrics().to_vec()
+                }
+            }
+            _ => {
+                vec![]
+            }
         }
     }
 }
@@ -655,8 +662,8 @@ impl ExtensionRegistryTrait for ExtensionRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::extension::system::{ExtensionCommand, MetricDefinition};
     use crate::extension::Extension;
+    use crate::extension::system::{ExtensionCommand, MetricDefinition};
 
     #[tokio::test]
     async fn test_registry_creation() {
@@ -833,8 +840,8 @@ mod tests {
     /// fake proves execute_command on the instance is never entered.
     #[tokio::test]
     async fn unknown_command_never_reaches_extension_business_fn() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         CALLS.store(0, Ordering::SeqCst);
 
@@ -912,8 +919,8 @@ mod tests {
     /// refuse; the new instance's execute count stays 0.
     #[tokio::test]
     async fn prepare_then_reload_refuses_stale_prepared_execute() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS_V2: AtomicUsize = AtomicUsize::new(0);
         CALLS_V2.store(0, Ordering::SeqCst);
 
@@ -1054,8 +1061,8 @@ mod tests {
     /// id re-lookup).
     #[tokio::test]
     async fn pass_gen_check_then_reload_before_finish_new_instance_untouched() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         static ENTERED_V1: AtomicBool = AtomicBool::new(false);
         static RELEASE_V1: AtomicBool = AtomicBool::new(false);

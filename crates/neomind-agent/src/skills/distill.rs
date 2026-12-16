@@ -262,14 +262,14 @@ pub fn is_skill_authoring_request(user_message: &str) -> bool {
                 after_low.find("skill").map(|rel| &after_low[..rel]),
                 after.find("技能").map(|rel| &after[..rel]),
             ];
-            let matched = candidate_betweens.into_iter().flatten().any(|between| {
+
+            candidate_betweens.into_iter().flatten().any(|between| {
                 !between.contains('，')
                     && !between.contains('。')
                     && !between.contains(',')
                     && !between.contains('.')
                     && between.chars().count() <= 32
-            });
-            matched
+            })
         })
     })
 }
@@ -377,12 +377,12 @@ pub fn distill_session_trajectory(
 ) -> SessionTrajectory {
     let mut tool_results_by_id: HashMap<String, String> = HashMap::new();
     for msg in history {
-        if msg.role == "tool" {
-            if let Some(ref id) = msg.tool_call_id {
-                tool_results_by_id
-                    .entry(id.clone())
-                    .or_insert_with(|| msg.content.as_ref().to_string());
-            }
+        if msg.role == "tool"
+            && let Some(ref id) = msg.tool_call_id
+        {
+            tool_results_by_id
+                .entry(id.clone())
+                .or_insert_with(|| msg.content.as_ref().to_string());
         }
     }
 
@@ -406,16 +406,15 @@ pub fn distill_session_trajectory(
             let matched_op =
                 match_operation_record(&tc.name, &tc.arguments, operations, &mut used_op_indices);
             let op_status = matched_op.as_ref().map(|op| op.status.clone());
-            if output_text.trim().is_empty() {
-                if let Some(op) = matched_op {
-                    if let Some(ref r) = op.result {
-                        output_text = if r.body.trim().is_empty() {
-                            r.summary.clone()
-                        } else {
-                            r.body.clone()
-                        };
-                    }
-                }
+            if output_text.trim().is_empty()
+                && let Some(op) = matched_op
+                && let Some(ref r) = op.result
+            {
+                output_text = if r.body.trim().is_empty() {
+                    r.summary.clone()
+                } else {
+                    r.body.clone()
+                };
             }
 
             history_invocations.push(RawInvocation {
@@ -444,12 +443,12 @@ pub fn distill_session_trajectory(
                 .get("action")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if action == "load" {
-                if let Some(id) = inv.args.get("id").and_then(|v| v.as_str()) {
-                    let trimmed = id.trim();
-                    if !trimmed.is_empty() && !consulted_skills.iter().any(|s| s == trimmed) {
-                        consulted_skills.push(trimmed.to_string());
-                    }
+            if action == "load"
+                && let Some(id) = inv.args.get("id").and_then(|v| v.as_str())
+            {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() && !consulted_skills.iter().any(|s| s == trimmed) {
+                    consulted_skills.push(trimmed.to_string());
                 }
             }
             continue;
@@ -2012,15 +2011,15 @@ fn classify_invocation_failed(
                 return true;
             }
         }
-        if let Some(stdout) = val.get("stdout").and_then(|v| v.as_str()) {
-            if text_has_hard_failure(tool, command_or_action, stdout) {
-                return true;
-            }
+        if let Some(stdout) = val.get("stdout").and_then(|v| v.as_str())
+            && text_has_hard_failure(tool, command_or_action, stdout)
+        {
+            return true;
         }
-        if let Some(stderr) = val.get("stderr").and_then(|v| v.as_str()) {
-            if text_has_hard_failure(tool, command_or_action, stderr) {
-                return true;
-            }
+        if let Some(stderr) = val.get("stderr").and_then(|v| v.as_str())
+            && text_has_hard_failure(tool, command_or_action, stderr)
+        {
+            return true;
         }
     }
 
@@ -2098,20 +2097,20 @@ fn summarize_failure_reason(output: &str) -> String {
         return "command failed".to_string();
     }
     if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
-            if !err.trim().is_empty() {
-                return redact_secrets(&truncate_chars(&collapse_ws(err), 100));
-            }
+        if let Some(err) = val.get("error").and_then(|v| v.as_str())
+            && !err.trim().is_empty()
+        {
+            return redact_secrets(&truncate_chars(&collapse_ws(err), 100));
         }
-        if let Some(stderr) = val.get("stderr").and_then(|v| v.as_str()) {
-            if !stderr.trim().is_empty() {
-                return redact_secrets(&truncate_chars(&collapse_ws(stderr), 100));
-            }
+        if let Some(stderr) = val.get("stderr").and_then(|v| v.as_str())
+            && !stderr.trim().is_empty()
+        {
+            return redact_secrets(&truncate_chars(&collapse_ws(stderr), 100));
         }
-        if let Some(stdout) = val.get("stdout").and_then(|v| v.as_str()) {
-            if !stdout.trim().is_empty() {
-                return redact_secrets(&truncate_chars(&collapse_ws(stdout), 100));
-            }
+        if let Some(stdout) = val.get("stdout").and_then(|v| v.as_str())
+            && !stdout.trim().is_empty()
+        {
+            return redact_secrets(&truncate_chars(&collapse_ws(stdout), 100));
         }
     }
     redact_secrets(&truncate_chars(&collapse_ws(trimmed), 100))
@@ -2125,10 +2124,10 @@ fn summarize_success_outcome(tool: &str, output: &str) -> String {
     let unwrapped = unwrap_shell_stdout(trimmed);
     let candidate = unwrapped.as_deref().unwrap_or(trimmed);
     if let Ok(val) = serde_json::from_str::<Value>(candidate) {
-        if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
-            if !msg.trim().is_empty() {
-                return redact_secrets(&truncate_chars(&collapse_ws(msg), 60));
-            }
+        if let Some(msg) = val.get("message").and_then(|v| v.as_str())
+            && !msg.trim().is_empty()
+        {
+            return redact_secrets(&truncate_chars(&collapse_ws(msg), 60));
         }
         if let Some(id) = val.get("id").and_then(|v| v.as_str()) {
             return format!("id={}", redact_secrets(id));
@@ -2180,10 +2179,11 @@ fn extract_created_resource(cmd: &str, output: &str) -> Option<CreatedResource> 
             val.get("data").and_then(|d| d.get("id")),
             val.get("data").and_then(|d| d.get("name")),
         ] {
-            if let Some(s) = ptr.and_then(|v| v.as_str()) {
-                if !s.is_empty() && !identifiers.iter().any(|x| x == s) {
-                    identifiers.push(s.to_string());
-                }
+            if let Some(s) = ptr.and_then(|v| v.as_str())
+                && !s.is_empty()
+                && !identifiers.iter().any(|x| x == s)
+            {
+                identifiers.push(s.to_string());
             }
         }
     }
@@ -2377,15 +2377,16 @@ fn extract_parameterize_candidates(steps: &[DistilledStep]) -> Vec<(String, Stri
             ];
 
             for &(flag, fixed_ph) in flag_mappings {
-                if let Some(val) = extract_flag_value(&rest_refs, flag) {
-                    if is_parameterizable_literal(&val) && seen.insert(val.clone()) {
-                        let ph = fixed_ph
-                            .map(str::to_string)
-                            .unwrap_or_else(|| domain_placeholder(domain, flag == "--name"));
-                        out.push((val, ph));
-                        if out.len() >= MAX_PARAM_CANDIDATES {
-                            return out;
-                        }
+                if let Some(val) = extract_flag_value(&rest_refs, flag)
+                    && is_parameterizable_literal(&val)
+                    && seen.insert(val.clone())
+                {
+                    let ph = fixed_ph
+                        .map(str::to_string)
+                        .unwrap_or_else(|| domain_placeholder(domain, flag == "--name"));
+                    out.push((val, ph));
+                    if out.len() >= MAX_PARAM_CANDIDATES {
+                        return out;
                     }
                 }
             }
@@ -2465,19 +2466,17 @@ fn extract_parameterize_candidates(steps: &[DistilledStep]) -> Vec<(String, Stri
                 ),
                 _ => false,
             };
-            if positional_id_subcmd {
-                if let Some(pos) = first_positional_token(&rest_refs) {
-                    let cleaned = unquote(pos).trim();
-                    if is_parameterizable_literal(cleaned) && seen.insert(cleaned.to_string()) {
-                        let ph = match (domain, subcmd, l2) {
-                            ("device", "types", Some(_)) => "<device_type>".to_string(),
-                            ("device", "drafts", Some(_)) => "<draft_id>".to_string(),
-                            _ => domain_placeholder(domain, false),
-                        };
-                        out.push((cleaned.to_string(), ph));
-                        if out.len() >= MAX_PARAM_CANDIDATES {
-                            return out;
-                        }
+            if positional_id_subcmd && let Some(pos) = first_positional_token(&rest_refs) {
+                let cleaned = unquote(pos).trim();
+                if is_parameterizable_literal(cleaned) && seen.insert(cleaned.to_string()) {
+                    let ph = match (domain, subcmd, l2) {
+                        ("device", "types", Some(_)) => "<device_type>".to_string(),
+                        ("device", "drafts", Some(_)) => "<draft_id>".to_string(),
+                        _ => domain_placeholder(domain, false),
+                    };
+                    out.push((cleaned.to_string(), ph));
+                    if out.len() >= MAX_PARAM_CANDIDATES {
+                        return out;
                     }
                 }
             }
@@ -2572,12 +2571,11 @@ fn extract_flag_value(tokens: &[&str], flag: &str) -> Option<String> {
         if let Some(rest) = tok.strip_prefix(&eq_prefix) {
             return Some(unquote(rest).to_string());
         }
-        if *tok == flag {
-            if let Some(next) = tokens.get(i + 1) {
-                if !next.starts_with('-') {
-                    return Some(unquote(next).to_string());
-                }
-            }
+        if *tok == flag
+            && let Some(next) = tokens.get(i + 1)
+            && !next.starts_with('-')
+        {
+            return Some(unquote(next).to_string());
         }
     }
     None
@@ -2698,7 +2696,11 @@ mod tests {
                 ],
             ),
             tool_msg("c1", "skill", r#"{"id":"device-onboarding","guide":"..."}"#),
-            tool_msg("c2", "shell", r#"{"success":false,"error":"Device 'lab-mqtt-01' not found"}"#),
+            tool_msg(
+                "c2",
+                "shell",
+                r#"{"success":false,"error":"Device 'lab-mqtt-01' not found"}"#,
+            ),
             tool_msg("c3", "shell", "Usage: neomind device create ..."),
             tool_msg("c4", "shell", r#"{"data":[{"id":"dht22"}]}"#),
             tool_msg("c5", "shell", r#"{"success":true,"id":"lab-mqtt-01"}"#),
@@ -2708,9 +2710,11 @@ mod tests {
         let traj = distill_session_trajectory(&history, &[]);
         assert_eq!(traj.consulted_skills, vec!["device-onboarding"]);
         assert_eq!(traj.pitfalls.len(), 1);
-        assert!(traj.pitfalls[0]
-            .attempted
-            .contains("neomind device get lab-mqtt-01"));
+        assert!(
+            traj.pitfalls[0]
+                .attempted
+                .contains("neomind device get lab-mqtt-01")
+        );
 
         let cmds: Vec<&str> = traj
             .verified_steps
@@ -2751,9 +2755,11 @@ mod tests {
 
         let traj = distill_session_trajectory(&history, &[]);
         assert_eq!(traj.verified_steps.len(), 1);
-        assert!(traj.verified_steps[0]
-            .command_or_action
-            .contains("real-rule"));
+        assert!(
+            traj.verified_steps[0]
+                .command_or_action
+                .contains("real-rule")
+        );
     }
 
     #[test]
@@ -2774,15 +2780,21 @@ mod tests {
         ];
 
         let traj = distill_session_trajectory(&history, &[]);
-        assert!(!traj.verified_steps[0]
-            .command_or_action
-            .contains("mysecretpass"));
-        assert!(!traj.verified_steps[0]
-            .command_or_action
-            .contains("sk-abcdefghijklmnop1234"));
-        assert!(traj.verified_steps[0]
-            .command_or_action
-            .contains("<SECRET>"));
+        assert!(
+            !traj.verified_steps[0]
+                .command_or_action
+                .contains("mysecretpass")
+        );
+        assert!(
+            !traj.verified_steps[0]
+                .command_or_action
+                .contains("sk-abcdefghijklmnop1234")
+        );
+        assert!(
+            traj.verified_steps[0]
+                .command_or_action
+                .contains("<SECRET>")
+        );
 
         let params: HashMap<&str, &str> = traj
             .parameterize_candidates
@@ -3005,9 +3017,10 @@ mod tests {
             traj.verified_steps[0].command_or_action,
             "neomind --json device get dock-02"
         );
-        assert!(traj
-            .parameterize_candidates
-            .contains(&("dock-02".to_string(), "<device_id>".to_string())));
+        assert!(
+            traj.parameterize_candidates
+                .contains(&("dock-02".to_string(), "<device_id>".to_string()))
+        );
     }
 
     #[test]
@@ -3366,12 +3379,18 @@ mod tests {
             ("Run `MYSQL_PASSWORD=SuperSecret123`", "SuperSecret123"),
             ("Run `sshpass -p SuperSecret123 ssh host`", "SuperSecret123"),
             ("Run `mysql -u root -pSuperSecret123`", "SuperSecret123"),
-            ("Run `mosquitto_pub -P SuperSecret123 -t a -m b`", "SuperSecret123"),
+            (
+                "Run `mosquitto_pub -P SuperSecret123 -t a -m b`",
+                "SuperSecret123",
+            ),
             ("Run `--client-secret LiveSecret123`", "LiveSecret123"),
             (r#"{"mqtt_password": "real_pass_1"}"#, "real_pass_1"),
             (r#"{"openai_api_key": "live_key_123"}"#, "live_key_123"),
             (r#"{"webhook_secret": "whsec_xyz_99"}"#, "whsec_xyz_99"),
-            ("Key nmk_0123456789abcdef0123456789abcdef", "nmk_0123456789abcdef"),
+            (
+                "Key nmk_0123456789abcdef0123456789abcdef",
+                "nmk_0123456789abcdef",
+            ),
             ("ghp_1234567890abcdefghij1234567890ab", "ghp_1234567890"),
             (
                 "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAb3NzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----",
@@ -3534,17 +3553,20 @@ mod tests {
             traj.verified_steps[0].command_or_action,
             "neomind device types"
         );
-        assert!(traj.verified_steps[1]
-            .command_or_action
-            .starts_with("neomind device create"));
+        assert!(
+            traj.verified_steps[1]
+                .command_or_action
+                .starts_with("neomind device create")
+        );
         assert_eq!(
             traj.verified_steps[2].command_or_action,
             "neomind device get lab-mqtt-01"
         );
-        assert!(traj
-            .parameterize_candidates
-            .iter()
-            .any(|(lit, _)| lit == "lab-mqtt-01"));
+        assert!(
+            traj.parameterize_candidates
+                .iter()
+                .any(|(lit, _)| lit == "lab-mqtt-01")
+        );
     }
 
     #[test]

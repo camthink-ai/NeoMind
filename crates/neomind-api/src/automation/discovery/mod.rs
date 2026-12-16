@@ -29,16 +29,16 @@ pub use auto_onboard::{
     AssociationExceptionDraft, AutoOnboardManager, RegistrationResult, TypeSignature,
 };
 pub use hex_analyzer::{
-    compute_stats as hex_compute_stats, hex_to_bytes, is_hex_string, HexAnalyzer, HexInfo,
-    HexProbability, MetricInterpretation, SuggestedType,
+    HexAnalyzer, HexInfo, HexProbability, MetricInterpretation, SuggestedType,
+    compute_stats as hex_compute_stats, hex_to_bytes, is_hex_string,
 };
 pub use path_extractor::DataPathExtractor;
 pub use semantic_inference::{MetricEnhancement, SemanticInference};
 pub use statistics_analyzer::{
-    compute_quick_stats, StatisticsAnalyzer, StatisticsResult, ValuePattern, ValueStatistics,
+    StatisticsAnalyzer, StatisticsResult, ValuePattern, ValueStatistics, compute_quick_stats,
 };
 pub use structure_analyzer::{
-    extract_field_name, InferredType, PathInfo, StructureAnalyzer, StructureResult,
+    InferredType, PathInfo, StructureAnalyzer, StructureResult, extract_field_name,
 };
 pub use types::*;
 pub use virtual_metric::{

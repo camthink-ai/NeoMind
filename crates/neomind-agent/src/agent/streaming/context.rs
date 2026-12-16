@@ -1,6 +1,6 @@
 use super::super::types::{
-    feedback_src_marker, message_carries_feedback_src, stamp_feedback_src_id, AgentInternalState,
-    AgentMessage, LargeDataCache,
+    AgentInternalState, AgentMessage, LargeDataCache, feedback_src_marker,
+    message_carries_feedback_src, stamp_feedback_src_id,
 };
 use crate::agent::streaming::{CompactionConfig, MessagePriority};
 
@@ -47,10 +47,10 @@ fn obs_mask_abs_cap_for_model_with_env(
         if trimmed == "none" || trimmed == "off" || trimmed == "0" {
             return None;
         }
-        if let Ok(parsed) = trimmed.parse::<usize>() {
-            if parsed > 0 {
-                return Some(parsed);
-            }
+        if let Ok(parsed) = trimmed.parse::<usize>()
+            && parsed > 0
+        {
+            return Some(parsed);
         }
     }
     let _ = model_name;
@@ -428,18 +428,18 @@ fn body_has_structured_payload(body: &str) -> bool {
     if has_keys(body) {
         return true;
     }
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
-        if let Some(stdout) = val.get("stdout").and_then(|v| v.as_str()) {
-            if has_keys(stdout) {
-                return true;
-            }
-            let st_trim = stdout.trim();
-            if ((st_trim.starts_with('{') && st_trim.ends_with('}'))
-                || (st_trim.starts_with('[') && st_trim.ends_with(']')))
-                && serde_json::from_str::<serde_json::Value>(st_trim).is_ok()
-            {
-                return true;
-            }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(stdout) = val.get("stdout").and_then(|v| v.as_str())
+    {
+        if has_keys(stdout) {
+            return true;
+        }
+        let st_trim = stdout.trim();
+        if ((st_trim.starts_with('{') && st_trim.ends_with('}'))
+            || (st_trim.starts_with('[') && st_trim.ends_with(']')))
+            && serde_json::from_str::<serde_json::Value>(st_trim).is_ok()
+        {
+            return true;
         }
     }
     false
@@ -456,29 +456,26 @@ fn looks_like_help_tool_observation(messages: &[AgentMessage], idx: usize) -> bo
         .enumerate()
         .rev()
         .find(|(_, m)| m.role == "assistant")
-    {
-        if messages[prev_idx + 1..idx]
+        && messages[prev_idx + 1..idx]
             .iter()
             .all(|m| m.role == "tool" || m.role == "system")
-        {
-            if let Some(calls) = &prev.tool_calls {
-                let tool_pos = messages[prev_idx + 1..idx]
-                    .iter()
-                    .filter(|m| m.role == "tool")
-                    .count();
-                let matched_call = messages[idx]
-                    .tool_call_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
-                    .and_then(|target_id| calls.iter().find(|c| c.id == target_id))
-                    .or_else(|| calls.get(tool_pos));
-                if let Some(call) = matched_call {
-                    if let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str()) {
-                        return shell_command_is_pure_help(cmd);
-                    }
-                    return false;
-                }
+        && let Some(calls) = &prev.tool_calls
+    {
+        let tool_pos = messages[prev_idx + 1..idx]
+            .iter()
+            .filter(|m| m.role == "tool")
+            .count();
+        let matched_call = messages[idx]
+            .tool_call_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .and_then(|target_id| calls.iter().find(|c| c.id == target_id))
+            .or_else(|| calls.get(tool_pos));
+        if let Some(call) = matched_call {
+            if let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str()) {
+                return shell_command_is_pure_help(cmd);
             }
+            return false;
         }
     }
 
@@ -867,6 +864,12 @@ pub(crate) struct ToolExecutionResult {
     pub(crate) result: std::result::Result<crate::toolkit::ToolOutput, crate::toolkit::ToolError>,
     /// Round 2 Operation ID when this call was tracked as a mutating write.
     pub(crate) operation_id: Option<String>,
+    /// Stable per-call ID shared across ToolCallStart / ToolOutputDelta / ToolCallEnd.
+    pub(crate) call_id: String,
+    /// Actual wall execution duration in milliseconds.
+    pub(crate) duration_ms: u64,
+    /// Whether `ToolCallStart` was already emitted in real time by `tool_batch`.
+    pub(crate) start_emitted: bool,
 }
 
 /// Build context window with optional conversation summary injection.
@@ -1020,28 +1023,28 @@ pub(crate) fn build_context_window_with_summary_marked_with_opts(
     let auto_recover_attempted = built.auto_recover_attempted;
 
     // Inject summary as a system message at the beginning (after any existing system messages)
-    if let Some(summary_text) = summary {
-        if !summary_text.is_empty() {
-            // Deduplicate against deterministic `filtered` (post-`up_to` +
-            // stable cap, BEFORE per-round hard-budget eviction) so budget
-            // pressure never mutates the leading summary system message and
-            // invalidates the KV prefix across rounds.
-            let live_user_bodies: Vec<String> = filtered
-                .iter()
-                .filter(|m| m.role == "user")
-                .map(|m| m.content.trim().replace('\n', " "))
-                .filter(|s| !s.is_empty())
-                .collect();
-            let inject_text = dedupe_verbatim_against_live_users(summary_text, &live_user_bodies);
-            let summary_msg = AgentMessage::system(format!(
-                "{}{}",
-                super::super::types::CONVERSATION_SUMMARY_PREFIX,
-                inject_text
-            ));
-            // Find insertion point: after system messages, before other messages
-            let insert_pos = result.iter().take_while(|m| m.role == "system").count();
-            result.insert(insert_pos, summary_msg);
-        }
+    if let Some(summary_text) = summary
+        && !summary_text.is_empty()
+    {
+        // Deduplicate against deterministic `filtered` (post-`up_to` +
+        // stable cap, BEFORE per-round hard-budget eviction) so budget
+        // pressure never mutates the leading summary system message and
+        // invalidates the KV prefix across rounds.
+        let live_user_bodies: Vec<String> = filtered
+            .iter()
+            .filter(|m| m.role == "user")
+            .map(|m| m.content.trim().replace('\n', " "))
+            .filter(|s| !s.is_empty())
+            .collect();
+        let inject_text = dedupe_verbatim_against_live_users(summary_text, &live_user_bodies);
+        let summary_msg = AgentMessage::system(format!(
+            "{}{}",
+            super::super::types::CONVERSATION_SUMMARY_PREFIX,
+            inject_text
+        ));
+        // Find insertion point: after system messages, before other messages
+        let insert_pos = result.iter().take_while(|m| m.role == "system").count();
+        result.insert(insert_pos, summary_msg);
     }
 
     ContextWindowBuild {
@@ -1925,17 +1928,17 @@ fn truncate_agent_message(msg: &AgentMessage, max_len: usize) -> AgentMessage {
     }
 
     // Also truncate thinking if present
-    if let Some(thinking) = &truncated.thinking {
-        if thinking.len() > max_len / 2 {
-            let half = thinking.floor_char_boundary(max_len / 2);
-            truncated.thinking = Some(if let Some(last_space) = thinking[..half].rfind(' ') {
-                format!("{}...", &thinking[..last_space])
-            } else {
-                format!("{}...", &thinking[..half])
-            });
-            // Clear un-truncated raw_thinking so hard-budget truncation isn't bypassed.
-            truncated.raw_thinking = None;
-        }
+    if let Some(thinking) = &truncated.thinking
+        && thinking.len() > max_len / 2
+    {
+        let half = thinking.floor_char_boundary(max_len / 2);
+        truncated.thinking = Some(if let Some(last_space) = thinking[..half].rfind(' ') {
+            format!("{}...", &thinking[..last_space])
+        } else {
+            format!("{}...", &thinking[..half])
+        });
+        // Clear un-truncated raw_thinking so hard-budget truncation isn't bypassed.
+        truncated.raw_thinking = None;
     }
 
     truncated
@@ -1976,10 +1979,10 @@ fn compact_tool_body_preview(body: &str, max_chars: usize) -> String {
             format!("{head} …[omitted {omitted} chars]… {tail}")
         }
     };
-    if let Some(cref) = cached_ref {
-        if !core_preview.contains(&cref) {
-            return format!("[cached_ref={cref}] {core_preview}");
-        }
+    if let Some(cref) = cached_ref
+        && !core_preview.contains(&cref)
+    {
+        return format!("[cached_ref={cref}] {core_preview}");
     }
     core_preview
 }
@@ -2317,10 +2320,11 @@ mod tests {
         let msg = AgentMessage::assistant_with_thinking("x", &long).with_raw_thinking(&long);
         let t = truncate_agent_message(&msg, 400);
         assert!(t.raw_thinking.is_none());
-        assert!(t
-            .thinking
-            .as_deref()
-            .is_some_and(|s| s.chars().count() < 400));
+        assert!(
+            t.thinking
+                .as_deref()
+                .is_some_and(|s| s.chars().count() < 400)
+        );
     }
 
     #[test]
@@ -2347,12 +2351,14 @@ mod tests {
             AgentMessage::assistant("latest result"),
         ];
         let out = build_context_window_with_summary(&messages, 2048, Some("brief memory"), Some(1));
-        assert!(out
-            .iter()
-            .any(|m| m.role == "user" && m.content.as_ref() == exact));
-        assert!(!out
-            .iter()
-            .any(|m| m.content.as_ref() == "old tool narration"));
+        assert!(
+            out.iter()
+                .any(|m| m.role == "user" && m.content.as_ref() == exact)
+        );
+        assert!(
+            !out.iter()
+                .any(|m| m.content.as_ref() == "old tool narration")
+        );
         assert!(out.iter().any(|m| m.content.as_ref() == "latest result"));
     }
 
@@ -3558,10 +3564,12 @@ mod tests {
             None,
         )
         .expect("cached read_window handled by door");
-        assert!(page_out.data["content"]
-            .as_str()
-            .unwrap()
-            .contains("sensor-0"));
+        assert!(
+            page_out.data["content"]
+                .as_str()
+                .unwrap()
+                .contains("sensor-0")
+        );
     }
 
     #[test]

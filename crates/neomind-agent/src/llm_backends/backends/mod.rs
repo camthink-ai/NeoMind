@@ -497,8 +497,8 @@ mod tests {
     #[tokio::test]
     async fn send_stream_with_retry_handles_transient_503_429_and_non_retryable_400() {
         use std::sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicUsize, Ordering},
         };
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;

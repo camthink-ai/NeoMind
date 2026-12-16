@@ -496,36 +496,37 @@ pub fn extract_user_device_targets(text: &str) -> Vec<String> {
 fn looks_like_non_device_numeric_token(t: &str) -> bool {
     let lower = t.to_ascii_lowercase();
     // 4-digit calendar year (e.g. "2026" from "2026年")
-    if lower.len() == 4 && lower.chars().all(|c| c.is_ascii_digit()) {
-        if let Ok(year) = lower.parse::<u16>() {
-            if (1900..=2100).contains(&year) {
-                return true;
-            }
-        }
+    if lower.len() == 4
+        && lower.chars().all(|c| c.is_ascii_digit())
+        && let Ok(year) = lower.parse::<u16>()
+        && (1900..=2100).contains(&year)
+    {
+        return true;
     }
     // Resolution tokens like "1080p", "720p", "2160p", "800x600", "1920x1080"
-    if let Some(num) = lower.strip_suffix('p') {
-        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
-            return true;
-        }
+    if let Some(num) = lower.strip_suffix('p')
+        && !num.is_empty()
+        && num.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
     }
-    if let Some((w, h)) = lower.split_once('x') {
-        if !w.is_empty()
-            && !h.is_empty()
-            && w.chars().all(|c| c.is_ascii_digit())
-            && h.chars().all(|c| c.is_ascii_digit())
-        {
-            return true;
-        }
+    if let Some((w, h)) = lower.split_once('x')
+        && !w.is_empty()
+        && !h.is_empty()
+        && w.chars().all(|c| c.is_ascii_digit())
+        && h.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
     }
     // Unit-suffixed measurements like "5000ms", "100kb", "10mb", "3600s", "50hz"
     for suffix in [
         "ms", "sec", "min", "kb", "mb", "gb", "tb", "hz", "khz", "mhz", "kw", "mw",
     ] {
-        if let Some(num) = lower.strip_suffix(suffix) {
-            if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
-                return true;
-            }
+        if let Some(num) = lower.strip_suffix(suffix)
+            && !num.is_empty()
+            && num.chars().all(|c| c.is_ascii_digit())
+        {
+            return true;
         }
     }
     false
@@ -657,14 +658,22 @@ fn extract_delivery_receipt_from_json(v: &serde_json::Value) -> Option<CommandDe
 #[cfg(test)]
 pub(crate) fn parse_command_delivery_from_tool_result(raw: &str) -> Option<CommandDeliveryReceipt> {
     let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
-    if let Some(stdout) = v.get("stdout").and_then(|s| s.as_str()) {
-        if let Ok(inner) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
-            if let Some(receipt) = extract_delivery_receipt_from_json(&inner) {
-                return Some(receipt);
-            }
-        }
+    if let Some(stdout) = v.get("stdout").and_then(|s| s.as_str())
+        && let Ok(inner) = serde_json::from_str::<serde_json::Value>(stdout.trim())
+        && let Some(receipt) = extract_delivery_receipt_from_json(&inner)
+    {
+        return Some(receipt);
     }
     extract_delivery_receipt_from_json(&v)
+}
+
+/// Whether a `successful_mutations` entry represents a local scratch file write
+/// (`file_write` / `file_edit`) rather than a NeoMind platform state mutation.
+pub(crate) fn is_local_file_mutation_record(entry: &str) -> bool {
+    entry == "file_write"
+        || entry.starts_with("file_write ")
+        || entry == "file_edit"
+        || entry.starts_with("file_edit ")
 }
 
 /// Whether the user requested an action that was NOT yet delivered by any
@@ -693,8 +702,12 @@ pub(crate) fn is_action_undelivered_with_results(
         return false;
     }
     // Suppress when the turn intentionally paused for safety confirmation or
-    // when a probe confirmed the target resource does not exist.
-    if successful_mutations.is_empty() && !tool_results.is_empty() {
+    // when a probe confirmed the target resource does not exist (ignoring
+    // local scratch `file_write`/`file_edit` entries that don't alter platform state).
+    let has_platform_mutation = successful_mutations
+        .iter()
+        .any(|m| !is_local_file_mutation_record(m));
+    if !has_platform_mutation && !tool_results.is_empty() {
         fn contains_resource_not_found(lower: &str) -> bool {
             for (idx, _) in lower.match_indices("not found") {
                 let prefix = &lower[..idx];
@@ -709,12 +722,12 @@ pub(crate) fn is_action_undelivered_with_results(
                     .max()
                     .unwrap_or(0);
                 let seg = prefix[line_start..].trim();
-                if seg.ends_with(':') {
-                    if let Some((prog, _)) = seg.split_once(':') {
-                        let bin = prog.trim().rsplit('/').next().unwrap_or("");
-                        if matches!(bin, "sh" | "dash" | "ash" | "ksh" | "busybox") {
-                            continue;
-                        }
+                if seg.ends_with(':')
+                    && let Some((prog, _)) = seg.split_once(':')
+                {
+                    let bin = prog.trim().rsplit('/').next().unwrap_or("");
+                    if matches!(bin, "sh" | "dash" | "ash" | "ksh" | "busybox") {
+                        continue;
                     }
                 }
                 return true;
@@ -1026,16 +1039,15 @@ pub(crate) fn failure_circuit_fingerprint(
     let canonical =
         crate::agent::task_continuity::canonicalize_tool_arguments(tool_name, arguments);
     let real = crate::tools::resolve_tool_name(tool_name);
-    if real.as_str() == "shell" {
-        if let Some(cmd) = canonical.get("command").and_then(|v| v.as_str()) {
-            if let Some(stripped) = strip_churn_flags_for_failure_circuit(cmd) {
-                let mut adjusted = canonical.clone();
-                if let Some(obj) = adjusted.as_object_mut() {
-                    obj.insert("command".into(), serde_json::Value::String(stripped));
-                }
-                return canonical_tool_call_fingerprint_from_canonical(real.as_str(), &adjusted);
-            }
+    if real.as_str() == "shell"
+        && let Some(cmd) = canonical.get("command").and_then(|v| v.as_str())
+        && let Some(stripped) = strip_churn_flags_for_failure_circuit(cmd)
+    {
+        let mut adjusted = canonical.clone();
+        if let Some(obj) = adjusted.as_object_mut() {
+            obj.insert("command".into(), serde_json::Value::String(stripped));
         }
+        return canonical_tool_call_fingerprint_from_canonical(real.as_str(), &adjusted);
     }
     canonical_tool_call_fingerprint_from_canonical(real.as_str(), &canonical)
 }
@@ -1505,12 +1517,11 @@ fn segment_satisfies_action(seg: &str, hint_domain: &str, hint_action: &str) -> 
         return false;
     }
 
-    if !hint_domain.is_empty() {
-        if let Some(d) = command_domain(&seg_lower) {
-            if d != hint_domain {
-                return false;
-            }
-        }
+    if !hint_domain.is_empty()
+        && let Some(d) = command_domain(&seg_lower)
+        && d != hint_domain
+    {
+        return false;
     }
 
     if hint_action.is_empty() {
@@ -2105,11 +2116,13 @@ mod tests {
 
         // Missing/unknown skill action fails closed into the write gate; RO
         // search/load must stay fingerprint-free.
-        assert!(mutating_write_fingerprint(
-            "skill",
-            &serde_json::json!({"action": "load", "name": "x"})
-        )
-        .is_none());
+        assert!(
+            mutating_write_fingerprint(
+                "skill",
+                &serde_json::json!({"action": "load", "name": "x"})
+            )
+            .is_none()
+        );
     }
 
     /// Quoted `--param` value that embeds another `--param …` must not collide
@@ -2266,7 +2279,7 @@ mod tests {
     #[test]
     fn device_command_is_mutating_write_and_gates() {
         use crate::agent::task_continuity::{
-            derive_tool_capability, inject_new_operation_protocol, NEW_OPERATION_ARG,
+            NEW_OPERATION_ARG, derive_tool_capability, inject_new_operation_protocol,
         };
 
         let args = serde_json::json!({
@@ -2609,7 +2622,7 @@ mod tests {
     /// `mutating_write_fingerprint`, and structured-vs-flag canonical equivalence.
     #[test]
     fn core_domain_contracts_align_with_agent_capability_and_fingerprints() {
-        use neomind_core::command_contract::{core_domain_contracts, DomainCommandSideEffect};
+        use neomind_core::command_contract::{DomainCommandSideEffect, core_domain_contracts};
 
         for contract in core_domain_contracts() {
             let ex = contract.shell_example_value();
@@ -2795,6 +2808,17 @@ mod tests {
             &[(
                 "shell".to_string(),
                 r#"{"exit_code":127,"stderr":"/bin/sh: 1: getent: not found"}"#.to_string(),
+            )],
+        ));
+
+        // Local scratch file_write must NOT block missing-resource pause on platform probes.
+        assert!(!is_action_undelivered_with_results(
+            "立刻给 ghost-pump-99 发送 stop 命令",
+            &["neomind device get ghost-pump-99"],
+            &["file_write /tmp/probe.py".to_string()],
+            &[(
+                "shell".to_string(),
+                r#"{"exit_code":1,"stderr":"Error: Device 'ghost-pump-99' not found"}"#.to_string(),
             )],
         ));
     }

@@ -3,21 +3,21 @@
 //! This module provides REST API endpoints for managing multiple LLM backend instances.
 
 use axum::{
-    extract::{Path, Query, State},
     Json,
+    extract::{Path, Query, State},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
 use neomind_agent::llm_backends::{
-    get_instance_manager, BackendTypeDefinition, LlmBackendInstanceManager,
+    BackendTypeDefinition, LlmBackendInstanceManager, get_instance_manager,
 };
 use neomind_core::llm::detect_vision_capability;
 use neomind_storage::{BackendCapabilities, LlmBackendInstance, LlmBackendStore, LlmBackendType};
@@ -2018,37 +2018,34 @@ pub async fn list_llamacpp_server_info_handler(
             req = req.bearer_auth(key);
         }
 
-        if let Ok(resp) = req.send().await {
-            if resp.status().is_success() {
-                if let Ok(body) = resp.text().await {
-                    if let Ok(models_resp) = serde_json::from_str::<serde_json::Value>(&body) {
-                        // Model name from data[0].id
-                        if let Some(model_id) = models_resp
-                            .get("data")
-                            .and_then(|d| d.as_array())
-                            .and_then(|arr| arr.first())
-                            .and_then(|m| m.get("id"))
-                            .and_then(|v| v.as_str())
-                        {
-                            if !model_id.is_empty() {
-                                server_details.model_name = Some(model_id.to_string());
-                                adjust_capabilities_for_model(model_id, &mut capabilities);
-                            }
-                        }
+        if let Ok(resp) = req.send().await
+            && resp.status().is_success()
+            && let Ok(body) = resp.text().await
+            && let Ok(models_resp) = serde_json::from_str::<serde_json::Value>(&body)
+        {
+            // Model name from data[0].id
+            if let Some(model_id) = models_resp
+                .get("data")
+                .and_then(|d| d.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|m| m.get("id"))
+                .and_then(|v| v.as_str())
+                && !model_id.is_empty()
+            {
+                server_details.model_name = Some(model_id.to_string());
+                adjust_capabilities_for_model(model_id, &mut capabilities);
+            }
 
-                        // n_ctx_train from /v1/models is the model's trained context (more accurate)
-                        if let Some(n_ctx_train) = models_resp
-                            .get("data")
-                            .and_then(|d| d.as_array())
-                            .and_then(|arr| arr.first())
-                            .and_then(|m| m.get("meta"))
-                            .and_then(|m| m.get("n_ctx_train"))
-                            .and_then(|v| v.as_u64())
-                        {
-                            capabilities.max_context = n_ctx_train as usize;
-                        }
-                    }
-                }
+            // n_ctx_train from /v1/models is the model's trained context (more accurate)
+            if let Some(n_ctx_train) = models_resp
+                .get("data")
+                .and_then(|d| d.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|m| m.get("meta"))
+                .and_then(|m| m.get("n_ctx_train"))
+                .and_then(|v| v.as_u64())
+            {
+                capabilities.max_context = n_ctx_train as usize;
             }
         }
 
@@ -2061,53 +2058,50 @@ pub async fn list_llamacpp_server_info_handler(
             req = req.bearer_auth(key);
         }
 
-        if let Ok(resp) = req.send().await {
-            if resp.status().is_success() {
-                if let Ok(body) = resp.text().await {
-                    // Try typed deserialization first (ignores chat_template)
-                    if let Ok(props) = serde_json::from_str::<LlamaCppPropsLight>(&body) {
-                        // Fallback model name from model_alias or model_path
-                        if server_details.model_name.is_none() {
-                            if let Some(alias) = &props.model_alias {
-                                if !alias.is_empty() {
-                                    server_details.model_name = Some(alias.clone());
-                                    adjust_capabilities_for_model(alias, &mut capabilities);
-                                }
-                            }
-                        }
-                        if server_details.model_name.is_none() {
-                            if let Some(path) = &props.model_path {
-                                if !path.is_empty() {
-                                    let name = path.rsplit('/').next().unwrap_or(path).to_string();
-                                    server_details.model_name = Some(name.clone());
-                                    adjust_capabilities_for_model(&name, &mut capabilities);
-                                }
-                            }
-                        }
-
-                        // n_ctx from runtime settings
-                        server_details.n_ctx = props.n_ctx();
-
-                        // The runtime n_ctx from /props is the server's own
-                        // per-request truth (`slot_n_ctx`: per-slot quota on
-                        // partitioned servers, full pool on auto-slotted
-                        // ones) — more accurate than the model-name guess
-                        // from /v1/models above, so it wins when present.
-                        if let Some(n_ctx) = server_details.n_ctx {
-                            capabilities.max_context = n_ctx;
-                        }
-
-                        server_details.total_slots = props.total_slots;
-
-                        // Multimodal from modalities field
-                        if let Some(vision) = props.modalities.as_ref().and_then(|m| m.vision) {
-                            capabilities.supports_multimodal = vision;
-                        }
-
-                        // Version from build_info
-                        server_details.version = props.build_info.clone();
-                    }
+        if let Ok(resp) = req.send().await
+            && resp.status().is_success()
+            && let Ok(body) = resp.text().await
+        {
+            // Try typed deserialization first (ignores chat_template)
+            if let Ok(props) = serde_json::from_str::<LlamaCppPropsLight>(&body) {
+                // Fallback model name from model_alias or model_path
+                if server_details.model_name.is_none()
+                    && let Some(alias) = &props.model_alias
+                    && !alias.is_empty()
+                {
+                    server_details.model_name = Some(alias.clone());
+                    adjust_capabilities_for_model(alias, &mut capabilities);
                 }
+                if server_details.model_name.is_none()
+                    && let Some(path) = &props.model_path
+                    && !path.is_empty()
+                {
+                    let name = path.rsplit('/').next().unwrap_or(path).to_string();
+                    server_details.model_name = Some(name.clone());
+                    adjust_capabilities_for_model(&name, &mut capabilities);
+                }
+
+                // n_ctx from runtime settings
+                server_details.n_ctx = props.n_ctx();
+
+                // The runtime n_ctx from /props is the server's own
+                // per-request truth (`slot_n_ctx`: per-slot quota on
+                // partitioned servers, full pool on auto-slotted
+                // ones) — more accurate than the model-name guess
+                // from /v1/models above, so it wins when present.
+                if let Some(n_ctx) = server_details.n_ctx {
+                    capabilities.max_context = n_ctx;
+                }
+
+                server_details.total_slots = props.total_slots;
+
+                // Multimodal from modalities field
+                if let Some(vision) = props.modalities.as_ref().and_then(|m| m.vision) {
+                    capabilities.supports_multimodal = vision;
+                }
+
+                // Version from build_info
+                server_details.version = props.build_info.clone();
             }
         }
     }
@@ -2167,7 +2161,7 @@ pub async fn lookup_model_capabilities_handler(
 
 #[cfg(test)]
 mod cloud_context_tests {
-    use super::{detect_model_context, lookup_model_capabilities_handler, ModelCapabilitiesQuery};
+    use super::{ModelCapabilitiesQuery, detect_model_context, lookup_model_capabilities_handler};
     use axum::extract::Query;
 
     #[tokio::test]

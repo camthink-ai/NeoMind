@@ -264,15 +264,19 @@ mod progressive_tests {
     }
     #[test]
     fn references_do_not_leak_into_pinned_overview_and_fences_are_preserved() {
-        let skill = fixture("Overview\n<!-- SKILL_REFERENCE -->\n## Syntax\n```sh\n## not a section\n```\nexample\n## Errors\nrecover");
+        let skill = fixture(
+            "Overview\n<!-- SKILL_REFERENCE -->\n## Syntax\n```sh\n## not a section\n```\nexample\n## Errors\nrecover",
+        );
         assert_eq!(skill.body_within_budget(), "Overview");
         assert_eq!(skill.reference_sections().len(), 2);
         let loaded = skill.load_guide(Some(" syntax ")).unwrap();
         assert_eq!(loaded["section"], "Syntax");
-        assert!(loaded["guide"]
-            .as_str()
-            .unwrap()
-            .contains("## not a section"));
+        assert!(
+            loaded["guide"]
+                .as_str()
+                .unwrap()
+                .contains("## not a section")
+        );
         assert!(skill.load_guide(Some("missing")).is_err());
     }
 }

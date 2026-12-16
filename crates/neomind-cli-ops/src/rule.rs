@@ -1,5 +1,5 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 use serde_json::json;
 
@@ -151,10 +151,11 @@ pub async fn list_rules(client: &ApiClient) -> Result<CliResponse> {
             obj.insert("id".into(), json!(rule_item_id(r).unwrap_or("?")));
             obj.insert(
                 "name".into(),
-                json!(r
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("(unnamed)")),
+                json!(
+                    r.get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("(unnamed)")
+                ),
             );
             insert_non_null(&mut obj, "enabled", r.get("enabled"));
             obj.insert("trigger_type".into(), json!(trigger_type));
@@ -248,10 +249,10 @@ fn normalize_trigger_device_id(device: &str, metric: &str) -> String {
     let trimmed = device.trim();
     let without_prefix = trimmed.strip_prefix("device:").unwrap_or(trimmed);
     let suffix = format!(":{}", metric.trim());
-    if let Some(stripped) = without_prefix.strip_suffix(suffix.as_str()) {
-        if !stripped.is_empty() {
-            return stripped.to_string();
-        }
+    if let Some(stripped) = without_prefix.strip_suffix(suffix.as_str())
+        && !stripped.is_empty()
+    {
+        return stripped.to_string();
     }
     without_prefix.to_string()
 }
@@ -482,6 +483,36 @@ pub fn compose_rule_update_body(
                 }
                 source.to_string()
             }
+            (None, Some(metric), None) => {
+                let prefix = existing_source
+                    .as_deref()
+                    .and_then(|src| {
+                        let parts: Vec<&str> = src.splitn(3, ':').collect();
+                        (parts.len() == 3 && !parts[0].is_empty() && !parts[1].is_empty())
+                            .then(|| format!("{}:{}", parts[0], parts[1]))
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "re-targeting needs --trigger-device + --metric (or --source) when existing condition is not a single source — or use --body with the full definition"
+                        )
+                    })?;
+                format!("{}:{}", prefix, metric.trim())
+            }
+            (Some(device), None, None) => {
+                let existing_metric = existing_source
+                    .as_deref()
+                    .and_then(|src| {
+                        let parts: Vec<&str> = src.splitn(3, ':').collect();
+                        (parts.len() == 3 && !parts[2].is_empty()).then(|| parts[2].to_string())
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "re-targeting with --trigger-device alone needs an existing single metric (or pass --metric explicitly)"
+                        )
+                    })?;
+                let clean_device = normalize_trigger_device_id(device, &existing_metric);
+                format!("device:{}:{}", clean_device, existing_metric)
+            }
             (None, None, None) => existing_source.ok_or_else(|| {
                 anyhow::anyhow!(
                     "re-targeting needs the complete condition: pass --trigger-device + --metric (or --source), --operator and --threshold together — or use --body with the full definition"
@@ -689,12 +720,31 @@ fn normalize_condition_node(cond: &mut serde_json::Value) {
     let Some(obj) = cond.as_object_mut() else {
         return;
     };
-    if !obj.contains_key("conditions") {
-        if let Some(sources) = obj.remove("sources") {
-            if sources.is_array() {
-                obj.insert("conditions".into(), sources);
-            }
+    if let Some(ct) = obj
+        .get("condition_type")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        && let Some(op_from_ct) = match ct.as_str() {
+            "logical_and" => Some("and"),
+            "logical_or" => Some("or"),
+            "logical_not" => Some("not"),
+            _ => None,
         }
+    {
+        obj.insert("condition_type".into(), json!("logical"));
+        if obj
+            .get("operator")
+            .and_then(|v| v.as_str())
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            obj.insert("operator".into(), json!(op_from_ct));
+        }
+    }
+    if !obj.contains_key("conditions")
+        && let Some(sources) = obj.remove("sources")
+        && sources.is_array()
+    {
+        obj.insert("conditions".into(), sources);
     }
     if obj.get("conditions").is_some_and(|v| v.is_array()) {
         obj.insert("condition_type".into(), json!("logical"));
@@ -729,16 +779,22 @@ fn normalize_condition_node(cond: &mut serde_json::Value) {
             .get("operator")
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_ascii_lowercase())
+            && let Some((_, canonical)) = OPERATORS.iter().find(|(alias, _)| *alias == op_str)
         {
-            if let Some((_, canonical)) = OPERATORS.iter().find(|(alias, _)| *alias == op_str) {
-                obj.insert("operator".into(), json!(*canonical));
-            }
+            obj.insert("operator".into(), json!(*canonical));
         }
     }
 }
 
 /// Normalize common edge-LLM composite condition & execute action shapes in `--body` JSON.
 pub fn normalize_rule_body_json(mut val: serde_json::Value) -> serde_json::Value {
+    if let Some(obj) = val.as_object()
+        && obj.len() == 1
+        && let Some(inner) = obj.get("body").or_else(|| obj.get("rule"))
+        && inner.is_object()
+    {
+        val = inner.clone();
+    }
     let Some(obj) = val.as_object_mut() else {
         return val;
     };
@@ -747,23 +803,22 @@ pub fn normalize_rule_body_json(mut val: serde_json::Value) -> serde_json::Value
         .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty());
 
-    if !obj.contains_key("condition") {
-        if let Some(conds) = obj.remove("conditions") {
-            if conds.is_array() {
-                let op = obj
-                    .remove("operator")
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_else(|| "and".to_string());
-                obj.insert(
-                    "condition".into(),
-                    json!({
-                        "condition_type": "logical",
-                        "operator": op,
-                        "conditions": conds,
-                    }),
-                );
-            }
-        }
+    if !obj.contains_key("condition")
+        && let Some(conds) = obj.remove("conditions")
+        && conds.is_array()
+    {
+        let op = obj
+            .remove("operator")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "and".to_string());
+        obj.insert(
+            "condition".into(),
+            json!({
+                "condition_type": "logical",
+                "operator": op,
+                "conditions": conds,
+            }),
+        );
     }
 
     let mut condition_devices = Vec::new();
@@ -811,15 +866,14 @@ pub fn normalize_rule_body_json(mut val: serde_json::Value) -> serde_json::Value
                         act_obj.insert("target".into(), json!(t));
                     }
                 }
-                if is_device_target {
-                    if let Some(clean_target) = act_obj
+                if is_device_target
+                    && let Some(clean_target) = act_obj
                         .get("target")
                         .and_then(|v| v.as_str())
                         .and_then(|s| s.strip_prefix("device:"))
                         .map(str::to_string)
-                    {
-                        act_obj.insert("target".into(), json!(clean_target));
-                    }
+                {
+                    act_obj.insert("target".into(), json!(clean_target));
                 }
                 act_obj.remove("message");
                 act_obj.remove("severity");
@@ -1465,5 +1519,53 @@ mod tests {
         ai_patch.source = Some("ai:agent-1:risk_score");
         let updated_ai = compose_rule_update_body(&existing_rule(), &ai_patch).unwrap();
         assert_eq!(updated_ai["condition"]["source"], "ai:agent-1:risk_score");
+    }
+
+    #[test]
+    fn normalize_rule_body_unwraps_wrapper_and_logical_and() {
+        let raw = json!({
+            "body": {
+                "name": "compound-check",
+                "condition": {
+                    "condition_type": "logical_and",
+                    "conditions": [
+                        {"condition_type": "comparison", "source": "device:d1:co2_ppm", "operator": ">", "threshold": 900},
+                        {"condition_type": "comparison", "source": "device:d1:occ", "operator": "gt", "threshold": 10}
+                    ]
+                }
+            }
+        });
+        let norm = normalize_rule_body_json(raw);
+        assert_eq!(norm["name"], "compound-check");
+        assert_eq!(norm["condition"]["condition_type"], "logical");
+        assert_eq!(norm["condition"]["operator"], "and");
+        assert_eq!(
+            norm["condition"]["conditions"][1]["operator"],
+            "greater_than"
+        );
+    }
+
+    #[test]
+    fn update_rule_metric_or_device_only_inherits_existing_counterpart() {
+        let metric_only = patch(
+            None,
+            None,
+            Some("humidity_pct"),
+            Some(">"),
+            Some(80.0),
+            None,
+        );
+        let res_metric = compose_rule_update_body(&existing_rule(), &metric_only).unwrap();
+        assert_eq!(
+            res_metric["condition"]["source"],
+            "device:sensor-002:humidity_pct"
+        );
+
+        let device_only = patch(None, Some("sensor-001"), None, Some("<"), Some(15.0), None);
+        let res_dev = compose_rule_update_body(&existing_rule(), &device_only).unwrap();
+        assert_eq!(
+            res_dev["condition"]["source"],
+            "device:sensor-001:values.battery"
+        );
     }
 }

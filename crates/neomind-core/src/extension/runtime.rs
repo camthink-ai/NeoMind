@@ -458,12 +458,12 @@ impl ExtensionRuntime {
 #[cfg(test)]
 mod bound_execute_tests {
     use super::*;
+    use crate::extension::ExtensionRegistry;
     use crate::extension::system::{
         Extension, ExtensionCommand, ExtensionMetadata, MetricDefinition,
     };
-    use crate::extension::ExtensionRegistry;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// HTTP/CLI consume `ExtensionRuntime::execute_prepared`. Prove it uses the
     /// registry-bound instance (not isolated_manager id re-lookup): mid-execute

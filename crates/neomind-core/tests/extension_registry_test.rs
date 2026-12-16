@@ -21,8 +21,8 @@ use neomind_core::extension::system::{
 };
 use neomind_core::extension::*;
 use serde_json::json;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 // ============================================================================
 // Mock Extension for Testing

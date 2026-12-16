@@ -248,10 +248,10 @@ impl ExtensionStore {
         // Check if we already have a store for this path
         {
             let singleton = EXTENSION_STORE_SINGLETON.lock();
-            if let Some(store) = singleton.as_ref() {
-                if store.path == path_str {
-                    return Ok(store.clone());
-                }
+            if let Some(store) = singleton.as_ref()
+                && store.path == path_str
+            {
+                return Ok(store.clone());
             }
         }
 
@@ -313,12 +313,13 @@ impl ExtensionStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(EXTENSIONS_TABLE)?;
 
-        if let Some(data) = table.get(id)? {
-            let record: ExtensionRecord = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            Ok(Some(record))
-        } else {
-            Ok(None)
+        match table.get(id)? {
+            Some(data) => {
+                let record: ExtensionRecord = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(record))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -519,8 +520,8 @@ impl ExtensionStore {
         let write_txn = self.db.begin_write()?;
         let existed = {
             let mut table = write_txn.open_table(EXTENSIONS_TABLE)?;
-            let result = table.remove(id)?.is_some();
-            result
+
+            table.remove(id)?.is_some()
         };
         write_txn.commit()?;
         Ok(existed)

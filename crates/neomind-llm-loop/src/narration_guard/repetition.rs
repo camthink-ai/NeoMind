@@ -1,7 +1,7 @@
 use super::promise::{
-    chinese_promise_pattern_hits, contains_cjk, english_promise_pattern_hits,
-    has_structural_chinese_action_promise, has_structural_english_action_promise,
-    ACTION_PROMISE_PATTERNS, PROMISE_HEAD_CHARS,
+    ACTION_PROMISE_PATTERNS, PROMISE_HEAD_CHARS, chinese_promise_pattern_hits, contains_cjk,
+    english_promise_pattern_hits, has_structural_chinese_action_promise,
+    has_structural_english_action_promise,
 };
 
 fn strip_enclosing_brackets(s: &str) -> Option<&str> {
@@ -609,10 +609,11 @@ fn trim_repetitive_loop_tail_impl(text: &str) -> String {
             })
             .collect();
         // Also capture consecutive trailing pairs (e.g. `A\nA`)
-        if let Some((_, last_norm)) = clauses.last() {
-            if clauses.len() >= 2 && clauses[clauses.len() - 2].1 == *last_norm {
-                tail_keys.insert(last_norm.as_str());
-            }
+        if let Some((_, last_norm)) = clauses.last()
+            && clauses.len() >= 2
+            && clauses[clauses.len() - 2].1 == *last_norm
+        {
+            tail_keys.insert(last_norm.as_str());
         }
         if tail_keys.is_empty() {
             continue;

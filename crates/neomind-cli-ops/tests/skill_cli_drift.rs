@@ -75,12 +75,11 @@ fn generate_manifest(workspace_root: &Path) -> Option<Manifest> {
 
 fn load_manifest() -> Manifest {
     // 1. Explicit override (CI may pre-bake the manifest)
-    if let Ok(path) = std::env::var(MANIFEST_ENV_VAR) {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(m) = serde_json::from_str::<Manifest>(&text) {
-                return m;
-            }
-        }
+    if let Ok(path) = std::env::var(MANIFEST_ENV_VAR)
+        && let Ok(text) = std::fs::read_to_string(&path)
+        && let Ok(m) = serde_json::from_str::<Manifest>(&text)
+    {
+        return m;
     }
     // 2. Generate via python
     let workspace_root = locate_workspace_root();

@@ -105,11 +105,11 @@ fn is_shell_command_not_found_line(line: &str) -> bool {
     // `sh: 1: cmd: not found` without the word "command". Only match when the
     // prefix before the first colon names one of those shells so business errors
     // like `Error: item: not found` are never misclassified.
-    if low.ends_with(": not found") {
-        if let Some((prefix, _)) = low.split_once(':') {
-            let bin = prefix.trim().rsplit('/').next().unwrap_or("");
-            return matches!(bin, "sh" | "dash" | "ash" | "ksh" | "busybox");
-        }
+    if low.ends_with(": not found")
+        && let Some((prefix, _)) = low.split_once(':')
+    {
+        let bin = prefix.trim().rsplit('/').next().unwrap_or("");
+        return matches!(bin, "sh" | "dash" | "ash" | "ksh" | "busybox");
     }
     false
 }
@@ -150,6 +150,18 @@ fn shell_body_succeeded(body: &Value) -> bool {
         .unwrap_or(false)
     {
         return false;
+    }
+    let is_bg_running_or_stopped = body
+        .get("background")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || (body.get("task_id").and_then(|v| v.as_str()).is_some()
+            && matches!(
+                body.get("status").and_then(|v| v.as_str()),
+                Some("running" | "stopped")
+            ));
+    if is_bg_running_or_stopped {
+        return true;
     }
     match body.get("exit_code") {
         // Subprocess terminated by signal (`ExitStatus::code()` is `None` while
@@ -202,15 +214,14 @@ pub fn effective_success(name: &str, out: &ToolOutput) -> bool {
             return false;
         }
         // Nested shell body may carry exit_code under data.data.
-        if name == "shell" {
-            if let Some(inner) = out.data.get("data") {
-                if !shell_body_succeeded(inner) {
-                    return false;
-                }
-            }
+        if matches!(name, "shell" | "task")
+            && let Some(inner) = out.data.get("data")
+            && !shell_body_succeeded(inner)
+        {
+            return false;
         }
     }
-    if name == "shell" {
+    if matches!(name, "shell" | "task") {
         return shell_body_succeeded(&out.data);
     }
     true
@@ -230,6 +241,54 @@ mod effective_success_tests {
         assert!(!effective_success("shell", &bad), "exit 1 is a failure");
         let t = ToolOutput::success(serde_json::json!({"exit_code": null, "timed_out": true}));
         assert!(!effective_success("shell", &t), "timeout is a failure");
+        let sig_kill =
+            ToolOutput::success(serde_json::json!({"exit_code": null, "timed_out": false}));
+        assert!(
+            !effective_success("shell", &sig_kill),
+            "signal-killed shell stays failure"
+        );
+
+        let bg_handoff = ToolOutput::success(serde_json::json!({
+            "background": true,
+            "status": "running",
+            "task_id": "t1",
+            "exit_code": null,
+            "timed_out": false
+        }));
+        assert!(
+            effective_success("shell", &bg_handoff),
+            "20s background handoff must succeed"
+        );
+        let bg_wait_running = ToolOutput::success(serde_json::json!({
+            "status": "running",
+            "task_id": "t1",
+            "exit_code": null,
+            "timed_out": false
+        }));
+        assert!(
+            effective_success("shell", &bg_wait_running),
+            "wait/status while running must succeed"
+        );
+        let bg_stopped = ToolOutput::success(serde_json::json!({
+            "status": "stopped",
+            "task_id": "t1",
+            "exit_code": null,
+            "timed_out": false
+        }));
+        assert!(
+            effective_success("shell", &bg_stopped),
+            "stopped background task must succeed"
+        );
+        let bg_failed = ToolOutput::success(serde_json::json!({
+            "status": "failed",
+            "task_id": "t1",
+            "exit_code": 1,
+            "timed_out": false
+        }));
+        assert!(
+            !effective_success("shell", &bg_failed),
+            "failed background task must fail"
+        );
         // Non-shell tools: ToolOutput.success is authoritative.
         let w = ToolOutput::success(serde_json::json!({"path": "x"}));
         assert!(effective_success("file_write", &w));
@@ -551,6 +610,11 @@ pub trait Tool: Send + Sync {
         unimplemented!("as_any not implemented for {}", self.name())
     }
 
+    /// Non-panicking downcast helper; tools that support downcasting override this.
+    fn try_as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     /// Return a fresh per-chat-session instance if this tool carries
     /// session-scoped mutable state (e.g. `MemoryTool` session handle or
     /// `ShellTool` domain-index injection state). Stateless tools return `None`
@@ -620,21 +684,21 @@ pub trait Tool: Send + Sync {
     /// Validate arguments before execution.
     fn validate_args(&self, args: &Value) -> Result<()> {
         let params = self.parameters();
-        if let Some(obj) = params.as_object() {
-            if let Some(required) = obj.get("required").and_then(|r| r.as_array()) {
-                let args_obj = args
-                    .as_object()
-                    .ok_or_else(|| ToolError::InvalidArguments("Expected object".to_string()))?;
+        if let Some(obj) = params.as_object()
+            && let Some(required) = obj.get("required").and_then(|r| r.as_array())
+        {
+            let args_obj = args
+                .as_object()
+                .ok_or_else(|| ToolError::InvalidArguments("Expected object".to_string()))?;
 
-                for req in required {
-                    if let Some(req_str) = req.as_str() {
-                        if !args_obj.contains_key(req_str) {
-                            return Err(ToolError::InvalidArguments(format!(
-                                "Missing required parameter: {}",
-                                req_str
-                            )));
-                        }
-                    }
+            for req in required {
+                if let Some(req_str) = req.as_str()
+                    && !args_obj.contains_key(req_str)
+                {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "Missing required parameter: {}",
+                        req_str
+                    )));
                 }
             }
         }

@@ -4,17 +4,17 @@
 //! and integration with the LlmBackendInstanceManager for dynamic backend switching.
 
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::Stream;
 use tokio::sync::RwLock;
 
 use neomind_core::{
+    Message,
     config::agent_env_vars,
     llm::backend::{LlmError, LlmInput, LlmRuntime},
-    Message,
 };
 
 use crate::agent::tokenizer::estimate_tokens;
@@ -28,7 +28,7 @@ use crate::error::Result as AgentResult;
 
 /// Re-export the instance manager types for convenience
 pub use crate::llm_backends::{
-    get_instance_manager, BackendTypeDefinition, LlmBackendInstanceManager,
+    BackendTypeDefinition, LlmBackendInstanceManager, get_instance_manager,
 };
 
 /// Default concurrent LLM request limit.
@@ -496,29 +496,29 @@ pub(crate) fn build_skill_injection_block(
             SkillBodyAppendOutcome::AlreadyPresent => {}
         }
     }
-    if let Some(body) = transient_body {
-        if !body.trim().is_empty() {
-            let chunk = format!(
-                "## Skill Reference\nCommands in this skill are canonical — use them exactly; don't guess subcommand names.\n\n{body}"
-            );
-            let (outcome, piece) = plan_skill_body_append(&combined, &chunk, budget_tokens);
-            match outcome {
-                SkillBodyAppendOutcome::Skipped => {
-                    tracing::warn!(
-                        budget_tokens,
-                        "transient skill reference skipped: shared skill body budget exhausted"
-                    );
-                }
-                SkillBodyAppendOutcome::Truncated => {
-                    tracing::warn!(
-                        budget_tokens,
-                        "transient skill reference truncated to fit shared skill body budget"
-                    );
-                    combined.push_str(&piece);
-                }
-                SkillBodyAppendOutcome::Full => combined.push_str(&piece),
-                SkillBodyAppendOutcome::AlreadyPresent => {}
+    if let Some(body) = transient_body
+        && !body.trim().is_empty()
+    {
+        let chunk = format!(
+            "## Skill Reference\nCommands in this skill are canonical — use them exactly; don't guess subcommand names.\n\n{body}"
+        );
+        let (outcome, piece) = plan_skill_body_append(&combined, &chunk, budget_tokens);
+        match outcome {
+            SkillBodyAppendOutcome::Skipped => {
+                tracing::warn!(
+                    budget_tokens,
+                    "transient skill reference skipped: shared skill body budget exhausted"
+                );
             }
+            SkillBodyAppendOutcome::Truncated => {
+                tracing::warn!(
+                    budget_tokens,
+                    "transient skill reference truncated to fit shared skill body budget"
+                );
+                combined.push_str(&piece);
+            }
+            SkillBodyAppendOutcome::Full => combined.push_str(&piece),
+            SkillBodyAppendOutcome::AlreadyPresent => {}
         }
     }
     combined
@@ -751,12 +751,11 @@ impl LlmInterface {
         if let Some(defaults) = self.backend_defaults.read().await.as_ref() {
             return defaults.thinking;
         }
-        if self.uses_instance_manager() {
-            if let Some(manager) = &self.instance_manager {
-                if let Some(inst) = manager.get_active_instance() {
-                    return (Some(inst.thinking_enabled), inst.thinking_effort);
-                }
-            }
+        if self.uses_instance_manager()
+            && let Some(manager) = &self.instance_manager
+            && let Some(inst) = manager.get_active_instance()
+        {
+            return (Some(inst.thinking_enabled), inst.thinking_effort);
         }
         (None, None)
     }
@@ -972,12 +971,11 @@ impl LlmInterface {
         if let Ok(runtime) = self.get_runtime().await {
             return runtime.capabilities().function_calling;
         }
-        if self.uses_instance_manager() {
-            if let Some(manager) = &self.instance_manager {
-                if let Some(instance) = manager.get_active_instance() {
-                    return instance.capabilities.supports_tools;
-                }
-            }
+        if self.uses_instance_manager()
+            && let Some(manager) = &self.instance_manager
+            && let Some(instance) = manager.get_active_instance()
+        {
+            return instance.capabilities.supports_tools;
         }
         false
     }
@@ -1183,18 +1181,17 @@ impl LlmInterface {
             return;
         }
         let mut current_is_omit = false;
-        if let Ok(mut guard) = self.last_truncation.lock() {
-            if let Some(snap) = guard.as_mut() {
-                snap.measured_prompt_tokens = Some(tokens);
-                current_is_omit = snap.has_truncation();
-            }
+        if let Ok(mut guard) = self.last_truncation.lock()
+            && let Some(snap) = guard.as_mut()
+        {
+            snap.measured_prompt_tokens = Some(tokens);
+            current_is_omit = snap.has_truncation();
         }
-        if current_is_omit {
-            if let Ok(mut omit) = self.last_omit_truncation.lock() {
-                if let Some(snap) = omit.as_mut() {
-                    snap.measured_prompt_tokens = Some(tokens);
-                }
-            }
+        if current_is_omit
+            && let Ok(mut omit) = self.last_omit_truncation.lock()
+            && let Some(snap) = omit.as_mut()
+        {
+            snap.measured_prompt_tokens = Some(tokens);
         }
     }
 
@@ -1441,13 +1438,13 @@ impl LlmInterface {
         tracing::debug!("get_runtime: no direct runtime, checking instance manager");
 
         // Fall back to instance manager if no direct runtime is set
-        if self.uses_instance_manager() {
-            if let Some(manager) = &self.instance_manager {
-                return manager
-                    .get_active_runtime()
-                    .await
-                    .map_err(|e| NeoMindError::Llm(e.to_string()));
-            }
+        if self.uses_instance_manager()
+            && let Some(manager) = &self.instance_manager
+        {
+            return manager
+                .get_active_runtime()
+                .await
+                .map_err(|e| NeoMindError::Llm(e.to_string()));
         }
 
         Err(NeoMindError::Llm("LLM backend not ready".to_string()))
@@ -1736,12 +1733,11 @@ impl LlmInterface {
         }
 
         // Fall back to instance manager if runtime is not available
-        if self.uses_instance_manager() {
-            if let Some(manager) = &self.instance_manager {
-                if let Some(instance) = manager.get_active_instance() {
-                    return instance.capabilities.max_context;
-                }
-            }
+        if self.uses_instance_manager()
+            && let Some(manager) = &self.instance_manager
+            && let Some(instance) = manager.get_active_instance()
+        {
+            return instance.capabilities.max_context;
         }
 
         4_096 // Conservative default if LLM not ready
@@ -1751,10 +1747,9 @@ impl LlmInterface {
     /// active model (so small 1B–4B models start folding bulky tool outputs at
     /// ~8K tokens instead of waiting until 65% of a 64K window).
     pub async fn obs_mask_abs_cap(&self) -> Option<usize> {
-        let model_name = if let Ok(runtime) = self.get_runtime().await {
-            runtime.model_name().to_string()
-        } else {
-            self.model.read().await.clone().unwrap_or_default()
+        let model_name = match self.get_runtime().await {
+            Ok(runtime) => runtime.model_name().to_string(),
+            _ => self.model.read().await.clone().unwrap_or_default(),
         };
         crate::agent::streaming::obs_mask_abs_cap_for_model(&model_name)
     }
@@ -1826,19 +1821,17 @@ impl LlmInterface {
         // 1. User override is sacred — check first. If the user has explicitly
         //    set multimodal_user_override, their value wins over every other
         //    signal (runtime detection, registry, heuristic).
-        if self.uses_instance_manager() {
-            if let Some(manager) = &self.instance_manager {
-                if let Some(instance) = manager.get_active_instance() {
-                    if let Some(override_val) = instance.capabilities.multimodal_user_override {
-                        tracing::debug!(
-                            override_val = %override_val,
-                            model = %instance.model,
-                            "supports_multimodal: respecting user override"
-                        );
-                        return override_val;
-                    }
-                }
-            }
+        if self.uses_instance_manager()
+            && let Some(manager) = &self.instance_manager
+            && let Some(instance) = manager.get_active_instance()
+            && let Some(override_val) = instance.capabilities.multimodal_user_override
+        {
+            tracing::debug!(
+                override_val = %override_val,
+                model = %instance.model,
+                "supports_multimodal: respecting user override"
+            );
+            return override_val;
         }
 
         // 2. Runtime detection (most accurate — uses /api/show for Ollama, or
@@ -1856,17 +1849,16 @@ impl LlmInterface {
         tracing::debug!("supports_multimodal: no runtime available, checking instance manager");
 
         // 3. Fall back to stored capabilities (instance manager).
-        if self.uses_instance_manager() {
-            if let Some(manager) = &self.instance_manager {
-                if let Some(instance) = manager.get_active_instance() {
-                    tracing::debug!(
-                        supports_multimodal = %instance.capabilities.supports_multimodal,
-                        model = %instance.model,
-                        "supports_multimodal: using instance manager capabilities"
-                    );
-                    return instance.capabilities.supports_multimodal;
-                }
-            }
+        if self.uses_instance_manager()
+            && let Some(manager) = &self.instance_manager
+            && let Some(instance) = manager.get_active_instance()
+        {
+            tracing::debug!(
+                supports_multimodal = %instance.capabilities.supports_multimodal,
+                model = %instance.model,
+                "supports_multimodal: using instance manager capabilities"
+            );
+            return instance.capabilities.supports_multimodal;
         }
 
         tracing::warn!("supports_multimodal: no runtime or instance available, returning false");
@@ -2042,22 +2034,17 @@ impl LlmInterface {
     }
 
     fn pinned_timestamp_ttl_secs(backend_id: Option<&str>, is_rknn3: bool, max_ctx: usize) -> i64 {
-        if let Ok(raw) = std::env::var("NEOMIND_PINNED_TIMESTAMP_TTL_SECS") {
-            if let Ok(v) = raw.trim().parse::<i64>() {
-                if v > 0 {
-                    return v;
-                }
-            }
+        if let Ok(raw) = std::env::var("NEOMIND_PINNED_TIMESTAMP_TTL_SECS")
+            && let Ok(v) = raw.trim().parse::<i64>()
+            && v > 0
+        {
+            return v;
         }
         // Only RKNN3 gets the long TTL: its prefix-sensitive KV reuse is what
         // pays for it. Plain llama.cpp stays at 15 min so `## Current time`
         // (and relative-time requests like "after 18:00") stays accurate.
         let _ = (backend_id, max_ctx);
-        if is_rknn3 {
-            3600
-        } else {
-            900
-        }
+        if is_rknn3 { 3600 } else { 900 }
     }
 
     /// Pin the current UTC timestamp with a session-sticky TTL (`900s` default,
@@ -2065,15 +2052,16 @@ impl LlmInterface {
     /// ReAct calls emit a byte-identical `## Current time` tail and preserve KV-prefix
     /// cache across multi-minute pauses.
     pub async fn pin_turn_timestamp(&self) {
-        let (backend_id, is_rknn3, max_ctx) = if let Ok(runtime) = self.get_runtime().await {
-            (
+        let (backend_id, is_rknn3, max_ctx) = match self.get_runtime().await {
+            Ok(runtime) => (
                 Some(runtime.backend_id().as_str().to_string()),
                 runtime.is_rknn3(),
                 runtime.max_context_length(),
-            )
-        } else {
-            let max_ctx = self.max_context_length().await;
-            (None, false, max_ctx)
+            ),
+            _ => {
+                let max_ctx = self.max_context_length().await;
+                (None, false, max_ctx)
+            }
         };
         let ttl_secs = Self::pinned_timestamp_ttl_secs(backend_id.as_deref(), is_rknn3, max_ctx);
         let now = chrono::Utc::now();
@@ -2368,10 +2356,10 @@ impl LlmInterface {
         // Check cache first — key includes vision flag to invalidate on VLM/model change
         {
             let cache_read = self.system_prompt_cache.read().await;
-            if let Some((cached_key, cached)) = cache_read.as_ref() {
-                if cached_key == &cache_key {
-                    return cached.clone();
-                }
+            if let Some((cached_key, cached)) = cache_read.as_ref()
+                && cached_key == &cache_key
+            {
+                return cached.clone();
             }
         }
 
@@ -2433,20 +2421,20 @@ impl LlmInterface {
         }
         let pinned = self.pinned_skills.read().await.clone();
         let mut pinned_chunks: Vec<(String, String)> = Vec::new();
-        if !pinned.is_empty() {
-            if let Some(registry) = self.skill_registry.read().await.clone() {
-                let registry_guard = registry.read().await;
-                for skill_id in &pinned {
-                    if let Some(skill) = registry_guard.get(skill_id) {
-                        pinned_chunks.push((
-                            skill_id.clone(),
-                            format!(
-                                "## Pinned Skill: {}\n{}",
-                                skill.metadata.name,
-                                skill.body_within_budget()
-                            ),
-                        ));
-                    }
+        if !pinned.is_empty()
+            && let Some(registry) = self.skill_registry.read().await.clone()
+        {
+            let registry_guard = registry.read().await;
+            for skill_id in &pinned {
+                if let Some(skill) = registry_guard.get(skill_id) {
+                    pinned_chunks.push((
+                        skill_id.clone(),
+                        format!(
+                            "## Pinned Skill: {}\n{}",
+                            skill.metadata.name,
+                            skill.body_within_budget()
+                        ),
+                    ));
                 }
             }
         }
@@ -2469,12 +2457,12 @@ impl LlmInterface {
     async fn assemble_static_system_prompt(&self, history: Option<&[Message]>) -> String {
         let mut prompt = self.build_base_system_prompt().await;
 
-        if let Some(suffix) = self.system_prompt_suffix.read().await.clone() {
-            if !suffix.trim().is_empty() {
-                prompt.push_str("\n\n");
-                prompt.push_str(suffix.trim());
-                prompt.push('\n');
-            }
+        if let Some(suffix) = self.system_prompt_suffix.read().await.clone()
+            && !suffix.trim().is_empty()
+        {
+            prompt.push_str("\n\n");
+            prompt.push_str(suffix.trim());
+            prompt.push('\n');
         }
 
         Self::with_history_summary(prompt, history)
@@ -2504,35 +2492,35 @@ impl LlmInterface {
             let budget = skill_bodies_token_budget(self.max_context_length().await);
             let transient = self.get_skill_context().await;
             let transient_body_present = transient.as_deref().is_some_and(|b| !b.trim().is_empty());
-            if let Some(body) = transient.as_deref() {
-                if !body.trim().is_empty() {
-                    let chunk = format!(
-                        "## Skill Reference\nCommands in this skill are canonical — use them exactly; don't guess subcommand names.\n\n{body}"
-                    );
-                    let (outcome, piece) = plan_skill_body_append(pinned_block, &chunk, budget);
-                    match outcome {
-                        SkillBodyAppendOutcome::Skipped => {
-                            tracing::warn!(
-                                budget_tokens = budget,
-                                "transient skill reference skipped: shared skill body budget exhausted"
-                            );
-                        }
-                        SkillBodyAppendOutcome::Truncated => {
-                            tracing::warn!(
-                                budget_tokens = budget,
-                                "transient skill reference truncated to fit shared skill body budget"
-                            );
-                            if !piece.trim().is_empty() {
-                                sections.push(piece.trim().to_string());
-                            }
-                        }
-                        SkillBodyAppendOutcome::Full => {
-                            if !piece.trim().is_empty() {
-                                sections.push(piece.trim().to_string());
-                            }
-                        }
-                        SkillBodyAppendOutcome::AlreadyPresent => {}
+            if let Some(body) = transient.as_deref()
+                && !body.trim().is_empty()
+            {
+                let chunk = format!(
+                    "## Skill Reference\nCommands in this skill are canonical — use them exactly; don't guess subcommand names.\n\n{body}"
+                );
+                let (outcome, piece) = plan_skill_body_append(pinned_block, &chunk, budget);
+                match outcome {
+                    SkillBodyAppendOutcome::Skipped => {
+                        tracing::warn!(
+                            budget_tokens = budget,
+                            "transient skill reference skipped: shared skill body budget exhausted"
+                        );
                     }
+                    SkillBodyAppendOutcome::Truncated => {
+                        tracing::warn!(
+                            budget_tokens = budget,
+                            "transient skill reference truncated to fit shared skill body budget"
+                        );
+                        if !piece.trim().is_empty() {
+                            sections.push(piece.trim().to_string());
+                        }
+                    }
+                    SkillBodyAppendOutcome::Full => {
+                        if !piece.trim().is_empty() {
+                            sections.push(piece.trim().to_string());
+                        }
+                    }
+                    SkillBodyAppendOutcome::AlreadyPresent => {}
                 }
             }
             // Cross-turn/within-turn usage note: ALWAYS rendered when any guide
@@ -2546,10 +2534,10 @@ impl LlmInterface {
                     let guard = self.skill_context.read().await;
                     recent_skill_note(&guard.recent)
                 };
-                if let Some(note) = recent_note {
-                    if !note.trim().is_empty() {
-                        sections.push(note.trim().to_string());
-                    }
+                if let Some(note) = recent_note
+                    && !note.trim().is_empty()
+                {
+                    sections.push(note.trim().to_string());
                 }
             }
         }
@@ -2557,12 +2545,10 @@ impl LlmInterface {
         // G2 TaskState (goal / confirmed steps / next) — production path.
         // Omitted on RKNN3 append-only runtimes so persisted history stays a
         // strict prefix across ReAct rounds and turns.
-        if !omit_ephemeral {
-            if let Some(section) = self.task_state_prompt.read().await.clone() {
-                let trimmed = section.trim();
-                if !trimmed.is_empty() {
-                    sections.push(trimmed.to_string());
-                }
+        if !omit_ephemeral && let Some(section) = self.task_state_prompt.read().await.clone() {
+            let trimmed = section.trim();
+            if !trimmed.is_empty() {
+                sections.push(trimmed.to_string());
             }
         }
 
@@ -2585,26 +2571,25 @@ impl LlmInterface {
         // Add intent-specific addon if we can classify the user's message.
         // Omitted on RKNN3 append-only runtimes so each turn's user message
         // starts immediately after history without an ephemeral Turn Context.
-        if !omit_ephemeral {
-            if let Some(msg) = user_message {
-                if !crate::tool_graph::is_pure_local_workspace_file_task(msg) {
-                    let intent = self.intent_classifier.classify_for_prompt(msg);
+        if !omit_ephemeral
+            && let Some(msg) = user_message
+            && !crate::tool_graph::is_pure_local_workspace_file_task(msg)
+        {
+            let intent = self.intent_classifier.classify_for_prompt(msg);
 
-                    use crate::prompts::PromptBuilder;
+            use crate::prompts::PromptBuilder;
 
-                    let task_type = match intent {
-                        Some(crate::agent::staged::IntentCategory::Device) => "device",
-                        Some(crate::agent::staged::IntentCategory::Data) => "data",
-                        Some(crate::agent::staged::IntentCategory::Rule) => "rule",
-                        _ => "general",
-                    };
+            let task_type = match intent {
+                Some(crate::agent::staged::IntentCategory::Device) => "device",
+                Some(crate::agent::staged::IntentCategory::Data) => "data",
+                Some(crate::agent::staged::IntentCategory::Rule) => "rule",
+                _ => "general",
+            };
 
-                    let addon = PromptBuilder::new().get_intent_prompt_addon(task_type);
-                    let trimmed = addon.trim();
-                    if !trimmed.is_empty() {
-                        sections.push(trimmed.to_string());
-                    }
-                }
+            let addon = PromptBuilder::new().get_intent_prompt_addon(task_type);
+            let trimmed = addon.trim();
+            if !trimmed.is_empty() {
+                sections.push(trimmed.to_string());
             }
         }
 
@@ -2770,10 +2755,10 @@ impl LlmInterface {
 
     /// Check if the LLM backend is ready.
     pub async fn is_ready(&self) -> bool {
-        if self.uses_instance_manager() {
-            if let Some(manager) = &self.instance_manager {
-                return manager.get_active_instance().is_some();
-            }
+        if self.uses_instance_manager()
+            && let Some(manager) = &self.instance_manager
+        {
+            return manager.get_active_instance().is_some();
         }
         let llm_guard = self.llm.read().await;
         llm_guard.as_ref().is_some()
@@ -3546,9 +3531,16 @@ impl LlmInterface {
         thinking_override: Option<bool>,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         self.chat_stream_internal_scoped(
-            format!("Original user request:\n{original_request}\n\nTool-round context:\n{round_context}"),
-            Some(history), true, thinking_override, Some(original_request), true,
-        ).await
+            format!(
+                "Original user request:\n{original_request}\n\nTool-round context:\n{round_context}"
+            ),
+            Some(history),
+            true,
+            thinking_override,
+            Some(original_request),
+            true,
+        )
+        .await
     }
 
     /// Lightweight summary call: no tools, no thinking.
@@ -4222,16 +4214,15 @@ impl LlmInterface {
             msgs.extend(selected.messages);
 
             if drop_trailing_user {
-                if let Some(ctx_msg) = turn_context_msg {
-                    if let Some(req_text) = task_message {
-                        if let Some(u1_idx) = msgs[1..].iter().rposition(|m| {
-                            m.role == neomind_core::MessageRole::User
-                                && m.native_tool_role_name.is_none()
-                                && m.content.as_text() == req_text
-                        }) {
-                            msgs.insert(1 + u1_idx, ctx_msg);
-                        }
-                    }
+                if let Some(ctx_msg) = turn_context_msg
+                    && let Some(req_text) = task_message
+                    && let Some(u1_idx) = msgs[1..].iter().rposition(|m| {
+                        m.role == neomind_core::MessageRole::User
+                            && m.native_tool_role_name.is_none()
+                            && m.content.as_text() == req_text
+                    })
+                {
+                    msgs.insert(1 + u1_idx, ctx_msg);
                 }
             } else {
                 if let Some(ctx_msg) = turn_context_msg {
@@ -4629,19 +4620,18 @@ fn format_skill_dedup_display_key(skill_id: &str, section: Option<&str>) -> Stri
 /// JSON payload carrying `"section": "..."`, so loading an overview followed by
 /// a section with the same base `skill_id` never collides.
 fn normalize_skill_dedup_key(skill_id: &str, content: &str) -> (String, Option<String>) {
-    if let Some((base, sec)) = skill_id.split_once(SKILL_SECTION_SEP) {
-        if !sec.is_empty() {
-            return (base.to_string(), Some(sec.to_string()));
-        }
+    if let Some((base, sec)) = skill_id.split_once(SKILL_SECTION_SEP)
+        && !sec.is_empty()
+    {
+        return (base.to_string(), Some(sec.to_string()));
     }
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(content) {
-        if let Some(sec) = v
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(content)
+        && let Some(sec) = v
             .get("section")
             .and_then(|s| s.as_str())
             .filter(|s| !s.is_empty())
-        {
-            return (skill_id.to_string(), Some(sec.to_string()));
-        }
+    {
+        return (skill_id.to_string(), Some(sec.to_string()));
     }
     (skill_id.to_string(), None)
 }
@@ -4665,10 +4655,10 @@ pub(crate) fn extract_skill_key_from_result(result_str: &str) -> (String, Option
         // `search` returns an array of entries — distinct skill loads shouldn't collapse,
         // so derive a stable key from the payload itself.
         if let Some(arr) = v.as_array() {
-            if let Some(first) = arr.first() {
-                if let Some(id) = first.get("id").and_then(|i| i.as_str()) {
-                    return (format!("search:{}", id), None);
-                }
+            if let Some(first) = arr.first()
+                && let Some(id) = first.get("id").and_then(|i| i.as_str())
+            {
+                return (format!("search:{}", id), None);
             }
             return (format!("search:len:{}", result_str.len()), None);
         }
@@ -4719,15 +4709,15 @@ fn extract_token_marker(content: &str, is_thinking: bool) -> (String, bool, Opti
     }
     if let Some(start) = content.find("__NEOMIND_TOKEN_PROMPT:") {
         let after = &content[start + "__NEOMIND_TOKEN_PROMPT:".len()..];
-        if let Some(end) = after.find("__") {
-            if let Ok(tokens) = after[..end].parse::<u32>() {
-                let clean = format!(
-                    "{}{}",
-                    &content[..start],
-                    &content[start + "__NEOMIND_TOKEN_PROMPT:".len() + end + 2..]
-                );
-                return (clean.trim().to_string(), is_thinking, Some(tokens));
-            }
+        if let Some(end) = after.find("__")
+            && let Ok(tokens) = after[..end].parse::<u32>()
+        {
+            let clean = format!(
+                "{}{}",
+                &content[..start],
+                &content[start + "__NEOMIND_TOKEN_PROMPT:".len() + end + 2..]
+            );
+            return (clean.trim().to_string(), is_thinking, Some(tokens));
         }
     }
     (content.to_string(), is_thinking, None)
@@ -5156,11 +5146,13 @@ mod tests {
         interface
             .set_skill_context(extract_skill_id_from_result(payload), payload.to_string())
             .await;
-        assert!(interface
-            .get_skill_context()
-            .await
-            .expect("body present after clear")
-            .contains("RULE GUIDE"));
+        assert!(
+            interface
+                .get_skill_context()
+                .await
+                .expect("body present after clear")
+                .contains("RULE GUIDE")
+        );
     }
 
     #[test]
@@ -5829,9 +5821,9 @@ mod tests {
         use crate::llm_backends::LlmBackendInstanceManager;
         use crate::skills::SkillRegistry;
         use crate::toolkit::{
-            shell::ShellTool, skill_tool::SkillTool, FileEditTool, FileReadTool, FileWriteTool,
-            ImageEditTool, MemoryTool, ShellConfig, Tool, VisionConfig, VisionTool, WebFetchTool,
-            WebSearchTool,
+            FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, MemoryTool, ShellConfig,
+            Tool, VisionConfig, VisionTool, WebFetchTool, WebSearchTool, shell::ShellTool,
+            skill_tool::SkillTool,
         };
         use neomind_storage::{LlmBackendStore, MarkdownMemoryStore};
         use tokio::sync::RwLock;

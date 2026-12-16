@@ -1022,11 +1022,7 @@ pub enum ThinkingEffort {
 impl ThinkingEffort {
     /// Map from the legacy boolean control. `true` ≈ `High`, `false` ≈ `None`.
     pub fn from_bool(enabled: bool) -> Self {
-        if enabled {
-            Self::High
-        } else {
-            Self::None
-        }
+        if enabled { Self::High } else { Self::None }
     }
 
     /// Whether this effort is an explicit "disable".
@@ -1518,11 +1514,13 @@ mod error_classification_tests {
         assert!(LlmError::BackendUnavailable("ollama".into()).is_permanent());
         assert!(LlmError::ModelNotFound("qwen3.5:4b".into()).is_permanent());
         assert!(LlmError::InvalidInput("bad request".into()).is_permanent());
-        assert!(LlmError::ContextOverflow {
-            prompt_tokens: 10000,
-            max_context: 8000
-        }
-        .is_permanent());
+        assert!(
+            LlmError::ContextOverflow {
+                prompt_tokens: 10000,
+                max_context: 8000
+            }
+            .is_permanent()
+        );
         assert!(
             LlmError::Serialization(serde_json::from_str::<i32>("not a number").unwrap_err())
                 .is_permanent()
@@ -1531,50 +1529,66 @@ mod error_classification_tests {
 
     #[test]
     fn permanent_http_statuses() {
-        assert!(LlmError::Api {
-            status: 400,
-            body: "".into()
-        }
-        .is_permanent());
-        assert!(LlmError::Api {
-            status: 401,
-            body: "".into()
-        }
-        .is_permanent());
-        assert!(LlmError::Api {
-            status: 403,
-            body: "quota exhausted".into()
-        }
-        .is_permanent());
-        assert!(LlmError::Api {
-            status: 404,
-            body: "".into()
-        }
-        .is_permanent());
+        assert!(
+            LlmError::Api {
+                status: 400,
+                body: "".into()
+            }
+            .is_permanent()
+        );
+        assert!(
+            LlmError::Api {
+                status: 401,
+                body: "".into()
+            }
+            .is_permanent()
+        );
+        assert!(
+            LlmError::Api {
+                status: 403,
+                body: "quota exhausted".into()
+            }
+            .is_permanent()
+        );
+        assert!(
+            LlmError::Api {
+                status: 404,
+                body: "".into()
+            }
+            .is_permanent()
+        );
     }
 
     #[test]
     fn transient_http_statuses() {
-        assert!(!LlmError::Api {
-            status: 429,
-            body: "rate limited".into()
-        }
-        .is_permanent());
-        assert!(!LlmError::Api {
-            status: 500,
-            body: "".into()
-        }
-        .is_permanent());
-        assert!(!LlmError::Api {
-            status: 502,
-            body: "".into()
-        }
-        .is_permanent());
-        assert!(!LlmError::Api {
-            status: 503,
-            body: "".into()
-        }
-        .is_permanent());
+        assert!(
+            !LlmError::Api {
+                status: 429,
+                body: "rate limited".into()
+            }
+            .is_permanent()
+        );
+        assert!(
+            !LlmError::Api {
+                status: 500,
+                body: "".into()
+            }
+            .is_permanent()
+        );
+        assert!(
+            !LlmError::Api {
+                status: 502,
+                body: "".into()
+            }
+            .is_permanent()
+        );
+        assert!(
+            !LlmError::Api {
+                status: 503,
+                body: "".into()
+            }
+            .is_permanent()
+        );
     }
 
     #[test]

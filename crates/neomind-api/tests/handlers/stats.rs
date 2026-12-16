@@ -6,8 +6,8 @@
 //! small edge device is the number an operator is actually asking about.
 
 use axum::extract::State;
-use neomind_api::handlers::stats::get_system_stats_handler;
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::stats::get_system_stats_handler;
 
 async fn create_test_server_state() -> ServerState {
     crate::common::create_test_server_state().await

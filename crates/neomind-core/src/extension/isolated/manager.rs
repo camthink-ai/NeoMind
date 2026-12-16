@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use parking_lot::RwLock;
-use tokio::sync::broadcast;
 use tokio::sync::RwLock as AsyncRwLock;
+use tokio::sync::broadcast;
 
 use super::process::{IsolatedExtension, IsolatedExtensionConfig};
 use super::{IsolatedExtensionError, IsolatedResult};
@@ -422,7 +422,9 @@ impl IsolatedExtensionManager {
                             break;
                         }
                         // An extension died - check all extensions and restart dead ones
-                        tracing::warn!("Received extension death notification, checking for dead extensions...");
+                        tracing::warn!(
+                            "Received extension death notification, checking for dead extensions..."
+                        );
 
                         let extensions = self.extensions.read().await;
                         let dead_extensions: Vec<String> = extensions
@@ -998,10 +1000,9 @@ impl IsolatedExtensionManager {
                 "Extension not running on command execution, attempting lazy restart..."
             );
 
-            if let Some(restarted_isolated) = self.try_lazy_restart(id).await {
-                restarted_isolated.execute_command(command, args).await
-            } else {
-                result
+            match self.try_lazy_restart(id).await {
+                Some(restarted_isolated) => restarted_isolated.execute_command(command, args).await,
+                _ => result,
             }
         } else {
             result

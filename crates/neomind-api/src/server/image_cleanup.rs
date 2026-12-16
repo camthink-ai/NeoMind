@@ -88,10 +88,10 @@ fn collect_referenced_image_files_blocking(
                     }
                     if let Some(ref attachments) = msg.attachments {
                         for att in attachments {
-                            if let Some(url) = att.get("imageUrl").and_then(|v| v.as_str()) {
-                                if url.contains(MARKER) {
-                                    extract_image_refs(url, &mut referenced);
-                                }
+                            if let Some(url) = att.get("imageUrl").and_then(|v| v.as_str())
+                                && url.contains(MARKER)
+                            {
+                                extract_image_refs(url, &mut referenced);
                             }
                         }
                     }
@@ -100,14 +100,14 @@ fn collect_referenced_image_files_blocking(
         }
     }
 
-    if let Ok(record_store) = neomind_storage::AgentRecordStore::from_arc(agent_store.db()) {
-        if let Ok(specs) = record_store.list_specs() {
-            for spec in specs {
-                if let Ok(Some(memory)) = record_store.get_memory(&spec.id) {
-                    for record in &memory.journal.records {
-                        if record.outcome.contains(MARKER) {
-                            extract_image_refs(&record.outcome, &mut referenced);
-                        }
+    if let Ok(record_store) = neomind_storage::AgentRecordStore::from_arc(agent_store.db())
+        && let Ok(specs) = record_store.list_specs()
+    {
+        for spec in specs {
+            if let Ok(Some(memory)) = record_store.get_memory(&spec.id) {
+                for record in &memory.journal.records {
+                    if record.outcome.contains(MARKER) {
+                        extract_image_refs(&record.outcome, &mut referenced);
                     }
                 }
             }
@@ -324,10 +324,10 @@ fn collect_expired_files(
                 // lingering .tmp.* means a crash mid-write. Expire by mtime
                 // (the temp name has no parseable timestamp) and only when
                 // older than the cutoff, so an in-flight write is never touched.
-                if let Some(mtime_secs) = file_mtime_secs(&path) {
-                    if mtime_secs < cutoff_timestamp_secs {
-                        expired_files.push((path, mtime_secs));
-                    }
+                if let Some(mtime_secs) = file_mtime_secs(&path)
+                    && mtime_secs < cutoff_timestamp_secs
+                {
+                    expired_files.push((path, mtime_secs));
                 }
             } else {
                 // Timestamp-named files (save_image_binary: `<ts>[_<n>].<ext>`)
@@ -341,10 +341,10 @@ fn collect_expired_files(
                 // at first materialization, which is the correct expiry point.
                 let file_ts =
                     extract_timestamp_from_filename(&path).or_else(|| file_mtime_secs(&path));
-                if let Some(timestamp_secs) = file_ts {
-                    if timestamp_secs < cutoff_timestamp_secs {
-                        expired_files.push((path, timestamp_secs));
-                    }
+                if let Some(timestamp_secs) = file_ts
+                    && timestamp_secs < cutoff_timestamp_secs
+                {
+                    expired_files.push((path, timestamp_secs));
                 }
             }
         }

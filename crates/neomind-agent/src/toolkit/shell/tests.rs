@@ -75,24 +75,30 @@ mod basic_tests {
             hint("neomind device control --id eink-test render_text", error)
                 .starts_with("ID is a positional argument")
         );
-        assert!(hint(
-            "neomind device get --id=eink-test",
-            "error: unexpected argument '--id=eink-test' found"
-        )
-        .starts_with("ID is a positional argument"));
-        assert!(hint(
-            "neomind device get",
-            "error: the following required arguments were not provided:\n  <ID>"
-        )
-        .starts_with("ID is a positional argument"));
+        assert!(
+            hint(
+                "neomind device get --id=eink-test",
+                "error: unexpected argument '--id=eink-test' found"
+            )
+            .starts_with("ID is a positional argument")
+        );
+        assert!(
+            hint(
+                "neomind device get",
+                "error: the following required arguments were not provided:\n  <ID>"
+            )
+            .starts_with("ID is a positional argument")
+        );
         // Unrelated unexpected flag must NOT blindly claim "ID is positional"
         // (and avoids fighting with clap's in-process `usage_hint`).
-        assert!(ShellTool::recovery_hint(
-            "neomind rule create --bogus 1",
-            "",
-            "error: unexpected argument '--bogus' found",
-        )
-        .is_none());
+        assert!(
+            ShellTool::recovery_hint(
+                "neomind rule create --bogus 1",
+                "",
+                "error: unexpected argument '--bogus' found",
+            )
+            .is_none()
+        );
         // `action == "control" && is_not_found` is no longer shadowed by generic `is_not_found`.
         let ctrl_nf = hint(
             "neomind device control eink-test bad_command",
@@ -175,19 +181,26 @@ mod basic_tests {
 
     #[test]
     fn truncation_pipeline_splits_head_decorations() {
-        let (base, merge, stages) =
+        let (base, redirect, stages) =
             split_truncation_pipeline("neomind device list 2>&1 | head -100").unwrap();
         assert_eq!(base, "neomind device list");
-        assert!(merge);
+        assert_eq!(redirect, super::subprocess::StderrRedirect::MergeIntoStdout);
         assert_eq!(stages, vec![(TruncationOp::Head, 100)]);
+
+        let (base2, redirect2, stages2) =
+            split_truncation_pipeline("neomind widget get value-card 2>/dev/null | head -80")
+                .unwrap();
+        assert_eq!(base2, "neomind widget get value-card");
+        assert_eq!(redirect2, super::subprocess::StderrRedirect::Discard);
+        assert_eq!(stages2, vec![(TruncationOp::Head, 80)]);
     }
 
     #[test]
     fn truncation_pipeline_supports_n_form_and_composition() {
-        let (base, merge, stages) =
+        let (base, redirect, stages) =
             split_truncation_pipeline("neomind rule list | head -n 20 | tail -n 5").unwrap();
         assert_eq!(base, "neomind rule list");
-        assert!(!merge);
+        assert_eq!(redirect, super::subprocess::StderrRedirect::Keep);
         assert_eq!(
             stages,
             vec![(TruncationOp::Head, 20), (TruncationOp::Tail, 5)]
@@ -202,21 +215,30 @@ mod basic_tests {
 
     #[test]
     fn truncation_pipeline_passes_plain_commands_through() {
-        let (base, merge, stages) = split_truncation_pipeline("neomind device list").unwrap();
+        let (base, redirect, stages) = split_truncation_pipeline("neomind device list").unwrap();
         assert_eq!(base, "neomind device list");
-        assert!(!merge);
+        assert_eq!(redirect, super::subprocess::StderrRedirect::Keep);
         assert!(stages.is_empty());
     }
 
     #[test]
     fn truncation_applied_head_then_tail_in_order() {
-        let out = CommandOutput::plain(Some(0), "1\n2\n3\n4\n5".into(), String::new(), false);
+        let out = CommandOutput::plain(Some(0), "1\n2\n3\n4\n5".into(), "warn".into(), false);
         let out = apply_truncation_pipeline(
             out,
-            false,
+            super::subprocess::StderrRedirect::Keep,
             &[(TruncationOp::Head, 3), (TruncationOp::Tail, 2)],
         );
         assert_eq!(out.stdout, "2\n3");
+        assert_eq!(out.stderr, "warn");
+
+        let out_discard = apply_truncation_pipeline(
+            CommandOutput::plain(Some(0), "ok".into(), "noise".into(), false),
+            super::subprocess::StderrRedirect::Discard,
+            &[],
+        );
+        assert_eq!(out_discard.stdout, "ok");
+        assert_eq!(out_discard.stderr, "");
     }
 
     fn test_config() -> ShellConfig {
@@ -299,9 +321,10 @@ mod basic_tests {
         ] {
             assert_eq!(tool.execution_timeout(&args).unwrap().as_secs(), expected);
         }
-        assert!(tool
-            .execution_timeout(&serde_json::json!({"timeout":"invalid"}))
-            .is_err());
+        assert!(
+            tool.execution_timeout(&serde_json::json!({"timeout":"invalid"}))
+                .is_err()
+        );
         assert!(crate::toolkit::timeouts::shell_default().as_secs() > 70);
     }
 
@@ -354,10 +377,12 @@ mod basic_tests {
             .await
             .unwrap();
         assert!(result.data["timed_out"].as_bool().unwrap());
-        assert!(result.data["stderr"]
-            .as_str()
-            .unwrap()
-            .contains("timed out"));
+        assert!(
+            result.data["stderr"]
+                .as_str()
+                .unwrap()
+                .contains("timed out")
+        );
     }
 
     #[tokio::test]
@@ -884,11 +909,15 @@ mod dispatch_edge_tests {
             "neomind widget install /Users/x/Library/Application Support/com.neomind.neomind/data/frontend-components/device-info-widget",
         ));
         // Quotes around another argument do not repair the split path.
-        assert!(case(error,
-            "neomind widget install /Users/x/Library/Application Support/com.neomind.neomind/data/frontend-components/device-info-widget --label \"two words\""));
+        assert!(case(
+            error,
+            "neomind widget install /Users/x/Library/Application Support/com.neomind.neomind/data/frontend-components/device-info-widget --label \"two words\""
+        ));
         // Quoted and escaped paths remain a single parsed argument.
-        assert!(!case(error,
-            "neomind widget install \"/Users/x/Library/Application Support/com.neomind.neomind/data/frontend-components/device-info-widget\""));
+        assert!(!case(
+            error,
+            "neomind widget install \"/Users/x/Library/Application Support/com.neomind.neomind/data/frontend-components/device-info-widget\""
+        ));
         assert!(!case(
             error,
             r"neomind widget install /Users/x/Library/Application\ Support/com.neomind.neomind/data/frontend-components/device-info-widget"
@@ -975,22 +1004,28 @@ mod dispatch_edge_tests {
             "zsh:cd:2: no such file or directory: Support/com.neomind.neomind/data",
         )
         .is_some());
-        assert!(subprocess_split_path_hint(
-            "bash /Users/me/Library/Application Support/com.neomind.neomind/data/collect.sh",
-            "/Users/me/Library/Application: /Users/me/Library/Application: is a directory",
-        )
-        .is_some());
+        assert!(
+            subprocess_split_path_hint(
+                "bash /Users/me/Library/Application Support/com.neomind.neomind/data/collect.sh",
+                "/Users/me/Library/Application: /Users/me/Library/Application: is a directory",
+            )
+            .is_some()
+        );
         // Real macOS /bin/zsh cd errors + final-segment space splits.
-        assert!(subprocess_split_path_hint(
-            "cd /Users/me/Library/Application Support/com.neomind.neomind/data",
-            "zsh:cd:1: too many arguments",
-        )
-        .is_some());
-        assert!(subprocess_split_path_hint(
-            "cd /Users/me/Library/Application Support",
-            "zsh:cd:1: string not in pwd: /Users/me/Library/Application",
-        )
-        .is_some());
+        assert!(
+            subprocess_split_path_hint(
+                "cd /Users/me/Library/Application Support/com.neomind.neomind/data",
+                "zsh:cd:1: too many arguments",
+            )
+            .is_some()
+        );
+        assert!(
+            subprocess_split_path_hint(
+                "cd /Users/me/Library/Application Support",
+                "zsh:cd:1: string not in pwd: /Users/me/Library/Application",
+            )
+            .is_some()
+        );
         assert!(subprocess_split_path_hint(
             "python3 /Users/me/Desktop/my script.py",
             "python3: can't open file '/Users/me/Desktop/my': [Errno 2] No such file or directory",
@@ -1001,11 +1036,13 @@ mod dispatch_edge_tests {
             "bash: /Users/me/Library/Application Support/com.neomind.neomind/data/collect.sh: No such file or directory",
         )
         .is_none());
-        assert!(subprocess_split_path_hint(
-            "cp /tmp/source.txt /tmp/dest.txt",
-            "cp: /tmp/source.txt: No such file or directory",
-        )
-        .is_none());
+        assert!(
+            subprocess_split_path_hint(
+                "cp /tmp/source.txt /tmp/dest.txt",
+                "cp: /tmp/source.txt: No such file or directory",
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1329,10 +1366,10 @@ mod dispatch_edge_tests {
                 }
                 // Drop a trailing `# comment`, but only when the `#` is outside
                 // quotes — a `#` inside a prompt is text.
-                if let Some(at) = full.find(" #") {
-                    if full[..at].matches('"').count().is_multiple_of(2) {
-                        full.truncate(at);
-                    }
+                if let Some(at) = full.find(" #")
+                    && full[..at].matches('"').count().is_multiple_of(2)
+                {
+                    full.truncate(at);
                 }
                 let full = full.trim().to_string();
                 if !full.starts_with("neomind ") {
@@ -1372,15 +1409,15 @@ mod nm247_structured_params_tests {
         validate_extension_params_sources,
     };
     use neomind_core::extension::{
-        begin_instance_generation, classify_and_bind_chat_invoke, invalidate_instance_capability,
         CommandEffect, ExtensionCommand, ExtensionCommandSnapshot, MetricDataType,
-        ParameterDefinition,
+        ParameterDefinition, begin_instance_generation, classify_and_bind_chat_invoke,
+        invalidate_instance_capability,
     };
     use serde_json::json;
 
     fn publish(id: &str) {
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let get = ExtensionCommand {
             name: "get_weather".into(),
             display_name: "Get Weather".into(),
@@ -1401,7 +1438,7 @@ mod nm247_structured_params_tests {
             execution: None,
             ..Default::default()
         };
-        ExtensionCommandSnapshot::build(id, "2.14.0", None, vec![get], gen)
+        ExtensionCommandSnapshot::build(id, "2.14.0", None, vec![get], generation)
             .publish_capabilities()
             .unwrap();
     }
@@ -1636,6 +1673,122 @@ mod nm247_structured_params_tests {
         assert!(err.contains("conflict"), "{err}");
     }
 
+    #[tokio::test]
+    async fn empty_params_does_not_inject_body_and_components_placeholder_normalizes() {
+        // 1. Empty `params: {}` or `params: null` on rule update fast-path flags
+        // must NOT inject `--body {}` (which causes clap mutually_exclusive errors).
+        for empty_val in [json!({}), serde_json::Value::Null] {
+            let args = json!({
+                "command": "neomind rule update r1 --trigger-device d1 --metric m1 --operator greater_than --threshold 10",
+                "params": empty_val,
+            });
+            validate_extension_params_sources(&args)
+                .expect("empty params on rule update must be allowed");
+            if let Some(ctx) = extension_invoke_host_context_from_args(&args) {
+                let argv = vec![
+                    "neomind".into(),
+                    "rule".into(),
+                    "update".into(),
+                    "r1".into(),
+                    "--trigger-device".into(),
+                    "d1".into(),
+                ];
+                let out =
+                    neomind_cli_ops::dispatch::with_extension_invoke_host_context(ctx, async {
+                        inject_structured_json_argv(argv)
+                    })
+                    .await
+                    .expect("empty params should not inject");
+                assert!(
+                    !out.iter().any(|t| t == "--body"),
+                    "must not inject --body: {out:?}"
+                );
+            }
+        }
+
+        // 2. `params: {"--components": "[{\"id\":\"w1\",\"type\":\"value-card\"}]"}`
+        // must validate and inject the unwrapped JSON array.
+        let wrapped_str_args = json!({
+            "command": "neomind dashboard add-components d1",
+            "params": {"--components": "[{\"id\":\"w1\",\"type\":\"value-card\"}]"},
+        });
+        validate_extension_params_sources(&wrapped_str_args)
+            .expect("stringified array under --components key must pass");
+        let ctx_w = extension_invoke_host_context_from_args(&wrapped_str_args).expect("host ctx");
+        let out_w = neomind_cli_ops::dispatch::with_extension_invoke_host_context(ctx_w, async {
+            inject_structured_json_argv(vec![
+                "neomind".into(),
+                "dashboard".into(),
+                "add-components".into(),
+                "d1".into(),
+            ])
+        })
+        .await
+        .expect("inject unwrapped components array");
+        assert_eq!(out_w[4], "--components");
+        assert!(
+            out_w[5].starts_with('['),
+            "must inject unwrapped array: {out_w:?}"
+        );
+
+        // 3. Empty CLI placeholder `--components []` + non-empty `params` array is accepted.
+        let placeholder_args = json!({
+            "command": "neomind dashboard add-components d1 --components \"[]\"",
+            "params": [{"id": "w1", "type": "value-card"}],
+        });
+        validate_extension_params_sources(&placeholder_args)
+            .expect("empty --components placeholder with non-empty params must be allowed");
+    }
+
+    #[tokio::test]
+    async fn dashboard_update_component_unwraps_wrapped_set_params() {
+        for wrapped_params in [
+            json!({"set": {"data_source": {"type": "telemetry", "source": "device", "id": "freezer-c-02", "field": "temp_cal"}}}),
+            json!({"set": "{\"data_source\":{\"type\":\"telemetry\",\"source\":\"device\",\"id\":\"freezer-c-02\",\"field\":\"temp_cal\"}}"}),
+            json!({"component_id": "w-1", "set": {"title": "New"}}),
+            json!({"title": "New", "data_source": {"type": "telemetry", "source": "device", "id": "freezer-c-02", "field": "temp_cal"}}),
+        ] {
+            let args = json!({
+                "command": "neomind dashboard update-component d1 --component-id w-1",
+                "params": wrapped_params,
+            });
+            validate_extension_params_sources(&args)
+                .expect("update-component with wrapped or unwrapped set params must pass");
+            let ctx = extension_invoke_host_context_from_args(&args).expect("host ctx");
+            let out = neomind_cli_ops::dispatch::with_extension_invoke_host_context(ctx, async {
+                inject_structured_json_argv(vec![
+                    "neomind".into(),
+                    "dashboard".into(),
+                    "update-component".into(),
+                    "d1".into(),
+                    "--component-id".into(),
+                    "w-1".into(),
+                ])
+            })
+            .await
+            .expect("inject unwrapped set payload");
+            assert_eq!(out[6], "--set");
+            let injected: serde_json::Value =
+                serde_json::from_str(&out[7]).expect("injected --set must be JSON");
+            assert!(
+                injected.get("set").is_none(),
+                "injected --set must unwrap outer set wrapper: {injected}"
+            );
+            assert!(
+                injected.get("data_source").is_some() || injected.get("title").is_some(),
+                "injected --set must retain inner widget patch: {injected}"
+            );
+        }
+
+        // Matching CLI `--set '{...}'` + wrapped `params: {"set": {...}}` is accepted cleanly.
+        let matching_args = json!({
+            "command": "neomind dashboard update-component d1 --component-id w-1 --set '{\"title\":\"New\"}'",
+            "params": {"set": {"title": "New"}},
+        });
+        validate_extension_params_sources(&matching_args)
+            .expect("matching --set and wrapped params.set must be accepted without conflict");
+    }
+
     #[test]
     fn classify_shell_strips_host_meta_and_respects_structured_params() {
         // Read-only query with leaked _new_operation inside command must stay read_query
@@ -1682,6 +1835,24 @@ mod nm247_structured_params_tests {
         assert!(
             !cfg_write.read_only,
             "extension config with params must be Mutating: {cfg_write:?}"
+        );
+
+        let help_dev_write = classify_shell_capability_with_args(
+            "neomind device write-metric --help 2>/dev/null | head -80",
+            &json!({}),
+        );
+        assert!(
+            help_dev_write.read_only,
+            "device write-metric --help 2>/dev/null | head -80 must be RO: {help_dev_write:?}"
+        );
+
+        let widget_read_devnull = classify_shell_capability_with_args(
+            "neomind widget get value-card --format json 2>/dev/null | head -80",
+            &json!({}),
+        );
+        assert!(
+            widget_read_devnull.read_only,
+            "widget get 2>/dev/null | head -80 must be RO: {widget_read_devnull:?}"
         );
     }
 
@@ -1840,9 +2011,10 @@ mod nm247_structured_params_tests {
                 .and_then(|v| v.as_str()),
             Some(op.as_str())
         );
-        assert!(args
-            .get(crate::agent::task_continuity::HOST_ATTACH_ERROR_ARG)
-            .is_none());
+        assert!(
+            args.get(crate::agent::task_continuity::HOST_ATTACH_ERROR_ARG)
+                .is_none()
+        );
         invalidate_instance_capability(id);
     }
 
@@ -1860,9 +2032,11 @@ mod nm247_structured_params_tests {
             .prepared_operation_id
             .expect("structured params must mint");
         let mut canon = crate::agent::task_continuity::canonicalize_tool_arguments("shell", &args);
-        assert!(canon
-            .get(crate::agent::task_continuity::HOST_PREPARED_OPERATION_ARG)
-            .is_none());
+        assert!(
+            canon
+                .get(crate::agent::task_continuity::HOST_PREPARED_OPERATION_ARG)
+                .is_none()
+        );
         crate::agent::task_continuity::restore_host_prepared_carriage(&args, &mut canon);
         assert_eq!(
             canon
@@ -1911,16 +2085,16 @@ mod nm247_structured_params_tests {
 mod prepared_invoke_bind_tests {
     use super::bind_extension_invoke_prepared_token;
     use neomind_core::extension::{
-        begin_instance_generation, classify_and_bind_chat_invoke, invalidate_instance_capability,
-        peek_prepared_invoke, CommandEffect, ExtensionCommand, ExtensionCommandSnapshot,
-        MetricDataType, ParameterDefinition,
+        CommandEffect, ExtensionCommand, ExtensionCommandSnapshot, MetricDataType,
+        ParameterDefinition, begin_instance_generation, classify_and_bind_chat_invoke,
+        invalidate_instance_capability, peek_prepared_invoke,
     };
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn publish(id: &str, effect: CommandEffect) {
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let get = ExtensionCommand {
             name: "get_weather".into(),
             display_name: "Get Weather".into(),
@@ -1941,7 +2115,7 @@ mod prepared_invoke_bind_tests {
             execution: None,
             ..Default::default()
         };
-        ExtensionCommandSnapshot::build(id, "2.14.0", None, vec![get], gen)
+        ExtensionCommandSnapshot::build(id, "2.14.0", None, vec![get], generation)
             .publish_capabilities()
             .unwrap();
     }
@@ -2169,7 +2343,7 @@ mod p0_2_envelope_help_session_tests {
     use super::*;
     use crate::agent::task_continuity::outcome_is_pre_submission_rejection;
     use crate::toolkit::registry::ToolRegistryBuilder;
-    use crate::toolkit::tool::{effective_success, Tool};
+    use crate::toolkit::tool::{Tool, effective_success};
     use serde_json::json;
 
     fn enabled_shell_config() -> ShellConfig {
@@ -2399,15 +2573,18 @@ mod p0_2_envelope_help_session_tests {
     impl ApiBaseEnvGuard {
         fn set(url: &str) -> Self {
             let prev = std::env::var_os("NEOMIND_API_BASE");
-            std::env::set_var("NEOMIND_API_BASE", url);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_API_BASE", url) };
             Self(prev)
         }
     }
     impl Drop for ApiBaseEnvGuard {
         fn drop(&mut self) {
             match &self.0 {
-                Some(v) => std::env::set_var("NEOMIND_API_BASE", v),
-                None => std::env::remove_var("NEOMIND_API_BASE"),
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                Some(v) => unsafe { std::env::set_var("NEOMIND_API_BASE", v) },
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                None => unsafe { std::env::remove_var("NEOMIND_API_BASE") },
             }
         }
     }
@@ -2746,19 +2923,16 @@ mod p0_2_envelope_help_session_tests {
                     }
                     if let Some(t) = trimmed.strip_prefix("- tool:") {
                         current_tool = Some(t.trim().to_string());
-                    } else if let Some(rest) = trimmed.strip_prefix("actions:") {
-                        if let Some(domain) = current_tool.as_deref() {
-                            if let Some(valid) = domain_subcommands.get(domain) {
-                                let list =
-                                    rest.trim().trim_start_matches('[').trim_end_matches(']');
-                                for act in list.split(',').map(str::trim).filter(|s| !s.is_empty())
-                                {
-                                    if !valid.contains(act) {
-                                        failures.push(format!(
+                    } else if let Some(rest) = trimmed.strip_prefix("actions:")
+                        && let Some(domain) = current_tool.as_deref()
+                        && let Some(valid) = domain_subcommands.get(domain)
+                    {
+                        let list = rest.trim().trim_start_matches('[').trim_end_matches(']');
+                        for act in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            if !valid.contains(act) {
+                                failures.push(format!(
                                             "{file}:{line_no} tool_target `{domain}` action `{act}` does not exist in Args::command()"
                                         ));
-                                    }
-                                }
                             }
                         }
                     }
@@ -2872,7 +3046,9 @@ mod p0_2_envelope_help_session_tests {
         );
         assert_eq!(
             norm("neomind --json rule disable --param id=r-123"),
-            vec!["neomind", "--json", "rule", "disable", "--param", "id=r-123"]
+            vec![
+                "neomind", "--json", "rule", "disable", "--param", "id=r-123"
+            ]
         );
         assert_eq!(
             norm("neomind rule disable --id r-123 --param enabled=false"),
@@ -3299,11 +3475,13 @@ mod p0_2_envelope_help_session_tests {
         }
 
         // Non-space argument after existing-extension file path must not trigger split-path false positive.
-        assert!(subprocess_split_path_hint(
-            "python3 /app/script.py status",
-            "python3: can't open file '/app/script.py': [Errno 2] No such file or directory"
-        )
-        .is_none());
+        assert!(
+            subprocess_split_path_hint(
+                "python3 /app/script.py status",
+                "python3: can't open file '/app/script.py': [Errno 2] No such file or directory"
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -3377,36 +3555,46 @@ mod p0_2_envelope_help_session_tests {
         // Security & specificity guards for `subprocess_missing_path_hint`:
         std::fs::write(tmp.path().join(".jwt_secret"), "secret").unwrap();
         std::fs::write(tmp.path().join("telemetry.redb"), "db").unwrap();
-        assert!(subprocess_missing_path_hint(
-            "cat .jwt_secret",
-            "cat: .jwt_secret: No such file or directory",
-            tmp.path()
-        )
-        .is_none());
-        assert!(subprocess_missing_path_hint(
-            "ls telemetry.redb",
-            "ls: telemetry.redb: No such file or directory",
-            tmp.path()
-        )
-        .is_none());
-        assert!(subprocess_missing_path_hint(
-            "cat ../../../etc/passwd",
-            "cat: ../../../etc/passwd: No such file or directory",
-            tmp.path()
-        )
-        .is_none());
-        assert!(subprocess_missing_path_hint(
-            "python3 calc_crc.py /missing/input.csv",
-            "No such file or directory: '/missing/input.csv'",
-            tmp.path()
-        )
-        .is_none());
-        assert!(subprocess_missing_path_hint(
-            "ls /workspace_backup",
-            "ls: /workspace_backup: No such file or directory",
-            tmp.path()
-        )
-        .is_none());
+        assert!(
+            subprocess_missing_path_hint(
+                "cat .jwt_secret",
+                "cat: .jwt_secret: No such file or directory",
+                tmp.path()
+            )
+            .is_none()
+        );
+        assert!(
+            subprocess_missing_path_hint(
+                "ls telemetry.redb",
+                "ls: telemetry.redb: No such file or directory",
+                tmp.path()
+            )
+            .is_none()
+        );
+        assert!(
+            subprocess_missing_path_hint(
+                "cat ../../../etc/passwd",
+                "cat: ../../../etc/passwd: No such file or directory",
+                tmp.path()
+            )
+            .is_none()
+        );
+        assert!(
+            subprocess_missing_path_hint(
+                "python3 calc_crc.py /missing/input.csv",
+                "No such file or directory: '/missing/input.csv'",
+                tmp.path()
+            )
+            .is_none()
+        );
+        assert!(
+            subprocess_missing_path_hint(
+                "ls /workspace_backup",
+                "ls: /workspace_backup: No such file or directory",
+                tmp.path()
+            )
+            .is_none()
+        );
 
         // Every CLI-backed builtin skill ID resolves to a valid domain when misused as CLI domain.
         let reg = crate::skills::SkillRegistry::load_all(None);
@@ -3475,8 +3663,621 @@ mod p0_2_envelope_help_session_tests {
             .await
             .expect("bare <placeholder> command intercepted cleanly without /bin/sh");
         assert_eq!(placeholder_err.exit_code, Some(2));
-        assert!(placeholder_err
-            .stderr
-            .contains("angle-bracket placeholders"));
+        assert!(
+            placeholder_err
+                .stderr
+                .contains("angle-bracket placeholders")
+        );
+    }
+
+    #[test]
+    fn classify_shell_allows_readonly_network_diagnostics_and_rejects_mutations() {
+        assert!(is_proven_readonly_host_shell("ip -br addr && ip neigh"));
+        assert!(is_proven_readonly_host_shell("ss -tlnp"));
+        assert!(is_proven_readonly_host_shell("ping -c 3 192.168.93.1"));
+        assert!(is_proven_readonly_host_shell(
+            "timeout 10 ping -c 1 192.168.93.1"
+        ));
+        assert!(is_proven_readonly_host_shell("stdbuf -oL ls -la /tmp"));
+        assert!(is_proven_readonly_host_shell("sed -n '1,5p' /tmp/a.log"));
+
+        assert!(!is_proven_readonly_host_shell("ip link set eth0 down"));
+        assert!(!is_proven_readonly_host_shell(
+            "ip addr add 10.0.0.2/24 dev eth0"
+        ));
+        assert!(!is_proven_readonly_host_shell("sed -i 's/a/b/g' /tmp/a"));
+        assert!(!is_proven_readonly_host_shell("sed -ni 's/a/b/p' /tmp/a"));
+        assert!(!is_proven_readonly_host_shell("timeout 5 rm -rf /tmp/x"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_command_preserves_partial_output_on_timeout_and_streams_live() {
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 1,
+            max_output_chars: 10000,
+        });
+        let chunks = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let chunks_sink = std::sync::Arc::clone(&chunks);
+        let sink: LiveOutputCallback = std::sync::Arc::new(move |stream, chunk| {
+            chunks_sink
+                .lock()
+                .unwrap()
+                .push((stream.to_string(), chunk.to_string()));
+        });
+
+        let out = with_live_output_sink(sink, async {
+            tool.execute_command(
+                "sh -c 'echo PARTIAL_LINE_1; sleep 5'",
+                None,
+                std::time::Duration::from_secs(1),
+            )
+            .await
+        })
+        .await
+        .expect("timed out command still returns CommandOutput");
+
+        assert!(out.timed_out, "expected timed_out=true");
+        assert!(out.exit_code.is_none());
+        assert!(
+            out.stdout.contains("PARTIAL_LINE_1"),
+            "partial stdout must survive timeout, got: {:?}",
+            out.stdout
+        );
+        assert!(
+            out.stderr.contains("Command timed out"),
+            "stderr should note timeout, got: {:?}",
+            out.stderr
+        );
+        let captured = chunks.lock().unwrap();
+        let joined: String = captured
+            .iter()
+            .filter(|(s, _)| s == "stdout")
+            .map(|(_, c)| c.as_str())
+            .collect();
+        assert!(
+            joined.contains("PARTIAL_LINE_1"),
+            "live sink should receive chunk before timeout exit, got: {joined:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn soft_handoff_keeps_shell_schema_static_and_supports_legacy_task_fallback() {
+        let tm = std::sync::Arc::new(tasks::SessionTaskManager::with_timeouts(
+            std::time::Duration::from_millis(250),
+            std::time::Duration::from_secs(15),
+        ));
+        let base = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 5,
+            max_output_chars: 10000,
+        });
+        base.set_task_manager(std::sync::Arc::clone(&tm));
+        let tool = base.for_chat_session("sess-bg-test");
+
+        let task_base = crate::toolkit::TaskTool::with_max_output_chars(10000);
+        task_base.set_task_manager(std::sync::Arc::clone(&tm));
+        let task_tool = task_base.for_chat_session("sess-bg-test");
+
+        // Before any background task, schema has only the 5 standard fields and required=["command"].
+        let initial_schema = tool.parameters();
+        assert_eq!(initial_schema["properties"].as_object().unwrap().len(), 5);
+        assert!(initial_schema["properties"].get("task_id").is_none());
+        assert_eq!(initial_schema["required"], serde_json::json!(["command"]));
+
+        // Capability classification for task actions is always ReadOnly.
+        let cap = classify_shell_capability_with_args(
+            "",
+            &serde_json::json!({ "task_id": "t1", "task_action": "wait" }),
+        );
+        assert_eq!(
+            cap.retry_policy,
+            crate::agent::task_continuity::RetryPolicy::AlwaysSafe
+        );
+
+        // Execute a command exceeding the 250ms soft handoff threshold.
+        let handoff = tool
+            .execute(serde_json::json!({
+                "command": "sh -c 'echo STEP_1; sleep 0.7; echo STEP_2'",
+                "timeout": 5
+            }))
+            .await
+            .expect("soft handoff should succeed");
+        assert!(handoff.success);
+        assert_eq!(handoff.data["status"], "running");
+        assert_eq!(handoff.data["background"], true);
+        let task_id = handoff.data["task_id"].as_str().unwrap().to_string();
+        assert_eq!(task_id, "t1");
+
+        // While background task exists, shell schema MUST remain strictly 5 fields.
+        let active_schema = tool.parameters();
+        assert_eq!(active_schema["properties"].as_object().unwrap().len(), 5);
+        assert!(active_schema["properties"].get("task_id").is_none());
+        assert!(active_schema["properties"].get("task_action").is_none());
+        assert_eq!(active_schema["required"], serde_json::json!(["command"]));
+
+        // TaskTool inspects and waits cleanly.
+        let listed = task_tool
+            .execute(serde_json::json!({ "action": "list" }))
+            .await
+            .expect("task list should succeed");
+        assert_eq!(listed.data["running_count"], 1);
+
+        // Wait via dedicated TaskTool (or legacy ShellTool task_action=wait fallback).
+        let waited = task_tool
+            .execute(serde_json::json!({
+                "action": "wait",
+                "task_id": task_id,
+                "wait_seconds": 5
+            }))
+            .await
+            .expect("task wait should succeed");
+        assert_eq!(waited.data["status"], "completed");
+        assert_eq!(waited.data["exit_code"], 0);
+        let out_str = waited.data["stdout"].as_str().unwrap_or("");
+        assert!(
+            out_str.contains("STEP_2"),
+            "expected STEP_2 after handoff, got {out_str:?}"
+        );
+
+        // Legacy ShellTool fallback also remains functional.
+        let legacy_status = tool
+            .execute(serde_json::json!({
+                "task_id": task_id,
+                "task_action": "status"
+            }))
+            .await
+            .expect("legacy shell fallback should succeed");
+        assert_eq!(legacy_status.data["task_id"], "t1");
+
+        let after_schema = tool.parameters();
+        assert_eq!(after_schema["properties"].as_object().unwrap().len(), 5);
+        assert!(after_schema["properties"].get("task_id").is_none());
+        assert_eq!(after_schema["required"], serde_json::json!(["command"]));
+    }
+
+    #[test]
+    fn decode_utf8_streaming_handles_split_chinese_and_invalid_bytes() {
+        let sample = "你好，世界！后台日志输出。".as_bytes();
+        let mut carry = Vec::new();
+        let mut out = String::new();
+        // Feed 2 bytes at a time so 3-byte Chinese characters split across chunks.
+        for chunk in sample.chunks(2) {
+            super::exec::decode_utf8_streaming(&mut carry, chunk, &mut out);
+        }
+        super::exec::flush_utf8_carry(&mut carry, &mut out);
+        assert_eq!(out, "你好，世界！后台日志输出。");
+        assert!(!out.contains('\u{FFFD}'));
+
+        // Genuine invalid UTF-8 byte produces one replacement char without corrupting neighbors.
+        let mut bad_carry = Vec::new();
+        let mut bad_out = String::new();
+        super::exec::decode_utf8_streaming(&mut bad_carry, &[b'a', 0xFF], &mut bad_out);
+        super::exec::decode_utf8_streaming(&mut bad_carry, "中".as_bytes(), &mut bad_out);
+        super::exec::flush_utf8_carry(&mut bad_carry, &mut bad_out);
+        assert_eq!(bad_out, "a\u{FFFD}中");
+    }
+
+    #[tokio::test]
+    async fn zero_timeout_rejected_and_explicit_timeout_caps_background_ttl() {
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10000,
+        });
+        let err_num = tool
+            .execute(serde_json::json!({ "command": "echo hi", "timeout": 0 }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err_num, ToolError::InvalidArguments(_)));
+
+        let err_str = tool
+            .execute(serde_json::json!({ "command": "echo hi", "timeout": "0" }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err_str, ToolError::InvalidArguments(_)));
+
+        #[cfg(unix)]
+        {
+            let tm = std::sync::Arc::new(tasks::SessionTaskManager::with_timeouts(
+                std::time::Duration::from_millis(80),
+                std::time::Duration::from_secs(30),
+            ));
+            let base = ShellTool::new(ShellConfig {
+                enabled: true,
+                timeout_secs: 5,
+                max_output_chars: 10000,
+            });
+            base.set_task_manager(std::sync::Arc::clone(&tm));
+            let bg_tool = base.for_chat_session("sess-explicit-ttl");
+
+            let handoff = bg_tool
+                .execute(serde_json::json!({
+                    "command": "sleep 10",
+                    "timeout": 1
+                }))
+                .await
+                .expect("explicit 1s > 80ms hands off to background");
+            let task_id = handoff.data["task_id"].as_str().unwrap().to_string();
+
+            // Wait slightly past explicit 1s deadline — task must already be timed_out
+            // rather than waiting for tm.max_ttl() (30s).
+            let waited = bg_tool
+                .execute(serde_json::json!({
+                    "task_id": task_id,
+                    "task_action": "wait",
+                    "wait_seconds": 3
+                }))
+                .await
+                .expect("wait completes near explicit 1s timeout");
+            assert_eq!(waited.data["status"], "timed_out");
+            tm.stop_all_for_session("sess-explicit-ttl").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_task_action_returns_structured_lost_status_for_missing_task() {
+        let tm = std::sync::Arc::new(tasks::SessionTaskManager::with_timeouts(
+            std::time::Duration::from_millis(80),
+            std::time::Duration::from_secs(10),
+        ));
+        let base = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 5,
+            max_output_chars: 10000,
+        });
+        base.set_task_manager(std::sync::Arc::clone(&tm));
+        let tool = base.for_chat_session("sess-lost");
+
+        let out = tool
+            .execute(serde_json::json!({
+                "task_id": "t99",
+                "task_action": "wait"
+            }))
+            .await
+            .expect("missing task should return structured lost status");
+        assert!(out.success);
+        assert_eq!(out.data["task_id"], "t99");
+        assert_eq!(out.data["status"], "lost");
+        assert!(
+            out.data["note"]
+                .as_str()
+                .unwrap_or("")
+                .contains("restarted")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn explicit_timeout_above_max_ttl_is_not_clipped_to_default_max_ttl() {
+        let tm = std::sync::Arc::new(tasks::SessionTaskManager::with_timeouts(
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(200),
+        ));
+        let base = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 5,
+            max_output_chars: 10000,
+        });
+        base.set_task_manager(std::sync::Arc::clone(&tm));
+        let tool = base.for_chat_session("sess-long-explicit");
+
+        let handoff = tool
+            .execute(serde_json::json!({
+                "command": "sleep 0.5 && echo SURVIVED_200MS",
+                "timeout": 2
+            }))
+            .await
+            .expect("hands off to background");
+        let task_id = handoff.data["task_id"].as_str().unwrap().to_string();
+
+        let waited = tool
+            .execute(serde_json::json!({
+                "task_id": task_id,
+                "task_action": "wait",
+                "wait_seconds": 3
+            }))
+            .await
+            .expect(
+                "explicit 2s timeout must let 500ms command finish despite 200ms default max_ttl",
+            );
+        assert_eq!(waited.data["status"], "completed");
+        assert!(
+            waited.data["stdout"]
+                .as_str()
+                .unwrap_or("")
+                .contains("SURVIVED_200MS")
+        );
+        tm.stop_all_for_session("sess-long-explicit").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn task_command_misuse_is_intercepted_and_json_handoff_note_emitted() {
+        let tm = std::sync::Arc::new(tasks::SessionTaskManager::with_timeouts(
+            std::time::Duration::from_millis(80),
+            std::time::Duration::from_secs(10),
+        ));
+        let base = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10000,
+        });
+        base.set_task_manager(std::sync::Arc::clone(&tm));
+        let tool = base.for_chat_session("sess-misuse");
+
+        let cap = classify_shell_capability_with_args("task_id", &serde_json::json!({}));
+        assert!(cap.read_only);
+
+        let handoff = tool
+            .execute(serde_json::json!({
+                "command": "sh -c 'sleep 0.4; echo MISUSE_OK'",
+                "timeout": 5
+            }))
+            .await
+            .expect("soft handoff should succeed");
+        assert_eq!(handoff.data["task_id"], "t1");
+        let note = handoff.data["note"].as_str().unwrap_or("");
+        assert!(note.contains("Do NOT re-run"));
+        assert!(note.contains("call `task`"));
+        assert!(note.contains("\"task_id\": \"t1\""));
+
+        let err = tool
+            .execute(serde_json::json!({ "command": "task_id" }))
+            .await
+            .unwrap_err();
+        match err {
+            ToolError::InvalidArguments(msg) => {
+                assert!(msg.contains("Active background tasks: t1"));
+                assert!(msg.contains("dedicated `task` tool"));
+                assert!(msg.contains("\"task_id\": \"t1\""));
+            }
+            other => panic!("expected InvalidArguments, got {other:?}"),
+        }
+        let err_action = tool
+            .execute(serde_json::json!({ "command": "task_action" }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err_action, ToolError::InvalidArguments(_)));
+
+        for form in [
+            "t1",
+            "status t1",
+            "task_id=t1",
+            "shell(task_id=\"t1\", task_action=\"status\")",
+        ] {
+            let res = tool
+                .execute(serde_json::json!({ "command": form }))
+                .await
+                .unwrap_or_else(|e| panic!("form {form:?} should dispatch cleanly: {e:?}"));
+            assert_eq!(res.data["task_id"], "t1");
+        }
+
+        let dup = tool
+            .execute(serde_json::json!({
+                "command": "sh -c 'sleep 0.4; echo MISUSE_OK'",
+                "timeout": 5
+            }))
+            .await
+            .expect("duplicate running command should short-circuit");
+        assert_eq!(dup.data["already_running"], true);
+        assert_eq!(dup.data["task_id"], "t1");
+        assert_eq!(tm.list_running("sess-misuse").len(), 1);
+
+        let normal = tool
+            .execute(serde_json::json!({ "command": "echo t1" }))
+            .await
+            .expect("echo t1 runs normally");
+        assert_eq!(normal.data["exit_code"], 0);
+        assert!(normal.data["stdout"].as_str().unwrap_or("").contains("t1"));
+
+        let unknown_tid = tool
+            .execute(serde_json::json!({ "command": "t99" }))
+            .await
+            .expect("unknown t99 falls through to shell");
+        assert_ne!(unknown_tid.data["exit_code"], 0);
+
+        let waited = tool
+            .execute(serde_json::json!({ "command": "wait t1", "wait_seconds": 5 }))
+            .await
+            .expect("wait t1 dispatches cleanly");
+        assert_eq!(waited.data["status"], "completed");
+        assert!(
+            waited.data["stdout"]
+                .as_str()
+                .unwrap_or("")
+                .contains("MISUSE_OK")
+        );
+
+        tm.stop_all_for_session("sess-misuse").await;
+    }
+
+    #[test]
+    fn spill_truncated_output_skips_small_and_writes_oversized() {
+        let (small_out, small_err, small_path) =
+            super::subprocess::spill_truncated_output("hello", "", 100);
+        assert_eq!(small_out, "hello");
+        assert_eq!(small_err, "");
+        assert!(small_path.is_none());
+
+        let mut big = String::new();
+        for i in 1..=300 {
+            if i == 150 {
+                big.push_str("NEEDLE_IN_THE_MIDDLE_4921\n");
+            } else {
+                big.push_str(&format!(
+                    "line {i:04} filler payload for truncation check\n"
+                ));
+            }
+        }
+        let (trunc_out, _trunc_err, spill_path) =
+            super::subprocess::spill_truncated_output(&big, "", 600);
+        let path = spill_path.expect("oversized output must write spill file");
+        assert!(path.is_file());
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("NEEDLE_IN_THE_MIDDLE_4921"));
+        assert!(trunc_out.contains("full output"));
+        assert!(trunc_out.contains(&path.display().to_string()));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn shell_tool_exposes_full_output_path_when_truncated() {
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 600,
+        });
+        let res = tool
+            .execute(serde_json::json!({
+                "command": "python3 -c \"for i in range(1, 201): print('MID_NEEDLE_77' if i == 100 else f'row={i:03d} telemetry nominal payload')\""
+            }))
+            .await
+            .expect("oversized shell output succeeds");
+        assert_eq!(res.data["exit_code"], 0);
+        let full_path = res.data["full_output_path"]
+            .as_str()
+            .expect("full_output_path present when stdout exceeds max_output_chars");
+        let saved = std::fs::read_to_string(full_path).unwrap();
+        assert!(saved.contains("MID_NEEDLE_77"));
+        assert!(
+            res.data["stdout"]
+                .as_str()
+                .unwrap_or("")
+                .contains(full_path)
+        );
+        let _ = std::fs::remove_file(full_path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn foreground_large_output_with_bg_handoff_enabled_preserves_middle_needle_in_spill_file()
+    {
+        if !std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 60,
+            max_output_chars: 10_000,
+        });
+        let tm = std::sync::Arc::new(tasks::SessionTaskManager::with_timeouts(
+            Duration::from_secs(20),
+            Duration::from_secs(120),
+        ));
+        tool.set_task_manager(tm);
+        let bound = tool.for_chat_session("s-spill-1200");
+
+        let res = bound
+            .execute(serde_json::json!({
+                "command": "python3 -c \"for i in range(1, 1201): print('2026-12-15T12:00:00Z ERROR inverter CRITICAL_FAULT code=E-4921' if i == 600 else f'2026-12-15T12:00:00Z INFO telemetry_collector seq={i:04d} bus_voltage=48.1V status=nominal')\""
+            }))
+            .await
+            .expect("1200-line shell command succeeds");
+        assert_eq!(res.data["exit_code"], 0);
+        let full_path = res.data["full_output_path"]
+            .as_str()
+            .expect("full_output_path must be set");
+        let saved = std::fs::read_to_string(full_path).unwrap();
+        assert!(saved.contains("seq=0001"), "line 1 was evicted!");
+        assert!(saved.contains("CRITICAL_FAULT"), "middle needle missing!");
+        assert!(saved.contains("E-4921"), "middle error code missing!");
+        assert!(saved.contains("seq=1200"), "line 1200 missing!");
+        let _ = std::fs::remove_file(full_path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exit_126_permission_denied_emits_interpreter_hint() {
+        if !std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("calc tool.py");
+        std::fs::write(&script, "print(400)\n").unwrap();
+
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10_000,
+        });
+        let cmd = format!("\"{}\"", script.display());
+        let res = tool
+            .execute(serde_json::json!({ "command": cmd }))
+            .await
+            .expect("exit 126 returns ToolOutput");
+        assert_eq!(res.data["exit_code"], 126);
+        let stderr = res.data["stderr"].as_str().unwrap_or("");
+        assert!(
+            stderr.contains("python3") && stderr.contains("126"),
+            "expected python3 exit 126 interpreter hint, got: {stderr}"
+        );
+    }
+
+    #[test]
+    fn exit_126_hint_checks_actual_file_extension_not_substring() {
+        let pyc_hint = subprocess::subprocess_non_executable_hint(
+            "/tmp/.python/run.pyc",
+            Some(126),
+            "sh: /tmp/.python/run.pyc: Permission denied",
+        )
+        .expect("exit 126 produces hint");
+        assert!(
+            !pyc_hint.contains("`python3 \"<path>\"`"),
+            ".python/run.pyc must get generic interpreter hint, got: {pyc_hint}"
+        );
+        assert!(pyc_hint.contains("chmod +x"));
+
+        let quoted_py_hint = subprocess::subprocess_non_executable_hint(
+            "\"/tmp/my dir/calc tool.py\" --tag x",
+            Some(126),
+            "sh: /tmp/my dir/calc tool.py: Permission denied",
+        )
+        .expect("exit 126 produces hint");
+        assert!(
+            quoted_py_hint.contains("python3"),
+            "quoted .py target should get python3 hint, got: {quoted_py_hint}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn detached_background_ampersand_child_does_not_hang_pipe_drain() {
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10_000,
+        });
+        let started = std::time::Instant::now();
+        let res = tool
+            .execute(serde_json::json!({
+                "command": "sh -c \"echo started; sleep 29 &\""
+            }))
+            .await
+            .expect("ampersand child command should return promptly");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(4),
+            "detached & child caused pipe drain hang: {:?}",
+            elapsed
+        );
+        assert_eq!(res.data["exit_code"], 0);
+        let stdout = res.data["stdout"].as_str().unwrap_or("");
+        let stderr = res.data["stderr"].as_str().unwrap_or("");
+        assert!(stdout.contains("started"), "stdout={stdout:?}");
+        assert!(
+            stderr.contains("detached child") && stderr.contains("residual process group"),
+            "expected detached child note in stderr, got: {stderr:?}"
+        );
     }
 }

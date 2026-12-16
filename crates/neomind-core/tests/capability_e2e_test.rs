@@ -14,7 +14,7 @@ use neomind_core::extension::context::{
     ExtensionContext, ExtensionContextConfig,
 };
 use neomind_core::extension::isolated::{IsolatedExtensionManager, IsolatedManagerConfig};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;

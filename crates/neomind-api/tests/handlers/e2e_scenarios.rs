@@ -23,13 +23,13 @@ use neomind_api::automation::store::SharedAutomationStore;
 use neomind_api::automation::transform::TransformEngine;
 use neomind_api::automation::types::{TransformAutomation, TransformScope};
 use neomind_api::handlers::ServerState;
-use neomind_core::datasource::DataSourceId;
 use neomind_core::MetricValue as CoreMetricValue;
+use neomind_core::datasource::DataSourceId;
+use neomind_devices::AdapterResult;
 use neomind_devices::adapter::{DeviceAdapter, DeviceEvent};
 use neomind_devices::registry::{ConnectionConfig, DeviceConfig, DeviceTypeTemplate};
-use neomind_devices::AdapterResult;
-use neomind_rules::models::*;
 use neomind_rules::RuleValue;
+use neomind_rules::models::*;
 use serde_json::json;
 
 // ---------------------------------------------------------------- helpers

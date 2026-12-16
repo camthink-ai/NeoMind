@@ -217,7 +217,7 @@ impl RuleEngine {
         expected_since: chrono::DateTime<Utc>,
         wait: Duration,
     ) {
-        let gen = self
+        let timer_gen = self
             .for_duration_timer_gen
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let engine = self.clone_handle();
@@ -231,7 +231,7 @@ impl RuleEngine {
                 let mut timers = engine.for_duration_timers.write();
                 if timers
                     .get(&timer_rule_id)
-                    .is_some_and(|(stored_gen, _)| *stored_gen == gen)
+                    .is_some_and(|(stored_gen, _)| *stored_gen == timer_gen)
                 {
                     timers.remove(&timer_rule_id);
                 }
@@ -257,13 +257,13 @@ impl RuleEngine {
         let mut timers = self.for_duration_timers.write();
         if !handle.is_finished() {
             if let Some((prev_gen, prev_handle)) = timers.get(&rule_id) {
-                if *prev_gen > gen {
+                if *prev_gen > timer_gen {
                     handle.abort();
                     return;
                 }
                 prev_handle.abort();
             }
-            timers.insert(rule_id, (gen, handle.abort_handle()));
+            timers.insert(rule_id, (timer_gen, handle.abort_handle()));
         }
     }
 

@@ -1,8 +1,8 @@
 //! `packages` handlers — split from the former extensions.rs monolith.
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::ServerState;
 use neomind_storage::ExtensionRecord;
@@ -574,14 +574,14 @@ pub(crate) async fn register_installed_package(
 
     state.refresh_extension_tools().await;
 
-    if let Some(cfg) = preserved_config {
-        if let Err(e) = runtime.send_config_update(&pkg.extension_id, &cfg).await {
-            tracing::warn!(
-                extension_id = %pkg.extension_id,
-                error = %e,
-                "Failed to apply preserved config after sync install"
-            );
-        }
+    if let Some(cfg) = preserved_config
+        && let Err(e) = runtime.send_config_update(&pkg.extension_id, &cfg).await
+    {
+        tracing::warn!(
+            extension_id = %pkg.extension_id,
+            error = %e,
+            "Failed to apply preserved config after sync install"
+        );
     }
 
     Ok(())
@@ -662,35 +662,35 @@ pub async fn get_sync_status_handler(
 
     let mut nep_packages = Vec::new();
 
-    if nep_cache_dir.exists() {
-        if let Ok(mut entries) = std::fs::read_dir(&nep_cache_dir) {
-            while let Some(Ok(entry)) = entries.next() {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) != Some("nep") {
-                    continue;
-                }
-
-                let package_info = match ExtensionPackage::load(&path).await {
-                    Ok(package) => {
-                        let ext_id = package.manifest.id.clone();
-                        serde_json::json!({
-                            "filename": path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown"),
-                            "extension_id": ext_id,
-                            "version": package.manifest.version,
-                            "name": package.manifest.name,
-                            "installed": install_dir.join(&ext_id).exists(),
-                            "size": path.metadata().map(|m| m.len()).unwrap_or(0),
-                        })
-                    }
-                    Err(_) => {
-                        serde_json::json!({
-                            "filename": path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown"),
-                            "error": "Failed to load package",
-                        })
-                    }
-                };
-                nep_packages.push(package_info);
+    if nep_cache_dir.exists()
+        && let Ok(mut entries) = std::fs::read_dir(&nep_cache_dir)
+    {
+        while let Some(Ok(entry)) = entries.next() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("nep") {
+                continue;
             }
+
+            let package_info = match ExtensionPackage::load(&path).await {
+                Ok(package) => {
+                    let ext_id = package.manifest.id.clone();
+                    serde_json::json!({
+                        "filename": path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown"),
+                        "extension_id": ext_id,
+                        "version": package.manifest.version,
+                        "name": package.manifest.name,
+                        "installed": install_dir.join(&ext_id).exists(),
+                        "size": path.metadata().map(|m| m.len()).unwrap_or(0),
+                    })
+                }
+                Err(_) => {
+                    serde_json::json!({
+                        "filename": path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown"),
+                        "error": "Failed to load package",
+                    })
+                }
+            };
+            nep_packages.push(package_info);
         }
     }
 

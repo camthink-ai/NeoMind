@@ -15,11 +15,11 @@ pub mod commands;
 pub mod handlers;
 pub mod host_context;
 
-pub use capability::{classify_argv, classify_parsed_command, CliSideEffect};
+pub use capability::{CliSideEffect, classify_argv, classify_parsed_command};
 pub use host_context::{
-    peek_extension_invoke_host_context, set_extension_invoke_host_context,
-    take_extension_invoke_host_context, with_extension_invoke_host_context,
-    ExtensionInvokeHostContext,
+    ExtensionInvokeHostContext, peek_extension_invoke_host_context,
+    set_extension_invoke_host_context, take_extension_invoke_host_context,
+    with_extension_invoke_host_context,
 };
 
 use crate::types::{CliResponse, OutputFormat};
@@ -177,10 +177,10 @@ pub async fn dispatch_with_context(
                 // (exit 0, no command list). Redirect to the real commands
                 // payload when an id is present. Bare `extension commands --help`
                 // stays Usage text.
-                if e.kind() == ErrorKind::DisplayHelp {
-                    if let Some(id) = extension_commands_id_from_help_argv(argv) {
-                        return redirect_extension_commands_help(&id, ctx).await;
-                    }
+                if e.kind() == ErrorKind::DisplayHelp
+                    && let Some(id) = extension_commands_id_from_help_argv(argv)
+                {
+                    return redirect_extension_commands_help(&id, ctx).await;
                 }
                 return Ok(CliResponse::success(
                     serde_json::json!({ "help": e.to_string() }),
@@ -428,11 +428,7 @@ fn extension_commands_id_from_help_argv(argv: &[String]) -> Option<String> {
             _ => {}
         }
     }
-    if saw_help {
-        id
-    } else {
-        None
-    }
+    if saw_help { id } else { None }
 }
 
 const EXTENSION_COMMANDS_HELP_REDIRECT_NOTE: &str = "\
@@ -646,11 +642,12 @@ mod tests {
             "expected Usage help, got {:?}",
             resp.data
         );
-        assert!(resp
-            .data
-            .as_ref()
-            .and_then(|d| d.get("_help_redirect"))
-            .is_none());
+        assert!(
+            resp.data
+                .as_ref()
+                .and_then(|d| d.get("_help_redirect"))
+                .is_none()
+        );
     }
 
     /// `extension commands <id> --help` must NOT return clap meta-help as if
@@ -659,7 +656,8 @@ mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn extension_commands_id_help_redirects_away_from_meta_help() {
-        std::env::set_var("NEOMIND_API_BASE", "http://127.0.0.1:9/test-api");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_API_BASE", "http://127.0.0.1:9/test-api") };
         let result = dispatch(&argv(&[
             "extension",
             "commands",
@@ -667,7 +665,8 @@ mod tests {
             "--help",
         ]))
         .await;
-        std::env::remove_var("NEOMIND_API_BASE");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_API_BASE") };
 
         let resp = match result {
             Ok(r) => r,
@@ -932,12 +931,16 @@ mod tests {
         assert!(reqs[1].0.starts_with("POST /api/extensions/upload/file "));
         let upload_body: serde_json::Value = serde_json::from_str(&reqs[1].1).unwrap();
         assert!(upload_body["data"].as_str().is_some_and(|s| !s.is_empty()));
-        assert!(upload_body["filename"]
-            .as_str()
-            .is_some_and(|f| f.ends_with(".nep")));
-        assert!(reqs[2]
-            .0
-            .starts_with("DELETE /api/extensions/weather-v2/uninstall "));
+        assert!(
+            upload_body["filename"]
+                .as_str()
+                .is_some_and(|f| f.ends_with(".nep"))
+        );
+        assert!(
+            reqs[2]
+                .0
+                .starts_with("DELETE /api/extensions/weather-v2/uninstall ")
+        );
 
         // Offline mode and true local dev commands must remain NotInProcess.
         for local_args in [

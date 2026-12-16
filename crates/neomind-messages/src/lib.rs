@@ -49,8 +49,8 @@ pub mod message;
 
 // Re-exports (only types used externally via crate-root shortcut path)
 pub use channels::{
-    get_channel_schema, list_channel_types, ChannelFactory, ChannelInfo, ChannelStats,
-    MessageChannel,
+    ChannelFactory, ChannelInfo, ChannelStats, MessageChannel, get_channel_schema,
+    list_channel_types,
 };
 pub use error::{Error, Result};
 pub use manager::MessageManager;

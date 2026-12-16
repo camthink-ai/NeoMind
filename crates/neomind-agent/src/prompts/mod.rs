@@ -9,7 +9,7 @@ pub mod capability_index;
 
 // Re-export commonly used types
 pub use builder::{
-    PromptBuilder, CURRENT_TIME_PLACEHOLDER, LOCAL_TIME_PLACEHOLDER, TIMEZONE_PLACEHOLDER,
+    CURRENT_TIME_PLACEHOLDER, LOCAL_TIME_PLACEHOLDER, PromptBuilder, TIMEZONE_PLACEHOLDER,
 };
 pub use capability_index::CapabilityIndex;
 

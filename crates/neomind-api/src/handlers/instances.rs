@@ -3,15 +3,15 @@
 //! REST API endpoints for managing remote NeoMind backend instances.
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use serde::Deserialize;
 use serde_json::json;
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 use neomind_storage::InstanceRecord;

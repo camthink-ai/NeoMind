@@ -28,7 +28,7 @@ pub use tools::TransformTool;
 pub use middleware::rate_limit_middleware;
 pub use router::{create_router, create_router_with_state};
 pub use state::DeviceStatusUpdate;
-pub use types::{ServerState, MAX_REQUEST_BODY_SIZE};
+pub use types::{MAX_REQUEST_BODY_SIZE, ServerState};
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -1160,17 +1160,32 @@ pub async fn run_with_shutdown(
                                 };
 
                                 let is_rknn3 = llm.is_rknn3();
-                                let busy = neomind_agent::llm::FOREGROUND_CHAT_INFLIGHT
-                                    .load(std::sync::atomic::Ordering::Relaxed)
-                                    > 0
-                                    || (is_rknn3
-                                        && neomind_agent::llm::foreground_chat_idle_ms() < 90_000);
-                                if busy {
-                                    let defer_secs = if is_rknn3 { 90 } else { 30 };
+                                let has_active_chat = ctx_state
+                                    .agents
+                                    .session_manager
+                                    .has_active_streaming_sessions()
+                                    .await;
+                                let has_running_bg_tasks = ctx_state
+                                    .agents
+                                    .session_manager
+                                    .task_manager()
+                                    .has_any_running_tasks();
+                                let fg_inflight = neomind_agent::llm::FOREGROUND_CHAT_INFLIGHT
+                                    .load(std::sync::atomic::Ordering::Relaxed);
+                                let fg_idle_ms = neomind_agent::llm::foreground_chat_idle_ms();
+                                if let Some(defer_secs) = should_defer_background_summary(
+                                    is_rknn3,
+                                    has_active_chat,
+                                    has_running_bg_tasks,
+                                    fg_inflight,
+                                    fg_idle_ms,
+                                ) {
                                     tracing::info!(
                                         is_rknn3,
+                                        has_active_chat,
+                                        has_running_bg_tasks,
                                         defer_secs,
-                                        "Deferring background system summary while foreground chat is active or cooling down"
+                                        "Deferring background system summary while foreground chat or background task is active or cooling down"
                                     );
                                     next_summary_at = tokio::time::Instant::now()
                                         + Duration::from_secs(defer_secs);
@@ -1455,6 +1470,25 @@ async fn run_tls_proxy(
     }
 }
 
+/// Return `Some(defer_secs)` when periodic background system summarization
+/// should defer to protect foreground chat latency and single-slot KV caches.
+pub(crate) fn should_defer_background_summary(
+    is_rknn3: bool,
+    has_active_chat: bool,
+    has_running_bg_tasks: bool,
+    fg_inflight: usize,
+    fg_idle_ms: u64,
+) -> Option<u64> {
+    let cooldown_ms: u64 = if is_rknn3 { 90_000 } else { 60_000 };
+    let busy =
+        has_active_chat || has_running_bg_tasks || fg_inflight > 0 || fg_idle_ms < cooldown_ms;
+    if busy {
+        Some(if is_rknn3 { 90 } else { 60 })
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod server_tests {
     use super::*;
@@ -1511,5 +1545,50 @@ mod server_tests {
         handle.trigger();
         assert!(handle.is_triggered());
         assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn background_summary_defers_for_active_chat_bg_tasks_and_single_slot_cooldown() {
+        // Boot-time idle before any chat runs.
+        assert_eq!(
+            should_defer_background_summary(false, false, false, 0, u64::MAX),
+            None
+        );
+        assert_eq!(
+            should_defer_background_summary(true, false, false, 0, u64::MAX),
+            None
+        );
+        // Tool execution pause between LLM rounds (`fg_inflight == 0`, session still streaming).
+        assert_eq!(
+            should_defer_background_summary(false, true, false, 0, 120_000),
+            Some(60)
+        );
+        // Active background shell subprocess (prevents evicting 8k session KV prefix).
+        assert_eq!(
+            should_defer_background_summary(false, false, true, 0, 120_000),
+            Some(60)
+        );
+        // Foreground LLM HTTP stream inflight.
+        assert_eq!(
+            should_defer_background_summary(false, false, false, 1, 0),
+            Some(60)
+        );
+        // Single-slot llama.cpp 60s cooldown vs RKNN3 90s cooldown.
+        assert_eq!(
+            should_defer_background_summary(false, false, false, 0, 45_000),
+            Some(60)
+        );
+        assert_eq!(
+            should_defer_background_summary(false, false, false, 0, 60_000),
+            None
+        );
+        assert_eq!(
+            should_defer_background_summary(true, false, false, 0, 75_000),
+            Some(90)
+        );
+        assert_eq!(
+            should_defer_background_summary(true, false, false, 0, 90_000),
+            None
+        );
     }
 }

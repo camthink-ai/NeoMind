@@ -3,7 +3,7 @@ use std::sync::Arc;
 use clap::Parser;
 use tokio::sync::RwLock;
 
-use super::cache::{is_tool_cacheable, ToolResultCache};
+use super::cache::{ToolResultCache, is_tool_cacheable};
 use super::context::ToolExecutionResult;
 use super::resolve::resolve_tool_name;
 
@@ -29,6 +29,9 @@ pub(crate) fn shell_policy_block(
                 "command contains excessively nested JSON".into(),
             )),
             operation_id: None,
+            call_id: String::new(),
+            duration_ms: 0,
+            start_emitted: false,
         });
     }
     let reason = canon_cmd
@@ -42,6 +45,9 @@ pub(crate) fn shell_policy_block(
             "Blocked by safety policy: {reason}"
         ))),
         operation_id: None,
+        call_id: String::new(),
+        duration_ms: 0,
+        start_emitted: false,
     })
 }
 
@@ -68,29 +74,27 @@ fn merge_device_control_params_for_exec(
     let structured = arguments.get("params").filter(|v| v.is_object()).cloned();
 
     // Clap path: same Control surface the dispatcher parses.
-    if let Ok(args) = neomind_cli_ops::dispatch::commands::Args::try_parse_from(argv.iter()) {
-        if let neomind_cli_ops::dispatch::commands::Command::Device {
+    if let Ok(args) = neomind_cli_ops::dispatch::commands::Args::try_parse_from(argv.iter())
+        && let neomind_cli_ops::dispatch::commands::Command::Device {
             device_cmd:
                 neomind_cli_ops::dispatch::commands::DeviceCommand::Control { params, param, .. },
         } = args.command
+    {
+        let mut params_json = if let Some(host) = structured {
+            host
+        } else if let Some(params_str) = params.as_ref() {
+            neomind_cli_ops::json_arg::parse_json_arg_str(params_str)
+                .unwrap_or_else(|_| serde_json::json!({}))
+        } else {
+            serde_json::json!({})
+        };
+        if !param.is_empty()
+            && let Ok(overrides) = neomind_cli_ops::kv::parse_kv_params(&param)
+            && let Some(obj) = params_json.as_object_mut()
         {
-            let mut params_json = if let Some(host) = structured {
-                host
-            } else if let Some(params_str) = params.as_ref() {
-                neomind_cli_ops::json_arg::parse_json_arg_str(params_str)
-                    .unwrap_or_else(|_| serde_json::json!({}))
-            } else {
-                serde_json::json!({})
-            };
-            if !param.is_empty() {
-                if let Ok(overrides) = neomind_cli_ops::kv::parse_kv_params(&param) {
-                    if let Some(obj) = params_json.as_object_mut() {
-                        obj.extend(overrides);
-                    }
-                }
-            }
-            return Some(params_json);
+            obj.extend(overrides);
         }
+        return Some(params_json);
     }
 
     // Hand-parse fallback when clap rejects the argv (keeps `-p` as `--params`).
@@ -113,33 +117,31 @@ fn merge_device_control_params_for_exec(
             continue;
         }
         if !host_structured && matches!(tok, "--params" | "-p") {
-            if let Some(raw_json) = argv.get(i + 1) {
-                if let Ok(v) = neomind_cli_ops::json_arg::parse_json_arg_str(raw_json) {
-                    params_json = v;
-                }
+            if let Some(raw_json) = argv.get(i + 1)
+                && let Ok(v) = neomind_cli_ops::json_arg::parse_json_arg_str(raw_json)
+            {
+                params_json = v;
             }
             i += 2;
             continue;
         }
-        if !host_structured {
-            if let Some(rest) = tok
+        if !host_structured
+            && let Some(rest) = tok
                 .strip_prefix("--params=")
                 .or_else(|| tok.strip_prefix("-p="))
-            {
-                let cleaned = rest.trim().trim_matches(|c| c == '"' || c == '\'');
-                if let Ok(v) = neomind_cli_ops::json_arg::parse_json_arg_str(cleaned) {
-                    params_json = v;
-                }
+        {
+            let cleaned = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+            if let Ok(v) = neomind_cli_ops::json_arg::parse_json_arg_str(cleaned) {
+                params_json = v;
             }
         }
         i += 1;
     }
-    if !param_overrides.is_empty() {
-        if let Ok(overrides) = neomind_cli_ops::kv::parse_kv_params(&param_overrides) {
-            if let Some(obj) = params_json.as_object_mut() {
-                obj.extend(overrides);
-            }
-        }
+    if !param_overrides.is_empty()
+        && let Ok(overrides) = neomind_cli_ops::kv::parse_kv_params(&param_overrides)
+        && let Some(obj) = params_json.as_object_mut()
+    {
+        obj.extend(overrides);
     }
     if params_json.as_object().is_some_and(|o| !o.is_empty()) {
         Some(params_json)
@@ -232,10 +234,10 @@ pub(crate) fn display_url_source_block(
 
     // Current-turn explicit self-preview intent wins over older source names
     // (prior turn mentioned camera A; this turn asks B to show its own preview).
-    if let Some(current) = recent.first() {
-        if user_asks_target_self_preview(current, &target_device) {
-            return None;
-        }
+    if let Some(current) = recent.first()
+        && user_asks_target_self_preview(current, &target_device)
+    {
+        return None;
     }
 
     // Prefer current-turn source ids, then older protected messages.
@@ -258,6 +260,9 @@ pub(crate) fn display_url_source_block(
             "Blocked display_url source mismatch: target device '{target_device}' was given its own preview URL '{url}', but recent user messages specify source device '{source_device}'. Use the source device's image URL (e.g. '/api/images/{source_device}/frame_preview' or the edited/captured image URL from '{source_device}') instead."
         ))),
         operation_id: None,
+        call_id: String::new(),
+        duration_ms: 0,
+        start_emitted: false,
     })
 }
 
@@ -538,10 +543,11 @@ fn strip_anti_confirmation_phrases(clause: &str) -> String {
     ] {
         if out.to_ascii_lowercase().contains(phrase) || out.contains(phrase) {
             let low = out.to_ascii_lowercase();
-            if let Some(pos) = low.find(phrase) {
-                if out.is_char_boundary(pos) && out.is_char_boundary(pos + phrase.len()) {
-                    out = format!("{} {}", &out[..pos], &out[pos + phrase.len()..]);
-                }
+            if let Some(pos) = low.find(phrase)
+                && out.is_char_boundary(pos)
+                && out.is_char_boundary(pos + phrase.len())
+            {
+                out = format!("{} {}", &out[..pos], &out[pos + phrase.len()..]);
             }
         }
     }
@@ -635,16 +641,16 @@ fn find_earliest_en_bulk_verb(lower: &str) -> Option<usize> {
 
 fn clause_negates_delete_verb(clause: &str) -> bool {
     let cleaned = strip_anti_confirmation_phrases(clause);
-    if let Some(verb_pos) = find_earliest_zh_delete_verb(&cleaned) {
-        if find_earliest_zh_negation_before(&cleaned, verb_pos).is_some() {
-            return true;
-        }
+    if let Some(verb_pos) = find_earliest_zh_delete_verb(&cleaned)
+        && find_earliest_zh_negation_before(&cleaned, verb_pos).is_some()
+    {
+        return true;
     }
     let lower = cleaned.to_ascii_lowercase();
-    if let Some(verb_pos) = find_earliest_en_bulk_verb(&lower) {
-        if find_earliest_en_negation_before(&lower, verb_pos).is_some() {
-            return true;
-        }
+    if let Some(verb_pos) = find_earliest_en_bulk_verb(&lower)
+        && find_earliest_en_negation_before(&lower, verb_pos).is_some()
+    {
+        return true;
     }
     false
 }
@@ -654,16 +660,16 @@ fn clause_negates_bulk_delete(clause: &str) -> bool {
     if !clause_has_bulk_delete_intent(&cleaned) {
         return false;
     }
-    if let Some(bulk_pos) = find_earliest_zh_bulk_anchor(&cleaned) {
-        if find_earliest_zh_negation_before(&cleaned, bulk_pos).is_some() {
-            return true;
-        }
+    if let Some(bulk_pos) = find_earliest_zh_bulk_anchor(&cleaned)
+        && find_earliest_zh_negation_before(&cleaned, bulk_pos).is_some()
+    {
+        return true;
     }
     let lower = cleaned.to_ascii_lowercase();
-    if let Some(verb_pos) = find_earliest_en_bulk_verb(&lower) {
-        if find_earliest_en_negation_before(&lower, verb_pos).is_some() {
-            return true;
-        }
+    if let Some(verb_pos) = find_earliest_en_bulk_verb(&lower)
+        && find_earliest_en_negation_before(&lower, verb_pos).is_some()
+    {
+        return true;
     }
     false
 }
@@ -826,6 +832,9 @@ pub(crate) fn bulk_delete_block_result(
         arguments: arguments.clone(),
         result: Err(crate::toolkit::error::ToolError::Execution(msg)),
         operation_id: None,
+        call_id: String::new(),
+        duration_ms: 0,
+        start_emitted: false,
     }
 }
 
@@ -939,6 +948,9 @@ pub(crate) fn bulk_delete_confirmation_block(
         arguments: arguments.clone(),
         result: Err(crate::toolkit::error::ToolError::Execution(msg.to_string())),
         operation_id: None,
+        call_id: String::new(),
+        duration_ms: 0,
+        start_emitted: false,
     })
 }
 
@@ -966,19 +978,19 @@ pub(crate) async fn execute_tool_with_retry(
     let result = execute_with_retry_impl(tools, name, arguments.clone(), max_retries).await;
 
     // Cache successful results for cacheable tools
-    if is_tool_cacheable(name, &arguments) {
-        if let Ok(ref output) = result {
-            // effective_success: a FAILED read-only command (exit 1) must
-            // not be cached — the cached failure would answer every later
-            // identical call, so the model could never retry after fixing
-            // the environment.
-            if crate::toolkit::tool::effective_success(name, output) {
-                let cache_key = ToolResultCache::make_key(name, &arguments);
-                let mut cache_write = cache.write().await;
-                cache_write.insert(cache_key, output.clone());
-                // Periodic cleanup
-                cache_write.cleanup_expired();
-            }
+    if is_tool_cacheable(name, &arguments)
+        && let Ok(ref output) = result
+    {
+        // effective_success: a FAILED read-only command (exit 1) must
+        // not be cached — the cached failure would answer every later
+        // identical call, so the model could never retry after fixing
+        // the environment.
+        if crate::toolkit::tool::effective_success(name, output) {
+            let cache_key = ToolResultCache::make_key(name, &arguments);
+            let mut cache_write = cache.write().await;
+            cache_write.insert(cache_key, output.clone());
+            // Periodic cleanup
+            cache_write.cleanup_expired();
         }
     }
 
@@ -1591,14 +1603,16 @@ mod cache_regressions {
         // Vacuous punctuation never confirms bulk delete; cross-domain block works.
         assert!(!user_confirms_follow_up(","));
         assert!(!user_confirms_follow_up(";"));
-        assert!(bulk_delete_confirmation_block(
-            "shell",
-            &serde_json::json!({"command": "neomind rule delete r1 && neomind rule delete r2"}),
-            &[
-                "Delete all devices".to_string(),
-                "Yes, confirmed".to_string()
-            ],
-        )
-        .is_some());
+        assert!(
+            bulk_delete_confirmation_block(
+                "shell",
+                &serde_json::json!({"command": "neomind rule delete r1 && neomind rule delete r2"}),
+                &[
+                    "Delete all devices".to_string(),
+                    "Yes, confirmed".to_string()
+                ],
+            )
+            .is_some()
+        );
     }
 }

@@ -303,10 +303,10 @@ impl DevicePresenceHook {
     /// 2. Passthrough (client_id == device_id) — legacy convention
     fn resolve_device_id(&self, client_id: &rmqtt::types::ClientId) -> String {
         let client_id_str = client_id.to_string();
-        if let Ok(cache) = self.client_id_cache.read() {
-            if let Some(device_id) = cache.get(&client_id_str) {
-                return device_id.clone();
-            }
+        if let Ok(cache) = self.client_id_cache.read()
+            && let Some(device_id) = cache.get(&client_id_str)
+        {
+            return device_id.clone();
         }
         client_id_str
     }
@@ -373,10 +373,8 @@ impl rmqtt::hook::Handler for DevicePresenceHook {
                 // Clean up cache on disconnect — was never removed, so rotating
                 // client_ids (firmware per-boot UUIDs, transient bridges) leaked
                 // for the process lifetime (slow OOM on long-running edge boxes).
-                if cached {
-                    if let Ok(mut cache) = self.client_id_cache.write() {
-                        cache.remove(&client_id_str);
-                    }
+                if cached && let Ok(mut cache) = self.client_id_cache.write() {
+                    cache.remove(&client_id_str);
                 }
                 let reason_str = match reason {
                     rmqtt::types::Reason::Unknown => None,

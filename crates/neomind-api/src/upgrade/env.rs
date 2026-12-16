@@ -116,8 +116,12 @@ impl DeploymentEnv {
     /// by `deployment` + `helper_available`).
     pub fn upgrade_hint(self) -> Option<&'static str> {
         match self {
-            DeploymentEnv::Docker => Some("For Docker deployments, upgrade by pulling a new image: docker compose pull && docker compose up -d"),
-            DeploymentEnv::Unsupported => Some("Web upgrade supports Linux deployments (systemd or writable standalone installs); other environments should re-run scripts/install.sh"),
+            DeploymentEnv::Docker => Some(
+                "For Docker deployments, upgrade by pulling a new image: docker compose pull && docker compose up -d",
+            ),
+            DeploymentEnv::Unsupported => Some(
+                "Web upgrade supports Linux deployments (systemd or writable standalone installs); other environments should re-run scripts/install.sh",
+            ),
             DeploymentEnv::Systemd | DeploymentEnv::Standalone => None,
         }
     }

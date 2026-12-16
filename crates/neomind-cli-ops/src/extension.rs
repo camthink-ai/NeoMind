@@ -1,7 +1,7 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// List all extensions with compact summary.
 ///
@@ -431,10 +431,10 @@ pub async fn list_extension_commands(client: &ApiClient, id: &str) -> Result<Cli
                 "ai_invokable": ai_exposed && !disabled,
                 "shell_example": shell_example,
             });
-            if let Some(ex) = example_val {
-                if let Some(obj) = entry.as_object_mut() {
-                    obj.insert("params_example".into(), ex);
-                }
+            if let Some(ex) = example_val
+                && let Some(obj) = entry.as_object_mut()
+            {
+                obj.insert("params_example".into(), ex);
             }
             entry
         })
@@ -543,11 +543,7 @@ pub async fn invoke_extension_command(
         if !v.is_object() && !v.is_null() {
             anyhow::bail!("shell params must be a JSON object");
         }
-        if v.is_null() {
-            json!({})
-        } else {
-            v
-        }
+        if v.is_null() { json!({}) } else { v }
     } else {
         load_invoke_params(params_json, params_file)?
     };
@@ -595,13 +591,13 @@ pub async fn invoke_extension_command(
         "command": command,
         "params": params,
     });
-    if let Some(op) = prepared_operation_id {
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert(
-                "prepared_operation_id".into(),
-                serde_json::Value::String(op.to_string()),
-            );
-        }
+    if let Some(op) = prepared_operation_id
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert(
+            "prepared_operation_id".into(),
+            serde_json::Value::String(op.to_string()),
+        );
     }
     let data = client
         .post(
@@ -839,7 +835,8 @@ mod market_install_verdict_tests {
             .to_string();
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(), body
+                body.len(),
+                body
             );
             socket.write_all(resp.as_bytes()).await.unwrap();
         });

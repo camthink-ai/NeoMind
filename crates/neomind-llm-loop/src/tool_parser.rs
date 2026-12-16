@@ -514,7 +514,8 @@ fn try_parse_qwen_coder(text: &str) -> Option<Result<(String, Vec<ToolCall>)>> {
         let block = &text[body_start..body_start + close_rel];
         spans.push((block_start, block_end));
 
-        // Tool name: `<function=NAME>` (whitespace/newline tolerant).
+        // Tool name: `<function=NAME>` (LiquidAI/Qwen3-Coder) OR bare tool name
+        // followed by `<arg_key>k</arg_key><arg_value>v</arg_value>` (GLM/Qwen/MiniCPM).
         if let Some(func_rel) = block.find("<function=") {
             let name_start = func_rel + "<function=".len();
             let name_end_rel = block[name_start..].find('>')?;
@@ -525,6 +526,22 @@ fn try_parse_qwen_coder(text: &str) -> Option<Result<(String, Vec<ToolCall>)>> {
                 let args = parse_qwen_coder_params(&block[name_start + name_end_rel + 1..]);
                 tool_calls.push(ToolCall {
                     name,
+                    id: Uuid::new_v4().to_string(),
+                    arguments: Value::Object(args),
+                    result: None,
+                    round: None,
+                });
+            }
+        } else if let Some(arg_rel) = block.find("<arg_key>") {
+            let name = block[..arg_rel].trim();
+            if !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            {
+                let args = parse_arg_key_value_params(&block[arg_rel..]);
+                tool_calls.push(ToolCall {
+                    name: name.to_string(),
                     id: Uuid::new_v4().to_string(),
                     arguments: Value::Object(args),
                     result: None,
@@ -580,6 +597,49 @@ fn parse_qwen_coder_params(body: &str) -> serde_json::Map<String, Value> {
             None => (body[val_start..].trim().to_string(), body.len()),
         };
         args.insert(key, Value::String(value));
+        cursor = next;
+    }
+
+    args
+}
+
+/// `<arg_key>KEY</arg_key><arg_value>VALUE</arg_value>` pairs inside a singular
+/// `<tool_call>NAME...</tool_call>` block (multiline tolerant).
+fn parse_arg_key_value_params(body: &str) -> serde_json::Map<String, Value> {
+    let mut args = serde_json::Map::new();
+    let mut cursor = 0usize;
+
+    while cursor < body.len() {
+        let Some(k_rel) = body[cursor..].find("<arg_key>") else {
+            break;
+        };
+        let key_start = cursor + k_rel + "<arg_key>".len();
+        let Some(k_end_rel) = body[key_start..].find("</arg_key>") else {
+            break;
+        };
+        let key = body[key_start..key_start + k_end_rel].trim().to_string();
+        let after_key = key_start + k_end_rel + "</arg_key>".len();
+
+        let Some(v_rel) = body[after_key..].find("<arg_value>") else {
+            break;
+        };
+        let val_start = after_key + v_rel + "<arg_value>".len();
+        let close_rel = body[val_start..].find("</arg_value>");
+        let (raw_val, next) = match close_rel {
+            Some(r) => (
+                body[val_start..val_start + r].trim(),
+                val_start + r + "</arg_value>".len(),
+            ),
+            None => (body[val_start..].trim(), body.len()),
+        };
+
+        if !key.is_empty() {
+            let parsed_val = serde_json::from_str::<Value>(raw_val)
+                .ok()
+                .filter(|v| !matches!(v, Value::String(_) | Value::Null))
+                .unwrap_or_else(|| Value::String(raw_val.to_string()));
+            args.insert(key, parsed_val);
+        }
         cursor = next;
     }
 
@@ -919,11 +979,19 @@ pub fn remove_tool_calls_from_response(response: &str) -> String {
         break;
     }
 
-    // Remove XML format
+    // Remove XML formats (<tool_calls>...</tool_calls> and <tool_call>...</tool_call>)
     while let Some(start) = result.find("<tool_calls>") {
         if let Some(rel_end) = result[start..].find("</tool_calls>") {
             let end = start + rel_end;
-            result.replace_range(start..end + 13, "");
+            result.replace_range(start..end + "</tool_calls>".len(), "");
+            continue;
+        }
+        break;
+    }
+    while let Some(start) = result.find("<tool_call>") {
+        if let Some(rel_end) = result[start..].find("</tool_call>") {
+            let end = start + rel_end;
+            result.replace_range(start..end + "</tool_call>".len(), "");
             continue;
         }
         break;
@@ -1541,5 +1609,32 @@ mod string_aware_tests {
         let (_content, calls) = parse_tool_calls(text).expect("parse ok");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "file_edit");
+    }
+
+    #[test]
+    fn xml_arg_key_arg_value_tool_call_parsed_and_stripped() {
+        let text = "我将核实后台脚本当前状态。<tool_call>task<arg_key>action</arg_key><arg_value>wait</arg_value><arg_key>task_id</arg_key><arg_value>t1</arg_value><arg_key>wait_seconds</arg_key><arg_value>30</arg_value></tool_call>";
+        let (content, calls) = parse_tool_calls(text).expect("parse arg_key xml");
+        assert_eq!(content, "我将核实后台脚本当前状态。");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "task");
+        assert_eq!(calls[0].arguments["action"], "wait");
+        assert_eq!(calls[0].arguments["task_id"], "t1");
+        assert_eq!(calls[0].arguments["wait_seconds"], 30);
+
+        let cleaned = remove_tool_calls_from_response(text);
+        assert_eq!(cleaned, "我将核实后台脚本当前状态。");
+    }
+
+    #[test]
+    fn xml_arg_key_parallel_calls_and_multiline_values() {
+        let text = "<tool_call>file_write<arg_key>path</arg_key><arg_value>/tmp/a.py</arg_value><arg_key>content</arg_key><arg_value>print(1)\nprint(2)</arg_value></tool_call>\n<tool_call>task<arg_key>action</arg_key><arg_value>stop</arg_value><arg_key>task_id</arg_key><arg_value>t1</arg_value></tool_call>";
+        let (content, calls) = parse_tool_calls(text).expect("parallel arg_key calls");
+        assert_eq!(content, "");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "file_write");
+        assert_eq!(calls[0].arguments["content"], "print(1)\nprint(2)");
+        assert_eq!(calls[1].name, "task");
+        assert_eq!(calls[1].arguments["action"], "stop");
     }
 }

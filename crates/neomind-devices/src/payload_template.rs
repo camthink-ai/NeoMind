@@ -179,16 +179,16 @@ fn preprocess_template(template: &str) -> String {
                 continue;
             }
             // Look for `${name}` inside the string (`$` is ASCII, always a UTF-8 boundary).
-            if c == b'$' {
-                if let Some(end) = match_placeholder_at(&template[i..]) {
-                    let name = &template[i + 2..i + end];
-                    // Inside a string: emit bare sentinel (no added quotes).
-                    out.push_str(SENTINEL_PREFIX);
-                    out.push_str(name);
-                    out.push_str(SENTINEL_SUFFIX);
-                    i += end + 1;
-                    continue;
-                }
+            if c == b'$'
+                && let Some(end) = match_placeholder_at(&template[i..])
+            {
+                let name = &template[i + 2..i + end];
+                // Inside a string: emit bare sentinel (no added quotes).
+                out.push_str(SENTINEL_PREFIX);
+                out.push_str(name);
+                out.push_str(SENTINEL_SUFFIX);
+                i += end + 1;
+                continue;
             }
             let ch = template[i..].chars().next().unwrap();
             out.push(ch);
@@ -203,19 +203,19 @@ fn preprocess_template(template: &str) -> String {
             i += 1;
             continue;
         }
-        if c == b'$' {
-            if let Some(end) = match_placeholder_at(&template[i..]) {
-                let name = &template[i + 2..i + end];
-                // Outside a string: wrap the sentinel as a JSON string so
-                // the surrounding JSON remains parseable.
-                out.push('"');
-                out.push_str(SENTINEL_PREFIX);
-                out.push_str(name);
-                out.push_str(SENTINEL_SUFFIX);
-                out.push('"');
-                i += end + 1;
-                continue;
-            }
+        if c == b'$'
+            && let Some(end) = match_placeholder_at(&template[i..])
+        {
+            let name = &template[i + 2..i + end];
+            // Outside a string: wrap the sentinel as a JSON string so
+            // the surrounding JSON remains parseable.
+            out.push('"');
+            out.push_str(SENTINEL_PREFIX);
+            out.push_str(name);
+            out.push_str(SENTINEL_SUFFIX);
+            out.push('"');
+            i += end + 1;
+            continue;
         }
         let ch = template[i..].chars().next().unwrap();
         out.push(ch);
@@ -242,11 +242,7 @@ fn match_placeholder_at(s: &str) -> Option<usize> {
         return None; // no closing brace
     }
     let name = &s[2..end];
-    if is_valid_name(name) {
-        Some(end)
-    } else {
-        None
-    }
+    if is_valid_name(name) { Some(end) } else { None }
 }
 
 /// Phase 3: recursively walk the JSON tree, replacing sentinel leaves.

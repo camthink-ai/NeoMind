@@ -120,12 +120,12 @@ impl GlobalRateLimiter {
         let limiters = self.limiters.read().await;
         let limiter = limiters.get(key)?;
         let timestamps = limiter.timestamps.read().await;
-        if timestamps.len() >= limiter.max_requests {
-            if let Some(oldest) = timestamps.first() {
-                let now = Instant::now();
-                let wait = limiter.window_duration.saturating_sub(now - *oldest);
-                return Some(wait);
-            }
+        if timestamps.len() >= limiter.max_requests
+            && let Some(oldest) = timestamps.first()
+        {
+            let now = Instant::now();
+            let wait = limiter.window_duration.saturating_sub(now - *oldest);
+            return Some(wait);
         }
         None
     }

@@ -395,24 +395,24 @@ fn check_cli_drift(body: &str) -> Vec<String> {
                     continue;
                 };
 
-                if !l3_actions.is_empty() {
-                    if let Some(raw_l3) = tokens_owned.get(j + 2) {
-                        let l3 = trim_cli_punctuation(raw_l3);
-                        if !l3.is_empty()
-                            && !is_placeholder(l3)
-                            && !l3.starts_with('-')
-                            && l3 != "help"
-                            && l3.is_ascii()
-                            && !matches!(l3, "|" | "&&" | ";" | "||" | "&")
-                            && !l3_actions.contains(l3)
-                        {
-                            let msg = format!(
-                                "Unrecognized CLI level-3 subcommand `neomind {} {} {}`: check `neomind {} {} --help`.",
-                                domain, action, l3, domain, action
-                            );
-                            if seen_warnings.insert(msg.clone()) {
-                                warnings.push(msg);
-                            }
+                if !l3_actions.is_empty()
+                    && let Some(raw_l3) = tokens_owned.get(j + 2)
+                {
+                    let l3 = trim_cli_punctuation(raw_l3);
+                    if !l3.is_empty()
+                        && !is_placeholder(l3)
+                        && !l3.starts_with('-')
+                        && l3 != "help"
+                        && l3.is_ascii()
+                        && !matches!(l3, "|" | "&&" | ";" | "||" | "&")
+                        && !l3_actions.contains(l3)
+                    {
+                        let msg = format!(
+                            "Unrecognized CLI level-3 subcommand `neomind {} {} {}`: check `neomind {} {} --help`.",
+                            domain, action, l3, domain, action
+                        );
+                        if seen_warnings.insert(msg.clone()) {
+                            warnings.push(msg);
                         }
                     }
                 }
@@ -489,16 +489,16 @@ pub fn has_raw_secret_leak(body: &str) -> bool {
                 if !v.is_empty() && !is_placeholder(v) {
                     return true;
                 }
-            } else if tok == flag {
-                if let Some(next_raw) = tokens.get(i + 1) {
-                    let v = trim_cli_punctuation(next_raw.trim_matches('`'));
-                    if !v.is_empty()
-                        && !v.starts_with('-')
-                        && !is_placeholder(v)
-                        && !PROSE_STOP_WORDS.contains(&v.to_ascii_lowercase().as_str())
-                    {
-                        return true;
-                    }
+            } else if tok == flag
+                && let Some(next_raw) = tokens.get(i + 1)
+            {
+                let v = trim_cli_punctuation(next_raw.trim_matches('`'));
+                if !v.is_empty()
+                    && !v.starts_with('-')
+                    && !is_placeholder(v)
+                    && !PROSE_STOP_WORDS.contains(&v.to_ascii_lowercase().as_str())
+                {
+                    return true;
                 }
             }
         }
@@ -509,12 +509,12 @@ pub fn has_raw_secret_leak(body: &str) -> bool {
                 .find(['/', '?', '#'])
                 .unwrap_or(after_scheme.len());
             let auth = &after_scheme[..end];
-            if let Some(at_pos) = auth.rfind('@') {
-                if let Some(colon_pos) = auth[..at_pos].find(':') {
-                    let pass = auth[colon_pos + 1..at_pos].trim_matches(|c| c == '"' || c == '\'');
-                    if !pass.is_empty() && !is_placeholder(pass) {
-                        return true;
-                    }
+            if let Some(at_pos) = auth.rfind('@')
+                && let Some(colon_pos) = auth[..at_pos].find(':')
+            {
+                let pass = auth[colon_pos + 1..at_pos].trim_matches(|c| c == '"' || c == '\'');
+                if !pass.is_empty() && !is_placeholder(pass) {
+                    return true;
                 }
             }
         }
@@ -655,9 +655,11 @@ triggers:
         assert_eq!(warnings.len(), 3, "got warnings: {warnings:?}");
         assert!(warnings.iter().any(|w| w.contains("rule-management")));
         assert!(warnings.iter().any(|w| w.contains("neomind skill")));
-        assert!(warnings
-            .iter()
-            .any(|w| w.contains("device nonexistent-subcmd")));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("device nonexistent-subcmd"))
+        );
     }
 
     #[test]
@@ -868,13 +870,17 @@ neomind rule create --name "check neomind status" --metric temp --operator great
 
         // Info-string attributes & tilde fences still get CLI drift checked.
         let fenced_attr = parse_skill("---\nid: fa\nname: FA\ndescription: Checks fenced bash attributes.\n---\n```bash title=\"example\"\nneomind fake cmd\n```").unwrap();
-        assert!(lint_user_skill(&fenced_attr)
-            .iter()
-            .any(|w| w.contains("unknown domain `fake`")));
+        assert!(
+            lint_user_skill(&fenced_attr)
+                .iter()
+                .any(|w| w.contains("unknown domain `fake`"))
+        );
         let tilde_fence = parse_skill("---\nid: tf\nname: TF\ndescription: Checks tilde fence.\n---\n~~~sh\nneomind fake cmd\n~~~").unwrap();
-        assert!(lint_user_skill(&tilde_fence)
-            .iter()
-            .any(|w| w.contains("unknown domain `fake`")));
+        assert!(
+            lint_user_skill(&tilde_fence)
+                .iter()
+                .any(|w| w.contains("unknown domain `fake`"))
+        );
 
         // Raw NeoMind key / PEM / backtick secret must fail leak check even when delimited.
         assert!(has_raw_secret_leak(
@@ -888,21 +894,29 @@ neomind rule create --name "check neomind status" --metric temp --operator great
     fn validate_user_skill_emits_structured_codes_and_severities() {
         let short = parse_skill("---\nid: s1\nname: S1\n---\nhi").unwrap();
         let issues = validate_user_skill(&short);
-        assert!(issues
-            .iter()
-            .any(|i| i.code == "BODY_TOO_SHORT" && i.severity == "warning"));
-        assert!(issues
-            .iter()
-            .any(|i| i.code == "LOW_DISCOVERABILITY" && i.severity == "warning"));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.code == "BODY_TOO_SHORT" && i.severity == "warning")
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.code == "LOW_DISCOVERABILITY" && i.severity == "warning")
+        );
 
         let secret = parse_skill("---\nid: s2\nname: S2\ndescription: Secret leak check guide\n---\nRun `neomind dashboard-management list` --token tok_live_secret_value_12345").unwrap();
         let s_issues = validate_user_skill(&secret);
-        assert!(s_issues
-            .iter()
-            .any(|i| i.code == "CLI_DRIFT" && i.severity == "warning"));
-        assert!(s_issues
-            .iter()
-            .any(|i| i.code == "SECRET_LEAK" && i.severity == "error"));
+        assert!(
+            s_issues
+                .iter()
+                .any(|i| i.code == "CLI_DRIFT" && i.severity == "warning")
+        );
+        assert!(
+            s_issues
+                .iter()
+                .any(|i| i.code == "SECRET_LEAK" && i.severity == "error")
+        );
 
         let clean = parse_skill("---\nid: s3\nname: S3\ndescription: Verify devices safely.\ntriggers: [device]\n---\nRun `neomind device list` to confirm devices are online.").unwrap();
         assert!(validate_user_skill(&clean).is_empty());

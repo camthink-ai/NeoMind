@@ -372,19 +372,27 @@ mod tests {
         }
 
         // First 5 executions were evicted (cap = 50), so their deliveries must be pruned.
-        assert!(store
-            .get_delivery("exec_0", "ops", "on_complete:exec_0")
-            .is_none());
-        assert!(store
-            .get_delivery("exec_4", "ops", "on_complete:exec_4")
-            .is_none());
-        assert!(store
-            .get_delivery("exec_54", "ops", "on_complete:exec_54")
-            .is_some());
+        assert!(
+            store
+                .get_delivery("exec_0", "ops", "on_complete:exec_0")
+                .is_none()
+        );
+        assert!(
+            store
+                .get_delivery("exec_4", "ops", "on_complete:exec_4")
+                .is_none()
+        );
+        assert!(
+            store
+                .get_delivery("exec_54", "ops", "on_complete:exec_54")
+                .is_some()
+        );
 
         store.delete_spec("agt_1").unwrap();
-        assert!(store
-            .get_delivery("exec_54", "ops", "on_complete:exec_54")
-            .is_none());
+        assert!(
+            store
+                .get_delivery("exec_54", "ops", "on_complete:exec_54")
+                .is_none()
+        );
     }
 }

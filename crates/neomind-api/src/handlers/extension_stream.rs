@@ -63,10 +63,10 @@ use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 use uuid::Uuid;
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::ServerState;
 use neomind_core::extension::{
@@ -736,11 +736,10 @@ async fn handle_stream_socket(mut socket: WebSocket, extension_id: String, state
                                                         text = ws_in_rx.recv() => {
                                                             match text {
                                                                 Some(text) => {
-                                                                    if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text) {
-                                                                        if matches!(client_msg, ClientMessage::Close) {
+                                                                    if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text)
+                                                                        && matches!(client_msg, ClientMessage::Close) {
                                                                             break;
                                                                         }
-                                                                    }
                                                                 }
                                                                 None => break,
                                                             }
@@ -951,11 +950,10 @@ async fn handle_stream_socket(mut socket: WebSocket, extension_id: String, state
                                                     text = ws_in_rx.recv() => {
                                                         match text {
                                                             Some(text) => {
-                                                                if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text) {
-                                                                    if matches!(client_msg, ClientMessage::Close) {
+                                                                if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text)
+                                                                    && matches!(client_msg, ClientMessage::Close) {
                                                                         break;
                                                                     }
-                                                                }
                                                             }
                                                             None => break,
                                                         }

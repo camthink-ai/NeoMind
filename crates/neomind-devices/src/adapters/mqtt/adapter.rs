@@ -271,14 +271,14 @@ impl DeviceAdapter for MqttAdapter {
                 .strip_suffix("/uplink")
                 .map(|s| s.to_string())
                 .filter(|s| s.starts_with("device/"));
-            if let Some(ref bare) = bare_prefix {
-                if bare != &topic {
-                    let _ = self.subscribe_topic(bare).await;
-                    info!(
-                        "Also subscribed to CT-Prov bare topic alias: {} -> {}",
-                        bare, device_id
-                    );
-                }
+            if let Some(ref bare) = bare_prefix
+                && bare != &topic
+            {
+                let _ = self.subscribe_topic(bare).await;
+                info!(
+                    "Also subscribed to CT-Prov bare topic alias: {} -> {}",
+                    bare, device_id
+                );
             }
             // Store topic→device association (shared-topic safe: one topic, many devices).
             {
@@ -354,16 +354,19 @@ impl DeviceAdapter for MqttAdapter {
 
         for (topic, still_used) in &cleared {
             if !still_used {
-                if let Err(e) = self.unsubscribe_topic(topic).await {
-                    warn!(
-                        "Failed to unsubscribe emptied topic {} after removing {}: {}",
-                        topic, device_id, e
-                    );
-                } else {
-                    info!(
-                        "Unsubscribed from topic {} (no remaining devices after removing {})",
-                        topic, device_id
-                    );
+                match self.unsubscribe_topic(topic).await {
+                    Err(e) => {
+                        warn!(
+                            "Failed to unsubscribe emptied topic {} after removing {}: {}",
+                            topic, device_id, e
+                        );
+                    }
+                    _ => {
+                        info!(
+                            "Unsubscribed from topic {} (no remaining devices after removing {})",
+                            topic, device_id
+                        );
+                    }
                 }
             } else {
                 info!(

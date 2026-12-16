@@ -9,7 +9,7 @@
 use axum::extract::{Query, State};
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::types::ServerState;
 use neomind_core::datasource::DataSourceId;
@@ -220,10 +220,10 @@ fn build_source_options(
     let mut seen = std::collections::HashSet::new();
     let mut options = Vec::new();
     for s in sources {
-        if let Some(st) = source_type {
-            if s.source_type != st {
-                continue;
-            }
+        if let Some(st) = source_type
+            && s.source_type != st
+        {
+            continue;
         }
         if seen.insert(s.source_name.clone()) {
             options.push([s.source_name.clone(), s.source_display_name.clone()]);
@@ -692,9 +692,10 @@ pub async fn query_telemetry_handler(
     let ds_id = match ds_id {
         Some(id) => id,
         None => {
-            return Err(crate::models::error::ErrorResponse::bad_request(
-                format!("Invalid source format: '{}'. Use 'type:id' (e.g. 'device:sensor1') or full DataSourceId.", source),
-            ));
+            return Err(crate::models::error::ErrorResponse::bad_request(format!(
+                "Invalid source format: '{}'. Use 'type:id' (e.g. 'device:sensor1') or full DataSourceId.",
+                source
+            )));
         }
     };
 
@@ -724,7 +725,7 @@ pub async fn query_telemetry_handler(
                 return Err(crate::models::error::ErrorResponse::bad_request(format!(
                     "Invalid aggregate '{}': expected one of avg/min/max/sum/count",
                     other
-                )))
+                )));
             }
         };
 

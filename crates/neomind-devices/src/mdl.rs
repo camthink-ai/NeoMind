@@ -11,7 +11,7 @@ use uuid::Uuid;
 // Custom serialization module for binary data as base64
 mod metric_value_serde {
     use super::*;
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     pub fn serialize<S>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -264,7 +264,7 @@ impl MetricValue {
     /// on a `MetricValue` produces `{"Integer": 22}` instead of `22`,
     /// which wastes tokens and confuses LLMs.
     pub fn to_json_value(&self) -> serde_json::Value {
-        use base64::{engine::general_purpose::STANDARD, Engine};
+        use base64::{Engine, engine::general_purpose::STANDARD};
         match self {
             Self::Integer(n) => serde_json::Value::Number(serde_json::Number::from(*n)),
             Self::Float(f) => serde_json::Value::Number(

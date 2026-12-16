@@ -435,12 +435,12 @@ pub fn select_messages_legacy_preserve_first_user(
 
 pub(crate) fn message_tokens_with_replay(msg: &Message, replay_reasoning: bool) -> usize {
     let mut tokens = estimate_tokens(&msg.content.as_text());
-    if replay_reasoning && msg.role == MessageRole::Assistant {
-        if let Some(r) = msg.reasoning_content.as_deref() {
-            if !r.trim().is_empty() {
-                tokens += estimate_tokens(r);
-            }
-        }
+    if replay_reasoning
+        && msg.role == MessageRole::Assistant
+        && let Some(r) = msg.reasoning_content.as_deref()
+        && !r.trim().is_empty()
+    {
+        tokens += estimate_tokens(r);
     }
     tokens
 }
@@ -633,11 +633,7 @@ fn compress_group(
             .iter()
             .map(|m| calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning))
             .sum();
-        if cost <= max_tokens {
-            Some(out)
-        } else {
-            None
-        }
+        if cost <= max_tokens { Some(out) } else { None }
     } else {
         None
     }
@@ -739,10 +735,10 @@ fn stub_tool_result_message(msg: &mut Message) {
 fn extract_details_ref_stub(text: &str) -> Option<String> {
     for token in text.split_whitespace() {
         let t = token.trim_matches(|c: char| c == '"' || c == ',' || c == '}');
-        if let Some(rest) = t.strip_prefix("details_ref=") {
-            if rest.starts_with("$cached:op:") {
-                return Some(rest.to_string());
-            }
+        if let Some(rest) = t.strip_prefix("details_ref=")
+            && rest.starts_with("$cached:op:")
+        {
+            return Some(rest.to_string());
         }
         if t.starts_with("$cached:op:") {
             return Some(t.to_string());
@@ -770,22 +766,20 @@ pub(crate) fn extract_own_slim_cached_ref(text: &str) -> Option<String> {
     {
         return extract_cached_data_ref(trimmed);
     }
-    if trimmed.starts_with('{') {
-        if let Ok(serde_json::Value::Object(map)) =
+    if trimmed.starts_with('{')
+        && let Ok(serde_json::Value::Object(map)) =
             serde_json::from_str::<serde_json::Value>(trimmed)
-        {
-            let is_slim = map.get("truncated").and_then(|v| v.as_bool()) == Some(true)
-                || map.get("slim").and_then(|v| v.as_bool()) == Some(true);
-            if is_slim {
-                for field in ["cached_ref", "reference"] {
-                    if let Some(val) = map.get(field).and_then(|v| v.as_str()) {
-                        if val.starts_with("$cached:")
-                            && !val.starts_with("$cached:op:")
-                            && val.len() > "$cached:".len()
-                        {
-                            return Some(val.to_string());
-                        }
-                    }
+    {
+        let is_slim = map.get("truncated").and_then(|v| v.as_bool()) == Some(true)
+            || map.get("slim").and_then(|v| v.as_bool()) == Some(true);
+        if is_slim {
+            for field in ["cached_ref", "reference"] {
+                if let Some(val) = map.get(field).and_then(|v| v.as_str())
+                    && val.starts_with("$cached:")
+                    && !val.starts_with("$cached:op:")
+                    && val.len() > "$cached:".len()
+                {
+                    return Some(val.to_string());
                 }
             }
         }
@@ -977,10 +971,10 @@ fn extract_evidence_needles(text: &str) -> Vec<String> {
 }
 
 fn push_unique(out: &mut Vec<String>, value: Option<String>) {
-    if let Some(v) = value {
-        if !out.iter().any(|s| s == &v) {
-            out.push(v);
-        }
+    if let Some(v) = value
+        && !out.iter().any(|s| s == &v)
+    {
+        out.push(v);
     }
 }
 
@@ -1055,12 +1049,11 @@ fn collect_field_scoped_ids(value: &serde_json::Value, out: &mut Vec<String>) {
         serde_json::Value::Object(map) => {
             for (key, child) in map {
                 for (label, field) in ID_FIELD_LABELS {
-                    if key == field {
-                        if let Some(id) = json_scalar_string(child) {
-                            if id.len() >= 2 {
-                                push_unique(out, Some(format!("{label}={id}")));
-                            }
-                        }
+                    if key == field
+                        && let Some(id) = json_scalar_string(child)
+                        && id.len() >= 2
+                    {
+                        push_unique(out, Some(format!("{label}={id}")));
                     }
                 }
                 if out.len() >= 10 {
@@ -1068,10 +1061,10 @@ fn collect_field_scoped_ids(value: &serde_json::Value, out: &mut Vec<String>) {
                 }
                 // stdout / stderr / body often embed business JSON as a string.
                 if let serde_json::Value::String(s) = child {
-                    if looks_like_json_blob(s) {
-                        if let Ok(nested) = serde_json::from_str::<serde_json::Value>(s) {
-                            collect_field_scoped_ids(&nested, out);
-                        }
+                    if looks_like_json_blob(s)
+                        && let Ok(nested) = serde_json::from_str::<serde_json::Value>(s)
+                    {
+                        collect_field_scoped_ids(&nested, out);
                     }
                 } else {
                     collect_field_scoped_ids(child, out);
@@ -1438,10 +1431,11 @@ mod tests {
             message_tokens(&history[1]) + message_tokens(&history[2]) + message_tokens(&history[3]);
         let got2 = select_messages_for_history_budget(&history, tiny);
         assert!(!has_orphan_tool_result(&got2.messages));
-        assert!(got2
-            .messages
-            .iter()
-            .any(|m| m.role == MessageRole::Assistant));
+        assert!(
+            got2.messages
+                .iter()
+                .any(|m| m.role == MessageRole::Assistant)
+        );
     }
 
     #[test]

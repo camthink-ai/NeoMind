@@ -275,12 +275,16 @@ mod tests {
         let address = format!("https://oapi.dingtalk.com/robot/send?access_token={token}");
 
         let factory = DingTalkChannelFactory;
-        assert!(factory
-            .create(&serde_json::json!({ "access_token": address }))
-            .is_ok());
-        assert!(factory
-            .create(&serde_json::json!({ "access_token": token }))
-            .is_ok());
+        assert!(
+            factory
+                .create(&serde_json::json!({ "access_token": address }))
+                .is_ok()
+        );
+        assert!(
+            factory
+                .create(&serde_json::json!({ "access_token": token }))
+                .is_ok()
+        );
 
         let parsed = normalize_access_token(&address).expect("the address parses");
         assert_eq!(parsed, token);
@@ -345,8 +349,10 @@ mod tests {
         assert_ne!(sign1, compute_hmac_sha256_sign("test_secret", 1700000001));
 
         use base64::Engine;
-        assert!(base64::engine::general_purpose::STANDARD
-            .decode(&sign1)
-            .is_ok());
+        assert!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&sign1)
+                .is_ok()
+        );
     }
 }

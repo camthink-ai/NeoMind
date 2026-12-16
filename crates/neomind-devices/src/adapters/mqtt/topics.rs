@@ -273,10 +273,10 @@ pub(crate) fn lookup_topic_device_id<'a>(
         }
     }
     // Inverse: message on `/uplink` but map only has the bare prefix (legacy).
-    if let Some(prefix) = topic.strip_suffix("/uplink") {
-        if let Some(id) = mapping.get(prefix) {
-            return Some(id);
-        }
+    if let Some(prefix) = topic.strip_suffix("/uplink")
+        && let Some(id) = mapping.get(prefix)
+    {
+        return Some(id);
     }
     None
 }
@@ -353,10 +353,10 @@ pub(crate) fn lookup_id_field(
     }
     // …then one level inside common wrappers.
     for w in ID_WRAPPER_KEYS {
-        if let Some(inner) = root.get(*w).and_then(serde_json::Value::as_object) {
-            if let Some(v) = inner.get(field).and_then(id_value_to_string) {
-                return Some(v);
-            }
+        if let Some(inner) = root.get(*w).and_then(serde_json::Value::as_object)
+            && let Some(v) = inner.get(field).and_then(id_value_to_string)
+        {
+            return Some(v);
         }
     }
     None
@@ -425,11 +425,7 @@ pub(crate) fn match_topic_pattern_helper(topic: &str, pattern: &str) -> Option<S
         }
     }
 
-    if matches {
-        device_id
-    } else {
-        None
-    }
+    if matches { device_id } else { None }
 }
 
 /// Helper function to extract metric name from topic.

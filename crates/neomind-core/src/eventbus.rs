@@ -4,8 +4,8 @@
 //! communicate through publishing and subscribing to events.
 
 use crate::event::{EventMetadata, NeoMindEvent};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::broadcast;
 
 /// Default channel capacity for the event bus.
@@ -398,10 +398,10 @@ impl FilterBuilder {
     /// Phase 2.2: Subscribe to events from a specific extension.
     ///
     /// Filters for ExtensionOutput events from the given extension ID.
-    pub fn extension_by_id(
+    pub fn extension_by_id<T: Into<String>>(
         &self,
-        extension_id: impl Into<String>,
-    ) -> FilteredReceiver<impl Fn(&NeoMindEvent) -> bool + Send + 'static> {
+        extension_id: T,
+    ) -> FilteredReceiver<impl Fn(&NeoMindEvent) -> bool + Send + 'static + use<T>> {
         let target_id = extension_id.into();
         let rx = self.tx.subscribe();
         FilteredReceiver::new(
@@ -975,5 +975,12 @@ mod tests {
             }
             _ => panic!("Expected extension event"),
         }
+
+        // Verify the returned receiver does not capture `&self` lifetime.
+        let mut outlived_rx = {
+            let scoped_bus = EventBus::new();
+            scoped_bus.filter().extension_by_id("ext-a")
+        };
+        assert!(outlived_rx.try_recv().is_none());
     }
 }

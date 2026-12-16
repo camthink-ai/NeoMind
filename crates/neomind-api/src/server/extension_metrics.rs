@@ -220,20 +220,17 @@ impl ExtensionMetricsCollector {
         }
         match self.runtime.load(&path).await {
             Ok(metadata) => {
-                if let Some(store) = &self.config_store {
-                    if let Ok(Some(record)) = store.load(extension_id) {
-                        if let Some(ref cfg) = record.config {
-                            if let Err(e) = self.runtime.send_config_update(&metadata.id, cfg).await
-                            {
-                                warn!(
-                                    category = "extensions",
-                                    extension_id = %extension_id,
-                                    error = %e,
-                                    "self-heal: failed to re-apply saved config"
-                                );
-                            }
-                        }
-                    }
+                if let Some(store) = &self.config_store
+                    && let Ok(Some(record)) = store.load(extension_id)
+                    && let Some(ref cfg) = record.config
+                    && let Err(e) = self.runtime.send_config_update(&metadata.id, cfg).await
+                {
+                    warn!(
+                        category = "extensions",
+                        extension_id = %extension_id,
+                        error = %e,
+                        "self-heal: failed to re-apply saved config"
+                    );
                 }
                 info!(
                     category = "extensions",

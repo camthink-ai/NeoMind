@@ -145,55 +145,168 @@ pub(super) fn path_delimiter() -> &'static str {
 }
 
 /// Kill a process by PID. On Unix, kills the entire process group to prevent orphans.
+/// Returns `true` when termination was confirmed (signal delivered or process already exited).
 #[cfg(unix)]
-pub(super) fn kill_process_by_pid(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        // PID of child is also the PGID since we used process_group(0)
-        unsafe {
-            if libc::killpg(pid as i32, libc::SIGKILL) != 0 {
-                tracing::warn!(
-                    "Failed to kill process group {}: {}",
-                    pid,
-                    std::io::Error::last_os_error()
-                );
-            }
+pub(super) fn kill_process_by_pid(pid: Option<u32>) -> bool {
+    let Some(pid) = pid else {
+        return true;
+    };
+    // PID of child is also the PGID since we used process_group(0)
+    unsafe {
+        if libc::killpg(pid as i32, libc::SIGKILL) == 0 {
+            return true;
         }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            // Process group already exited.
+            return true;
+        }
+        tracing::warn!("Failed to kill process group {}: {}", pid, err);
+        false
     }
 }
 
 #[cfg(windows)]
-pub(super) fn kill_process_by_pid(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        // TerminateProcess expects a HANDLE, not a PID. We must OpenProcess
-        // first, terminate, then CloseHandle. The previous code cast the PID
-        // directly to a HANDLE, which is always invalid — the call silently
-        // failed and timed-out subprocesses kept running.
-        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
-        };
+pub(super) fn kill_process_by_pid(pid: Option<u32>) -> bool {
+    let Some(pid) = pid else {
+        return true;
+    };
+    // TerminateProcess expects a HANDLE, not a PID. We must OpenProcess
+    // first, terminate, then CloseHandle. The previous code cast the PID
+    // directly to a HANDLE, which is always invalid — the call silently
+    // failed and timed-out subprocesses kept running.
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
-        unsafe {
-            let handle: HANDLE = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if handle.is_null() {
-                tracing::warn!(
-                    "OpenProcess failed for pid {}: {}",
-                    pid,
-                    std::io::Error::last_os_error()
-                );
-                return;
-            }
-            let terminated = TerminateProcess(handle, 1) != 0;
-            if !terminated {
-                tracing::warn!(
-                    "Failed to terminate process {}: {}",
-                    pid,
-                    std::io::Error::last_os_error()
-                );
-            }
-            CloseHandle(handle);
+    unsafe {
+        let handle: HANDLE = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() {
+            let err = std::io::Error::last_os_error();
+            tracing::warn!("OpenProcess failed for pid {}: {}", pid, err);
+            return err.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32);
         }
+        let terminated = TerminateProcess(handle, 1) != 0;
+        if !terminated {
+            tracing::warn!(
+                "Failed to terminate process {}: {}",
+                pid,
+                std::io::Error::last_os_error()
+            );
+        }
+        CloseHandle(handle);
+        terminated
     }
+}
+
+/// Verify that a persisted orphan PGID still belongs to the recorded shell task
+/// before startup cleanup sends `SIGKILL`, preventing cross-reboot PID reuse
+/// from killing an unrelated user process group.
+#[cfg(unix)]
+pub(super) fn verify_orphaned_pgid_matches(pid: u32, expected_started_at_ms: i64) -> bool {
+    if pid <= 1 || pid == std::process::id() || expected_started_at_ms <= 0 {
+        return false;
+    }
+    // Our children are spawned with `process_group(0)`, so PGID == PID.
+    let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+    if pgid != pid as libc::pid_t {
+        return false;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+        let mut boottime: libc::timeval = unsafe { std::mem::zeroed() };
+        let mut size = std::mem::size_of::<libc::timeval>();
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                2,
+                &mut boottime as *mut _ as *mut libc::c_void,
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || size != std::mem::size_of::<libc::timeval>() {
+            return false;
+        }
+        let boot_ms = (boottime.tv_sec as i64)
+            .saturating_mul(1000)
+            .saturating_add((boottime.tv_usec as i64) / 1000);
+        if expected_started_at_ms < boot_ms.saturating_sub(5_000) {
+            return false;
+        }
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let expected_sz = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let ret = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                &mut info as *mut _ as *mut libc::c_void,
+                expected_sz,
+            )
+        };
+        if ret != expected_sz || info.pbi_pgid != pid {
+            return false;
+        }
+        let proc_start_ms = (info.pbi_start_tvsec as i64)
+            .saturating_mul(1000)
+            .saturating_add((info.pbi_start_tvusec as i64) / 1000);
+        (proc_start_ms - expected_started_at_ms).abs() <= 15_000
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(proc_stat) = std::fs::read_to_string("/proc/stat") else {
+            return false;
+        };
+        let Some(btime_secs) = proc_stat.lines().find_map(|line| {
+            line.strip_prefix("btime ")
+                .and_then(|s| s.trim().parse::<i64>().ok())
+        }) else {
+            return false;
+        };
+        let boot_ms = btime_secs.saturating_mul(1000);
+        if expected_started_at_ms < boot_ms.saturating_sub(5_000) {
+            return false;
+        }
+        let Ok(pid_stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some(rparen) = pid_stat.rfind(')') else {
+            return false;
+        };
+        let fields: Vec<&str> = pid_stat[rparen + 1..].split_whitespace().collect();
+        // Fields after `(comm)`: [0]=state, [1]=ppid, [2]=pgrp, ..., [19]=starttime (ticks).
+        let Some(pgrp) = fields.get(2).and_then(|s| s.parse::<u32>().ok()) else {
+            return false;
+        };
+        if pgrp != pid {
+            return false;
+        }
+        let Some(start_ticks) = fields.get(19).and_then(|s| s.parse::<i64>().ok()) else {
+            return false;
+        };
+        let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        if clk_tck <= 0 {
+            return false;
+        }
+        let proc_start_ms =
+            boot_ms.saturating_add(((start_ticks as i128 * 1000) / (clk_tck as i128)) as i64);
+        (proc_start_ms - expected_started_at_ms).abs() <= 15_000
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = expected_started_at_ms;
+        false
+    }
+}
+
+#[cfg(not(unix))]
+pub(super) fn verify_orphaned_pgid_matches(_pid: u32, _expected_started_at_ms: i64) -> bool {
+    false
 }
 
 /// A supported truncation stage of a `| head/tail` pipeline.
@@ -329,24 +442,35 @@ pub(super) fn can_in_process_dispatch_command(command: &str) -> bool {
 
 pub(super) type TruncationStages = Vec<(TruncationOp, usize)>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StderrRedirect {
+    Keep,
+    MergeIntoStdout,
+    Discard,
+}
+
 /// Split a command line into its base command plus an in-process-able
 /// truncation pipeline. Models routinely decorate queries as
-/// `neomind device list 2>&1 | head -100`; handling the `head/tail/cat`
-/// stages in-process keeps the dispatch on the pure-data path (no subprocess
-/// auth dependency). Returns `None` when any pipeline stage is unsupported
-/// (grep/sort/awk/…) — the caller falls back to the real shell.
+/// `neomind device list 2>&1 | head -100` or `neomind device get --help 2>/dev/null | head -80`;
+/// handling the `head/tail/cat` stages in-process keeps the dispatch on the
+/// pure-data path (no subprocess auth dependency). Returns `None` when any
+/// pipeline stage is unsupported (grep/sort/…) — the caller falls back to the
+/// real shell.
 ///
-/// Returns `(base_command, merge_stderr, stages)`; `merge_stderr` is set when
-/// the base ends with `2>&1` (stderr is folded into stdout, matching what
-/// the shell would have produced).
-pub(super) fn split_truncation_pipeline(trimmed: &str) -> Option<(String, bool, TruncationStages)> {
+/// Returns `(base_command, stderr_redirect, stages)`.
+pub(super) fn split_truncation_pipeline(
+    trimmed: &str,
+) -> Option<(String, StderrRedirect, TruncationStages)> {
     let (base_raw, pipe_part) = match trimmed.split_once('|') {
         Some((b, p)) => (b.trim(), Some(p)),
         None => (trimmed, None),
     };
-    let (base, merge_stderr) = match base_raw.strip_suffix("2>&1") {
-        Some(b) => (b.trim(), true),
-        None => (base_raw, false),
+    let (base, stderr_redirect) = if let Some(b) = base_raw.strip_suffix("2>&1") {
+        (b.trim(), StderrRedirect::MergeIntoStdout)
+    } else if let Some(b) = base_raw.strip_suffix("2>/dev/null") {
+        (b.trim(), StderrRedirect::Discard)
+    } else {
+        (base_raw, StderrRedirect::Keep)
     };
     if base.is_empty() {
         return None;
@@ -378,24 +502,30 @@ pub(super) fn split_truncation_pipeline(trimmed: &str) -> Option<(String, bool, 
             }
         }
     }
-    Some((base.to_string(), merge_stderr, stages))
+    Some((base.to_string(), stderr_redirect, stages))
 }
 
-/// Fold stderr into stdout (`2>&1`) and apply `head/tail` line truncation,
+/// Apply `2>&1` / `2>/dev/null` stderr handling and `head/tail` line truncation,
 /// in pipeline order, to an in-process dispatch result.
 pub(super) fn apply_truncation_pipeline(
     mut output: CommandOutput,
-    merge_stderr: bool,
+    stderr_redirect: StderrRedirect,
     stages: &[(TruncationOp, usize)],
 ) -> CommandOutput {
-    if merge_stderr {
-        if !output.stderr.is_empty() {
-            if !output.stdout.is_empty() {
-                output.stdout.push('\n');
+    match stderr_redirect {
+        StderrRedirect::Keep => {}
+        StderrRedirect::MergeIntoStdout => {
+            if !output.stderr.is_empty() {
+                if !output.stdout.is_empty() {
+                    output.stdout.push('\n');
+                }
+                output.stdout.push_str(&output.stderr);
             }
-            output.stdout.push_str(&output.stderr);
+            output.stderr = String::new();
         }
-        output.stderr = String::new();
+        StderrRedirect::Discard => {
+            output.stderr = String::new();
+        }
     }
     for (op, n) in stages {
         let lines: Vec<&str> = if output.stdout.is_empty() {
@@ -770,27 +900,193 @@ pub(super) fn subprocess_missing_path_hint(
             continue;
         }
         let candidate = canon_data.join(tok);
-        if let Ok(canon_cand) = std::fs::canonicalize(&candidate) {
-            if canon_cand.starts_with(&canon_data) && canon_cand.is_file() {
-                let sample = if cfg!(windows) {
-                    format!("\"%NEOMIND_DATA_DIR%\\{tok}\"")
-                } else {
-                    format!("\"$NEOMIND_DATA_DIR/{tok}\"")
-                };
-                return Some(format!(
-                    "\n[Hint: `{tok}` exists under `{env_ref}` (`\"{}\"`). Run with {sample} or the exact absolute `path` returned by `file_write`.]",
-                    data_dir.display()
-                ));
-            }
+        if let Ok(canon_cand) = std::fs::canonicalize(&candidate)
+            && canon_cand.starts_with(&canon_data)
+            && canon_cand.is_file()
+        {
+            let sample = if cfg!(windows) {
+                format!("\"%NEOMIND_DATA_DIR%\\{tok}\"")
+            } else {
+                format!("\"$NEOMIND_DATA_DIR/{tok}\"")
+            };
+            return Some(format!(
+                "\n[Hint: `{tok}` exists under `{env_ref}` (`\"{}\"`). Run with {sample} or the exact absolute `path` returned by `file_write`.]",
+                data_dir.display()
+            ));
         }
     }
 
     None
 }
 
+fn extract_shell_target_token(input: &str) -> Option<&str> {
+    let trimmed = input.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.find('"').map(|end| &rest[..end])
+    } else if let Some(rest) = trimmed.strip_prefix('\'') {
+        rest.find('\'').map(|end| &rest[..end])
+    } else {
+        trimmed.split_whitespace().next()
+    }
+}
+
+fn target_extension_lower(command: &str, stderr: &str) -> Option<String> {
+    let lower_stderr = stderr.to_ascii_lowercase();
+    let stderr_target = lower_stderr
+        .find("permission denied:")
+        .map(|idx| {
+            let after = &stderr[idx + "permission denied:".len()..];
+            after
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+        })
+        .filter(|s| !s.is_empty());
+
+    for candidate in [stderr_target, extract_shell_target_token(command)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(ext) = std::path::Path::new(candidate)
+            .extension()
+            .and_then(|e| e.to_str())
+        {
+            return Some(ext.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Detect POSIX exit 126 (`permission denied`) when a model tries to execute a
+/// non-executable script directly without an interpreter (e.g. `"calc tool.py"`).
+pub(super) fn subprocess_non_executable_hint(
+    command: &str,
+    exit_code: Option<i32>,
+    stderr: &str,
+) -> Option<&'static str> {
+    if exit_code != Some(126) || !stderr.to_ascii_lowercase().contains("permission denied") {
+        return None;
+    }
+    match target_extension_lower(command, stderr).as_deref() {
+        Some("py") => Some(
+            "\n[Hint: exit 126 means the script file lacks execute (+x) permission — not that the path is inaccessible. Run it with `python3 \"<path>\"` (or `chmod +x` first).]",
+        ),
+        Some("sh" | "bash" | "zsh") => Some(
+            "\n[Hint: exit 126 means the script file lacks execute (+x) permission — not that the path is inaccessible. Run it with `sh \"<path>\"` or `bash \"<path>\"` (or `chmod +x` first).]",
+        ),
+        Some("js" | "mjs") => Some(
+            "\n[Hint: exit 126 means the script file lacks execute (+x) permission — not that the path is inaccessible. Run it with `node \"<path>\"` (or `chmod +x` first).]",
+        ),
+        _ => Some(
+            "\n[Hint: exit 126 means the file lacks execute (+x) permission — not that the path is inaccessible. Run it via its interpreter (e.g. `python3`, `sh`) or `chmod +x` first.]",
+        ),
+    }
+}
+
+/// Truncate stdout + stderr to fit within `max_total` bytes (preserving head + tail)
+/// and, when truncated, best-effort spill the complete un-truncated output to a
+/// temp log file so `file_read` / `grep` can inspect omitted middle lines.
+pub(crate) fn spill_truncated_output(
+    stdout: &str,
+    stderr: &str,
+    max_total: usize,
+) -> (String, String, Option<std::path::PathBuf>) {
+    if stdout.len() + stderr.len() <= max_total {
+        return (stdout.to_string(), stderr.to_string(), None);
+    }
+
+    let spill_path = write_spill_output_file(stdout, stderr);
+    let (mut trunc_out, mut trunc_err) = truncate_output(stdout, stderr, max_total);
+
+    if let Some(ref path) = spill_path {
+        let note = format!(
+            "\n[full output ({} stdout bytes / {} lines, {} stderr bytes) saved to \"{}\" — inspect middle lines with file_read or grep]",
+            stdout.len(),
+            stdout.lines().count(),
+            stderr.len(),
+            path.display()
+        );
+        if stdout.len() >= stderr.len() {
+            trunc_out.push_str(&note);
+        } else {
+            trunc_err.push_str(&note);
+        }
+    }
+
+    (trunc_out, trunc_err, spill_path)
+}
+
+fn write_spill_output_file(stdout: &str, stderr: &str) -> Option<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SPILL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let dir = std::env::temp_dir().join("neomind-shell-outputs");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("out-{now_ms}-{}-{seq}.log", std::process::id()));
+
+    let mut content = String::with_capacity(stdout.len() + stderr.len() + 32);
+    content.push_str(stdout);
+    if !stderr.is_empty() {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str("--- stderr ---\n");
+        content.push_str(stderr);
+    }
+
+    if std::fs::write(&path, content).is_err() {
+        return None;
+    }
+
+    prune_spill_output_dir(&dir);
+    Some(path)
+}
+
+fn prune_spill_output_dir(dir: &std::path::Path) {
+    const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+    const MAX_FILES: usize = 64;
+
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("log") {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if mtime.elapsed().is_ok_and(|age| age > MAX_AGE) {
+            let _ = std::fs::remove_file(&p);
+        } else {
+            files.push((mtime, p));
+        }
+    }
+    if files.len() > MAX_FILES {
+        files.sort_by_key(|(mtime, _)| *mtime);
+        let remove_count = files.len() - MAX_FILES;
+        for (_, p) in files.into_iter().take(remove_count) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Truncate stdout + stderr to fit within max_total bytes, preserving head + tail
 /// when budget allows so trailing anomalies/exit diagnostics are not lost.
-pub(super) fn truncate_output(stdout: &str, stderr: &str, max_total: usize) -> (String, String) {
+pub(crate) fn truncate_output(stdout: &str, stderr: &str, max_total: usize) -> (String, String) {
     let stdout_len = stdout.len();
     let stderr_len = stderr.len();
 

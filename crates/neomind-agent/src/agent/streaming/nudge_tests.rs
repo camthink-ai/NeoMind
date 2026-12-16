@@ -185,12 +185,14 @@ async fn default_chat_ends_repeated_guide_loads_but_allows_new_guides() {
     ]);
     guide_turn(&repeating).await;
     assert_eq!(repeating.call_count(), 4);
-    assert!(repeating
-        .captured_messages()
-        .last()
-        .unwrap()
-        .to_string()
-        .contains("Guide lookup repeated without new evidence"));
+    assert!(
+        repeating
+            .captured_messages()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Guide lookup repeated without new evidence")
+    );
     let progressing = MockLlmRuntime::new(vec![
         load("device"),
         load("rule"),
@@ -200,12 +202,14 @@ async fn default_chat_ends_repeated_guide_loads_but_allows_new_guides() {
     ]);
     guide_turn(&progressing).await;
     assert_eq!(progressing.call_count(), 5);
-    assert!(!progressing
-        .captured_messages()
-        .last()
-        .unwrap()
-        .to_string()
-        .contains("Verified execution state"));
+    assert!(
+        !progressing
+            .captured_messages()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Verified execution state")
+    );
 }
 
 /// Text chat DEFAULT POLICY (NM-250): this-round foreshadow-only gets exactly
@@ -262,9 +266,11 @@ async fn text_path_foreshadow_continue_once_then_no_result_note() {
         "second foreshadow must not ask the user to type 继续, got: {}",
         notes[0]
     );
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, AgentEvent::SystemNote { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::SystemNote { .. }))
+    );
 }
 
 /// NM-250 recovery under default chat: foreshadow → continue → tool → result.
@@ -721,7 +727,7 @@ async fn multimodal_path_narration_nudge_recovers_tool_call() {
 /// continuation / nudge consumers must never reach Content events or
 /// persisted memory — the same contract the text path got in 7ccbffa7.
 mod multimodal_recovery_guards {
-    use super::{collect, harness, joined_content, ProgressShell};
+    use super::{ProgressShell, collect, harness, joined_content};
     use crate::agent::types::{AgentEvent, AgentInternalState};
     use crate::testing_helpers::mock_llm::{MockLlmRuntime, MockResponse};
     use crate::toolkit::registry::ToolRegistry;
@@ -1144,8 +1150,10 @@ async fn grounded_exploration_uses_fallback_only_when_generation_is_unusable() {
         4,
         "bounded final expression, no rewrite loop"
     );
-    assert!(joined_content(&events)
-        .ends_with(super::guard::guide_exploration_reply("搜索小米设备的协议")));
+    assert!(
+        joined_content(&events)
+            .ends_with(super::guard::guide_exploration_reply("搜索小米设备的协议"))
+    );
     assert!(!joined_content(&events).contains("{}"));
 }
 
@@ -1179,9 +1187,11 @@ async fn guide_recovery_keeps_action_and_verification_available() {
     assert_eq!(reply, "已创建并确认推送目标。");
     assert!(!joined_content(&events).contains("设备型号"));
     let requests = rt.captured_messages();
-    assert!(requests[3]
-        .to_string()
-        .contains("Guide lookup repeated without new evidence"));
+    assert!(
+        requests[3]
+            .to_string()
+            .contains("Guide lookup repeated without new evidence")
+    );
     assert!(
         !requests[3].to_string().contains("Known platform workflow"),
         "{}",
@@ -1210,9 +1220,11 @@ async fn guide_recovery_cannot_execute_an_unadvertised_skill_again() {
         5,
         "one recovery request and one final expression only"
     );
-    assert!(events
-        .iter()
-        .any(|e| matches!(e,AgentEvent::ToolCallEnd{tool,success:false,..} if tool=="skill")));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,AgentEvent::ToolCallEnd{tool,success:false,..} if tool=="skill"))
+    );
     assert!(joined_content(&events).contains("尚未完成"));
 }
 
@@ -1298,7 +1310,7 @@ async fn recovery_channels_failed_followup_does_not_expose_reasoning() {
 /// Multimodal shell deny must cover first pass, list-only continuation, and
 /// narration nudge — first-path-only coverage is not enough to close the gap.
 mod multimodal_shell_deny {
-    use super::{collect, harness, ProgressShell};
+    use super::{ProgressShell, collect, harness};
     use crate::agent::types::AgentEvent;
     use crate::testing_helpers::mock_llm::{MockLlmRuntime, MockResponse};
     use crate::toolkit::registry::ToolRegistry;
@@ -2777,8 +2789,10 @@ async fn forced_summary_with_whitespace_does_not_double_emit_or_emit_transient_e
     let (iface_a, state_a, _) = harness(&rt_a);
     let mut reg_a = ToolRegistry::new();
     reg_a.register(Arc::new(DeliveryShell { commands }));
-    let mut sg_a = super::StreamSafeguards::default();
-    sg_a.max_tool_iterations = 1;
+    let sg_a = super::StreamSafeguards {
+        max_tool_iterations: 1,
+        ..Default::default()
+    };
     let events_a = collect(
         crate::agent::streaming::process_stream_events_with_safeguards(
             iface_a,

@@ -13,13 +13,13 @@ use futures::{Stream, StreamExt};
 use reqwest::Client;
 
 use neomind_core::llm::backend::{
-    adapt_event_stream_to_chunks, BackendMetrics, EventStreamChunk, FinishReason, LlmError,
-    LlmInput, LlmOutput, LlmRuntime, StreamChunk, StreamEvent, ThinkingEffort, TokenUsage,
+    BackendMetrics, EventStreamChunk, FinishReason, LlmError, LlmInput, LlmOutput, LlmRuntime,
+    StreamChunk, StreamEvent, ThinkingEffort, TokenUsage, adapt_event_stream_to_chunks,
 };
 
 use neomind_core::message::{Content, ContentPart, ImageDetail, Message, MessageRole};
 
-use crate::llm_backends::backends::think_filter::{ThinkContentFilter, GRACE_CHARS};
+use crate::llm_backends::backends::think_filter::{GRACE_CHARS, ThinkContentFilter};
 use crate::llm_backends::rate_limited_client::{ProviderRateLimits, RateLimitedClient};
 
 use crate::llm_backends::text_tool_calls;
@@ -27,11 +27,7 @@ use crate::llm_backends::text_tool_calls;
 fn content_grace_for_params(params: &neomind_core::llm::backend::GenerationParams) -> usize {
     let disabled = matches!(params.thinking_effort, Some(ThinkingEffort::None))
         || (params.thinking_effort.is_none() && params.thinking_enabled == Some(false));
-    if disabled {
-        GRACE_CHARS
-    } else {
-        0
-    }
+    if disabled { GRACE_CHARS } else { 0 }
 }
 
 fn filter_content_with_grace(raw: &str, content_grace: usize) -> (String, String) {
@@ -317,6 +313,38 @@ impl CloudRuntime {
             .collect()
     }
 
+    /// Merge consecutive same-role Anthropic message payloads (`String` or `Array` parts).
+    fn merge_anthropic_content(dst: &mut serde_json::Value, src: serde_json::Value) {
+        match (dst, src) {
+            (serde_json::Value::String(a), serde_json::Value::String(b)) => {
+                if a.is_empty() {
+                    *a = b;
+                } else if !b.is_empty() {
+                    a.push_str("\n\n");
+                    a.push_str(&b);
+                }
+            }
+            (dst_val, src_val) => {
+                let to_parts = |v: serde_json::Value| -> Vec<serde_json::Value> {
+                    match v {
+                        serde_json::Value::Array(arr) => arr,
+                        serde_json::Value::String(s) if !s.is_empty() => {
+                            vec![serde_json::json!({"type": "text", "text": s})]
+                        }
+                        _ => Vec::new(),
+                    }
+                };
+                let mut parts = to_parts(std::mem::replace(dst_val, serde_json::Value::Null));
+                parts.extend(to_parts(src_val));
+                *dst_val = if parts.is_empty() {
+                    serde_json::Value::String(String::new())
+                } else {
+                    serde_json::Value::Array(parts)
+                };
+            }
+        }
+    }
+
     /// Build an Anthropic-native API request from LlmInput.
     /// Extracts system messages into the top-level `system` field
     /// and converts tool schemas from OpenAI to Anthropic format.
@@ -407,10 +435,16 @@ impl CloudRuntime {
                         }
                     };
 
-                    messages.push(AnthropicApiMessage {
-                        role: role.to_string(),
-                        content: content_value,
-                    });
+                    if let Some(last) = messages.last_mut()
+                        && last.role == role
+                    {
+                        Self::merge_anthropic_content(&mut last.content, content_value);
+                    } else {
+                        messages.push(AnthropicApiMessage {
+                            role: role.to_string(),
+                            content: content_value,
+                        });
+                    }
                 }
             }
         }
@@ -513,17 +547,17 @@ impl CloudRuntime {
         // (system prompt + messages + tools) the LLM actually received, so
         // SFT training data can be reconstructed with exact input fidelity.
         // Zero overhead when the env var is unset. See memory: minicpm5-neomind-baseline.
-        if let Ok(dir) = std::env::var("NEOMIND_TRACE_DIR") {
-            if let Ok(json) = serde_json::to_string(&request) {
-                let path = std::path::Path::new(&dir).join("anthropic_trace.jsonl");
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                {
-                    use std::io::Write;
-                    let _ = writeln!(f, "{}", json);
-                }
+        if let Ok(dir) = std::env::var("NEOMIND_TRACE_DIR")
+            && let Ok(json) = serde_json::to_string(&request)
+        {
+            let path = std::path::Path::new(&dir).join("anthropic_trace.jsonl");
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                use std::io::Write;
+                let _ = writeln!(f, "{}", json);
             }
         }
 
@@ -724,17 +758,17 @@ impl CloudRuntime {
         // traces) and student (e.g. MiniCPM5 served via llama.cpp's /v1)
         // never collide. Zero overhead when the env var is unset.
         // See memory: minicpm5-neomind-baseline.
-        if let Ok(dir) = std::env::var("NEOMIND_TRACE_DIR") {
-            if let Ok(json) = serde_json::to_string(&request) {
-                let path = std::path::Path::new(&dir).join("openai_trace.jsonl");
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                {
-                    use std::io::Write;
-                    let _ = writeln!(f, "{}", json);
-                }
+        if let Ok(dir) = std::env::var("NEOMIND_TRACE_DIR")
+            && let Ok(json) = serde_json::to_string(&request)
+        {
+            let path = std::path::Path::new(&dir).join("openai_trace.jsonl");
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                use std::io::Write;
+                let _ = writeln!(f, "{}", json);
             }
         }
 
@@ -1050,23 +1084,22 @@ impl CloudRuntime {
 
         // Check if the response is an error payload wrapped in HTTP 200
         // (common with proxy/gateway services)
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
-            if val.get("error").is_some()
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body)
+            && (val.get("error").is_some()
                 || (val.get("code").is_some() && val.get("msg").is_some())
-                || (val.get("code").is_some() && val.get("success").is_some())
-            {
-                self.metrics
-                    .write()
-                    .unwrap_or_else(|e| {
-                        tracing::error!("Failed to acquire write lock on metrics: {}", e);
-                        e.into_inner()
-                    })
-                    .record_failure();
-                return Err(LlmError::Api {
-                    status: status.as_u16(),
-                    body,
-                });
-            }
+                || (val.get("code").is_some() && val.get("success").is_some()))
+        {
+            self.metrics
+                .write()
+                .unwrap_or_else(|e| {
+                    tracing::error!("Failed to acquire write lock on metrics: {}", e);
+                    e.into_inner()
+                })
+                .record_failure();
+            return Err(LlmError::Api {
+                status: status.as_u16(),
+                body,
+            });
         }
 
         let api_response: AnthropicResponse = serde_json::from_str(&body).map_err(|e| {
@@ -1352,108 +1385,104 @@ impl CloudRuntime {
                                         }
                                         continue;
                                     }
-                                    if let Some(json) = line.strip_prefix("data: ") {
-                                        if let Ok(evt) =
+                                    if let Some(json) = line.strip_prefix("data: ")
+                                        && let Ok(evt) =
                                             serde_json::from_str::<StreamChunkEvent>(json)
-                                        {
-                                            // Emit usage even when 0/MAX so End can
-                                            // distinguish invalid meters from missing usage.
-                                            if let Some(ref usage) = evt.usage {
+                                    {
+                                        // Emit usage even when 0/MAX so End can
+                                        // distinguish invalid meters from missing usage.
+                                        if let Some(ref usage) = evt.usage {
+                                            let _ = tx
+                                                .send(Ok(StreamEvent::Usage {
+                                                    prompt_tokens: usage.prompt_tokens,
+                                                    completion_tokens: Some(
+                                                        usage.completion_tokens,
+                                                    ),
+                                                }))
+                                                .await;
+                                        }
+
+                                        if let Some(choice) = evt.choices.first() {
+                                            // Handle content through think-marker filter
+                                            if let Some(ref content) = choice.delta.content
+                                                && !content.is_empty()
+                                            {
+                                                let (repaired, visible) =
+                                                    content_filter.feed(content);
+                                                emit_filtered_pair(
+                                                    &tx,
+                                                    repaired,
+                                                    visible,
+                                                    Some(&mut accumulated_content),
+                                                )
+                                                .await;
+                                            }
+
+                                            // Handle reasoning_content (thinking)
+                                            if let Some(ref reasoning) =
+                                                choice.delta.reasoning_content
+                                                && !reasoning.is_empty()
+                                            {
                                                 let _ = tx
-                                                    .send(Ok(StreamEvent::Usage {
-                                                        prompt_tokens: usage.prompt_tokens,
-                                                        completion_tokens: Some(
-                                                            usage.completion_tokens,
-                                                        ),
-                                                    }))
+                                                    .send(Ok(StreamEvent::Thinking(
+                                                        reasoning.clone(),
+                                                    )))
                                                     .await;
                                             }
 
-                                            if let Some(choice) = evt.choices.first() {
-                                                // Handle content through think-marker filter
-                                                if let Some(ref content) = choice.delta.content {
-                                                    if !content.is_empty() {
-                                                        let (repaired, visible) =
-                                                            content_filter.feed(content);
-                                                        emit_filtered_pair(
-                                                            &tx,
-                                                            repaired,
-                                                            visible,
-                                                            Some(&mut accumulated_content),
-                                                        )
-                                                        .await;
+                                            // Handle tool calls (incremental)
+                                            if let Some(ref tool_calls) = choice.delta.tool_calls {
+                                                for tc in tool_calls {
+                                                    let entry = accumulated_tool_calls
+                                                        .entry(tc.index)
+                                                        .or_insert(AccumulatedToolCall {
+                                                            id: None,
+                                                            name: None,
+                                                            arguments: String::new(),
+                                                        });
+
+                                                    if let Some(ref id) = tc.id {
+                                                        entry.id = Some(id.clone());
                                                     }
-                                                }
 
-                                                // Handle reasoning_content (thinking)
-                                                if let Some(ref reasoning) =
-                                                    choice.delta.reasoning_content
-                                                {
-                                                    if !reasoning.is_empty() {
-                                                        let _ = tx
-                                                            .send(Ok(StreamEvent::Thinking(
-                                                                reasoning.clone(),
-                                                            )))
-                                                            .await;
-                                                    }
-                                                }
-
-                                                // Handle tool calls (incremental)
-                                                if let Some(ref tool_calls) =
-                                                    choice.delta.tool_calls
-                                                {
-                                                    for tc in tool_calls {
-                                                        let entry = accumulated_tool_calls
-                                                            .entry(tc.index)
-                                                            .or_insert(AccumulatedToolCall {
-                                                                id: None,
-                                                                name: None,
-                                                                arguments: String::new(),
-                                                            });
-
-                                                        if let Some(ref id) = tc.id {
-                                                            entry.id = Some(id.clone());
+                                                    if let Some(ref func) = tc.function {
+                                                        if let Some(ref name) = func.name {
+                                                            entry.name = Some(name.clone());
                                                         }
-
-                                                        if let Some(ref func) = tc.function {
-                                                            if let Some(ref name) = func.name {
-                                                                entry.name = Some(name.clone());
-                                                            }
-                                                            if let Some(ref args) = func.arguments {
-                                                                entry.arguments.push_str(args);
-                                                            }
+                                                        if let Some(ref args) = func.arguments {
+                                                            entry.arguments.push_str(args);
                                                         }
                                                     }
                                                 }
+                                            }
 
-                                                let finish = choice.finish_reason.as_deref();
-                                                if finish == Some("length") {
-                                                    saw_length_truncation = true;
-                                                    if !accumulated_tool_calls.is_empty() {
-                                                        tracing::warn!(
-                                                            count = accumulated_tool_calls.len(),
-                                                            "OpenAI stream: dropping partial tool call(s) on finish_reason=length"
-                                                        );
-                                                        accumulated_tool_calls.clear();
-                                                    }
-                                                    let (repaired, visible) =
-                                                        content_filter.finish();
-                                                    emit_filtered_pair(
-                                                        &tx,
-                                                        repaired,
-                                                        visible,
-                                                        Some(&mut accumulated_content),
-                                                    )
+                                            let finish = choice.finish_reason.as_deref();
+                                            if finish == Some("length") {
+                                                saw_length_truncation = true;
+                                                if !accumulated_tool_calls.is_empty() {
+                                                    tracing::warn!(
+                                                        count = accumulated_tool_calls.len(),
+                                                        "OpenAI stream: dropping partial tool call(s) on finish_reason=length"
+                                                    );
+                                                    accumulated_tool_calls.clear();
+                                                }
+                                                let (repaired, visible) = content_filter.finish();
+                                                emit_filtered_pair(
+                                                    &tx,
+                                                    repaired,
+                                                    visible,
+                                                    Some(&mut accumulated_content),
+                                                )
+                                                .await;
+                                                let _ = tx
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::Length,
+                                                    )))
                                                     .await;
-                                                    let _ = tx
-                                                        .send(Ok(StreamEvent::Finish(
-                                                            FinishReason::Length,
-                                                        )))
-                                                        .await;
-                                                } else if finish == Some("tool_calls")
-                                                    && !accumulated_tool_calls.is_empty()
-                                                {
-                                                    let (tool_calls_json, bad) =
+                                            } else if finish == Some("tool_calls")
+                                                && !accumulated_tool_calls.is_empty()
+                                            {
+                                                let (tool_calls_json, bad) =
                                                         crate::llm_backends::backends::collect_valid_tool_calls(
                                                             accumulated_tool_calls.values().map(
                                                                 |tc| {
@@ -1466,50 +1495,47 @@ impl CloudRuntime {
                                                             ),
                                                             false,
                                                         );
-                                                    accumulated_tool_calls.clear();
-                                                    let (repaired, visible) =
-                                                        content_filter.finish();
-                                                    emit_filtered_pair(
-                                                        &tx,
-                                                        repaired,
-                                                        visible,
-                                                        Some(&mut accumulated_content),
-                                                    )
-                                                    .await;
-                                                    if !tool_calls_json.is_empty() {
-                                                        crate::llm_backends::backends::emit_collected_tool_events(
+                                                accumulated_tool_calls.clear();
+                                                let (repaired, visible) = content_filter.finish();
+                                                emit_filtered_pair(
+                                                    &tx,
+                                                    repaired,
+                                                    visible,
+                                                    Some(&mut accumulated_content),
+                                                )
+                                                .await;
+                                                if !tool_calls_json.is_empty() {
+                                                    crate::llm_backends::backends::emit_collected_tool_events(
                                                             &tx,
                                                             &tool_calls_json,
                                                         )
                                                         .await;
-                                                        let _ = tx
-                                                            .send(Ok(StreamEvent::Finish(
-                                                                FinishReason::ToolCalls,
-                                                            )))
-                                                            .await;
-                                                    } else if bad {
-                                                        let _ = tx
-                                                            .send(Ok(StreamEvent::Finish(
-                                                                FinishReason::Length,
-                                                            )))
-                                                            .await;
-                                                    }
-                                                } else if finish == Some("stop") {
-                                                    let (repaired, visible) =
-                                                        content_filter.finish();
-                                                    emit_filtered_pair(
-                                                        &tx,
-                                                        repaired,
-                                                        visible,
-                                                        Some(&mut accumulated_content),
-                                                    )
-                                                    .await;
                                                     let _ = tx
                                                         .send(Ok(StreamEvent::Finish(
-                                                            FinishReason::Stop,
+                                                            FinishReason::ToolCalls,
+                                                        )))
+                                                        .await;
+                                                } else if bad {
+                                                    let _ = tx
+                                                        .send(Ok(StreamEvent::Finish(
+                                                            FinishReason::Length,
                                                         )))
                                                         .await;
                                                 }
+                                            } else if finish == Some("stop") {
+                                                let (repaired, visible) = content_filter.finish();
+                                                emit_filtered_pair(
+                                                    &tx,
+                                                    repaired,
+                                                    visible,
+                                                    Some(&mut accumulated_content),
+                                                )
+                                                .await;
+                                                let _ = tx
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::Stop,
+                                                    )))
+                                                    .await;
                                             }
                                         }
                                     }
@@ -1648,94 +1674,87 @@ impl CloudRuntime {
                                         continue;
                                     }
 
-                                    if let Some(json) = line.strip_prefix("data: ") {
-                                        if let Ok(evt) =
+                                    if let Some(json) = line.strip_prefix("data: ")
+                                        && let Ok(evt) =
                                             serde_json::from_str::<AnthropicStreamEvent>(json)
-                                        {
-                                            match evt {
-                                                AnthropicStreamEvent::ContentBlockStart {
-                                                    index,
-                                                    content_block,
-                                                } => {
-                                                    // For tool_use blocks, extract id and name
-                                                    if content_block
-                                                        .get("type")
+                                    {
+                                        match evt {
+                                            AnthropicStreamEvent::ContentBlockStart {
+                                                index,
+                                                content_block,
+                                            } => {
+                                                // For tool_use blocks, extract id and name
+                                                if content_block
+                                                    .get("type")
+                                                    .and_then(|v| v.as_str())
+                                                    == Some("tool_use")
+                                                {
+                                                    let id = content_block
+                                                        .get("id")
                                                         .and_then(|v| v.as_str())
-                                                        == Some("tool_use")
-                                                    {
-                                                        let id = content_block
-                                                            .get("id")
-                                                            .and_then(|v| v.as_str())
-                                                            .map(|s| s.to_string());
-                                                        let name = content_block
-                                                            .get("name")
-                                                            .and_then(|v| v.as_str())
-                                                            .map(|s| s.to_string());
-                                                        accumulated_tool_calls
-                                                            .entry(index)
-                                                            .or_insert((id, name, String::new()));
-                                                    }
+                                                        .map(|s| s.to_string());
+                                                    let name = content_block
+                                                        .get("name")
+                                                        .and_then(|v| v.as_str())
+                                                        .map(|s| s.to_string());
+                                                    accumulated_tool_calls
+                                                        .entry(index)
+                                                        .or_insert((id, name, String::new()));
                                                 }
-                                                AnthropicStreamEvent::ContentBlockDelta {
-                                                    index,
-                                                    delta,
-                                                } => {
-                                                    match delta.delta_type.as_str() {
-                                                        "thinking_delta" => {
-                                                            if let Some(ref thinking) =
-                                                                delta.thinking
-                                                            {
-                                                                if !thinking.is_empty() {
-                                                                    let _ = tx
-                                                                        .send(Ok(
-                                                                            StreamEvent::Thinking(
-                                                                                thinking.clone(),
-                                                                            ),
-                                                                        ))
-                                                                        .await;
-                                                                }
-                                                            }
+                                            }
+                                            AnthropicStreamEvent::ContentBlockDelta {
+                                                index,
+                                                delta,
+                                            } => {
+                                                match delta.delta_type.as_str() {
+                                                    "thinking_delta" => {
+                                                        if let Some(ref thinking) = delta.thinking
+                                                            && !thinking.is_empty()
+                                                        {
+                                                            let _ = tx
+                                                                .send(Ok(StreamEvent::Thinking(
+                                                                    thinking.clone(),
+                                                                )))
+                                                                .await;
                                                         }
-                                                        "text_delta" => {
-                                                            if let Some(ref text) = delta.text {
-                                                                if !text.is_empty() {
-                                                                    let (repaired, visible) =
-                                                                        content_filter.feed(text);
-                                                                    emit_filtered_pair(
-                                                                        &tx, repaired, visible,
-                                                                        None,
-                                                                    )
-                                                                    .await;
-                                                                }
-                                                            }
-                                                        }
-                                                        "input_json_delta" => {
-                                                            // Accumulate tool call arguments
-                                                            if let Some(ref partial) =
-                                                                delta.partial_json
-                                                            {
-                                                                let entry = accumulated_tool_calls
-                                                                    .entry(index)
-                                                                    .or_insert((
-                                                                        None,
-                                                                        None,
-                                                                        String::new(),
-                                                                    ));
-                                                                entry.2.push_str(partial);
-                                                            }
-                                                        }
-                                                        _ => {}
                                                     }
+                                                    "text_delta" => {
+                                                        if let Some(ref text) = delta.text
+                                                            && !text.is_empty()
+                                                        {
+                                                            let (repaired, visible) =
+                                                                content_filter.feed(text);
+                                                            emit_filtered_pair(
+                                                                &tx, repaired, visible, None,
+                                                            )
+                                                            .await;
+                                                        }
+                                                    }
+                                                    "input_json_delta" => {
+                                                        // Accumulate tool call arguments
+                                                        if let Some(ref partial) =
+                                                            delta.partial_json
+                                                        {
+                                                            let entry = accumulated_tool_calls
+                                                                .entry(index)
+                                                                .or_insert((
+                                                                    None,
+                                                                    None,
+                                                                    String::new(),
+                                                                ));
+                                                            entry.2.push_str(partial);
+                                                        }
+                                                    }
+                                                    _ => {}
                                                 }
-                                                AnthropicStreamEvent::ContentBlockStop {
-                                                    index,
-                                                } => {
-                                                    // Flush accumulated tool call if present
-                                                    if let Some((id, name, args_json)) =
-                                                        accumulated_tool_calls.remove(&index)
-                                                    {
-                                                        if name.is_some() {
-                                                            if let Some(args) = crate::llm_backends::backends::parse_tool_arguments_strict(&args_json, false) {
+                                            }
+                                            AnthropicStreamEvent::ContentBlockStop { index } => {
+                                                // Flush accumulated tool call if present
+                                                if let Some((id, name, args_json)) =
+                                                    accumulated_tool_calls.remove(&index)
+                                                    && name.is_some()
+                                                {
+                                                    if let Some(args) = crate::llm_backends::backends::parse_tool_arguments_strict(&args_json, false) {
                                                                 let _ = tx
                                                                     .send(Ok(StreamEvent::ToolCall {
                                                                         id: id.unwrap_or_default(),
@@ -1754,24 +1773,19 @@ impl CloudRuntime {
                                                                     )))
                                                                     .await;
                                                             }
-                                                        }
-                                                    }
                                                 }
-                                                AnthropicStreamEvent::MessageStop => {
-                                                    let (repaired, visible) =
-                                                        content_filter.finish();
-                                                    emit_filtered_pair(
-                                                        &tx, repaired, visible, None,
-                                                    )
-                                                    .await;
-                                                    let _ = tx
-                                                        .send(Ok(StreamEvent::Finish(
-                                                            FinishReason::Stop,
-                                                        )))
-                                                        .await;
-                                                }
-                                                _ => {}
                                             }
+                                            AnthropicStreamEvent::MessageStop => {
+                                                let (repaired, visible) = content_filter.finish();
+                                                emit_filtered_pair(&tx, repaired, visible, None)
+                                                    .await;
+                                                let _ = tx
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::Stop,
+                                                    )))
+                                                    .await;
+                                            }
+                                            _ => {}
                                         }
                                     }
                                 }

@@ -435,8 +435,7 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
             max_ctx: 262144,
             kv_bytes_per_token: Some(32_768),
             kv_const_bytes: Some(201_326_592),
-            notes:
-                "端侧最强 agent 之一(2026-09 评测 70 分@16K)— 8K 下会大幅退化;自带视觉(mmproj 随模型下载)",
+            notes: "端侧最强 agent 之一(2026-09 评测 70 分@16K)— 8K 下会大幅退化;自带视觉(mmproj 随模型下载)",
             recommended: false,
             default_thinking: false,
             thinking_is_integral: false,

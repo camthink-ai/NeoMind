@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::automation::metric_publish::VirtualMetricPublisher;
-use crate::automation::{store::SharedAutomationStore, TransformEngine};
+use crate::automation::{TransformEngine, store::SharedAutomationStore};
 use neomind_core::eventbus::EventBus;
 use neomind_core::{MetricValue, NeoMindEvent};
 use neomind_devices::DeviceRegistry;

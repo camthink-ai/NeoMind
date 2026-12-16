@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
 use parking_lot::{Mutex, RwLock};
@@ -181,7 +181,7 @@ impl ShardManager {
         while map.len() > MAX_OPEN_SHARDS {
             let victim = map
                 .iter()
-                .filter(|(&wk, (_, handle))| {
+                .filter(|&(&wk, (_, handle))| {
                     wk != keep && wk != current_week && Arc::strong_count(handle) == 1
                 })
                 .min_by_key(|(_, (seq, _))| *seq)
@@ -189,11 +189,11 @@ impl ShardManager {
             let Some(victim_key) = victim else {
                 break;
             };
-            if let Some((_, handle)) = map.remove(&victim_key) {
-                if let Some(mut slot) = handle.try_write() {
-                    let db = slot.take();
-                    drop(db);
-                }
+            if let Some((_, handle)) = map.remove(&victim_key)
+                && let Some(mut slot) = handle.try_write()
+            {
+                let db = slot.take();
+                drop(db);
             }
         }
     }

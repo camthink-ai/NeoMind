@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 use async_trait::async_trait;
+use neomind_core::extension::ExtensionRuntime;
 use neomind_core::extension::context::{
     ExtensionCapability, ExtensionContext, ExtensionContextConfig,
 };
@@ -19,11 +20,10 @@ use neomind_core::extension::system::{
     ExtensionState, ExtensionStats, MetricDataType, MetricDescriptor, ParamMetricValue,
     ParameterDefinition, Result,
 };
-use neomind_core::extension::ExtensionRuntime;
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use tokio::sync::RwLock;
 
 // ============================================================================

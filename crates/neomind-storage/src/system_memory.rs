@@ -437,7 +437,7 @@ impl MarkdownMemoryStore {
                 return Err(Error::InvalidInput(format!(
                     "Invalid target: {}. Must be 'user', 'knowledge', or 'procedures'",
                     target
-                )))
+                )));
             }
         };
 
@@ -512,7 +512,7 @@ impl MarkdownMemoryStore {
                 return Err(Error::InvalidInput(format!(
                     "Invalid target: {}. Must be 'user', 'knowledge', or 'procedures'",
                     target
-                )))
+                )));
             }
         };
 
@@ -580,7 +580,7 @@ impl MarkdownMemoryStore {
                 return Err(Error::InvalidInput(format!(
                     "Invalid target: {}. Must be 'user', 'knowledge', or 'procedures'",
                     target
-                )))
+                )));
             }
         };
 
@@ -687,7 +687,7 @@ impl MarkdownMemoryStore {
                 return Err(Error::InvalidInput(format!(
                     "Invalid target: {}. Must be 'user', 'knowledge', or 'procedures'",
                     target
-                )))
+                )));
             }
         };
         let facts = facts.to_vec();
@@ -783,15 +783,15 @@ impl MarkdownMemoryStore {
             for entry in fs::read_dir(&agents_path)? {
                 let entry = entry?;
                 let path = entry.path();
-                if path.extension().map(|e| e == "md").unwrap_or(false) {
-                    if let Some(agent_id) = path.file_stem().and_then(|s| s.to_str()) {
-                        let chars = fs::read_to_string(&path)?.chars().count();
-                        agents.push(AgentFileStats {
-                            id: agent_id.to_string(),
-                            name: agent_id.to_string(), // Will be resolved by bridge
-                            chars,
-                        });
-                    }
+                if path.extension().map(|e| e == "md").unwrap_or(false)
+                    && let Some(agent_id) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    let chars = fs::read_to_string(&path)?.chars().count();
+                    agents.push(AgentFileStats {
+                        id: agent_id.to_string(),
+                        name: agent_id.to_string(), // Will be resolved by bridge
+                        chars,
+                    });
                 }
             }
         }
@@ -940,14 +940,14 @@ impl MarkdownMemoryStore {
                         .ok()
                         .and_then(|d| DateTime::from_timestamp(d.as_secs() as i64, 0));
 
-                    if let Some(dt) = modified_dt {
-                        if now.signed_duration_since(dt) > ttl_duration {
-                            fs::remove_dir_all(&path).map_err(|e| {
-                                Error::Storage(format!("Failed to delete session directory: {}", e))
-                            })?;
-                            deleted_count += 1;
-                            debug!(path = %path.display(), "Deleted old session directory");
-                        }
+                    if let Some(dt) = modified_dt
+                        && now.signed_duration_since(dt) > ttl_duration
+                    {
+                        fs::remove_dir_all(&path).map_err(|e| {
+                            Error::Storage(format!("Failed to delete session directory: {}", e))
+                        })?;
+                        deleted_count += 1;
+                        debug!(path = %path.display(), "Deleted old session directory");
                     }
                 }
             }
@@ -1174,11 +1174,11 @@ impl MarkdownMemoryStore {
         for entry in fs::read_dir(&custom_dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().map(|e| e == "md").unwrap_or(false) {
-                if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
-                    let content = fs::read_to_string(&path).unwrap_or_default();
-                    files.push((name.to_string(), content.chars().count()));
-                }
+            if path.extension().map(|e| e == "md").unwrap_or(false)
+                && let Some(name) = path.file_stem().and_then(|s| s.to_str())
+            {
+                let content = fs::read_to_string(&path).unwrap_or_default();
+                files.push((name.to_string(), content.chars().count()));
             }
         }
         files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1280,11 +1280,11 @@ impl MarkdownMemoryStore {
         for entry in fs::read_dir(&custom_dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().map(|e| e == "md").unwrap_or(false) {
-                if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
-                    let content = fs::read_to_string(&path).unwrap_or_default();
-                    files.push((name.to_string(), content.chars().count()));
-                }
+            if path.extension().map(|e| e == "md").unwrap_or(false)
+                && let Some(name) = path.file_stem().and_then(|s| s.to_str())
+            {
+                let content = fs::read_to_string(&path).unwrap_or_default();
+                files.push((name.to_string(), content.chars().count()));
             }
         }
         files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1436,10 +1436,10 @@ impl MarkdownMemoryStore {
 
         // System memory
         let system_path = self.base_path.join("system.md");
-        if system_path.exists() {
-            if let Some(info) = self.get_file_info(&system_path, "system", "System", "system")? {
-                files.push(info);
-            }
+        if system_path.exists()
+            && let Some(info) = self.get_file_info(&system_path, "system", "System", "system")?
+        {
+            files.push(info);
         }
 
         // Agent memories
@@ -1448,16 +1448,15 @@ impl MarkdownMemoryStore {
             for entry in fs::read_dir(&agents_path)? {
                 let entry = entry?;
                 let path = entry.path();
-                if path.extension().map(|e| e == "md").unwrap_or(false) {
-                    if let Some(agent_id) = path.file_stem().and_then(|s| s.to_str()) {
-                        if let Some(info) = self.get_file_info(
-                            &path, agent_id,
-                            agent_id, // Will be replaced with actual agent name if available
-                            "agent",
-                        )? {
-                            files.push(info);
-                        }
-                    }
+                if path.extension().map(|e| e == "md").unwrap_or(false)
+                    && let Some(agent_id) = path.file_stem().and_then(|s| s.to_str())
+                    && let Some(info) = self.get_file_info(
+                        &path, agent_id,
+                        agent_id, // Will be replaced with actual agent name if available
+                        "agent",
+                    )?
+                {
+                    files.push(info);
                 }
             }
         }
@@ -1468,15 +1467,15 @@ impl MarkdownMemoryStore {
             for entry in fs::read_dir(&chat_path)? {
                 let entry = entry?;
                 let path = entry.path();
-                if path.extension().map(|e| e == "md").unwrap_or(false) {
-                    if let Some(session_id) = path.file_stem().and_then(|s| s.to_str()) {
-                        let display_name =
-                            format!("Chat {}", &session_id[..session_id.floor_char_boundary(8)]);
-                        if let Some(info) =
-                            self.get_file_info(&path, session_id, &display_name, "chat")?
-                        {
-                            files.push(info);
-                        }
+                if path.extension().map(|e| e == "md").unwrap_or(false)
+                    && let Some(session_id) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    let display_name =
+                        format!("Chat {}", &session_id[..session_id.floor_char_boundary(8)]);
+                    if let Some(info) =
+                        self.get_file_info(&path, session_id, &display_name, "chat")?
+                    {
+                        files.push(info);
                     }
                 }
             }
@@ -1722,10 +1721,10 @@ fn append_facts_transform(current: &str, facts: &[String], limit: usize) -> (Str
         }
         if let Some(seg) = pending.as_mut() {
             seg.lines.push(line.to_string());
-            if line.trim() == format!("<!-- /{} -->", seg.name) {
-                if let Some(done) = pending.take() {
-                    markers.push(done);
-                }
+            if line.trim() == format!("<!-- /{} -->", seg.name)
+                && let Some(done) = pending.take()
+            {
+                markers.push(done);
             }
             continue;
         }
@@ -1857,20 +1856,20 @@ fn evict_to_limit_preserving_markers(content: &str, max_chars: usize) -> String 
         if let Some(name) = trimmed
             .strip_prefix("<!-- ")
             .and_then(|r| r.strip_suffix(" -->"))
+            && !name.is_empty()
+            && !name.starts_with('/')
         {
-            if !name.is_empty() && !name.starts_with('/') {
-                let close_tag = format!("<!-- /{} -->", name);
-                if let Some(j) = lines[i + 1..]
-                    .iter()
-                    .position(|l| l.trim() == close_tag)
-                    .map(|k| i + 1 + k)
-                {
-                    for p in &mut protected[i..=j] {
-                        *p = true;
-                    }
-                    i = j + 1;
-                    continue;
+            let close_tag = format!("<!-- /{} -->", name);
+            if let Some(j) = lines[i + 1..]
+                .iter()
+                .position(|l| l.trim() == close_tag)
+                .map(|k| i + 1 + k)
+            {
+                for p in &mut protected[i..=j] {
+                    *p = true;
                 }
+                i = j + 1;
+                continue;
             }
         }
         i += 1;
@@ -2171,19 +2170,23 @@ mod tests_new_layout {
         );
 
         // Unchanged → Ok(false). Over-limit → error, file untouched.
-        assert!(!store
-            .modify_custom_file(Some("agent-1"), "notes", |cur| cur.to_string())
-            .await
-            .unwrap());
+        assert!(
+            !store
+                .modify_custom_file(Some("agent-1"), "notes", |cur| cur.to_string())
+                .await
+                .unwrap()
+        );
         let before = store.read_agent_custom_file("agent-1", "notes").unwrap();
-        assert!(store
-            .modify_custom_file(Some("agent-1"), "notes", |cur| format!(
-                "{}{}",
-                cur,
-                "z".repeat(21_000)
-            ))
-            .await
-            .is_err());
+        assert!(
+            store
+                .modify_custom_file(Some("agent-1"), "notes", |cur| format!(
+                    "{}{}",
+                    cur,
+                    "z".repeat(21_000)
+                ))
+                .await
+                .is_err()
+        );
         assert_eq!(
             store.read_agent_custom_file("agent-1", "notes").unwrap(),
             before

@@ -10,14 +10,14 @@ use std::time::Duration;
 
 use neomind_agent::llm_backends::LlmBackendInstanceManager;
 use neomind_core::builtin_llm::manifest::{
-    default_model_def, model_def, BuiltinModelDef, ModelManifest,
+    BuiltinModelDef, ModelManifest, default_model_def, model_def,
 };
 use neomind_storage::{LlmBackendInstance, LlmBackendType};
 
 use super::config::BuiltinConfig;
 use super::handlers::installed_model;
 use super::runtime::ensure_runtime_for_format;
-use super::server::{health_check, LlamaServerConfig, LlamaServerProcess, Rknn3LaunchFiles};
+use super::server::{LlamaServerConfig, LlamaServerProcess, Rknn3LaunchFiles, health_check};
 
 /// Stable instance id for the builtin bundled model (survives restarts).
 ///
@@ -66,18 +66,18 @@ fn warn_custom_backends_on_legacy_port(manager: &LlmBackendInstanceManager) {
         if inst.is_builtin {
             continue;
         }
-        if let Some(ep) = inst.endpoint.as_deref() {
-            if endpoint_is_loopback_port(ep, 8081) {
-                tracing::warn!(
-                    category = "llm",
-                    backend_id = %inst.id,
-                    endpoint = %ep,
-                    "Custom backend points at the builtin llama-server's OLD default \
-                     port. The builtin now serves on 29375 (or NEOMIND_BUILTIN_LLM_PORT); \
-                     update this backend's endpoint or it will fail once the pre-upgrade \
-                     process is gone"
-                );
-            }
+        if let Some(ep) = inst.endpoint.as_deref()
+            && endpoint_is_loopback_port(ep, 8081)
+        {
+            tracing::warn!(
+                category = "llm",
+                backend_id = %inst.id,
+                endpoint = %ep,
+                "Custom backend points at the builtin llama-server's OLD default \
+                 port. The builtin now serves on 29375 (or NEOMIND_BUILTIN_LLM_PORT); \
+                 update this backend's endpoint or it will fail once the pre-upgrade \
+                 process is gone"
+            );
         }
     }
 }
@@ -266,10 +266,10 @@ pub async fn bootstrap(
         // leaves exactly this). It would keep appearing in the chat picker
         // and could be activated against a dead server — drop it, active or
         // not, so already-affected installs recover on restart.
-        if manager.get_instance(BUILTIN_INSTANCE_ID).is_some() {
-            if let Err(e) = manager.force_remove_instance(BUILTIN_INSTANCE_ID).await {
-                tracing::warn!(error = %e, "builtin llm: failed to clean up orphan instance");
-            }
+        if manager.get_instance(BUILTIN_INSTANCE_ID).is_some()
+            && let Err(e) = manager.force_remove_instance(BUILTIN_INSTANCE_ID).await
+        {
+            tracing::warn!(error = %e, "builtin llm: failed to clean up orphan instance");
         }
         // No MAIN model ≠ no companion: a vision companion still serves the
         // vision tool and chat-image delegation against whatever text backend
@@ -511,7 +511,7 @@ pub async fn bootstrap(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{routing::get, Router};
+    use axum::{Router, routing::get};
     use neomind_storage::LlmBackendStore;
     use std::sync::Arc;
 

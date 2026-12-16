@@ -1,14 +1,14 @@
 //! Production batch 1 — items 2→3→4 then 5,6,1 (NM-396).
 
+use neomind_ai_agent::AgentError;
 use neomind_ai_agent::coordinator::{ExecutionCoordinator, SubmitSource};
 use neomind_ai_agent::harness::build_harness;
 use neomind_ai_agent::model::{
-    daily_brief_draft, partial_meter_draft, AgentSpecPatch, ControlledAction, DeliveryState,
-    ExecutionStatus, NotifyPolicy, PacingPolicy, TriggerSpec,
+    AgentSpecPatch, ControlledAction, DeliveryState, ExecutionStatus, NotifyPolicy, PacingPolicy,
+    TriggerSpec, daily_brief_draft, partial_meter_draft,
 };
 use neomind_ai_agent::ports::{SideEffectReceipt, SourceReadResult};
 use neomind_ai_agent::runner::{AgentRunner, RunOutcome};
-use neomind_ai_agent::AgentError;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -250,10 +250,11 @@ async fn item3_receipts_accepted_vs_confirmed_and_reject_mirrored() {
         .unwrap()
         .execution
         .unwrap();
-    assert!(exec2
-        .deliveries
-        .iter()
-        .any(|d| { d.destination == "device:y" && matches!(d.state, DeliveryState::Confirmed) }));
+    assert!(
+        exec2.deliveries.iter().any(|d| {
+            d.destination == "device:y" && matches!(d.state, DeliveryState::Confirmed)
+        })
+    );
 
     let _ = SideEffectReceipt::Accepted;
 }
@@ -329,9 +330,11 @@ async fn item4_non_idempotent_intent_survives_crash_without_resend() {
         .unwrap();
     assert!(claimed);
     let recovered = h.store.recover_stale_intents();
-    assert!(recovered
-        .iter()
-        .any(|d| matches!(d.state, DeliveryState::OutcomeUnknown { .. })));
+    assert!(
+        recovered
+            .iter()
+            .any(|d| matches!(d.state, DeliveryState::OutcomeUnknown { .. }))
+    );
     assert_eq!(
         h.writes.call_count(),
         1,

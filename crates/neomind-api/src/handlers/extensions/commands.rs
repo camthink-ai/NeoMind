@@ -1,15 +1,15 @@
 //! `commands` handlers — split from the former extensions.rs monolith.
 
 use axum::{
-    extract::{Extension, Path, State},
     Json,
+    extract::{Extension, Path, State},
 };
 use serde::{Deserialize, Serialize};
 
 use serde_json::json;
 
 use crate::auth_users::SessionInfo;
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::ServerState;
 use neomind_core::extension::ExtensionCallerKind;
@@ -103,12 +103,12 @@ pub async fn execute_extension_command_handler(
     }
 
     // Validate args payload size (max 1 MB)
-    if let Ok(size) = serde_json::to_string(&req.args).map(|s| s.len()) {
-        if size > 1024 * 1024 {
-            return Err(ErrorResponse::bad_request(
-                "Command arguments too large (max 1 MB)",
-            ));
-        }
+    if let Ok(size) = serde_json::to_string(&req.args).map(|s| s.len())
+        && size > 1024 * 1024
+    {
+        return Err(ErrorResponse::bad_request(
+            "Command arguments too large (max 1 MB)",
+        ));
     }
 
     let caller = derive_extension_caller_kind(
@@ -225,12 +225,12 @@ pub async fn invoke_extension_handler(
     }
 
     // Validate params payload size (max 1 MB)
-    if let Ok(size) = serde_json::to_string(&req.params).map(|s| s.len()) {
-        if size > 1024 * 1024 {
-            return Err(ErrorResponse::bad_request(
-                "Invoke parameters too large (max 1 MB)",
-            ));
-        }
+    if let Ok(size) = serde_json::to_string(&req.params).map(|s| s.len())
+        && size > 1024 * 1024
+    {
+        return Err(ErrorResponse::bad_request(
+            "Invoke parameters too large (max 1 MB)",
+        ));
     }
 
     let caller = derive_extension_caller_kind(

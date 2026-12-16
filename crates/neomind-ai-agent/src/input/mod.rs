@@ -14,12 +14,12 @@ mod report_snapshot;
 mod source_collector;
 
 pub use media_extractor::{
-    classify_image_value, fixture_image_with_report_id, is_report_id_metric, ImageValue,
-    MIN_BASE64_LEN,
+    ImageValue, MIN_BASE64_LEN, classify_image_value, fixture_image_with_report_id,
+    is_report_id_metric,
 };
 pub use report_snapshot::{
-    anchor_from_params, bind_image_to_report, image_point_belongs_to_report_id,
-    image_record_id_equals, FrameBinding, ReportMetricPoint, SameReportAnchor,
+    FrameBinding, ReportMetricPoint, SameReportAnchor, anchor_from_params, bind_image_to_report,
+    image_point_belongs_to_report_id, image_record_id_equals,
 };
 pub use source_collector::CountingSourcePort;
 
@@ -487,10 +487,10 @@ fn filter_series_to_window(
         let mut obj = serde_json::Map::new();
         obj.insert("points".into(), serde_json::Value::Array(kept));
         for key in LOOKBACK_SAFE_META_KEYS {
-            if let Some(v) = value.get(*key) {
-                if v.is_string() || v.is_number() || v.is_boolean() {
-                    obj.insert((*key).into(), v.clone());
-                }
+            if let Some(v) = value.get(*key)
+                && (v.is_string() || v.is_number() || v.is_boolean())
+            {
+                obj.insert((*key).into(), v.clone());
             }
         }
         Some(serde_json::Value::Object(obj))
@@ -762,10 +762,10 @@ fn extract_vision_path(value: &serde_json::Value) -> Option<String> {
                 "base64",
                 "image",
             ] {
-                if let Some(v) = obj.get(key) {
-                    if let Some(found) = extract_vision_path(v) {
-                        return Some(found);
-                    }
+                if let Some(v) = obj.get(key)
+                    && let Some(found) = extract_vision_path(v)
+                {
+                    return Some(found);
                 }
             }
             for v in obj.values() {

@@ -8,8 +8,8 @@
 //! either duplicate it or store secrets in plaintext.
 
 use aes_gcm::{
-    aead::{Aead, AeadCore, KeyInit, OsRng},
     Aes256Gcm, Nonce,
+    aead::{Aead, AeadCore, KeyInit, OsRng},
 };
 use sha2::Sha256;
 use std::env;
@@ -371,7 +371,8 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
 
         // Ensure the env var doesn't interfere
-        std::env::remove_var(ENCRYPTION_KEY_ENV);
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var(ENCRYPTION_KEY_ENV) };
 
         let _crypto = CryptoService::from_env_or_generate_with_data_dir(tmp.to_str().unwrap());
 
@@ -405,7 +406,8 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&tmp).unwrap();
-        std::env::remove_var(ENCRYPTION_KEY_ENV);
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var(ENCRYPTION_KEY_ENV) };
 
         let key_bytes = [0x42u8; 32];
         let key_file = tmp.join("encryption_key");

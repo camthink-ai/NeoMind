@@ -129,20 +129,22 @@ pub(crate) unsafe extern "C" fn push_output_raw_writer(
             return -4;
         }
 
-        let sid = std::str::from_utf8(std::slice::from_raw_parts(session_id, session_id_len))
-            .unwrap_or_default();
+        // SAFETY: Caller guarantees non-null pointers remain valid for their lengths during this FFI call.
+        let sid_bytes = unsafe { std::slice::from_raw_parts(session_id, session_id_len) };
+        let sid = std::str::from_utf8(sid_bytes).unwrap_or_default();
         let dtype = if data_type.is_null() || data_type_len == 0 {
             "application/octet-stream"
         } else {
-            std::str::from_utf8(std::slice::from_raw_parts(data_type, data_type_len))
-                .unwrap_or("application/octet-stream")
+            let dtype_bytes = unsafe { std::slice::from_raw_parts(data_type, data_type_len) };
+            std::str::from_utf8(dtype_bytes).unwrap_or("application/octet-stream")
         };
         let metadata: Option<serde_json::Value> = if metadata_len > 0 && !metadata_json.is_null() {
-            serde_json::from_slice(std::slice::from_raw_parts(metadata_json, metadata_len)).ok()
+            let meta_bytes = unsafe { std::slice::from_raw_parts(metadata_json, metadata_len) };
+            serde_json::from_slice(meta_bytes).ok()
         } else {
             None
         };
-        let bytes = std::slice::from_raw_parts(data, data_len);
+        let bytes = unsafe { std::slice::from_raw_parts(data, data_len) };
         let header = serde_json::json!({
             "PushOutput": {
                 "session_id": sid,
@@ -203,7 +205,8 @@ pub(crate) unsafe extern "C" fn push_output_writer(data: *const u8, len: usize) 
             return -4;
         }
 
-        let bytes = std::slice::from_raw_parts(data, len);
+        // SAFETY: Caller guarantees `data` is valid for `len` bytes during this FFI call.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
         let msg: serde_json::Value = match serde_json::from_slice(bytes) {
             Ok(v) => v,
             Err(e) => {

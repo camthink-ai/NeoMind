@@ -3,8 +3,8 @@
 //! Host assembly attaches an [`AgentRecordStore`] so create/update/invoke
 //! survive process restarts.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use neomind_storage::agent_store::{AgentExecutionRow, AgentExecutionStatus, AgentRecordStore};
 
@@ -352,13 +352,15 @@ mod tests {
         assert!(matches!(err, AgentError::Storage(_)));
         // Mem reconciled — still present after failed durable delete.
         assert!(durable.mem.get_spec("del-1").is_ok());
-        assert!(durable
-            .store
-            .as_ref()
-            .unwrap()
-            .get_spec("del-1")
-            .unwrap()
-            .is_some());
+        assert!(
+            durable
+                .store
+                .as_ref()
+                .unwrap()
+                .get_spec("del-1")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

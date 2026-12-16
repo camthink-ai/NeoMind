@@ -51,32 +51,48 @@ fn classify_shell_capability_with_args_inner(
     use crate::agent::task_continuity::ToolCapability;
     use neomind_cli_ops::dispatch::CliSideEffect;
 
+    // Background task inspections (`wait`, `status`) and scratch-process stops
+    // (`task_action="stop"`) only act on a session-owned child process in the
+    // task manager. They intentionally bypass platform write-confirmation and
+    // outcome-unknown gates because they never mutate NeoMind platform state.
+    if args
+        .get("task_id")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return ToolCapability::read_query();
+    }
+
+    if super::is_literal_task_param_misuse(cmd) {
+        return ToolCapability::read_query();
+    }
+
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
         return ToolCapability::mutating_unknown_sensitive();
     }
 
     // Compound sequencing: unknown part ⇒ unknown; else any mutate ⇒ mutate.
-    if let Some(parts) = split_shell_sequence(trimmed) {
-        if parts.len() > 1 {
-            use crate::agent::task_continuity::RetryPolicy;
-            let mut any_mutating = false;
-            for part in &parts {
-                let cap = classify_shell_capability_with_args_inner(part, args);
-                match cap.retry_policy {
-                    RetryPolicy::Never => {
-                        return ToolCapability::mutating_unknown_sensitive();
-                    }
-                    RetryPolicy::OnFailure { .. } => any_mutating = true,
-                    RetryPolicy::AlwaysSafe => {}
+    if let Some(parts) = split_shell_sequence(trimmed)
+        && parts.len() > 1
+    {
+        use crate::agent::task_continuity::RetryPolicy;
+        let mut any_mutating = false;
+        for part in &parts {
+            let cap = classify_shell_capability_with_args_inner(part, args);
+            match cap.retry_policy {
+                RetryPolicy::Never => {
+                    return ToolCapability::mutating_unknown_sensitive();
                 }
+                RetryPolicy::OnFailure { .. } => any_mutating = true,
+                RetryPolicy::AlwaysSafe => {}
             }
-            return if any_mutating {
-                ToolCapability::mutating_write()
-            } else {
-                ToolCapability::read_query()
-            };
         }
+        return if any_mutating {
+            ToolCapability::mutating_write()
+        } else {
+            ToolCapability::read_query()
+        };
     }
 
     // Peel safe truncation pipelines (`… 2>&1 | head -N`) before CLI parse.
@@ -102,19 +118,31 @@ fn classify_shell_capability_with_args_inner(
     // classification so a read-only query is never downgraded to `mutating_unknown_sensitive`.
     let mut argv = normalize_leaked_shell_params_flags(strip_host_meta_from_argv(argv));
 
+    // Any `neomind ... --help` / `-h` / `neomind help ...` invocation only prints
+    // CLI help text and never mutates platform state (even on write verbs like
+    // `neomind device write-metric --help 2>/dev/null | head -80`).
+    let is_help_invocation = argv.get(1).map(String::as_str) == Some("help")
+        || argv
+            .iter()
+            .take_while(|tok| tok.as_str() != "--")
+            .any(|tok| matches!(tok.as_str(), "--help" | "-h"));
+    if is_help_invocation {
+        return ToolCapability::read_query();
+    }
+
     // Reflect structured shell `params` onto the command's primary JSON flag
     // for classification (e.g. `extension config <id>` with `params` is a write,
     // while bare `extension config <id>` is read-only).
-    if let Some(params_val) = args.get("params").filter(|v| v.is_object() || v.is_array()) {
-        if let Some(spec) = neomind_cli_ops::json_arg::primary_json_spec(&argv) {
-            let file_flag = format!("{}-file", spec.flag);
-            if !argv
-                .iter()
-                .any(|a| a == spec.flag || a.as_str() == file_flag)
-            {
-                argv.push(spec.flag.to_string());
-                argv.push(params_val.to_string());
-            }
+    if let Some(params_val) = args.get("params").filter(|v| v.is_object() || v.is_array())
+        && let Some(spec) = neomind_cli_ops::json_arg::primary_json_spec(&argv)
+    {
+        let file_flag = format!("{}-file", spec.flag);
+        if !argv
+            .iter()
+            .any(|a| a == spec.flag || a.as_str() == file_flag)
+        {
+            argv.push(spec.flag.to_string());
+            argv.push(params_val.to_string());
         }
     }
 
@@ -171,23 +199,21 @@ pub(super) fn split_readonly_pipeline_segments(cmd: &str) -> Option<Vec<Vec<Stri
         if !in_single && !in_double {
             if current.is_empty() {
                 let tail = &cmd[i..];
-                if let Some(after) = tail.strip_prefix("2>/dev/null") {
-                    if after.is_empty()
+                if let Some(after) = tail.strip_prefix("2>/dev/null")
+                    && (after.is_empty()
                         || after.starts_with(char::is_whitespace)
-                        || after.starts_with('|')
-                    {
-                        i += "2>/dev/null".len();
-                        continue;
-                    }
+                        || after.starts_with('|'))
+                {
+                    i += "2>/dev/null".len();
+                    continue;
                 }
-                if let Some(after) = tail.strip_prefix("2>&1") {
-                    if after.is_empty()
+                if let Some(after) = tail.strip_prefix("2>&1")
+                    && (after.is_empty()
                         || after.starts_with(char::is_whitespace)
-                        || after.starts_with('|')
-                    {
-                        i += "2>&1".len();
-                        continue;
-                    }
+                        || after.starts_with('|'))
+                {
+                    i += "2>&1".len();
+                    continue;
                 }
             }
             if ch == '|' {
@@ -448,6 +474,189 @@ pub(super) fn is_readonly_unzip_args(args: &[String]) -> bool {
     has_list
 }
 
+fn is_readonly_sed_args(args: &[String]) -> bool {
+    let mut skip_next = false;
+    let mut after_double_dash = false;
+    for w in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if !after_double_dash && w == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if !after_double_dash && w.starts_with('-') {
+            if w == "-i" || w.starts_with("-i") || w == "--in-place" || w.starts_with("--in-place=")
+            {
+                return false;
+            }
+            if !w.starts_with("--") && w[1..].contains('i') {
+                return false;
+            }
+            if matches!(w.as_str(), "-e" | "-f" | "--expression" | "--file") {
+                skip_next = true;
+            }
+        }
+    }
+    true
+}
+
+fn is_readonly_ip_args(args: &[String]) -> bool {
+    let mut idx = 0;
+    while idx < args.len() {
+        let w = &args[idx];
+        if w.starts_with('-') {
+            if matches!(w.as_str(), "-n" | "-netns" | "-f" | "-family" | "-rc") {
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    let Some(obj) = args.get(idx).map(String::as_str) else {
+        return false;
+    };
+    let is_ro_obj = matches!(
+        obj,
+        "a" | "addr"
+            | "address"
+            | "r"
+            | "route"
+            | "n"
+            | "neigh"
+            | "neighbor"
+            | "neighbour"
+            | "link"
+            | "maddr"
+            | "rule"
+    );
+    if !is_ro_obj {
+        return false;
+    }
+    let rest = &args[idx + 1..];
+    !rest.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "add"
+                | "del"
+                | "delete"
+                | "set"
+                | "change"
+                | "replace"
+                | "flush"
+                | "append"
+                | "prepend"
+        )
+    })
+}
+
+fn timeout_inner_slice(args: &[String]) -> Option<&[String]> {
+    let mut idx = 0;
+    while idx < args.len() {
+        let w = &args[idx];
+        if w == "--" {
+            idx += 1;
+            break;
+        }
+        if w.starts_with('-') {
+            if matches!(w.as_str(), "-s" | "--signal" | "-k" | "--kill-after") {
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+            continue;
+        }
+        // First positional arg is duration (e.g. `10` or `5s`).
+        idx += 1;
+        break;
+    }
+    args.get(idx..).filter(|s| !s.is_empty())
+}
+
+fn stdbuf_inner_slice(args: &[String]) -> Option<&[String]> {
+    let mut idx = 0;
+    while idx < args.len() {
+        let w = &args[idx];
+        if w == "--" {
+            idx += 1;
+            break;
+        }
+        if w.starts_with('-') {
+            if matches!(
+                w.as_str(),
+                "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
+            ) {
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    args.get(idx..).filter(|s| !s.is_empty())
+}
+
+fn is_readonly_host_words(words: &[String]) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if !is_allowed_readonly_exec_path(first) {
+        return false;
+    }
+    let bin = first.rsplit('/').next().unwrap_or(first.as_str());
+    let args = &words[1..];
+    match bin {
+        "ls" | "pwd" | "whoami" | "id" | "uname" | "uptime" | "df" | "du" | "free" | "stat"
+        | "file" | "wc" | "cat" | "head" | "tail" | "grep" | "egrep" | "fgrep" | "cut" | "tr"
+        | "basename" | "dirname" | "realpath" | "readlink" | "which" | "ps" | "printenv"
+        | "hostname" | "ss" | "netstat" | "arp" | "ping" | "ping6" | "traceroute" | "tracepath"
+        | "nslookup" | "dig" | "host" | "lscpu" | "lsblk" | "lsusb" | "lspci" | "vmstat"
+        | "iostat" | "mpstat" | "env" | "echo" | "printf" | "true" | "false" | "test" | "["
+        | "awk" | "jq" | "bc" | "rev" | "seq" => true,
+        "rg" => !args.iter().any(|w| {
+            w == "--pre"
+                || w.starts_with("--pre=")
+                || w == "--pre-glob"
+                || w.starts_with("--pre-glob=")
+        }),
+        "uniq" => is_readonly_uniq_args(args),
+        "date" => is_readonly_date_args(args),
+        "sort" => is_readonly_sort_args(args),
+        "sed" => is_readonly_sed_args(args),
+        "ip" => is_readonly_ip_args(args),
+        "timeout" => timeout_inner_slice(args).is_some_and(is_readonly_host_words),
+        "stdbuf" => stdbuf_inner_slice(args).is_some_and(is_readonly_host_words),
+        "find" => !args.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "-delete"
+                    | "-exec"
+                    | "-execdir"
+                    | "-ok"
+                    | "-okdir"
+                    | "-fls"
+                    | "-fprint"
+                    | "-fprint0"
+                    | "-fprintf"
+            )
+        }),
+        "unzip" => is_readonly_unzip_args(args),
+        "neomind" => {
+            let argv =
+                normalize_leaked_shell_params_flags(strip_host_meta_from_argv(words.to_vec()));
+            matches!(
+                neomind_cli_ops::dispatch::classify_argv(&argv),
+                Ok(neomind_cli_ops::dispatch::CliSideEffect::ProvenReadOnly)
+            )
+        }
+        _ => false,
+    }
+}
+
 /// Conservative allowlist identifying strictly read-only host shell commands
 /// and pipelines so a slow read-only inspection (e.g. `find ... | wc -l`)
 /// never escalates to `OperationStatus::Unknown` / `InquireUnknown` on timeout.
@@ -463,55 +672,7 @@ pub(crate) fn is_proven_readonly_host_shell(cmd: &str) -> bool {
     let Some(segments) = split_readonly_pipeline_segments(trimmed) else {
         return false;
     };
-    segments.iter().all(|words| {
-        let Some(first) = words.first() else {
-            return false;
-        };
-        if !is_allowed_readonly_exec_path(first) {
-            return false;
-        }
-        let bin = first.rsplit('/').next().unwrap_or(first.as_str());
-        let args = &words[1..];
-        match bin {
-            "ls" | "pwd" | "whoami" | "id" | "uname" | "uptime" | "df" | "du" | "free" | "stat"
-            | "file" | "wc" | "cat" | "head" | "tail" | "grep" | "egrep" | "fgrep" | "cut"
-            | "tr" | "basename" | "dirname" | "realpath" | "readlink" | "which" | "ps"
-            | "printenv" => true,
-            "rg" => !args.iter().any(|w| {
-                w == "--pre"
-                    || w.starts_with("--pre=")
-                    || w == "--pre-glob"
-                    || w.starts_with("--pre-glob=")
-            }),
-            "uniq" => is_readonly_uniq_args(args),
-            "date" => is_readonly_date_args(args),
-            "sort" => is_readonly_sort_args(args),
-            "find" => !args.iter().any(|w| {
-                matches!(
-                    w.as_str(),
-                    "-delete"
-                        | "-exec"
-                        | "-execdir"
-                        | "-ok"
-                        | "-okdir"
-                        | "-fls"
-                        | "-fprint"
-                        | "-fprint0"
-                        | "-fprintf"
-                )
-            }),
-            "unzip" => is_readonly_unzip_args(args),
-            "neomind" => {
-                let argv =
-                    normalize_leaked_shell_params_flags(strip_host_meta_from_argv(words.clone()));
-                matches!(
-                    neomind_cli_ops::dispatch::classify_argv(&argv),
-                    Ok(neomind_cli_ops::dispatch::CliSideEffect::ProvenReadOnly)
-                )
-            }
-            _ => false,
-        }
-    })
+    segments.iter().all(|words| is_readonly_host_words(words))
 }
 
 pub(crate) fn is_proven_readonly_host_shell_args(args: &Value) -> bool {
@@ -526,6 +687,94 @@ pub(crate) fn is_proven_readonly_host_shell_args(args: &Value) -> bool {
         .is_some_and(is_proven_readonly_host_shell)
 }
 
+/// True when `args` invokes a local script interpreter (e.g. `python3 scan.py`,
+/// `timeout 60 python3 ...`, `bash helper.sh`) without `neomind` platform CLI
+/// calls or destructive shell commands/flags.
+///
+/// Local script invocations are killed cleanly with `SIGKILL` on timeout and
+/// have no remote `neomind operation get` state, so timing out should finalize
+/// as `Failed` (recoverable) rather than locking the turn on `Unknown`.
+pub(crate) fn is_local_script_invocation_args(args: &Value) -> bool {
+    if args
+        .get("params")
+        .is_some_and(|v| v.is_object() || v.is_array())
+    {
+        return false;
+    }
+    let Some(cmd) = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+
+    let has_forbidden_word = cmd
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`'))
+        .filter(|t| !t.is_empty())
+        .any(|tok| {
+            let unquoted = tok.trim_matches(|c| c == '"' || c == '\'');
+            let base = unquoted.rsplit('/').next().unwrap_or(unquoted);
+            matches!(
+                base,
+                "neomind"
+                    | "-delete"
+                    | "rm"
+                    | "rmdir"
+                    | "mv"
+                    | "dd"
+                    | "mkfs"
+                    | "chmod"
+                    | "chown"
+                    | "kill"
+                    | "pkill"
+                    | "killall"
+                    | "reboot"
+                    | "shutdown"
+            )
+        });
+    if has_forbidden_word {
+        return false;
+    }
+
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let mut i = 0;
+    while i < words.len() {
+        let tok = words[i].trim_matches(|c| c == '"' || c == '\'');
+        if tok.is_empty() {
+            i += 1;
+            continue;
+        }
+        let base = tok.rsplit('/').next().unwrap_or(tok);
+        if base == "env" || (tok.contains('=') && !tok.starts_with('-')) {
+            i += 1;
+            continue;
+        }
+        if matches!(base, "timeout" | "gtimeout") {
+            i += 1;
+            while i < words.len() && words[i].starts_with('-') {
+                let flag = words[i];
+                i += 1;
+                if matches!(flag, "-s" | "-k" | "--signal" | "--kill-after") && i < words.len() {
+                    i += 1;
+                }
+            }
+            // Skip duration operand (e.g. `60` or `30s`)
+            if i < words.len() {
+                i += 1;
+            }
+            continue;
+        }
+        let is_interp = matches!(
+            base,
+            "python" | "python3" | "node" | "sh" | "bash" | "zsh" | "ruby" | "perl"
+        );
+        return is_interp && i + 1 < words.len();
+    }
+    false
+}
+
 /// Split `&&` / `;` sequences (first separator wins), ignoring empties.
 pub(super) fn split_shell_sequence(trimmed: &str) -> Option<Vec<String>> {
     let has_sep = trimmed.contains("&&") || trimmed.contains(';');
@@ -534,11 +783,7 @@ pub(super) fn split_shell_sequence(trimmed: &str) -> Option<Vec<String>> {
     }
     let sep = if let Some(amp) = trimmed.find("&&") {
         if let Some(semi) = trimmed.find(';') {
-            if semi < amp {
-                ";"
-            } else {
-                "&&"
-            }
+            if semi < amp { ";" } else { "&&" }
         } else {
             "&&"
         }
@@ -551,11 +796,7 @@ pub(super) fn split_shell_sequence(trimmed: &str) -> Option<Vec<String>> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
-    if parts.len() > 1 {
-        Some(parts)
-    } else {
-        None
-    }
+    if parts.len() > 1 { Some(parts) } else { None }
 }
 
 /// Policy pin: after a successful argv tokenize, `NotInProcess` must spawn

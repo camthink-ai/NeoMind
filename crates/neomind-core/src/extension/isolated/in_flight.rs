@@ -13,11 +13,11 @@
 //! - Timeouts are handled via tokio::time::timeout
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::oneshot;
-use tokio::time::{timeout, Duration};
+use tokio::time::{Duration, timeout};
 
 use super::IpcResponse;
 
@@ -172,12 +172,13 @@ impl InFlightRequests {
     ///
     /// Used during shutdown to clean up any waiting callers.
     pub fn cancel_all(&self) -> usize {
-        if let Ok(mut state) = self.state.lock() {
-            let count = state.pending.len();
-            state.pending.clear();
-            count
-        } else {
-            0
+        match self.state.lock() {
+            Ok(mut state) => {
+                let count = state.pending.len();
+                state.pending.clear();
+                count
+            }
+            _ => 0,
         }
     }
 

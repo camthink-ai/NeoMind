@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use axum::{
     extract::{Query, State},
-    http::{header, StatusCode},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use neomind_agent::toolkit::error::ToolError;
@@ -18,8 +18,8 @@ use neomind_agent::toolkit::path_validator::PathValidator;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -107,14 +107,13 @@ fn is_forbidden_internal_file(base_dir: &Path, candidate: &Path) -> bool {
         }
     }
 
-    if let Ok(rel) = candidate.strip_prefix(base_dir) {
-        if let Some(Component::Normal(first)) =
+    if let Ok(rel) = candidate.strip_prefix(base_dir)
+        && let Some(Component::Normal(first)) =
             rel.components().find(|c| !matches!(c, Component::CurDir))
-        {
-            let dir_lower = first.to_string_lossy().to_ascii_lowercase();
-            if FORBIDDEN_INTERNAL_DIRS.contains(&dir_lower.as_str()) {
-                return true;
-            }
+    {
+        let dir_lower = first.to_string_lossy().to_ascii_lowercase();
+        if FORBIDDEN_INTERNAL_DIRS.contains(&dir_lower.as_str()) {
+            return true;
         }
     }
 
@@ -667,12 +666,14 @@ mod tests {
             headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
             "nosniff"
         );
-        assert!(headers
-            .get(header::CONTENT_DISPOSITION)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("attachment; filename=\"hello.txt\""));
+        assert!(
+            headers
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("attachment; filename=\"hello.txt\"")
+        );
         let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(bytes.as_ref(), b"hello neomind");
     }

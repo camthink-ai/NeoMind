@@ -43,17 +43,15 @@ pub(crate) fn find_image_url(value: &Value) -> Option<String> {
             // Prioritize keys containing "image", "photo", "picture", "url", or "src"
             for (k, v) in map {
                 let kl = k.to_lowercase();
-                if kl.contains("image")
+                if (kl.contains("image")
                     || kl.contains("photo")
                     || kl.contains("picture")
                     || kl.contains("url")
-                    || kl.contains("src")
+                    || kl.contains("src"))
+                    && let Some(s) = v.as_str()
+                    && s.starts_with("/api/images/")
                 {
-                    if let Some(s) = v.as_str() {
-                        if s.starts_with("/api/images/") {
-                            return Some(s.to_string());
-                        }
-                    }
+                    return Some(s.to_string());
                 }
             }
             // Fallback: scan all values
@@ -94,12 +92,11 @@ pub(crate) fn find_image_data(value: &Value) -> &str {
                 // Prioritize keys containing "image" or "photo" or "picture"
                 for (k, v) in map {
                     let kl = k.to_lowercase();
-                    if kl.contains("image") || kl.contains("photo") || kl.contains("picture") {
-                        if let Some(s) = v.as_str() {
-                            if s.len() > 200 {
-                                return Some(s);
-                            }
-                        }
+                    if (kl.contains("image") || kl.contains("photo") || kl.contains("picture"))
+                        && let Some(s) = v.as_str()
+                        && s.len() > 200
+                    {
+                        return Some(s);
                     }
                 }
                 // Fallback: scan all values

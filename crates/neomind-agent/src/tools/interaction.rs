@@ -50,12 +50,12 @@ impl AskUserTool {
     /// Format the question for display.
     fn format_question(&self, question: &str, options: Option<&[String]>) -> String {
         let mut result = format!("❓ {}", question);
-        if let Some(opts) = options {
-            if !opts.is_empty() {
-                result.push_str("\n\nOptions:\n");
-                for (i, opt) in opts.iter().enumerate() {
-                    result.push_str(&format!("  {}. {}\n", i + 1, opt));
-                }
+        if let Some(opts) = options
+            && !opts.is_empty()
+        {
+            result.push_str("\n\nOptions:\n");
+            for (i, opt) in opts.iter().enumerate() {
+                result.push_str(&format!("  {}. {}\n", i + 1, opt));
             }
         }
         result
@@ -443,10 +443,12 @@ mod tests {
 
         let result = tool.execute(args).await.unwrap();
         assert!(result.success);
-        assert!(result.data["formatted"]
-            .as_str()
-            .unwrap()
-            .contains("客厅灯"));
+        assert!(
+            result.data["formatted"]
+                .as_str()
+                .unwrap()
+                .contains("客厅灯")
+        );
     }
 
     #[tokio::test]

@@ -53,11 +53,11 @@ fn extract_all_balanced_json_objects(s: &str) -> Vec<Value> {
                         depth = depth.saturating_sub(1);
                         if depth == 0 {
                             let candidate = &s[open_idx..=i];
-                            if let Ok(v) = serde_json::from_str::<Value>(candidate) {
-                                if v.is_object() {
-                                    results.push(unwrap_tool_call_envelope(v));
-                                    matched_end = Some(i + 1);
-                                }
+                            if let Ok(v) = serde_json::from_str::<Value>(candidate)
+                                && v.is_object()
+                            {
+                                results.push(unwrap_tool_call_envelope(v));
+                                matched_end = Some(i + 1);
                             }
                             break;
                         }
@@ -111,18 +111,18 @@ fn unwrap_tool_call_envelope(v: Value) -> Value {
     let Some(obj) = v.as_object() else {
         return v;
     };
-    if obj.contains_key("name") && obj.len() <= 3 {
-        if let Some(args) = obj.get("arguments").or_else(|| obj.get("parameters")) {
-            if args.is_object() {
-                return args.clone();
-            }
-            if let Some(s) = args.as_str() {
-                if let Ok(parsed) = serde_json::from_str::<Value>(s) {
-                    if parsed.is_object() {
-                        return parsed;
-                    }
-                }
-            }
+    if obj.contains_key("name")
+        && obj.len() <= 3
+        && let Some(args) = obj.get("arguments").or_else(|| obj.get("parameters"))
+    {
+        if args.is_object() {
+            return args.clone();
+        }
+        if let Some(s) = args.as_str()
+            && let Ok(parsed) = serde_json::from_str::<Value>(s)
+            && parsed.is_object()
+        {
+            return parsed;
         }
     }
     v
@@ -152,18 +152,14 @@ pub fn extract_json_for_fields(text: &str, fields: &[OutputField]) -> Option<Val
     candidates.extend(extract_fenced_json_objects(trimmed));
     candidates.extend(extract_all_balanced_json_objects(trimmed));
 
-    if candidates.is_empty() {
-        if let Some(i) = trimmed.find('{') {
-            if let Some(j) = trimmed.rfind('}') {
-                if j > i {
-                    if let Ok(v) = serde_json::from_str::<Value>(&trimmed[i..=j]) {
-                        if v.is_object() {
-                            candidates.push(unwrap_tool_call_envelope(v));
-                        }
-                    }
-                }
-            }
-        }
+    if candidates.is_empty()
+        && let Some(i) = trimmed.find('{')
+        && let Some(j) = trimmed.rfind('}')
+        && j > i
+        && let Ok(v) = serde_json::from_str::<Value>(&trimmed[i..=j])
+        && v.is_object()
+    {
+        candidates.push(unwrap_tool_call_envelope(v));
     }
 
     if candidates.is_empty() {

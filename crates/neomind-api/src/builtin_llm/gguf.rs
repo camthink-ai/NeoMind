@@ -247,11 +247,11 @@ pub fn parse_gguf(path: &Path) -> Result<GgufMeta, String> {
     }
 
     // If no arch-specific ctx key matched, fall back to the raw arch key.
-    if meta.context_length.is_none() {
-        if let Some(arch) = &meta.architecture {
-            // Already covered by the key list above for known arches.
-            let _ = arch;
-        }
+    if meta.context_length.is_none()
+        && let Some(arch) = &meta.architecture
+    {
+        // Already covered by the key list above for known arches.
+        let _ = arch;
     }
 
     Ok(meta)

@@ -9,13 +9,13 @@
 use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use neomind_api::automation::discovery::auto_onboard::AutoOnboardManager;
-use neomind_api::handlers::devices::auto_onboard::{
-    approve_draft_device, ApproveDraftDeviceRequest,
-};
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::devices::auto_onboard::{
+    ApproveDraftDeviceRequest, approve_draft_device,
+};
 use neomind_core::llm::backend::{
     BackendCapabilities, BackendId, FinishReason, LlmError, LlmInput, LlmOutput, LlmRuntime,
     TokenUsage,

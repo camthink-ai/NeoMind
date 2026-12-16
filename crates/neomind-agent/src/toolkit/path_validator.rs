@@ -183,10 +183,10 @@ impl PathValidator {
         // Re-check forbidden extensions and sensitive filenames on the canonical
         // target so an in-sandbox symlink (`note.txt -> .jwt_secret`) cannot
         // leak or overwrite restricted files.
-        if let Some(canon) = Self::canonicalize_with_nonexistent_tail(&resolved) {
-            if canon != resolved {
-                Self::check_workspace_path_rules(&canon, reject_image_writes)?;
-            }
+        if let Some(canon) = Self::canonicalize_with_nonexistent_tail(&resolved)
+            && canon != resolved
+        {
+            Self::check_workspace_path_rules(&canon, reject_image_writes)?;
         }
 
         self.reject_if_in_memory_dir(&resolved, path_str)?;
@@ -283,10 +283,10 @@ impl PathValidator {
         self.reject_if_in_memory_dir(resolved, display)?;
         Self::reject_if_sensitive_read(resolved, display)?;
 
-        if let Some(canon) = Self::canonicalize_with_nonexistent_tail(resolved) {
-            if canon != resolved {
-                Self::reject_if_sensitive_read(&canon, display)?;
-            }
+        if let Some(canon) = Self::canonicalize_with_nonexistent_tail(resolved)
+            && canon != resolved
+        {
+            Self::reject_if_sensitive_read(&canon, display)?;
         }
 
         Ok(())
@@ -299,32 +299,30 @@ impl PathValidator {
         if let Some(rest) = trimmed
             .strip_prefix("${NEOMIND_DATA_DIR}")
             .or_else(|| trimmed.strip_prefix("$NEOMIND_DATA_DIR"))
+            && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\'))
         {
-            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
-                let sub = strip_sep(rest);
-                return Ok(if sub.is_empty() {
-                    self.data_dir.clone()
-                } else {
-                    self.data_dir.join(sub)
-                });
-            }
+            let sub = strip_sep(rest);
+            return Ok(if sub.is_empty() {
+                self.data_dir.clone()
+            } else {
+                self.data_dir.join(sub)
+            });
         }
         if let Some(rest) = trimmed
             .strip_prefix("${NEOMIND_IMAGES_DIR}")
             .or_else(|| trimmed.strip_prefix("$NEOMIND_IMAGES_DIR"))
+            && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\'))
         {
-            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
-                let images_base = std::env::var_os("NEOMIND_IMAGES_DIR")
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| self.data_dir.join("images"));
-                let sub = strip_sep(rest);
-                return Ok(if sub.is_empty() {
-                    images_base
-                } else {
-                    images_base.join(sub)
-                });
-            }
+            let images_base = std::env::var_os("NEOMIND_IMAGES_DIR")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| self.data_dir.join("images"));
+            let sub = strip_sep(rest);
+            return Ok(if sub.is_empty() {
+                images_base
+            } else {
+                images_base.join(sub)
+            });
         }
         Self::expand_tilde(trimmed)
     }
@@ -541,24 +539,21 @@ impl PathValidator {
             if resolved.exists() {
                 if let (Ok(canon_resolved), Ok(canon_dir)) =
                     (resolved.canonicalize(), dir.canonicalize())
+                    && canon_resolved.starts_with(&canon_dir)
                 {
-                    if canon_resolved.starts_with(&canon_dir) {
-                        return true;
-                    }
+                    return true;
                 }
                 continue;
             }
 
             // Case 2: File doesn't exist — walk up to find longest existing ancestor,
             // canonicalize it to resolve symlinks, then verify containment.
-            if let Some(ancestor) = Self::find_existing_ancestor(resolved) {
-                if let (Ok(canon_ancestor), Ok(canon_dir)) =
+            if let Some(ancestor) = Self::find_existing_ancestor(resolved)
+                && let (Ok(canon_ancestor), Ok(canon_dir)) =
                     (ancestor.canonicalize(), dir.canonicalize())
-                {
-                    if canon_ancestor.starts_with(&canon_dir) {
-                        return true;
-                    }
-                }
+                && canon_ancestor.starts_with(&canon_dir)
+            {
+                return true;
             }
             // If no existing ancestor found at all, deny (fail closed)
         }
@@ -844,9 +839,11 @@ mod tests {
             .unwrap()
             .join("memory")
             .join("USER.md");
-        assert!(v_fresh
-            .resolve_path(canon_new_mem.to_str().unwrap())
-            .is_err());
+        assert!(
+            v_fresh
+                .resolve_path(canon_new_mem.to_str().unwrap())
+                .is_err()
+        );
     }
 
     #[test]
@@ -875,19 +872,22 @@ mod tests {
         let v = PathValidator::new(data.clone());
 
         // Write sandbox (`resolve_path`) STILL rejects outside paths.
-        assert!(v
-            .resolve_path(outside.join("nginx.conf").to_str().unwrap())
-            .is_err());
+        assert!(
+            v.resolve_path(outside.join("nginx.conf").to_str().unwrap())
+                .is_err()
+        );
 
         // Open-read (`resolve_read_path`) allows arbitrary benign paths outside `data_dir`.
-        assert!(v
-            .resolve_read_path(outside.join("nginx.conf").to_str().unwrap())
-            .is_ok());
+        assert!(
+            v.resolve_read_path(outside.join("nginx.conf").to_str().unwrap())
+                .is_ok()
+        );
         assert!(v.resolve_read_path("/etc/hosts").is_ok());
         assert!(v.resolve_read_path("relative.txt").is_ok());
-        assert!(v
-            .resolve_read_path(outside.join(".ssh/id_rsa.pub").to_str().unwrap())
-            .is_ok());
+        assert!(
+            v.resolve_read_path(outside.join(".ssh/id_rsa.pub").to_str().unwrap())
+                .is_ok()
+        );
 
         // Traversal and memory store remain denied.
         assert!(v.resolve_read_path("../../etc/hosts").is_err());
@@ -1027,18 +1027,22 @@ mod tests {
         let data = dir.path().to_path_buf();
         let v = PathValidator::new(data.clone());
 
-        assert!(v
-            .resolve_read_path("/home/u/.config/neomind/api_key")
-            .is_err());
-        assert!(v
-            .resolve_read_path("/Users/u/Library/Application Support/neomind/api_key")
-            .is_err());
-        assert!(v
-            .resolve_read_path("/etc/ssh/ssh_host_ed25519_key")
-            .is_err());
-        assert!(v
-            .resolve_read_path("/etc/ssh/ssh_host_ed25519_key.pub")
-            .is_ok());
+        assert!(
+            v.resolve_read_path("/home/u/.config/neomind/api_key")
+                .is_err()
+        );
+        assert!(
+            v.resolve_read_path("/Users/u/Library/Application Support/neomind/api_key")
+                .is_err()
+        );
+        assert!(
+            v.resolve_read_path("/etc/ssh/ssh_host_ed25519_key")
+                .is_err()
+        );
+        assert!(
+            v.resolve_read_path("/etc/ssh/ssh_host_ed25519_key.pub")
+                .is_ok()
+        );
 
         // Workspace preview allows existing images while rejecting writes to them.
         assert!(v.resolve_workspace_read_path("preview.png").is_ok());

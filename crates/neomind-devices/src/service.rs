@@ -10,7 +10,7 @@ use dashmap::DashMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
-use tokio::time::{interval, Duration};
+use tokio::time::{Duration, interval};
 
 use super::adapter::{ConnectionStatus, DeviceAdapter};
 use super::mdl::{DeviceError, MetricValue};
@@ -465,10 +465,10 @@ impl DeviceService {
                 return secs;
             }
             // Try template default
-            if let Some(template) = self.registry.get_template(&device.device_type) {
-                if let Some(secs) = template.default_offline_timeout_secs {
-                    return secs;
-                }
+            if let Some(template) = self.registry.get_template(&device.device_type)
+                && let Some(secs) = template.default_offline_timeout_secs
+            {
+                return secs;
             }
         }
         global
@@ -799,10 +799,10 @@ impl DeviceService {
                                 let mut t = config.offline_timeout;
                                 if let Some(secs) = dc.offline_timeout_secs {
                                     t = secs;
-                                } else if let Some(tpl) = registry.get_template(&dc.device_type) {
-                                    if let Some(secs) = tpl.default_offline_timeout_secs {
-                                        t = secs;
-                                    }
+                                } else if let Some(tpl) = registry.get_template(&dc.device_type)
+                                    && let Some(secs) = tpl.default_offline_timeout_secs
+                                {
+                                    t = secs;
                                 }
                                 t
                             };
@@ -864,14 +864,16 @@ impl DeviceService {
                     // fresh data since the scan phase.
                     {
                         let status_map = device_status.read().await;
-                        if let Some(entry) = status_map.get(&device_id) {
-                            if entry.last_seen > stale_last_seen {
-                                tracing::info!(
-                                    "Device {} received fresh data after stale scan (last_seen {} > {}), skipping offline mark",
-                                    device_id, entry.last_seen, stale_last_seen
-                                );
-                                continue;
-                            }
+                        if let Some(entry) = status_map.get(&device_id)
+                            && entry.last_seen > stale_last_seen
+                        {
+                            tracing::info!(
+                                "Device {} received fresh data after stale scan (last_seen {} > {}), skipping offline mark",
+                                device_id,
+                                entry.last_seen,
+                                stale_last_seen
+                            );
+                            continue;
                         }
                     }
 
@@ -984,7 +986,7 @@ impl DeviceService {
     /// no `mqtt_identity_*` rule with `legacy_topic_bind`, so upgrade keeps
     /// 1.2.11 sole-topic ownership (payload `device_id=…` must not force discovery).
     async fn migrate_legacy_mqtt_topic_binds(&self) {
-        use crate::adapters::mqtt::{MqttIdentitySource, MQTT_IDENTITY_SOURCE_KEY};
+        use crate::adapters::mqtt::{MQTT_IDENTITY_SOURCE_KEY, MqttIdentitySource};
 
         let mut stamped = 0u32;
         for mut device in self.registry.list_devices() {
@@ -1516,15 +1518,15 @@ impl DeviceService {
                 let adapters = self.adapters.read().await;
                 adapters.get(&name).cloned()
             };
-            if let Some(adapter) = adapter {
-                if let Err(e) = adapter.unsubscribe_device(device_id).await {
-                    tracing::warn!(
-                        device_id = %device_id,
-                        adapter = %name,
-                        error = %e,
-                        "Adapter failed to unsubscribe device during unregister (continuing)"
-                    );
-                }
+            if let Some(adapter) = adapter
+                && let Err(e) = adapter.unsubscribe_device(device_id).await
+            {
+                tracing::warn!(
+                    device_id = %device_id,
+                    adapter = %name,
+                    error = %e,
+                    "Adapter failed to unsubscribe device during unregister (continuing)"
+                );
             }
         }
 
@@ -1682,9 +1684,7 @@ impl DeviceService {
         if !any_ok {
             let detail = last_err.unwrap_or_else(|| "unknown subscribe error".into());
             return Err(DeviceError::BindIncomplete {
-                message: format!(
-                    "Adapter resubscribe failed for device '{device_id}': {detail}"
-                ),
+                message: format!("Adapter resubscribe failed for device '{device_id}': {detail}"),
                 config_applied: true,
                 retry_hint: format!(
                     "Device '{device_id}' config is saved. Fix adapter/broker connectivity and retry — maps rebuild without re-registering."
@@ -2072,19 +2072,17 @@ impl DeviceService {
                         MetricValue::Float(f) => Some(*f),
                         _ => None,
                     };
-                    if let Some(n) = n {
-                        if n < *min || n > *max {
-                            return Err(DeviceError::InvalidParameter(
-                                if error_message.is_empty() {
-                                    format!(
-                                        "Parameter '{}' value {} out of validation range [{}, {}]",
-                                        name, n, min, max
-                                    )
-                                } else {
-                                    error_message.clone()
-                                },
-                            ));
-                        }
+                    if let Some(n) = n
+                        && (n < *min || n > *max)
+                    {
+                        return Err(DeviceError::InvalidParameter(if error_message.is_empty() {
+                            format!(
+                                "Parameter '{}' value {} out of validation range [{}, {}]",
+                                name, n, min, max
+                            )
+                        } else {
+                            error_message.clone()
+                        }));
                     }
                 }
                 ValidationRule::Length {
@@ -2099,19 +2097,17 @@ impl DeviceService {
                         MetricValue::Array(a) => Some(a.len()),
                         _ => None,
                     };
-                    if let Some(len) = len {
-                        if len < *min || len > *max {
-                            return Err(DeviceError::InvalidParameter(
-                                if error_message.is_empty() {
-                                    format!(
-                                        "Parameter '{}' length {} out of range [{}, {}]",
-                                        name, len, min, max
-                                    )
-                                } else {
-                                    error_message.clone()
-                                },
-                            ));
-                        }
+                    if let Some(len) = len
+                        && (len < *min || len > *max)
+                    {
+                        return Err(DeviceError::InvalidParameter(if error_message.is_empty() {
+                            format!(
+                                "Parameter '{}' length {} out of range [{}, {}]",
+                                name, len, min, max
+                            )
+                        } else {
+                            error_message.clone()
+                        }));
                     }
                 }
                 ValidationRule::Custom { validator, .. } => {
@@ -2157,7 +2153,7 @@ impl DeviceService {
         json: &serde_json::Value,
         expected_type: &super::mdl::MetricDataType,
     ) -> Result<MetricValue, DeviceError> {
-        use base64::{engine::general_purpose::STANDARD, Engine};
+        use base64::{Engine, engine::general_purpose::STANDARD};
 
         match (json, expected_type) {
             (serde_json::Value::Number(n), super::mdl::MetricDataType::Integer) => {
@@ -2754,20 +2750,19 @@ impl DeviceService {
 
         {
             let mut history = self.command_history.write().await;
-            if let Some(device_commands) = history.get_mut(device_id) {
-                if let Some(record) = device_commands
+            if let Some(device_commands) = history.get_mut(device_id)
+                && let Some(record) = device_commands
                     .iter_mut()
                     .find(|r| r.command_id == command_id)
-                {
-                    record.status = status;
-                    record.result = result;
-                    record.error = error;
-                    if is_terminal {
-                        record.completed_at = Some(chrono::Utc::now().timestamp());
-                    }
-                    // Clone for storage after updating
-                    record_for_storage = Some(record.clone());
+            {
+                record.status = status;
+                record.result = result;
+                record.error = error;
+                if is_terminal {
+                    record.completed_at = Some(chrono::Utc::now().timestamp());
                 }
+                // Clone for storage after updating
+                record_for_storage = Some(record.clone());
             }
         }
 
@@ -2835,10 +2830,10 @@ impl DeviceService {
             let record = command_from_storage(storage_record);
 
             // Update command ID counter based on loaded records
-            if let Some(suffix) = record.command_id.strip_prefix("cmd_") {
-                if let Ok(num) = suffix.parse::<u64>() {
-                    max_counter = max_counter.max(num);
-                }
+            if let Some(suffix) = record.command_id.strip_prefix("cmd_")
+                && let Ok(num) = suffix.parse::<u64>()
+            {
+                max_counter = max_counter.max(num);
             }
 
             history
@@ -2886,9 +2881,9 @@ impl DeviceService {
 mod tests {
     mod command_delivery_tests {
         use super::*;
+        use crate::AdapterResult;
         use crate::adapter::{DeviceAdapter, DeviceEvent};
         use crate::registry::{ConnectionConfig, DeviceConfig, DeviceTypeTemplate};
-        use crate::AdapterResult;
         use futures::Stream;
         use std::pin::Pin;
 
@@ -3038,15 +3033,21 @@ mod tests {
         async fn higher_delivery_levels_are_never_overclaimed() {
             // DeviceAcknowledged keeps physical-effect honesty; nothing below
             // a real ACK path may report it (no current path produces it).
-            assert!(CommandDelivery::DeviceAcknowledged
-                .describe()
-                .contains("physical effect unverified"));
-            assert!(CommandDelivery::PhysicalEffectVerified
-                .describe()
-                .contains("verified via state feedback"));
-            assert!(CommandDelivery::AdapterAccepted { adapters: 1 }
-                .describe()
-                .contains("device acknowledgment: none"));
+            assert!(
+                CommandDelivery::DeviceAcknowledged
+                    .describe()
+                    .contains("physical effect unverified")
+            );
+            assert!(
+                CommandDelivery::PhysicalEffectVerified
+                    .describe()
+                    .contains("verified via state feedback")
+            );
+            assert!(
+                CommandDelivery::AdapterAccepted { adapters: 1 }
+                    .describe()
+                    .contains("device acknowledgment: none")
+            );
         }
 
         #[tokio::test]
@@ -3066,10 +3067,11 @@ mod tests {
             .await
             .unwrap();
             // No adapter registered → Err, never "sent".
-            assert!(svc
-                .send_command_reported("act-2", "open_valve", HashMap::new())
-                .await
-                .is_err());
+            assert!(
+                svc.send_command_reported("act-2", "open_valve", HashMap::new())
+                    .await
+                    .is_err()
+            );
         }
     }
 
@@ -3095,8 +3097,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_service_device_registration() {
-        use crate::adapter::{ConnectionStatus, DeviceAdapter, DeviceEvent};
         use crate::AdapterResult;
+        use crate::adapter::{ConnectionStatus, DeviceAdapter, DeviceEvent};
         use futures::Stream;
         use std::pin::Pin;
 
@@ -3343,9 +3345,11 @@ mod tests {
 
         let mut too_long = HashMap::new();
         too_long.insert("text".to_string(), serde_json::json!("你好世界啊六"));
-        assert!(service
-            .validate_command_params(&command_def, too_long)
-            .is_err());
+        assert!(
+            service
+                .validate_command_params(&command_def, too_long)
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -3412,9 +3416,11 @@ mod tests {
         let mut bad_note = HashMap::new();
         bad_note.insert("mode".to_string(), serde_json::json!("on"));
         bad_note.insert("note".to_string(), serde_json::json!("Hello!"));
-        assert!(service
-            .validate_command_params(&command_def, bad_note)
-            .is_err());
+        assert!(
+            service
+                .validate_command_params(&command_def, bad_note)
+                .is_err()
+        );
 
         let mut ok = HashMap::new();
         ok.insert("mode".to_string(), serde_json::json!("off"));
@@ -3578,8 +3584,10 @@ mod tests {
             fn set(key: &'static str, value: Option<&str>) -> Self {
                 let prev = std::env::var(key).ok();
                 match value {
-                    Some(v) => std::env::set_var(key, v),
-                    None => std::env::remove_var(key),
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    Some(v) => unsafe { std::env::set_var(key, v) },
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    None => unsafe { std::env::remove_var(key) },
                 }
                 Self { key, prev }
             }
@@ -3587,8 +3595,10 @@ mod tests {
         impl Drop for EnvGuard {
             fn drop(&mut self) {
                 match &self.prev {
-                    Some(v) => std::env::set_var(self.key, v),
-                    None => std::env::remove_var(self.key),
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    Some(v) => unsafe { std::env::set_var(self.key, v) },
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    None => unsafe { std::env::remove_var(self.key) },
                 }
             }
         }
@@ -3693,8 +3703,10 @@ mod tests {
             fn set(key: &'static str, value: Option<&str>) -> Self {
                 let prev = std::env::var(key).ok();
                 match value {
-                    Some(v) => std::env::set_var(key, v),
-                    None => std::env::remove_var(key),
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    Some(v) => unsafe { std::env::set_var(key, v) },
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    None => unsafe { std::env::remove_var(key) },
                 }
                 Self { key, prev }
             }
@@ -3702,8 +3714,10 @@ mod tests {
         impl Drop for EnvGuard {
             fn drop(&mut self) {
                 match &self.prev {
-                    Some(v) => std::env::set_var(self.key, v),
-                    None => std::env::remove_var(self.key),
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    Some(v) => unsafe { std::env::set_var(self.key, v) },
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    None => unsafe { std::env::remove_var(self.key) },
                 }
             }
         }
@@ -3753,8 +3767,10 @@ mod tests {
             fn set(key: &'static str, value: Option<&str>) -> Self {
                 let prev = std::env::var(key).ok();
                 match value {
-                    Some(v) => std::env::set_var(key, v),
-                    None => std::env::remove_var(key),
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    Some(v) => unsafe { std::env::set_var(key, v) },
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    None => unsafe { std::env::remove_var(key) },
                 }
                 Self { key, prev }
             }
@@ -3762,8 +3778,10 @@ mod tests {
         impl Drop for EnvGuard {
             fn drop(&mut self) {
                 match &self.prev {
-                    Some(v) => std::env::set_var(self.key, v),
-                    None => std::env::remove_var(self.key),
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    Some(v) => unsafe { std::env::set_var(self.key, v) },
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    None => unsafe { std::env::remove_var(self.key) },
                 }
             }
         }
@@ -3812,8 +3830,10 @@ mod tests {
             fn set(key: &'static str, value: Option<&str>) -> Self {
                 let prev = std::env::var(key).ok();
                 match value {
-                    Some(v) => std::env::set_var(key, v),
-                    None => std::env::remove_var(key),
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    Some(v) => unsafe { std::env::set_var(key, v) },
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    None => unsafe { std::env::remove_var(key) },
                 }
                 Self { key, prev }
             }
@@ -3821,8 +3841,10 @@ mod tests {
         impl Drop for EnvGuard {
             fn drop(&mut self) {
                 match &self.prev {
-                    Some(v) => std::env::set_var(self.key, v),
-                    None => std::env::remove_var(self.key),
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    Some(v) => unsafe { std::env::set_var(self.key, v) },
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    None => unsafe { std::env::remove_var(self.key) },
                 }
             }
         }

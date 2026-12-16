@@ -4,15 +4,15 @@
 //! disambiguation, and per-type partial failure. Client-side first-page
 //! filtering is forbidden — this endpoint is the sole search source.
 
-use axum::extract::{Query, State};
 use axum::Json;
+use axum::extract::{Query, State};
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::chat_refs::{resolve_references, RefResolution};
-use crate::handlers::common::{ok, HandlerResult};
 use crate::handlers::ServerState;
-use crate::models::error::ErrorResponse;
+use crate::handlers::chat_refs::{RefResolution, resolve_references};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::ChatReference;
+use crate::models::error::ErrorResponse;
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 50;
 

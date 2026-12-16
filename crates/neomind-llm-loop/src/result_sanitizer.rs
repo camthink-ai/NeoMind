@@ -26,16 +26,14 @@ pub fn sanitize_tool_result_for_prompt(result: &str) -> String {
     }
 
     // Try JSON path: parse, strip, re-serialize
-    if result.starts_with('{') || result.starts_with('[') {
-        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(result) {
-            if strip_base64_from_json_value(&mut value) {
-                if let Ok(stripped) = serde_json::to_string(&value) {
-                    return stripped;
-                }
-            }
-        }
-        // JSON parse succeeded but no base64 found, or serialization failed — fall through
+    if (result.starts_with('{') || result.starts_with('['))
+        && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(result)
+        && strip_base64_from_json_value(&mut value)
+        && let Ok(stripped) = serde_json::to_string(&value)
+    {
+        return stripped;
     }
+    // JSON parse succeeded but no base64 found, or serialization failed — fall through
 
     // Text containing data:image URLs
     if result.contains("data:image/") {

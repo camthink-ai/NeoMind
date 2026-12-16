@@ -632,16 +632,14 @@ impl ResourceIndex {
         }
 
         // Location match bonus
-        if let Some(query_loc) = &query.location {
-            if let Some(resource_loc) = resource.data.location() {
-                if resource_loc
-                    .to_lowercase()
-                    .contains(&query_loc.to_lowercase())
-                {
-                    score += 0.3;
-                    matched_fields.push("location".to_string());
-                }
-            }
+        if let Some(query_loc) = &query.location
+            && let Some(resource_loc) = resource.data.location()
+            && resource_loc
+                .to_lowercase()
+                .contains(&query_loc.to_lowercase())
+        {
+            score += 0.3;
+            matched_fields.push("location".to_string());
         }
 
         // Normalize score to 0-1 using sigmoid-like function

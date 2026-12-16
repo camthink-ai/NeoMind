@@ -8,14 +8,14 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
+use neomind_agent::SessionManager;
 use neomind_agent::llm_backends::instance_manager::{
-    set_instance_manager, LlmBackendInstanceManager,
+    LlmBackendInstanceManager, set_instance_manager,
 };
 use neomind_agent::toolkit::shell::{ShellConfig, ShellTool};
 use neomind_agent::toolkit::{
     FileEditTool, FileReadTool, FileWriteTool, ToolRegistry, WebFetchTool, WebSearchTool,
 };
-use neomind_agent::SessionManager;
 use neomind_ai_agent::model::{
     AgentSpecDraft, AlertVerdict, CallerInput, ControlledAction, DeliveryState, ExecutionStatus,
     FreshnessPolicy, InputContract, InputModality, InputRequirement, InputSourceRef, MissingPolicy,
@@ -540,26 +540,30 @@ async fn live_multi_model_agent_matrix() {
             .unwrap()["os"],
         "Darwin"
     );
-    assert!(resp_3a
-        .execution
-        .as_ref()
-        .unwrap()
-        .structured_result
-        .as_ref()
-        .unwrap()["result"]
-        .as_str()
-        .unwrap_or("")
-        .contains("NEOMIND_QWEN_OK"));
-    assert!(resp_4a
-        .execution
-        .as_ref()
-        .unwrap()
-        .structured_result
-        .as_ref()
-        .unwrap()["result"]
-        .as_str()
-        .unwrap_or("")
-        .contains("NEOMIND_LFM_OK"));
+    assert!(
+        resp_3a
+            .execution
+            .as_ref()
+            .unwrap()
+            .structured_result
+            .as_ref()
+            .unwrap()["result"]
+            .as_str()
+            .unwrap_or("")
+            .contains("NEOMIND_QWEN_OK")
+    );
+    assert!(
+        resp_4a
+            .execution
+            .as_ref()
+            .unwrap()
+            .structured_result
+            .as_ref()
+            .unwrap()["result"]
+            .as_str()
+            .unwrap_or("")
+            .contains("NEOMIND_LFM_OK")
+    );
     // Verify alert precision (1B alert = CriteriaMet; 3B & 4A normal = CriteriaNotMet):
     assert_eq!(
         resp_1b.execution.as_ref().unwrap().alert_verdict,
@@ -1550,8 +1554,8 @@ async fn live_business_scenarios_stress_matrix() {
 async fn live_e2e_agent_writes_free_named_device_metrics_multi_device() {
     use neomind_ai_agent::model::{DeviceMetricTarget, DeviceTargetRef};
     use neomind_devices::{
-        mdl::MetricDataType, ConnectionStatus, DeviceConfig, DeviceTypeTemplate,
-        MdlMetricDefinition,
+        ConnectionStatus, DeviceConfig, DeviceTypeTemplate, MdlMetricDefinition,
+        mdl::MetricDataType,
     };
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1842,8 +1846,8 @@ async fn live_e2e_agent_writes_free_named_device_metrics_multi_device() {
 async fn live_e2e_minicpm_v_vision_writes_free_named_device_metric() {
     use neomind_ai_agent::model::{DeviceMetricTarget, DeviceTargetRef};
     use neomind_devices::{
-        mdl::MetricDataType, ConnectionStatus, DeviceConfig, DeviceTypeTemplate,
-        MdlMetricDefinition,
+        ConnectionStatus, DeviceConfig, DeviceTypeTemplate, MdlMetricDefinition,
+        mdl::MetricDataType,
     };
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2510,15 +2514,21 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
         3,
         "expected 3 actuator commands, got {cmds1:?}"
     );
-    assert!(cmds1
-        .iter()
-        .any(|(d, c, _)| d == "gh-cooler-01" && c == "set_cooling"));
-    assert!(cmds1
-        .iter()
-        .any(|(d, c, _)| d == "gh-vent-01" && c == "open_vent"));
-    assert!(cmds1
-        .iter()
-        .any(|(d, c, _)| d == "gh-alarm-01" && c == "trigger_buzzer"));
+    assert!(
+        cmds1
+            .iter()
+            .any(|(d, c, _)| d == "gh-cooler-01" && c == "set_cooling")
+    );
+    assert!(
+        cmds1
+            .iter()
+            .any(|(d, c, _)| d == "gh-vent-01" && c == "open_vent")
+    );
+    assert!(
+        cmds1
+            .iter()
+            .any(|(d, c, _)| d == "gh-alarm-01" && c == "trigger_buzzer")
+    );
 
     // Immediate readback without manual flush()
     let cooler_m1 = device_service
@@ -2566,10 +2576,12 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
         .await
         .unwrap();
     assert_eq!(total1, 1);
-    assert!(value_provider
-        .get_device_values("gh-cooler-01")
-        .await
-        .contains_key("control_mode"));
+    assert!(
+        value_provider
+            .get_device_values("gh-cooler-01")
+            .await
+            .contains_key("control_mode")
+    );
 
     // Phase C: sensors recover -> agent skips commands, writes standby/closed/normal states.
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
@@ -2947,38 +2959,50 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
     assert_eq!(exec1.alert_verdict, Some(AlertVerdict::CriteriaMet));
     let cmds = adapter.recorded();
     assert_eq!(cmds.len(), 2, "expected 2 warehouse commands, got {cmds:?}");
-    assert!(cmds
-        .iter()
-        .any(|(d, c, _)| d == "wh-hvac-01" && c == "emergency_cool"));
-    assert!(cmds
-        .iter()
-        .any(|(d, c, _)| d == "wh-siren-01" && c == "activate_siren"));
+    assert!(
+        cmds.iter()
+            .any(|(d, c, _)| d == "wh-hvac-01" && c == "emergency_cool")
+    );
+    assert!(
+        cmds.iter()
+            .any(|(d, c, _)| d == "wh-siren-01" && c == "activate_siren")
+    );
 
     // Immediate check across all 4 devices without manual flush()
-    assert!(device_service
-        .get_current_metrics("wh-temp-01")
-        .await
-        .unwrap()
-        .contains_key("safety_status"));
-    assert!(device_service
-        .get_current_metrics("wh-hvac-01")
-        .await
-        .unwrap()
-        .contains_key("control_mode"));
-    assert!(device_service
-        .get_current_metrics("wh-siren-01")
-        .await
-        .unwrap()
-        .contains_key("alarm_state"));
-    assert!(device_service
-        .get_current_metrics("wh-cam-01")
-        .await
-        .unwrap()
-        .contains_key("visual_observation"));
-    assert!(value_provider
-        .get_device_values("wh-hvac-01")
-        .await
-        .contains_key("control_mode"));
+    assert!(
+        device_service
+            .get_current_metrics("wh-temp-01")
+            .await
+            .unwrap()
+            .contains_key("safety_status")
+    );
+    assert!(
+        device_service
+            .get_current_metrics("wh-hvac-01")
+            .await
+            .unwrap()
+            .contains_key("control_mode")
+    );
+    assert!(
+        device_service
+            .get_current_metrics("wh-siren-01")
+            .await
+            .unwrap()
+            .contains_key("alarm_state")
+    );
+    assert!(
+        device_service
+            .get_current_metrics("wh-cam-01")
+            .await
+            .unwrap()
+            .contains_key("visual_observation")
+    );
+    assert!(
+        value_provider
+            .get_device_values("wh-hvac-01")
+            .await
+            .contains_key("control_mode")
+    );
 
     // Stage 2: Downstream coordinator (qwen3.5:4b) reads the AI-written metrics directly via
     // InputSourceRef::DeviceMetric and writes back dispatch_status to wh-siren-01.
@@ -3431,14 +3455,14 @@ async fn live_e2e_t4_ne302_waybill_ocr_event_triggered_writeback_no_self_loop() 
             is_virtual,
             ..
         } = ev
+            && device_id == "device:20006C"
+            && metric == "virtual.ocr.scene_label"
         {
-            if device_id == "device:20006C" && metric == "virtual.ocr.scene_label" {
-                assert_eq!(is_virtual, Some(true));
-                let canonical = format!("{device_id}:{metric}");
-                assert!(push_filter.matches(&canonical));
-                saw_push_label = true;
-                break;
-            }
+            assert_eq!(is_virtual, Some(true));
+            let canonical = format!("{device_id}:{metric}");
+            assert!(push_filter.matches(&canonical));
+            saw_push_label = true;
+            break;
         }
     }
     assert!(

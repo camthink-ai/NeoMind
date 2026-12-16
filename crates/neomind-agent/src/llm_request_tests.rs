@@ -344,9 +344,11 @@ async fn new_text_turn_clears_old_skill_but_keeps_skills_loaded_in_its_tool_roun
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
     // Old turn's stale transient skill must be cleared before turn 1.
-    assert!(!requests[0]["messages"]
-        .to_string()
-        .contains("STALE_SKILL_SENTINEL"));
+    assert!(
+        !requests[0]["messages"]
+            .to_string()
+            .contains("STALE_SKILL_SENTINEL")
+    );
     // P1-3 single-copy invariant: mid-turn `skill(load)` must NOT rewrite the
     // system prompt (keeps llama.cpp KV-prefix cache byte-identical across
     // rounds within a turn). The guide lives once in conversation `tool` history.
@@ -369,9 +371,11 @@ async fn new_text_turn_clears_old_skill_but_keeps_skills_loaded_in_its_tool_roun
             .any(|m| m.to_string().contains("CURRENT_SKILL_SENTINEL")),
         "skill body must be retained in conversation tool history"
     );
-    assert!(!requests[2]["messages"][0]
-        .to_string()
-        .contains("CURRENT_SKILL_SENTINEL"));
+    assert!(
+        !requests[2]["messages"][0]
+            .to_string()
+            .contains("CURRENT_SKILL_SENTINEL")
+    );
 }
 
 #[tokio::test]
@@ -400,9 +404,11 @@ async fn new_multimodal_turn_clears_old_skill_before_first_request() {
     while stream.next().await.is_some() {}
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
-    assert!(!requests[0]["messages"]
-        .to_string()
-        .contains("STALE_SKILL_SENTINEL"));
+    assert!(
+        !requests[0]["messages"]
+            .to_string()
+            .contains("STALE_SKILL_SENTINEL")
+    );
 }
 
 async fn review_run_turn(
@@ -448,12 +454,16 @@ async fn summary_survives_after_first_tool_round() {
     .await;
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
-    assert!(requests[0]["messages"]
-        .to_string()
-        .contains("REVIEW_SUMMARY_SENTINEL"));
-    assert!(requests[1]["messages"]
-        .to_string()
-        .contains("REVIEW_SUMMARY_SENTINEL"));
+    assert!(
+        requests[0]["messages"]
+            .to_string()
+            .contains("REVIEW_SUMMARY_SENTINEL")
+    );
+    assert!(
+        requests[1]["messages"]
+            .to_string()
+            .contains("REVIEW_SUMMARY_SENTINEL")
+    );
 }
 
 struct ReviewShell {
@@ -531,12 +541,16 @@ async fn repeated_poll_executes_again_and_observes_new_state() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
-    assert!(requests[1]["messages"]
-        .to_string()
-        .contains("STATE_1_SENTINEL"));
-    assert!(requests[2]["messages"]
-        .to_string()
-        .contains("STATE_2_SENTINEL"));
+    assert!(
+        requests[1]["messages"]
+            .to_string()
+            .contains("STATE_1_SENTINEL")
+    );
+    assert!(
+        requests[2]["messages"]
+            .to_string()
+            .contains("STATE_2_SENTINEL")
+    );
 }
 
 #[tokio::test]
@@ -572,14 +586,18 @@ async fn summary_is_retained_in_forced_final_response() {
     let requests = requests.lock().unwrap();
     // A repeated index lookup exercises the general loop summary, not guide exhaustion.
     assert_eq!(requests.len(), 5);
-    assert!(requests.last().unwrap()["messages"]
-        .to_string()
-        .contains("execution budget or loop guard ended this turn"));
+    assert!(
+        requests.last().unwrap()["messages"]
+            .to_string()
+            .contains("execution budget or loop guard ended this turn")
+    );
     assert_eq!(requests.last().unwrap()["tools_count"], 0);
     for request in requests.iter() {
-        assert!(request["messages"]
-            .to_string()
-            .contains("FINAL_SUMMARY_SENTINEL"));
+        assert!(
+            request["messages"]
+                .to_string()
+                .contains("FINAL_SUMMARY_SENTINEL")
+        );
     }
 }
 
@@ -613,9 +631,11 @@ async fn read_after_write_never_reuses_pre_write_state() {
         .insert("sensor-1".to_string());
     review_run_turn(iface, state, Arc::new(registry), None).await;
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
-    assert!(requests.lock().unwrap().last().unwrap()["messages"]
-        .to_string()
-        .contains("STATE_3_SENTINEL"));
+    assert!(
+        requests.lock().unwrap().last().unwrap()["messages"]
+            .to_string()
+            .contains("STATE_3_SENTINEL")
+    );
 }
 
 #[tokio::test]
@@ -777,10 +797,12 @@ async fn duplicate_advisory_preserves_scalar_and_array_results() {
             .unwrap();
         let result: serde_json::Value = serde_json::from_str(result).unwrap();
         assert_eq!(result["data"], payload);
-        assert!(result["_duplicate"]
-            .as_str()
-            .unwrap()
-            .contains("if you are verifying a change"));
+        assert!(
+            result["_duplicate"]
+                .as_str()
+                .unwrap()
+                .contains("if you are verifying a change")
+        );
     }
 }
 
@@ -1182,9 +1204,11 @@ async fn memory_on_demand_isolated_child() {
                 );
             }
         }
-        assert!(captured.last().unwrap()["messages"]
-            .to_string()
-            .contains("Explain AI hardware trends."));
+        assert!(
+            captured.last().unwrap()["messages"]
+                .to_string()
+                .contains("Explain AI hardware trends.")
+        );
     }
     requests.lock().unwrap().clear();
     agent
@@ -1209,12 +1233,16 @@ async fn memory_on_demand_isolated_child() {
             "explicit read must execute and reach the follow-up request"
         );
         assert!(!captured[0]["messages"].to_string().contains("FACT_91BD"));
-        assert!(captured[1..]
-            .iter()
-            .any(|r| r["messages"].to_string().contains("FACT_91BD")));
-        assert!(captured
-            .iter()
-            .all(|r| !r["messages"].to_string().contains("OLD_WIDGET_TASK_7F92")));
+        assert!(
+            captured[1..]
+                .iter()
+                .any(|r| r["messages"].to_string().contains("FACT_91BD"))
+        );
+        assert!(
+            captured
+                .iter()
+                .all(|r| !r["messages"].to_string().contains("OLD_WIDGET_TASK_7F92"))
+        );
     }
     // A hallucinated tool call must still be rejected when the schema hid it.
     let disabled_sid = manager.create_session().await.unwrap();
@@ -1239,18 +1267,24 @@ async fn memory_on_demand_isolated_child() {
     {
         let captured = requests.lock().unwrap();
         assert!(captured.len() >= 2);
-        assert!(captured.iter().all(|r| !r["tool_names"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n == "memory")));
-        assert!(captured
-            .iter()
-            .all(|r| !r["messages"].to_string().contains("OLD_WIDGET_TASK_7F92")));
-        assert!(captured[1..].iter().any(|r| r["messages"]
-            .to_string()
-            .to_lowercase()
-            .contains("disabled")));
+        assert!(captured.iter().all(|r| {
+            !r["tool_names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n == "memory")
+        }));
+        assert!(
+            captured
+                .iter()
+                .all(|r| !r["messages"].to_string().contains("OLD_WIDGET_TASK_7F92"))
+        );
+        assert!(captured[1..].iter().any(|r| {
+            r["messages"]
+                .to_string()
+                .to_lowercase()
+                .contains("disabled")
+        }));
     }
     assert_eq!(store.read().await.read_file("user").await.unwrap(), OLD);
 }
@@ -1298,9 +1332,9 @@ async fn minicpm_8k_multiturn_keeps_light_profile_tools_on_turn_2() {
     use crate::llm_backends::LlmBackendInstanceManager;
     use crate::skills::SkillRegistry;
     use crate::toolkit::{
-        shell::ShellTool, skill_tool::SkillTool, FileEditTool, FileReadTool, FileWriteTool,
-        ImageEditTool, MemoryTool, ShellConfig, Tool, VisionConfig, VisionTool, WebFetchTool,
-        WebSearchTool,
+        FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, MemoryTool, ShellConfig, Tool,
+        VisionConfig, VisionTool, WebFetchTool, WebSearchTool, shell::ShellTool,
+        skill_tool::SkillTool,
     };
     use neomind_storage::{LlmBackendStore, MarkdownMemoryStore};
     use tokio::sync::RwLock;
@@ -1456,11 +1490,13 @@ async fn outer_window_feedback_drop_strips_tools_on_real_request() {
             "without the outer drop flag a fitting history must keep tools: {:?}",
             captured[0]["tool_names"]
         );
-        assert!(captured[0]["tool_names"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n == "shell"));
+        assert!(
+            captured[0]["tool_names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n == "shell")
+        );
     }
 }
 
@@ -1968,11 +2004,11 @@ async fn p1_4_multimodal_unified_engine_multi_round_prepared_invoke_and_foreshad
     let ext_id = "p1-4-mm-weather-test";
     {
         use neomind_core::extension::{
-            begin_instance_generation, invalidate_instance_capability, CommandEffect,
-            ExtensionCommand, ExtensionCommandSnapshot, MetricDataType, ParameterDefinition,
+            CommandEffect, ExtensionCommand, ExtensionCommandSnapshot, MetricDataType,
+            ParameterDefinition, begin_instance_generation, invalidate_instance_capability,
         };
         invalidate_instance_capability(ext_id);
-        let gen = begin_instance_generation(ext_id);
+        let generation = begin_instance_generation(ext_id);
         let cmd = ExtensionCommand {
             name: "get_weather".into(),
             display_name: "Get Weather".into(),
@@ -1993,7 +2029,7 @@ async fn p1_4_multimodal_unified_engine_multi_round_prepared_invoke_and_foreshad
             execution: None,
             ..Default::default()
         };
-        ExtensionCommandSnapshot::build(ext_id, "1.0.0", None, vec![cmd], gen)
+        ExtensionCommandSnapshot::build(ext_id, "1.0.0", None, vec![cmd], generation)
             .publish_capabilities()
             .unwrap();
     }
@@ -2520,21 +2556,22 @@ async fn summary_for_task_preserves_tools_and_thinking_with_tool_choice_none_on_
     )
     .await;
 
-    let captured = requests.lock().unwrap();
-    assert_eq!(captured.len(), 2);
-    assert_eq!(
-        captured[1]["tools_count"], 1,
-        "tools must stay present for KV cache prefix"
-    );
-    assert_eq!(captured[0]["tools"], captured[1]["tools"]);
-    assert_eq!(
-        captured[0]["messages"][0]["content"],
-        captured[1]["messages"][0]["content"]
-    );
-    assert_eq!(captured[1]["tool_choice"], "None");
-    assert_eq!(captured[1]["thinking"], true);
-    assert_eq!(captured[1]["reasoning_budget"], 0);
-    drop(captured);
+    {
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 2);
+        assert_eq!(
+            captured[1]["tools_count"], 1,
+            "tools must stay present for KV cache prefix"
+        );
+        assert_eq!(captured[0]["tools"], captured[1]["tools"]);
+        assert_eq!(
+            captured[0]["messages"][0]["content"],
+            captured[1]["messages"][0]["content"]
+        );
+        assert_eq!(captured[1]["tool_choice"], "None");
+        assert_eq!(captured[1]["thinking"], true);
+        assert_eq!(captured[1]["reasoning_budget"], 0);
+    }
 
     // When `force_disable_thinking = true` (empty/degenerate final-output rescue),
     // `llamacpp` must force `thinking_enabled = Some(false)` even though
@@ -2645,8 +2682,8 @@ async fn summary_for_task_disables_thinking_on_cloud_and_ollama_backends() {
 }
 
 #[tokio::test]
-async fn without_tools_preserves_tools_with_tool_choice_none_on_llamacpp_and_openai_and_drops_on_ollama(
-) {
+async fn without_tools_preserves_tools_with_tool_choice_none_on_llamacpp_and_openai_and_drops_on_ollama()
+ {
     struct WithoutToolsCaptureRuntime {
         backend: &'static str,
         inner: MockLlmRuntime,
@@ -2928,9 +2965,11 @@ async fn rknn3_react_followup_is_strictly_append_only_while_standard_llamacpp_ke
         let r1 = captured[0]["messages"].as_array().unwrap();
         let r2 = captured[1]["messages"].as_array().unwrap();
         assert_eq!(r1.len(), 3, "standard llamacpp keeps [Turn Context] + User");
-        assert!(r1[1]["content"]
-            .as_str()
-            .is_some_and(|s| s.contains("[Turn Context]")));
+        assert!(
+            r1[1]["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("[Turn Context]"))
+        );
         assert!(
             r2.last().unwrap()["content"]
                 .as_str()
@@ -3059,9 +3098,11 @@ async fn rknn3_pinned_skill_and_tool_skill_load_keep_strict_prefix_across_rounds
 
         // Round 1: [System, TurnCtx, U1]
         assert_eq!(r1.len(), 3);
-        assert!(r1[1]["content"]
-            .as_str()
-            .is_some_and(|s| s.contains("[Turn Context]") && s.contains("Skill Distill")));
+        assert!(
+            r1[1]["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("[Turn Context]") && s.contains("Skill Distill"))
+        );
         assert_eq!(r1[2]["content"], u1_text);
 
         // Round 2: [System, TurnCtx, U1, A1, T1] — exact prefix of Round 1
@@ -3073,9 +3114,11 @@ async fn rknn3_pinned_skill_and_tool_skill_load_keep_strict_prefix_across_rounds
                 "r2[{idx}] content mismatch"
             );
         }
-        assert!(r2[4]["content"]
-            .as_str()
-            .is_some_and(|s| s.contains("[Tool: cli returned]")));
+        assert!(
+            r2[4]["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("[Tool: cli returned]"))
+        );
 
         // Round 3: [System, TurnCtx, U1, A1, T1, A2, T2] — exact prefix of Round 2
         assert_eq!(r3.len(), 7);
@@ -3090,9 +3133,11 @@ async fn rknn3_pinned_skill_and_tool_skill_load_keep_strict_prefix_across_rounds
                 "r3[{idx}] tool_calls mismatch"
             );
         }
-        assert!(r3[6]["content"]
-            .as_str()
-            .is_some_and(|s| s.contains("[Tool: cli returned]")));
+        assert!(
+            r3[6]["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("[Tool: cli returned]"))
+        );
     }
 
     // 2. With mid-turn skill(load) tool result in history (no [Turn Context]), Round 1 -> Round 2

@@ -20,7 +20,7 @@ use neomind_core::tools::ToolCategory;
 
 use super::error::{Result, ToolError};
 use super::timeouts;
-use super::tool::{object_schema, Tool, ToolOutput};
+use super::tool::{Tool, ToolOutput, object_schema};
 
 /// Search endpoints for the keyless multi-engine free fallback chain.
 const BING_GLOBAL_RSS: &str = "https://www.bing.com/search?format=rss";
@@ -246,12 +246,12 @@ pub fn validate_searxng_url(raw: &str) -> std::result::Result<reqwest::Url, Stri
         ));
     }
     let bare_host = host_lower.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
-        if is_blocked_searxng_ip(ip) {
-            return Err(format!(
-                "searxng_url IP address '{ip}' is blocked (link-local/unspecified/multicast/metadata)"
-            ));
-        }
+    if let Ok(ip) = bare_host.parse::<std::net::IpAddr>()
+        && is_blocked_searxng_ip(ip)
+    {
+        return Err(format!(
+            "searxng_url IP address '{ip}' is blocked (link-local/unspecified/multicast/metadata)"
+        ));
     }
     Ok(parsed)
 }
@@ -922,95 +922,86 @@ impl WebSearchTool {
             }
         }
 
-        if merged.is_empty() {
-            if let Some(compact_q) = compact_fallback_query(query) {
-                if self.throttle(deadline).await {
-                    if let Some(budget) =
-                        Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY)
-                    {
-                        if let Ok(items) = self
-                            .search_bing_rss_endpoint(endpoints[0], &compact_q, budget)
-                            .await
-                        {
-                            if !items.is_empty() {
-                                let raw_count = items.len();
-                                let (kept, dropped) = filter_relevant_results(&compact_q, items);
-                                rejected_count += dropped;
-                                if kept.is_empty() {
-                                    tracing::warn!(
-                                        provider = "bing-compact",
-                                        query = %compact_q,
-                                        raw_count,
-                                        kept_count = 0,
-                                        reason = "relevance_rejected",
-                                        "Search provider results rejected by relevance gate"
-                                    );
-                                } else {
-                                    merged.extend(kept);
-                                    engine_tag = "bing-compact";
-                                }
-                            }
-                        }
-                    }
+        if merged.is_empty()
+            && let Some(compact_q) = compact_fallback_query(query)
+            && self.throttle(deadline).await
+            && let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY)
+            && let Ok(items) = self
+                .search_bing_rss_endpoint(endpoints[0], &compact_q, budget)
+                .await
+            && !items.is_empty()
+        {
+            let raw_count = items.len();
+            let (kept, dropped) = filter_relevant_results(&compact_q, items);
+            rejected_count += dropped;
+            if kept.is_empty() {
+                tracing::warn!(
+                    provider = "bing-compact",
+                    query = %compact_q,
+                    raw_count,
+                    kept_count = 0,
+                    reason = "relevance_rejected",
+                    "Search provider results rejected by relevance gate"
+                );
+            } else {
+                merged.extend(kept);
+                engine_tag = "bing-compact";
+            }
+        }
+
+        if merged.is_empty()
+            && let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY)
+        {
+            let wiki_q = wikipedia_search_query(query);
+            if let Ok(wiki_items) = self.search_wikipedia(&wiki_q, budget).await
+                && !wiki_items.is_empty()
+            {
+                let raw_count = wiki_items.len();
+                let (kept, dropped) = filter_relevant_results(&wiki_q, wiki_items);
+                rejected_count += dropped;
+                if kept.is_empty() {
+                    tracing::warn!(
+                        provider = "wikipedia",
+                        query = %wiki_q,
+                        raw_count,
+                        kept_count = 0,
+                        reason = "relevance_rejected",
+                        "Wikipedia fallback results rejected by relevance gate"
+                    );
+                } else {
+                    engine_tag = "wikipedia";
+                    merged.extend(kept);
                 }
             }
         }
 
-        if merged.is_empty() {
-            if let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY) {
-                let wiki_q = wikipedia_search_query(query);
-                if let Ok(wiki_items) = self.search_wikipedia(&wiki_q, budget).await {
-                    if !wiki_items.is_empty() {
-                        let raw_count = wiki_items.len();
-                        let (kept, dropped) = filter_relevant_results(&wiki_q, wiki_items);
-                        rejected_count += dropped;
-                        if kept.is_empty() {
-                            tracing::warn!(
-                                provider = "wikipedia",
-                                query = %wiki_q,
-                                raw_count,
-                                kept_count = 0,
-                                reason = "relevance_rejected",
-                                "Wikipedia fallback results rejected by relevance gate"
-                            );
-                        } else {
-                            engine_tag = "wikipedia";
-                            merged.extend(kept);
-                        }
-                    }
-                }
+        if merged.is_empty()
+            && let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY)
+            && let Ok(ddg_items) = self.search_ddg_html(query, budget).await
+            && !ddg_items.is_empty()
+        {
+            let raw_count = ddg_items.len();
+            let (kept, dropped) = filter_relevant_results(query, ddg_items);
+            rejected_count += dropped;
+            if kept.is_empty() {
+                tracing::warn!(
+                    provider = "duckduckgo",
+                    query = %query,
+                    raw_count,
+                    kept_count = 0,
+                    reason = "relevance_rejected",
+                    "Search provider results rejected by relevance gate"
+                );
+            } else {
+                engine_tag = "duckduckgo";
+                merged.extend(kept);
             }
         }
 
-        if merged.is_empty() {
-            if let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY) {
-                if let Ok(ddg_items) = self.search_ddg_html(query, budget).await {
-                    if !ddg_items.is_empty() {
-                        let raw_count = ddg_items.len();
-                        let (kept, dropped) = filter_relevant_results(query, ddg_items);
-                        rejected_count += dropped;
-                        if kept.is_empty() {
-                            tracing::warn!(
-                                provider = "duckduckgo",
-                                query = %query,
-                                raw_count,
-                                kept_count = 0,
-                                reason = "relevance_rejected",
-                                "Search provider results rejected by relevance gate"
-                            );
-                        } else {
-                            engine_tag = "duckduckgo";
-                            merged.extend(kept);
-                        }
-                    }
-                }
-            }
-        }
-
-        if merged.is_empty() {
-            if let Some(err) = last_err {
-                return Err(err);
-            }
+        if merged.is_empty()
+            && let Some(err) = last_err
+        {
+            return Err(err);
         }
 
         Ok((
@@ -1190,12 +1181,12 @@ fn is_duckduckgo_redirect_href(href: &str) -> bool {
 }
 
 fn unwrap_ddg_redirect(href: &str) -> String {
-    if is_duckduckgo_redirect_href(href) {
-        if let Some(pos) = href.find("uddg=") {
-            let rest = &href[pos + 5..];
-            let end = rest.find('&').unwrap_or(rest.len());
-            return urldecode(&rest[..end]);
-        }
+    if is_duckduckgo_redirect_href(href)
+        && let Some(pos) = href.find("uddg=")
+    {
+        let rest = &href[pos + 5..];
+        let end = rest.find('&').unwrap_or(rest.len());
+        return urldecode(&rest[..end]);
     }
     if href.starts_with("//") {
         return format!("https:{href}");
@@ -1209,12 +1200,12 @@ fn urldecode(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(b) = u8::from_str_radix(hex_str, 16) {
-                    out.push(b);
-                    i += 3;
-                    continue;
-                }
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(b) = u8::from_str_radix(hex_str, 16)
+            {
+                out.push(b);
+                i += 3;
+                continue;
             }
         } else if bytes[i] == b'+' {
             out.push(b' ');
@@ -1657,14 +1648,14 @@ pub(crate) fn extract_relevance_facets(query: &str) -> Vec<Vec<String>> {
     let mut ascii_buf = String::new();
     while i < lower_chars.len() {
         let ch = lower_chars[i];
-        if ascii_buf.is_empty() {
-            if let Some((short, dotted)) = dotted_abbrev_at(&lower_chars, i) {
-                if ascii_seen.insert(short.to_string()) {
-                    facets.push(vec![short.to_string(), dotted.to_string()]);
-                }
-                i += 4;
-                continue;
+        if ascii_buf.is_empty()
+            && let Some((short, dotted)) = dotted_abbrev_at(&lower_chars, i)
+        {
+            if ascii_seen.insert(short.to_string()) {
+                facets.push(vec![short.to_string(), dotted.to_string()]);
             }
+            i += 4;
+            continue;
         }
         if ch.is_ascii_alphanumeric() {
             ascii_buf.push(ch);
@@ -1900,7 +1891,7 @@ pub(crate) fn filter_relevant_results(
 
     // Stable-sort so multi-facet hits (and tie-broken higher term_hits) rank ahead of
     // generic single-facet hits while preserving engine order on equal scores.
-    scored.sort_by_key(|a| (std::cmp::Reverse(a.0 .0), std::cmp::Reverse(a.0 .1)));
+    scored.sort_by_key(|a| (std::cmp::Reverse(a.0.0), std::cmp::Reverse(a.0.1)));
 
     let kept: Vec<SearchResult> = scored.into_iter().map(|(_, item)| item).collect();
     let rejected = raw_count.saturating_sub(kept.len());
@@ -1909,10 +1900,18 @@ pub(crate) fn filter_relevant_results(
 
 fn search_next_step(is_zh: bool, has_excerpt: bool) -> &'static str {
     match (is_zh, has_excerpt) {
-        (true, true) => "已包含前排结果的网页摘录；如需查看其他链接或更多细节再调用 web_fetch(url, query=...)。",
-        (true, false) => "如需核实细节，请用 web_fetch(url, query=...) 打开最相关链接；若结果不足请直接向用户说明，不要重复相近搜索。",
-        (false, true) => "Verified `excerpt` text from top result(s) is already included; call `web_fetch(url, query=...)` only if you need another link or more details.",
-        (false, false) => "Open the most relevant URL(s) with `web_fetch(url, query=...)` to read the source before drawing conclusions; if results are insufficient, inform the user instead of repeating similar searches.",
+        (true, true) => {
+            "已包含前排结果的网页摘录；如需查看其他链接或更多细节再调用 web_fetch(url, query=...)。"
+        }
+        (true, false) => {
+            "如需核实细节，请用 web_fetch(url, query=...) 打开最相关链接；若结果不足请直接向用户说明，不要重复相近搜索。"
+        }
+        (false, true) => {
+            "Verified `excerpt` text from top result(s) is already included; call `web_fetch(url, query=...)` only if you need another link or more details."
+        }
+        (false, false) => {
+            "Open the most relevant URL(s) with `web_fetch(url, query=...)` to read the source before drawing conclusions; if results are insufficient, inform the user instead of repeating similar searches."
+        }
     }
 }
 
@@ -2144,31 +2143,29 @@ impl Tool for WebSearchTool {
                     .take(read_top)
                     .filter_map(|(i, r)| r.excerpt.is_none().then_some(i))
                     .collect();
-                if !need_fetch_indices.is_empty() {
-                    if let Some(excerpt_budget) =
+                if !need_fetch_indices.is_empty()
+                    && let Some(excerpt_budget) =
                         Self::remaining_budget(deadline, std::time::Duration::from_secs(5))
-                    {
-                        if excerpt_budget >= std::time::Duration::from_secs(1) {
-                            let futs = need_fetch_indices.iter().map(|&idx| {
-                                let u = items[idx].url.clone();
-                                let q = query.clone();
-                                let f = &self.fetcher;
-                                async move {
-                                    let res = tokio::time::timeout(
-                                        excerpt_budget,
-                                        f.fetch_excerpt(&u, &q, EXCERPT_MAX_CHARS),
-                                    )
-                                    .await
-                                    .ok()
-                                    .flatten();
-                                    (idx, res)
-                                }
-                            });
-                            for (idx, excerpt) in futures::future::join_all(futs).await {
-                                if let Some(ex) = excerpt {
-                                    items[idx].excerpt = Some(ex);
-                                }
-                            }
+                    && excerpt_budget >= std::time::Duration::from_secs(1)
+                {
+                    let futs = need_fetch_indices.iter().map(|&idx| {
+                        let u = items[idx].url.clone();
+                        let q = query.clone();
+                        let f = &self.fetcher;
+                        async move {
+                            let res = tokio::time::timeout(
+                                excerpt_budget,
+                                f.fetch_excerpt(&u, &q, EXCERPT_MAX_CHARS),
+                            )
+                            .await
+                            .ok()
+                            .flatten();
+                            (idx, res)
+                        }
+                    });
+                    for (idx, excerpt) in futures::future::join_all(futs).await {
+                        if let Some(ex) = excerpt {
+                            items[idx].excerpt = Some(ex);
                         }
                     }
                 }
@@ -2681,11 +2678,12 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.success);
-        assert!(out
-            .error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("disabled"));
+        assert!(
+            out.error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("disabled")
+        );
     }
 
     #[test]
@@ -2878,10 +2876,12 @@ mod tests {
         assert_eq!(kept_us.len(), 1);
         assert_eq!(kept_us[0].title, "U.S. Economy Grows in Q4");
         assert_eq!(rej_us, 2);
-        assert!(extract_relevance_facets("www.u.s.gov")
-            .iter()
-            .flatten()
-            .all(|t| t != "us" && t != "u.s."));
+        assert!(
+            extract_relevance_facets("www.u.s.gov")
+                .iter()
+                .flatten()
+                .all(|t| t != "us" && t != "u.s.")
+        );
 
         // Mixed-script queries ("ESP32 数据手册", "Rust 官网") do not drop legitimate English official pages.
         let mixed_docs = vec![

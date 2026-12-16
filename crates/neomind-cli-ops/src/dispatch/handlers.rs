@@ -745,45 +745,46 @@ pub async fn run_rule_cmd_with_context(
                 Some(b) => {
                     let merged =
                         crate::rule::merge_rule_create_name_into_body(&b, name.as_deref())?;
-                    if let Ok(mut val) = crate::json_arg::parse_json_arg(&merged) {
-                        if let Some(obj) = val.as_object_mut() {
-                            let cond_missing = obj.get("condition").is_none_or(|v| v.is_null());
-                            if cond_missing
-                                && operator.is_some()
-                                && threshold.is_some()
-                                && (source.is_some()
-                                    || (trigger_device.is_some() && metric.is_some()))
-                            {
-                                let rule_name = obj
-                                    .get("name")
-                                    .and_then(|v| v.as_str())
-                                    .or(name.as_deref())
-                                    .unwrap_or("rule");
-                                let fast = crate::rule::RuleFastPathArgs {
-                                    name: rule_name,
-                                    trigger_device: trigger_device.as_deref(),
-                                    metric: metric.as_deref(),
-                                    source: source.as_deref(),
-                                    operator: operator.as_deref().unwrap_or_default(),
-                                    threshold: threshold.unwrap_or_default(),
-                                    notify: notify.as_deref(),
-                                    severity: severity.as_deref(),
-                                    cooldown,
-                                };
-                                if let Ok(built) = crate::rule::build_rule_body(&fast) {
-                                    if let Some(cond) = built.get("condition") {
+                    match crate::json_arg::parse_json_arg(&merged) {
+                        Ok(mut val) => {
+                            if let Some(obj) = val.as_object_mut() {
+                                let cond_missing = obj.get("condition").is_none_or(|v| v.is_null());
+                                if cond_missing
+                                    && operator.is_some()
+                                    && threshold.is_some()
+                                    && (source.is_some()
+                                        || (trigger_device.is_some() && metric.is_some()))
+                                {
+                                    let rule_name = obj
+                                        .get("name")
+                                        .and_then(|v| v.as_str())
+                                        .or(name.as_deref())
+                                        .unwrap_or("rule");
+                                    let fast = crate::rule::RuleFastPathArgs {
+                                        name: rule_name,
+                                        trigger_device: trigger_device.as_deref(),
+                                        metric: metric.as_deref(),
+                                        source: source.as_deref(),
+                                        operator: operator.as_deref().unwrap_or_default(),
+                                        threshold: threshold.unwrap_or_default(),
+                                        notify: notify.as_deref(),
+                                        severity: severity.as_deref(),
+                                        cooldown,
+                                    };
+                                    if let Ok(built) = crate::rule::build_rule_body(&fast)
+                                        && let Some(cond) = built.get("condition")
+                                    {
                                         obj.insert("condition".to_string(), cond.clone());
                                     }
                                 }
-                            }
-                            let actions_empty = match obj.get("actions") {
-                                None => true,
-                                Some(v) if v.is_null() => true,
-                                Some(v) => v.as_array().is_some_and(|a| a.is_empty()),
-                            };
-                            if actions_empty {
-                                if let Some(msg) =
-                                    notify.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                                let actions_empty = match obj.get("actions") {
+                                    None => true,
+                                    Some(v) if v.is_null() => true,
+                                    Some(v) => v.as_array().is_some_and(|a| a.is_empty()),
+                                };
+                                if actions_empty
+                                    && let Some(msg) =
+                                        notify.as_deref().map(str::trim).filter(|s| !s.is_empty())
                                 {
                                     let sev = severity.as_deref().unwrap_or("warning");
                                     obj.insert(
@@ -795,16 +796,16 @@ pub async fn run_rule_cmd_with_context(
                                         }]),
                                     );
                                 }
-                            }
-                            if !obj.contains_key("cooldown") && !obj.contains_key("cooldown_ms") {
-                                if let Some(cd) = cooldown {
+                                if !obj.contains_key("cooldown")
+                                    && !obj.contains_key("cooldown_ms")
+                                    && let Some(cd) = cooldown
+                                {
                                     obj.insert("cooldown".to_string(), serde_json::json!(cd));
                                 }
                             }
+                            val.to_string()
                         }
-                        val.to_string()
-                    } else {
-                        merged
+                        _ => merged,
                     }
                 }
                 None => {

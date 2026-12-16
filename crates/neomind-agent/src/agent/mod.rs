@@ -57,10 +57,10 @@ pub type SharedSemanticMapper = Arc<semantic_mapper::SemanticToolMapper>;
 pub type EventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
 pub type MessageStream = Pin<Box<dyn Stream<Item = (String, bool)> + Send>>;
 
-pub use fallback::{default_fallback_rules, process_fallback, FallbackRule};
+pub use fallback::{FallbackRule, default_fallback_rules, process_fallback};
 pub use streaming::{
-    process_multimodal_stream_events_with_safeguards, process_stream_events_with_safeguards,
-    StreamSafeguards,
+    StreamSafeguards, process_multimodal_stream_events_with_safeguards,
+    process_stream_events_with_safeguards,
 };
 pub use types::{
     AcceptedTurnContext, AgentConfig, AgentEvent, AgentInternalState, AgentMessage,
@@ -347,21 +347,20 @@ impl Agent {
                             Some(c) => (c.multimodal, c.thinking_display),
                             None => (d.supports_multimodal, d.supports_thinking),
                         };
-                        if let Some(c) = stored {
-                            if c.thinking_display != d.supports_thinking
-                                || c.multimodal != d.supports_multimodal
-                            {
-                                tracing::warn!(
-                                    stored_thinking = c.thinking_display,
-                                    probed_thinking = d.supports_thinking,
-                                    stored_multimodal = c.multimodal,
-                                    probed_multimodal = d.supports_multimodal,
-                                    "Stored capabilities disagree with the live /api/show probe \
+                        if let Some(c) = stored
+                            && (c.thinking_display != d.supports_thinking
+                                || c.multimodal != d.supports_multimodal)
+                        {
+                            tracing::warn!(
+                                stored_thinking = c.thinking_display,
+                                probed_thinking = d.supports_thinking,
+                                stored_multimodal = c.multimodal,
+                                probed_multimodal = d.supports_multimodal,
+                                "Stored capabilities disagree with the live /api/show probe \
                                      (probe thinking detection is name-heuristic based); stored \
                                      wins because it may encode a user override — verify the \
                                      model catalog entry if the thinking toggle misbehaves"
-                                );
-                            }
+                            );
                         }
                         let env_cap = std::env::var("NEOMIND_MAX_CONTEXT")
                             .ok()
@@ -656,21 +655,20 @@ impl Agent {
                             Some(c) => (c.multimodal, c.thinking_display),
                             None => (d.supports_multimodal, d.supports_thinking),
                         };
-                        if let Some(c) = stored {
-                            if c.thinking_display != d.supports_thinking
-                                || c.multimodal != d.supports_multimodal
-                            {
-                                tracing::warn!(
-                                    stored_thinking = c.thinking_display,
-                                    probed_thinking = d.supports_thinking,
-                                    stored_multimodal = c.multimodal,
-                                    probed_multimodal = d.supports_multimodal,
-                                    "Stored capabilities disagree with the live /props probe \
+                        if let Some(c) = stored
+                            && (c.thinking_display != d.supports_thinking
+                                || c.multimodal != d.supports_multimodal)
+                        {
+                            tracing::warn!(
+                                stored_thinking = c.thinking_display,
+                                probed_thinking = d.supports_thinking,
+                                stored_multimodal = c.multimodal,
+                                probed_multimodal = d.supports_multimodal,
+                                "Stored capabilities disagree with the live /props probe \
                                      (probe thinking detection is name-heuristic based); stored \
                                      wins because it may encode a user override — verify the \
                                      model catalog entry if the thinking toggle misbehaves"
-                                );
-                            }
+                            );
                         }
                         let env_cap = std::env::var("NEOMIND_MAX_CONTEXT")
                             .ok()
@@ -765,6 +763,7 @@ impl Agent {
         self.update_tool_definitions().await;
     }
 }
+
 impl Agent {
     /// Update tool definitions in the LLM interface.
     /// Uses tool definitions from the actual tool registry, filtered through
@@ -1176,7 +1175,7 @@ impl Drop for Agent {
 
 // Domain submodules — impl Agent blocks live across these files.
 mod context;
-mod process;
+pub(crate) mod process;
 #[cfg(test)]
 mod tools;
 pub use context::*;

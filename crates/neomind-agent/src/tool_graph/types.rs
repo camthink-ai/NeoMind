@@ -168,6 +168,11 @@ pub struct EntityBlackboard {
     pub image_captured_this_turn: bool,
     /// Durable image URLs already inspected via `vision` across turns in this session.
     pub analyzed_image_urls: HashSet<String>,
+    /// True when this turn (or persisted session state) allows NeoMind platform tools.
+    pub platform_intent_seen: bool,
+    /// True only when structured platform state or an explicit platform-subsystem cue
+    /// warrants persisting `platform_intent_seen` into later turns of the session.
+    pub platform_intent_persisted: bool,
     /// Consecutive failed / `--help` / empty `neomind` CLI probes during THIS turn.
     pub neomind_empty_or_err_probes: u8,
     /// True once the `memory` tool succeeded during THIS turn.
@@ -191,6 +196,8 @@ impl EntityBlackboard {
             host_diag_checked: persisted.host_diag_checked,
             pending_host_mutation_turn: persisted.pending_host_mutation_turn,
             analyzed_image_urls: persisted.analyzed_image_urls.clone(),
+            platform_intent_seen: persisted.platform_intent_seen,
+            platform_intent_persisted: persisted.platform_intent_persisted,
             ..Default::default()
         }
     }
@@ -207,6 +214,13 @@ impl EntityBlackboard {
         persisted
             .analyzed_image_urls
             .extend(self.analyzed_image_urls.iter().cloned());
+        let has_structured_platform = !self.known.is_empty()
+            || !self.verified_device_ids.is_empty()
+            || !self.loaded_skills.is_empty();
+        if has_structured_platform || self.platform_intent_persisted {
+            persisted.platform_intent_persisted = true;
+            persisted.platform_intent_seen = true;
+        }
     }
 
     /// Record that a frontier hint key was emitted; returns `true` only the first time.
@@ -259,15 +273,13 @@ impl EntityBlackboard {
         }
         if self.verified_device_ids.len() >= MAX_VERIFIED_DEVICES
             && !self.verified_device_ids.contains(trimmed)
-        {
-            if let Some(oldest) = self
+            && let Some(oldest) = self
                 .known
                 .get(&EntityKind::DeviceId)
                 .and_then(|v| v.first())
                 .cloned()
-            {
-                self.verified_device_ids.remove(&oldest);
-            }
+        {
+            self.verified_device_ids.remove(&oldest);
         }
         self.verified_device_ids.insert(trimmed.to_string());
     }
@@ -298,10 +310,9 @@ impl EntityBlackboard {
         }
         if self.verified_device_type_commands.len() >= MAX_VERIFIED_DEVICES
             && !self.verified_device_type_commands.contains(trimmed)
+            && let Some(oldest) = self.verified_device_type_commands.iter().next().cloned()
         {
-            if let Some(oldest) = self.verified_device_type_commands.iter().next().cloned() {
-                self.verified_device_type_commands.remove(&oldest);
-            }
+            self.verified_device_type_commands.remove(&oldest);
         }
         self.verified_device_type_commands
             .insert(trimmed.to_string());
@@ -314,10 +325,9 @@ impl EntityBlackboard {
         }
         if self.verified_device_commands.len() >= MAX_VERIFIED_DEVICES
             && !self.verified_device_commands.contains(trimmed)
+            && let Some(oldest) = self.verified_device_commands.iter().next().cloned()
         {
-            if let Some(oldest) = self.verified_device_commands.iter().next().cloned() {
-                self.verified_device_commands.remove(&oldest);
-            }
+            self.verified_device_commands.remove(&oldest);
         }
         self.verified_device_commands.insert(trimmed.to_string());
     }
@@ -344,14 +354,12 @@ impl EntityBlackboard {
 
         let real = crate::tools::resolve_tool_name(tool_name);
         if real == "skill" {
-            if let Some(action) = arguments.get("action").and_then(|v| v.as_str()) {
-                if action == "load" {
-                    if let Some(id) = arguments.get("id").and_then(|v| v.as_str()) {
-                        if !self.loaded_skills.iter().any(|s| s == id) {
-                            self.loaded_skills.push(id.to_string());
-                        }
-                    }
-                }
+            if let Some(action) = arguments.get("action").and_then(|v| v.as_str())
+                && action == "load"
+                && let Some(id) = arguments.get("id").and_then(|v| v.as_str())
+                && !self.loaded_skills.iter().any(|s| s == id)
+            {
+                self.loaded_skills.push(id.to_string());
             }
             return;
         }
@@ -406,12 +414,10 @@ impl EntityBlackboard {
                             .or_else(|| arguments.get("image_url"))
                             .or_else(|| arguments.get("url"))
                             .and_then(|v| v.as_str())
-                        {
-                            if let Some(valid) =
+                            && let Some(valid) =
                                 crate::agent::session_album::durable_image_path(url)
-                            {
-                                self.analyzed_image_urls.insert(valid.to_string());
-                            }
+                        {
+                            self.analyzed_image_urls.insert(valid.to_string());
                         }
                     }
                     _ => {}
@@ -435,16 +441,14 @@ impl EntityBlackboard {
         let parsed_actions = parse_all_neomind_actions(command);
         if parsed_actions.is_empty() {
             if ok {
-                if let Some(ref edited) = self.last_edited_file {
-                    if let Some(fname) = std::path::Path::new(edited)
+                if let Some(ref edited) = self.last_edited_file
+                    && let Some(fname) = std::path::Path::new(edited)
                         .file_name()
                         .and_then(|s| s.to_str())
                         .filter(|s| !s.is_empty())
-                    {
-                        if contains_shell_token_fragment(command, fname) {
-                            self.last_edited_file = None;
-                        }
-                    }
+                    && contains_shell_token_fragment(command, fname)
+                {
+                    self.last_edited_file = None;
                 }
                 if is_readonly_host_diag_command(command) {
                     self.host_diag_checked = true;
@@ -597,10 +601,10 @@ impl EntityBlackboard {
                 {
                     self.evict_device(&target);
                 }
-                if let Some(ref v) = parsed_json {
-                    if let Some(id) = extract_primary_id(v, &["device", "data"]) {
-                        self.evict_device(&id);
-                    }
+                if let Some(ref v) = parsed_json
+                    && let Some(id) = extract_primary_id(v, &["device", "data"])
+                {
+                    self.evict_device(&id);
                 }
             }
             ("device", "get" | "latest", None) => {
@@ -629,10 +633,10 @@ impl EntityBlackboard {
                     }
                     if let Some(ref v) = parsed_json {
                         self.extract_devices_from_json(v);
-                        if has_cmd_payload {
-                            if let Some(id) = extract_primary_id(v, &["device", "data"]) {
-                                self.insert_verified_device_commands(&id);
-                            }
+                        if has_cmd_payload
+                            && let Some(id) = extract_primary_id(v, &["device", "data"])
+                        {
+                            self.insert_verified_device_commands(&id);
                         }
                     }
                 }
@@ -857,10 +861,10 @@ impl EntityBlackboard {
                     {
                         self.evict_entity(EntityKind::RuleId, &target);
                     }
-                    if let Some(ref v) = parsed_json {
-                        if let Some(id) = extract_primary_id(v, &["rule", "data"]) {
-                            self.evict_entity(EntityKind::RuleId, &id);
-                        }
+                    if let Some(ref v) = parsed_json
+                        && let Some(id) = extract_primary_id(v, &["rule", "data"])
+                    {
+                        self.evict_entity(EntityKind::RuleId, &id);
                     }
                 }
             }
@@ -879,10 +883,10 @@ impl EntityBlackboard {
                     if let Some(target) = first_positional_arg(rest) {
                         self.push_entity(EntityKind::RuleId, target);
                     }
-                    if let Some(ref v) = parsed_json {
-                        if let Some(id) = extract_primary_id(v, &["rule", "data"]) {
-                            self.push_entity(EntityKind::RuleId, id);
-                        }
+                    if let Some(ref v) = parsed_json
+                        && let Some(id) = extract_primary_id(v, &["rule", "data"])
+                    {
+                        self.push_entity(EntityKind::RuleId, id);
                     }
                     if subcmd == "enable" {
                         self.last_created_rule_disabled_id = None;
@@ -892,16 +896,16 @@ impl EntityBlackboard {
             ("rule", "create", None) if ok => {
                 self.rule_failed_not_found = false;
                 self.last_not_found_target = None;
-                if let Some(ref v) = parsed_json {
-                    if let Some(id) = extract_primary_id(v, &["rule", "data"]) {
-                        self.push_entity(EntityKind::RuleId, id.clone());
-                        let enabled = v
-                            .pointer("/data/enabled")
-                            .or_else(|| v.pointer("/data/rule/enabled"))
-                            .and_then(|x| x.as_bool());
-                        if enabled == Some(false) {
-                            self.last_created_rule_disabled_id = Some(id);
-                        }
+                if let Some(ref v) = parsed_json
+                    && let Some(id) = extract_primary_id(v, &["rule", "data"])
+                {
+                    self.push_entity(EntityKind::RuleId, id.clone());
+                    let enabled = v
+                        .pointer("/data/enabled")
+                        .or_else(|| v.pointer("/data/rule/enabled"))
+                        .and_then(|x| x.as_bool());
+                    if enabled == Some(false) {
+                        self.last_created_rule_disabled_id = Some(id);
                     }
                 }
             }
@@ -931,10 +935,10 @@ impl EntityBlackboard {
                     {
                         self.evict_entity(EntityKind::AgentId, &target);
                     }
-                    if let Some(ref v) = parsed_json {
-                        if let Some(id) = extract_primary_id(v, &["agent", "data"]) {
-                            self.evict_entity(EntityKind::AgentId, &id);
-                        }
+                    if let Some(ref v) = parsed_json
+                        && let Some(id) = extract_primary_id(v, &["agent", "data"])
+                    {
+                        self.evict_entity(EntityKind::AgentId, &id);
                     }
                 }
             }
@@ -995,10 +999,10 @@ impl EntityBlackboard {
                 self.agent_failed_not_found = false;
                 self.last_not_found_target = None;
                 self.last_agent_invoke_async_executing = None;
-                if let Some(ref v) = parsed_json {
-                    if let Some(exec_id) = extract_primary_id(v, &["execution", "data"]) {
-                        self.push_entity(EntityKind::ExecutionId, exec_id);
-                    }
+                if let Some(ref v) = parsed_json
+                    && let Some(exec_id) = extract_primary_id(v, &["execution", "data"])
+                {
+                    self.push_entity(EntityKind::ExecutionId, exec_id);
                 }
             }
             ("message", "channel-list", None) if ok => {
@@ -1202,15 +1206,14 @@ impl EntityBlackboard {
             .or_else(|| v.pointer("/data/status"))
             .and_then(|x| x.as_str())
             .unwrap_or("");
-        if status.eq_ignore_ascii_case("unknown") {
-            if let Some(op_id) = v
+        if status.eq_ignore_ascii_case("unknown")
+            && let Some(op_id) = v
                 .pointer("/operation_id")
                 .or_else(|| v.pointer("/data/operation_id"))
                 .and_then(|x| x.as_str())
-            {
-                self.push_entity(EntityKind::OperationId, op_id.to_string());
-                self.pending_unknown_operation_id = Some(op_id.to_string());
-            }
+        {
+            self.push_entity(EntityKind::OperationId, op_id.to_string());
+            self.pending_unknown_operation_id = Some(op_id.to_string());
         }
     }
 

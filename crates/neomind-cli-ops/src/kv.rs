@@ -55,10 +55,11 @@ pub fn coerce_value(value: &str) -> Value {
         if let Ok(i) = value.parse::<i64>() {
             return Value::from(i);
         }
-        if let Ok(f) = value.parse::<f64>() {
-            if f.is_finite() && f.to_string() == value {
-                return Value::from(f);
-            }
+        if let Ok(f) = value.parse::<f64>()
+            && f.is_finite()
+            && f.to_string() == value
+        {
+            return Value::from(f);
         }
     }
     Value::String(value.to_string())

@@ -1,9 +1,9 @@
 //! Tests for rules handlers.
 
-use axum::extract::{Path, Query, State};
 use axum::Json;
-use neomind_api::handlers::rules::*;
+use axum::extract::{Path, Query, State};
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::rules::*;
 use serde_json::json;
 
 async fn create_test_server_state() -> ServerState {
@@ -372,6 +372,71 @@ mod tests {
         assert_eq!(rule["rule"]["condition"]["source_id"], "sensor-001");
         assert_eq!(rule["changed"], true);
     }
+
+    #[tokio::test]
+    async fn test_update_rule_full_body_inherits_omitted_trigger_and_actions() {
+        let state = create_test_server_state().await;
+        let seeded: neomind_rules::CompiledRule = serde_json::from_value(json!({
+            "id": "22222222-3333-4444-5555-666666666666",
+            "name": "inherit-schedule-rule",
+            "enabled": true,
+            "trigger": {"trigger_type": "schedule", "cron": "0 * * * *"},
+            "condition": {
+                "condition_type": "logical",
+                "operator": "and",
+                "conditions": [
+                    {
+                        "condition_type": "comparison",
+                        "source": "system:host:cpu_usage",
+                        "source_type": "system",
+                        "source_id": "host",
+                        "metric": "cpu_usage",
+                        "operator": ">",
+                        "threshold": 70.0
+                    }
+                ]
+            },
+            "actions": [{"type": "notify", "message": "high cpu", "severity": "critical"}],
+            "cooldown": 300000
+        }))
+        .expect("valid CompiledRule");
+        let id = seeded.id.clone();
+        state
+            .automation
+            .rule_engine
+            .update_rule(seeded)
+            .await
+            .unwrap();
+
+        // Caller sends only the updated `condition`, omitting `trigger` and `actions`.
+        let req = json!({
+            "condition": {
+                "condition_type": "logical",
+                "operator": "and",
+                "conditions": [
+                    {
+                        "condition_type": "comparison",
+                        "source": "system:host:cpu_usage",
+                        "operator": ">",
+                        "threshold": 85.0
+                    }
+                ]
+            }
+        });
+        let result = update_rule_handler(State(state.clone()), Path(id.to_string()), Json(req))
+            .await
+            .expect("full-definition update omitting trigger/actions should inherit them");
+        assert_eq!(result.0.data.unwrap()["changed"], true);
+
+        let stored = state.automation.rule_engine.get_rule(&id).await.unwrap();
+        assert_eq!(stored.name, "inherit-schedule-rule");
+        assert_eq!(stored.actions.len(), 1);
+        assert_eq!(stored.cooldown.as_millis(), 300000);
+        assert!(matches!(
+            stored.trigger,
+            neomind_rules::RuleTrigger::Schedule { .. }
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -417,10 +482,11 @@ mod explain_tests {
         let value = result.unwrap().0.data.unwrap();
         assert_eq!(value["condition"]["result"], "unknown");
         assert_eq!(value["condition"]["unknown_reason"], "no_value_cached");
-        assert!(value["notes"].as_array().unwrap().iter().any(|n| n
-            .as_str()
-            .unwrap_or_default()
-            .contains("cooldown state is engine memory")));
+        assert!(value["notes"].as_array().unwrap().iter().any(|n| {
+            n.as_str()
+                .unwrap_or_default()
+                .contains("cooldown state is engine memory")
+        }));
     }
 
     #[tokio::test]

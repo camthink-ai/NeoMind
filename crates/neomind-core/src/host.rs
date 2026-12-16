@@ -11,7 +11,7 @@
 //! no packets sent. Everything is Option-tolerant: non-Linux dev hosts and
 //! stripped containers report nulls, never errors.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn read_trimmed(path: &str) -> Option<String> {
     std::fs::read_to_string(path)

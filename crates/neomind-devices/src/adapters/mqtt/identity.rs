@@ -14,8 +14,8 @@
 
 use super::config::MqttAdapterConfig;
 use super::topics::{
-    extract_device_id_from_topic_strong, extract_device_id_from_topic_weak, id_value_to_string,
-    lookup_id_field, sanitize_auto_device_id, ID_WRAPPER_KEYS,
+    ID_WRAPPER_KEYS, extract_device_id_from_topic_strong, extract_device_id_from_topic_weak,
+    id_value_to_string, lookup_id_field, sanitize_auto_device_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -368,10 +368,10 @@ pub(crate) fn extract_auto_payload_id(payload: &[u8]) -> Option<(String, String)
 
     let scan = |map: &serde_json::Map<String, serde_json::Value>| -> Option<(String, String)> {
         for key in AUTO_ID_CANDIDATES {
-            if let Some((k, v)) = map.iter().find(|(k, _)| k.to_ascii_lowercase() == *key) {
-                if let Some(s) = id_value_to_string(v) {
-                    return Some((s, k.clone()));
-                }
+            if let Some((k, v)) = map.iter().find(|(k, _)| k.to_ascii_lowercase() == *key)
+                && let Some(s) = id_value_to_string(v)
+            {
+                return Some((s, k.clone()));
             }
         }
         None
@@ -399,14 +399,14 @@ pub fn resolve_mqtt_device_identity(
     config: &MqttAdapterConfig,
 ) -> ResolvedMqttIdentity {
     // 1. Configured JSON field always beats topic extraction.
-    if let Some((id, field)) = extract_configured_payload_id(payload, config) {
-        if let Some(id) = sanitize_auto_device_id(id) {
-            return ResolvedMqttIdentity {
-                device_id: id,
-                source: MqttIdentitySource::ConfiguredPayload,
-                field: Some(field),
-            };
-        }
+    if let Some((id, field)) = extract_configured_payload_id(payload, config)
+        && let Some(id) = sanitize_auto_device_id(id)
+    {
+        return ResolvedMqttIdentity {
+            device_id: id,
+            source: MqttIdentitySource::ConfiguredPayload,
+            field: Some(field),
+        };
     }
 
     // 2. Strong topic extract.
@@ -427,16 +427,15 @@ pub fn resolve_mqtt_device_identity(
         .map(str::trim)
         .unwrap_or("")
         .is_empty();
-    if configured_empty {
-        if let Some((id, field)) = extract_auto_payload_id(payload) {
-            if let Some(id) = sanitize_auto_device_id(id) {
-                return ResolvedMqttIdentity {
-                    device_id: id,
-                    source: MqttIdentitySource::AutoPayload,
-                    field: Some(field),
-                };
-            }
-        }
+    if configured_empty
+        && let Some((id, field)) = extract_auto_payload_id(payload)
+        && let Some(id) = sanitize_auto_device_id(id)
+    {
+        return ResolvedMqttIdentity {
+            device_id: id,
+            source: MqttIdentitySource::AutoPayload,
+            field: Some(field),
+        };
     }
 
     // 4. Weak topic segment.
@@ -519,10 +518,10 @@ pub fn lookup_topic_device_ids(map: &TopicDeviceMap, topic: &str) -> HashSet<Str
             out.extend(set.iter().cloned());
         }
     }
-    if let Some(prefix) = topic.strip_suffix("/uplink") {
-        if let Some(set) = map.get(prefix) {
-            out.extend(set.iter().cloned());
-        }
+    if let Some(prefix) = topic.strip_suffix("/uplink")
+        && let Some(set) = map.get(prefix)
+    {
+        out.extend(set.iter().cloned());
     }
     out
 }

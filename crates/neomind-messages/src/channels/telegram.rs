@@ -16,12 +16,13 @@ fn normalize_bot_token(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Some(rest) = trimmed.strip_prefix("bot") {
-        if let Some((id, secret)) = rest.split_once(':') {
-            if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && !secret.is_empty() {
-                return Some(rest.to_string());
-            }
-        }
+    if let Some(rest) = trimmed.strip_prefix("bot")
+        && let Some((id, secret)) = rest.split_once(':')
+        && !id.is_empty()
+        && id.chars().all(|c| c.is_ascii_digit())
+        && !secret.is_empty()
+    {
+        return Some(rest.to_string());
     }
     Some(trimmed.to_string())
 }
@@ -339,12 +340,16 @@ mod tests {
         assert_eq!(ch.chat_id, "-1001");
 
         let factory = TelegramChannelFactory;
-        assert!(factory
-            .create(&serde_json::json!({"token": "   ", "chat_id": "123"}))
-            .is_err());
-        assert!(factory
-            .create(&serde_json::json!({"token": "123:ABC", "chat_id": "   "}))
-            .is_err());
+        assert!(
+            factory
+                .create(&serde_json::json!({"token": "   ", "chat_id": "123"}))
+                .is_err()
+        );
+        assert!(
+            factory
+                .create(&serde_json::json!({"token": "123:ABC", "chat_id": "   "}))
+                .is_err()
+        );
     }
 
     #[test]

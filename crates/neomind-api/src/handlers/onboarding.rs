@@ -5,7 +5,7 @@
 //! - Whether any devices are connected
 //! - Whether the user dismissed the onboarding
 
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{Json, extract::State, http::StatusCode};
 use neomind_storage::SettingsStore;
 use serde::Serialize;
 use serde_json::json;

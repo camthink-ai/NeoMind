@@ -92,16 +92,17 @@ END"#
         const MAX_STRING_PREVIEW: usize = 500; // 500 chars for string preview
 
         // Special handling for device_discover - preserve critical structure
-        if tool_name == "device_discover" {
-            if let Some(obj) = data.as_object() {
-                // Always preserve summary - it has accurate counts
-                let summary = obj
-                    .get("summary")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!({}));
+        if tool_name == "device_discover"
+            && let Some(obj) = data.as_object()
+        {
+            // Always preserve summary - it has accurate counts
+            let summary = obj
+                .get("summary")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
 
-                // Extract minimal device info: id, name, type, status
-                let devices: Vec<serde_json::Value> = obj.get("groups")
+            // Extract minimal device info: id, name, type, status
+            let devices: Vec<serde_json::Value> = obj.get("groups")
                     .and_then(|g| g.as_array())
                     .iter()
                     .flat_map(|groups| groups.iter())
@@ -117,27 +118,26 @@ END"#
                     })
                     .collect();
 
-                let compact = serde_json::json!({
-                    "summary": summary,
-                    "device_count": devices.len(),
-                    "devices": devices
-                });
+            let compact = serde_json::json!({
+                "summary": summary,
+                "device_count": devices.len(),
+                "devices": devices
+            });
 
-                let result = serde_json::to_string(&compact).unwrap_or_else(|_| "null".to_string());
-                let original_size = serde_json::to_string(data).unwrap_or_default().len();
+            let result = serde_json::to_string(&compact).unwrap_or_else(|_| "null".to_string());
+            let original_size = serde_json::to_string(data).unwrap_or_default().len();
 
-                if result.len() != original_size {
-                    tracing::debug!(
-                        session_id = %self.session_id,
-                        tool = %tool_name,
-                        original_bytes = original_size,
-                        compressed_bytes = result.len(),
-                        "device_discover output compressed for LLM"
-                    );
-                }
-
-                return result;
+            if result.len() != original_size {
+                tracing::debug!(
+                    session_id = %self.session_id,
+                    tool = %tool_name,
+                    original_bytes = original_size,
+                    compressed_bytes = result.len(),
+                    "device_discover output compressed for LLM"
+                );
             }
+
+            return result;
         }
 
         // Recursively truncate value to fit within MAX_SIZE

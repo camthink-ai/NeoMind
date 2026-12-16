@@ -6,9 +6,9 @@
 //! - Approving/rejecting draft devices
 //! - Managing auto-onboarding configuration
 
+use crate::automation::SemanticType;
 use crate::automation::discovery::auto_onboard::AutoOnboardConfig;
 use crate::automation::discovery::types::DataType;
-use crate::automation::SemanticType;
 use crate::automation::{AutoOnboardManager, DiscoveredMetric};
 
 /// The manager reports a missing draft as InvalidData("Draft not found: X")
@@ -30,12 +30,12 @@ use neomind_devices::{
     DeviceTypeMode, DeviceTypeTemplate, MdlMetricDefinition as MetricDefinition,
 };
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::types::ServerState;
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use futures::Stream;
 use serde::{Deserialize, Serialize};
@@ -220,9 +220,10 @@ pub async fn get_draft_device(
     Path(device_id): Path<String>,
 ) -> HandlerResult<DraftDeviceDto> {
     let manager = get_auto_onboard_manager(&state).await?;
-    let draft = manager.get_draft(&device_id).await.ok_or_else(|| {
-        ErrorResponse::not_found(format!("Draft device '{}' not found", device_id))
-    })?;
+    let draft = manager
+        .get_draft(&device_id)
+        .await
+        .ok_or_else(|| ErrorResponse::not_found(format!("Draft device '{}'", device_id)))?;
 
     ok(DraftDeviceDto::from(draft))
 }
@@ -286,21 +287,32 @@ pub async fn approve_draft_device(
     let manager = get_auto_onboard_manager(&state).await?;
     let device_service = state.devices.service.clone();
 
+    // Resolve canonical device_id first (supports either `device_id` or `draft.id`)
+    // so lock, registration, and cleanup always operate on the canonical device ID.
+    let pre_draft = manager
+        .get_draft(&device_id)
+        .await
+        .ok_or_else(|| ErrorResponse::not_found(format!("Draft device '{}'", device_id)))?;
+    let canonical_device_id = pre_draft.device_id.clone();
+
     // Serialize concurrent approve / reject / confirm-association on the same draft.
-    let draft_lock = manager.confirm_draft_lock_for(&device_id);
+    let draft_lock = manager.confirm_draft_lock_for(&canonical_device_id);
     let _draft_guard = draft_lock.lock().await;
 
-    // Get the draft
-    let draft = manager.get_draft(&device_id).await.ok_or_else(|| {
-        ErrorResponse::not_found(format!("Draft device '{}' not found", device_id))
-    })?;
+    // Re-read inside lock — a concurrent request may have consumed the draft.
+    let draft = manager
+        .get_draft(&canonical_device_id)
+        .await
+        .ok_or_else(|| ErrorResponse::not_found(format!("Draft device '{}'", device_id)))?;
 
     // Association-exception drafts use a placeholder id (`pending-assoc-*`).
     // Ordinary approve would register that placeholder as a real device and
     // leave later traffic still A/B-ambiguous. Require the confirm-association
     // path with an explicit real identity + parse field instead.
     if draft.association_exception
-        || neomind_devices::adapters::mqtt::is_pending_association_candidate_id(&device_id)
+        || neomind_devices::adapters::mqtt::is_pending_association_candidate_id(
+            &canonical_device_id,
+        )
     {
         return Err(ErrorResponse::bad_request(
             "This draft is an MQTT association exception. Use POST \
@@ -323,7 +335,7 @@ pub async fn approve_draft_device(
         .and_then(|r| r.device_name.as_ref())
         .filter(|n| !n.is_empty())
         .cloned()
-        .unwrap_or_else(|| format!("Device {}", device_id));
+        .unwrap_or_else(|| format!("Device {}", canonical_device_id));
 
     // Check if user wants to reuse an existing type
     let use_existing_type = request.as_ref().and_then(|r| r.existing_type.as_ref());
@@ -336,7 +348,7 @@ pub async fn approve_draft_device(
             // User wants to reuse an existing type - no need to create a new one
             tracing::info!(
                 "Device {} being assigned to existing type {}",
-                device_id,
+                canonical_device_id,
                 existing_type
             );
 
@@ -377,7 +389,7 @@ pub async fn approve_draft_device(
 
             // Create device config with the existing type
             let device_config = DeviceConfig {
-                device_id: device_id.clone(),
+                device_id: canonical_device_id.clone(),
                 name: device_instance_name.clone(),
                 device_type: existing_type.clone(),
                 adapter_type,
@@ -395,11 +407,11 @@ pub async fn approve_draft_device(
 
             (
                 existing_type.clone(),
-                device_id.clone(),
+                canonical_device_id.clone(),
                 topic,
                 format!(
                     "Device '{}' assigned to existing type '{}'",
-                    device_id, existing_type
+                    canonical_device_id, existing_type
                 ),
             )
         } else {
@@ -494,7 +506,7 @@ pub async fn approve_draft_device(
 
             // Create device config
             let device_config = DeviceConfig {
-                device_id: device_id.clone(),
+                device_id: canonical_device_id.clone(),
                 name: device_instance_name.clone(),
                 device_type: type_id.clone(),
                 adapter_type,
@@ -510,13 +522,20 @@ pub async fn approve_draft_device(
                 .await
                 .map_err(bind_error_to_response)?;
 
-            tracing::info!("Registered device '{}' with type '{}'", device_id, type_id);
+            tracing::info!(
+                "Registered device '{}' with type '{}'",
+                canonical_device_id,
+                type_id
+            );
 
             (
                 type_id.clone(),
-                device_id.clone(),
+                canonical_device_id.clone(),
                 topic,
-                format!("Device '{}' registered as type '{}'", device_id, type_id),
+                format!(
+                    "Device '{}' registered as type '{}'",
+                    canonical_device_id, type_id
+                ),
             )
         };
 
@@ -534,7 +553,7 @@ pub async fn approve_draft_device(
         // Legacy webhook path: mark Connected + emit DeviceOnline (published by
         // `update_device_status` on the Disconnected -> Connected transition).
         device_service
-            .update_device_status(&device_id, ConnectionStatus::Connected)
+            .update_device_status(&canonical_device_id, ConnectionStatus::Connected)
             .await;
     }
     // MQTT: do NOT mark Connected / publish DeviceOnline here — online follows
@@ -542,12 +561,12 @@ pub async fn approve_draft_device(
 
     // Draft consumed ONLY after register (+ MQTT subscribe) succeeded.
     manager
-        .remove_draft(&device_id)
+        .remove_draft(&canonical_device_id)
         .await
         .map_err(draft_error_to_response)?;
 
     ok(ApproveDraftResponse {
-        original_device_id: device_id.clone(),
+        original_device_id: canonical_device_id,
         system_device_id,
         device_type,
         recommended_topic,
@@ -646,16 +665,21 @@ pub async fn reject_draft_device(
     Json(request): Json<RejectDraftDeviceRequest>,
 ) -> HandlerResult<SuccessResponse> {
     let manager = get_auto_onboard_manager(&state).await?;
-    let draft_lock = manager.confirm_draft_lock_for(&device_id);
+    let canonical_device_id = manager
+        .get_draft(&device_id)
+        .await
+        .map(|d| d.device_id)
+        .unwrap_or_else(|| device_id.clone());
+    let draft_lock = manager.confirm_draft_lock_for(&canonical_device_id);
     let _draft_guard = draft_lock.lock().await;
 
     manager
-        .reject_device(&device_id, &request.reason)
+        .reject_device(&canonical_device_id, &request.reason)
         .await
         .map_err(draft_error_to_response)?;
 
     ok(SuccessResponse {
-        message: format!("Draft device '{}' rejected", device_id),
+        message: format!("Draft device '{}' rejected", canonical_device_id),
     })
 }
 
@@ -688,19 +712,28 @@ pub async fn confirm_association_draft(
     let manager = get_auto_onboard_manager(&state).await?;
     let device_service = state.devices.service.clone();
 
+    let canonical_draft_key = manager
+        .get_draft(&draft_key)
+        .await
+        .map(|d| d.device_id)
+        .unwrap_or_else(|| draft_key.clone());
+
     // Serialize same-draft confirms; release on both Ok and Err so failed
     // attempts remain retryable. Same-device bind coordination lives inside
     // `apply_association_bind` (per-device mutex).
-    let draft_lock = manager.confirm_draft_lock_for(&draft_key);
+    let draft_lock = manager.confirm_draft_lock_for(&canonical_draft_key);
     let _draft_guard = draft_lock.lock().await;
 
     // Re-read after lock — a concurrent confirm may have consumed the draft.
-    let draft = manager.get_draft(&draft_key).await.ok_or_else(|| {
-        ErrorResponse::not_found(format!("Draft device '{}' not found", draft_key))
-    })?;
+    let draft = manager
+        .get_draft(&canonical_draft_key)
+        .await
+        .ok_or_else(|| ErrorResponse::not_found(format!("Draft device '{}'", draft_key)))?;
 
     if !draft.association_exception
-        && !neomind_devices::adapters::mqtt::is_pending_association_candidate_id(&draft_key)
+        && !neomind_devices::adapters::mqtt::is_pending_association_candidate_id(
+            &canonical_draft_key,
+        )
     {
         return Err(ErrorResponse::bad_request(
             "Draft is not an association exception — use POST .../approve instead",
@@ -708,8 +741,8 @@ pub async fn confirm_association_draft(
     }
 
     use neomind_devices::adapters::mqtt::{
-        is_pending_association_candidate_id, normalize_confirm_device_id,
-        verify_confirm_identity_against_raw, MqttIdentitySource,
+        MqttIdentitySource, is_pending_association_candidate_id, normalize_confirm_device_id,
+        verify_confirm_identity_against_raw,
     };
 
     let identity_source_raw = request
@@ -910,7 +943,7 @@ pub async fn confirm_association_draft(
 
     // Draft consumed ONLY after config+subscribe both succeeded.
     manager
-        .remove_draft(&draft_key)
+        .remove_draft(&canonical_draft_key)
         .await
         .map_err(draft_error_to_response)?;
 
@@ -928,7 +961,7 @@ pub async fn confirm_association_draft(
     );
 
     ok(ApproveDraftResponse {
-        original_device_id: draft_key,
+        original_device_id: canonical_draft_key,
         system_device_id: real_id,
         device_type,
         recommended_topic: topic,
@@ -972,10 +1005,12 @@ pub async fn trigger_draft_analysis(
     Path(device_id): Path<String>,
 ) -> HandlerResult<SuccessResponse> {
     let manager = get_auto_onboard_manager(&state).await?;
-    let draft = manager.get_draft(&device_id).await.ok_or_else(|| {
-        ErrorResponse::not_found(format!("Draft device '{}' not found", device_id))
-    })?;
+    let draft = manager
+        .get_draft(&device_id)
+        .await
+        .ok_or_else(|| ErrorResponse::not_found(format!("Draft device '{}'", device_id)))?;
 
+    let canonical_device_id = draft.device_id.clone();
     let draft_id = draft.id.clone();
     let samples = draft.json_samples();
 
@@ -985,16 +1020,17 @@ pub async fn trigger_draft_analysis(
         ));
     }
 
-    let in_flight_guard = DraftInFlightGuard::try_acquire(device_id.clone()).ok_or_else(|| {
-        ErrorResponse::conflict(format!(
-            "Analysis or enhancement is already running for draft '{}'",
-            device_id
-        ))
-    })?;
+    let in_flight_guard =
+        DraftInFlightGuard::try_acquire(canonical_device_id.clone()).ok_or_else(|| {
+            ErrorResponse::conflict(format!(
+                "Analysis or enhancement is already running for draft '{}'",
+                canonical_device_id
+            ))
+        })?;
 
     // Trigger analysis in background (RAII guard releases on completion or panic)
     let manager_clone = manager.clone();
-    let device_id_clone = device_id.clone();
+    let device_id_clone = canonical_device_id.clone();
     tokio::spawn(async move {
         let _guard = in_flight_guard;
         let _ = manager_clone
@@ -1003,7 +1039,7 @@ pub async fn trigger_draft_analysis(
     });
 
     ok(SuccessResponse {
-        message: format!("Analysis triggered for device '{}'", device_id),
+        message: format!("Analysis triggered for device '{}'", canonical_device_id),
     })
 }
 
@@ -1030,9 +1066,11 @@ pub async fn enhance_draft_with_llm(
     let manager = get_auto_onboard_manager(&state).await?;
 
     // Get the draft
-    let draft = manager.get_draft(&device_id).await.ok_or_else(|| {
-        ErrorResponse::not_found(format!("Draft device '{}' not found", device_id))
-    })?;
+    let draft = manager
+        .get_draft(&device_id)
+        .await
+        .ok_or_else(|| ErrorResponse::not_found(format!("Draft device '{}'", device_id)))?;
+    let canonical_device_id = draft.device_id.clone();
 
     let gen_type = draft.generated_type.as_ref().ok_or_else(|| {
         ErrorResponse::bad_request(
@@ -1040,16 +1078,17 @@ pub async fn enhance_draft_with_llm(
         )
     })?;
 
-    let in_flight_guard = DraftInFlightGuard::try_acquire(device_id.clone()).ok_or_else(|| {
-        ErrorResponse::conflict(format!(
-            "Analysis or enhancement is already running for draft '{}'",
-            device_id
-        ))
-    })?;
+    let in_flight_guard =
+        DraftInFlightGuard::try_acquire(canonical_device_id.clone()).ok_or_else(|| {
+            ErrorResponse::conflict(format!(
+                "Analysis or enhancement is already running for draft '{}'",
+                canonical_device_id
+            ))
+        })?;
 
     // Trigger LLM enhancement in background (RAII guard releases on completion or panic)
     let manager_clone = manager.clone();
-    let device_id_clone = device_id.clone();
+    let device_id_clone = canonical_device_id.clone();
     let metrics_clone = gen_type.metrics.clone();
     tokio::spawn(async move {
         let _guard = in_flight_guard;
@@ -1159,9 +1198,10 @@ pub async fn suggest_device_types(
     let device_service = state.devices.service.clone();
 
     // Get the draft
-    let draft = manager.get_draft(&device_id).await.ok_or_else(|| {
-        ErrorResponse::not_found(format!("Draft device '{}' not found", device_id))
-    })?;
+    let draft = manager
+        .get_draft(&device_id)
+        .await
+        .ok_or_else(|| ErrorResponse::not_found(format!("Draft device '{}'", device_id)))?;
 
     let gen_type = draft.generated_type.as_ref().ok_or_else(|| {
         ErrorResponse::bad_request("Draft device has no generated type. Please analyze it first.")

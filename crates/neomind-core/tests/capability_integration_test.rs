@@ -10,7 +10,7 @@ use neomind_core::extension::context::{
     AvailableCapabilities, CapabilityError, CapabilityManifest, ExtensionCapability,
     ExtensionCapabilityProvider, ExtensionContext, ExtensionContextConfig,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -262,15 +262,21 @@ async fn test_provider_registration() {
     let capabilities = context.list_capabilities().await;
 
     assert_eq!(capabilities.len(), 3);
-    assert!(capabilities
-        .iter()
-        .any(|(c, _, _)| c.name() == "device_metrics_read"));
-    assert!(capabilities
-        .iter()
-        .any(|(c, _, _)| c.name() == "device_metrics_write"));
-    assert!(capabilities
-        .iter()
-        .any(|(c, _, _)| c.name() == "device_control"));
+    assert!(
+        capabilities
+            .iter()
+            .any(|(c, _, _)| c.name() == "device_metrics_read")
+    );
+    assert!(
+        capabilities
+            .iter()
+            .any(|(c, _, _)| c.name() == "device_metrics_write")
+    );
+    assert!(
+        capabilities
+            .iter()
+            .any(|(c, _, _)| c.name() == "device_control")
+    );
 }
 
 #[tokio::test]

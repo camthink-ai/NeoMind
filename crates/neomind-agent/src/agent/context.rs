@@ -180,17 +180,17 @@ pub(crate) fn apply_chat_history_depth_with(
             }
         }
     }
-    if let Some(idx) = cut_idx {
-        if idx > 0 {
-            tracing::debug!(
-                before = history.len(),
-                after = history.len() - idx,
-                depth,
-                "Applied chat history depth"
-            );
-            history.drain(..idx);
-            return idx;
-        }
+    if let Some(idx) = cut_idx
+        && idx > 0
+    {
+        tracing::debug!(
+            before = history.len(),
+            after = history.len() - idx,
+            depth,
+            "Applied chat history depth"
+        );
+        history.drain(..idx);
+        return idx;
     }
     0
 }
@@ -310,10 +310,10 @@ pub(crate) fn strip_stale_images(history: &mut [AgentMessage], max_context: Opti
             // hold references; active ones already hold data URLs (no-op).
             if let Some(imgs) = msg.images.as_mut() {
                 for image in imgs.iter_mut() {
-                    if image.data.starts_with("/api/images/") {
-                        if let Some(data_url) = super::types::load_image_reference(&image.data) {
-                            image.data = data_url;
-                        }
+                    if image.data.starts_with("/api/images/")
+                        && let Some(data_url) = super::types::load_image_reference(&image.data)
+                    {
+                        image.data = data_url;
                     }
                 }
             }
@@ -516,28 +516,28 @@ fn extract_first_phrase(text: &str, max_len: usize) -> String {
     }
 
     // Try to break at sentence boundary
-    if let Some(pos) = trimmed.find('。') {
-        if pos <= max_len {
-            return trimmed[..pos + '。'.len_utf8()].to_string();
-        }
+    if let Some(pos) = trimmed.find('。')
+        && pos <= max_len
+    {
+        return trimmed[..pos + '。'.len_utf8()].to_string();
     }
 
-    if let Some(pos) = trimmed.find('.') {
-        if pos <= max_len {
-            return trimmed[..pos + 1].to_string();
-        }
+    if let Some(pos) = trimmed.find('.')
+        && pos <= max_len
+    {
+        return trimmed[..pos + 1].to_string();
     }
 
-    if let Some(pos) = trimmed.find('，') {
-        if pos <= max_len {
-            return trimmed[..pos].to_string();
-        }
+    if let Some(pos) = trimmed.find('，')
+        && pos <= max_len
+    {
+        return trimmed[..pos].to_string();
     }
 
-    if let Some(pos) = trimmed.find(',') {
-        if pos <= max_len {
-            return trimmed[..pos].to_string();
-        }
+    if let Some(pos) = trimmed.find(',')
+        && pos <= max_len
+    {
+        return trimmed[..pos].to_string();
     }
 
     // Hard truncate with ellipsis (UTF-8 safe — byte slicing panics on

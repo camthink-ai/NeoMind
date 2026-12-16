@@ -8,9 +8,9 @@ use tokio::sync::RwLock;
 
 use crate::memory::dedup::DedupProcessor;
 
+use super::ToolOutput;
 use super::error::{Result, ToolError};
 use super::tool::{MemoryToolHandles, Tool, ToolCategory};
-use super::ToolOutput;
 
 /// Type alias for the per-execution agent_id handle.
 type AgentIdHandle = Arc<RwLock<Option<String>>>;
@@ -740,7 +740,7 @@ impl Tool for MemoryTool {
                             return Err(ToolError::InvalidArguments(format!(
                                 "Invalid target '{}'. Must be one of: user, knowledge, procedures, session, custom:{{name}}",
                                 target
-                            )))
+                            )));
                         }
                     }
                 };
@@ -784,16 +784,13 @@ impl Tool for MemoryTool {
                             store
                                 .write_session_file(&session_id, "notes", content)
                                 .await?;
-                            format!(
-                                "Rewrote session notes ({} chars)",
-                                content.chars().count()
-                            )
+                            format!("Rewrote session notes ({} chars)", content.chars().count())
                         }
                         _ => {
                             return Err(ToolError::InvalidArguments(format!(
                                 "Invalid target '{}'. Must be one of: user, knowledge, procedures, session, custom:{{name}}",
                                 target
-                            )))
+                            )));
                         }
                     }
                 };
@@ -855,7 +852,7 @@ impl Tool for MemoryTool {
                             return Err(ToolError::InvalidArguments(format!(
                                 "Invalid target '{}'. Must be one of: user, knowledge, procedures, session, custom:{{name}}",
                                 target
-                            )))
+                            )));
                         }
                     }
                 };
@@ -895,9 +892,8 @@ impl Tool for MemoryTool {
                         "session" => {
                             let session_id = self.require_session_id().await?;
                             let existing = store.read_session_file(&session_id, "notes").await?;
-                            let new_content = Self::remove_from_content_for_target(
-                                target, &existing, old_text,
-                            )?;
+                            let new_content =
+                                Self::remove_from_content_for_target(target, &existing, old_text)?;
                             store
                                 .write_session_file(&session_id, "notes", &new_content)
                                 .await?;
@@ -910,7 +906,7 @@ impl Tool for MemoryTool {
                             return Err(ToolError::InvalidArguments(format!(
                                 "Invalid target '{}'. Must be one of: user, knowledge, procedures, session, custom:{{name}}",
                                 target
-                            )))
+                            )));
                         }
                     }
                 };
@@ -952,7 +948,7 @@ impl Tool for MemoryTool {
                             return Err(ToolError::InvalidArguments(format!(
                                 "Invalid target '{}'. Must be one of: user, knowledge, procedures, session, custom:{{name}}",
                                 target
-                            )))
+                            )));
                         }
                     }
                 };
@@ -1219,16 +1215,18 @@ mod tests {
         store.init().unwrap();
         let tool = MemoryTool::new(std::sync::Arc::new(tokio::sync::RwLock::new(store)));
 
-        assert!(tool
-            .execute(serde_json::json!({"action":"rewrite","target":"user"}))
-            .await
-            .is_err());
-        assert!(tool
-            .execute(serde_json::json!({
+        assert!(
+            tool.execute(serde_json::json!({"action":"rewrite","target":"user"}))
+                .await
+                .is_err()
+        );
+        assert!(
+            tool.execute(serde_json::json!({
                 "action":"rewrite","target":"nonexistent","content":"x"
             }))
             .await
-            .is_err());
+            .is_err()
+        );
     }
 
     #[tokio::test]

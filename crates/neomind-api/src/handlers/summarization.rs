@@ -735,11 +735,10 @@ pub(crate) fn compact_tool_result_for_summary(body: &str, max_chars: usize) -> S
                     if matches!(
                         k.as_str(),
                         "devices" | "items" | "rules" | "readings" | "data"
-                    ) {
-                        if let Some(arr) = v.as_array() {
-                            found_arr = Some((k.as_str(), arr));
-                            continue;
-                        }
+                    ) && let Some(arr) = v.as_array()
+                    {
+                        found_arr = Some((k.as_str(), arr));
+                        continue;
                     }
                     if v.is_number() || v.is_boolean() || v.is_string() {
                         meta.push(format!("{k}={v}"));

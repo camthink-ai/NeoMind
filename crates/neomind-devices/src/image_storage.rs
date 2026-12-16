@@ -1428,15 +1428,21 @@ mod tests {
         );
 
         // Verify all files exist
-        assert!(data_dir
-            .join(format!("images/device-001/metric-a/1000_{cid}.jpg"))
-            .exists());
-        assert!(data_dir
-            .join(format!("images/device-002/metric-b/1000_{cid}.jpg"))
-            .exists());
-        assert!(data_dir
-            .join(format!("images/device-001/metric-c/1001_{cid}.jpg"))
-            .exists());
+        assert!(
+            data_dir
+                .join(format!("images/device-001/metric-a/1000_{cid}.jpg"))
+                .exists()
+        );
+        assert!(
+            data_dir
+                .join(format!("images/device-002/metric-b/1000_{cid}.jpg"))
+                .exists()
+        );
+        assert!(
+            data_dir
+                .join(format!("images/device-001/metric-c/1001_{cid}.jpg"))
+                .exists()
+        );
     }
 
     /// Regression: devices (e.g. NE301 cameras) emit standard-alphabet base64

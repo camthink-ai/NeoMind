@@ -62,6 +62,43 @@ pub(in crate::agent::streaming) fn continuation_source_turn_id(
     }
 }
 
+/// Exclude trailing unanswered `bg_*` background-result pairs (`assistant(bg_*)` and
+/// contiguous `role == "tool"` messages) from `fold_prior_before_mem_idx` so a freshly
+/// drained/auto-woken failure (`exit_code != 0`, `timed_out`) reaches Round 1 verbatim
+/// instead of being pre-folded by `fold_prior_turn_tool_observations`.
+pub(super) fn prior_len_excluding_unanswered_bg_results(
+    memory: &[crate::agent::types::AgentMessage],
+    prior_len: usize,
+) -> usize {
+    let mut end = prior_len.min(memory.len());
+    while end > 0 {
+        let mut tool_start = end;
+        while tool_start > 0 && memory[tool_start - 1].role == "tool" {
+            tool_start -= 1;
+        }
+        if tool_start == end || tool_start == 0 {
+            break;
+        }
+        let assistant_msg = &memory[tool_start - 1];
+        let is_bg_assistant = assistant_msg.role == "assistant"
+            && assistant_msg.content.trim().is_empty()
+            && assistant_msg.tool_calls.as_ref().is_some_and(|calls| {
+                !calls.is_empty()
+                    && calls.iter().all(|tc| {
+                        tc.id.starts_with("bg_")
+                            || tc.arguments.get("task_action").and_then(|v| v.as_str())
+                                == Some("result")
+                    })
+            });
+        if is_bg_assistant {
+            end = tool_start - 1;
+        } else {
+            break;
+        }
+    }
+    end
+}
+
 pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
     llm_interface: &Arc<LlmInterface>,
     internal_state: &Arc<tokio::sync::RwLock<AgentInternalState>>,
@@ -85,6 +122,7 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
             .memory
             .len()
             .saturating_sub(usize::from(has_trailing_user));
+        let fold_prior_len = prior_len_excluding_unanswered_bg_results(&state.memory, prior_len);
         let has_prior_work = prior_len > 0
             || state.task_state.goal.is_some()
             || !state.task_state.operations.is_empty();
@@ -117,10 +155,10 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
         (
             section,
             state.task_state.tools_needing_new_operation_protocol(),
-            if is_continuation || prior_len == 0 {
+            if is_continuation || fold_prior_len == 0 {
                 None
             } else {
-                Some(prior_len)
+                Some(fold_prior_len)
             },
             cont_note,
         )
@@ -180,10 +218,10 @@ pub(in crate::agent::streaming) async fn prepare_turn_history_and_budget(
                 st.large_data_cache.store_latest_image_ref(&entry.path);
             }
         }
-        if st.large_data_cache.original_source_image_ref().is_none() {
-            if let Some(orig) = album.iter().rfind(|e| !e.is_edited) {
-                st.large_data_cache.store_source_image_ref(&orig.path);
-            }
+        if st.large_data_cache.original_source_image_ref().is_none()
+            && let Some(orig) = album.iter().rfind(|e| !e.is_edited)
+        {
+            st.large_data_cache.store_source_image_ref(&orig.path);
         }
     }
 

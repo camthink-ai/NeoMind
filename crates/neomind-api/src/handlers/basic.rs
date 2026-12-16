@@ -1,11 +1,11 @@
 //! Basic handlers - health check and system status.
 
-use axum::{extract::State, Json};
+use axum::{Json, extract::State};
 use serde::Serialize;
 use serde_json::json;
 
-use super::common::{ok, HandlerResult};
 use super::ServerState;
+use super::common::{HandlerResult, ok};
 
 /// Health check response.
 #[derive(Debug, Clone, Serialize)]

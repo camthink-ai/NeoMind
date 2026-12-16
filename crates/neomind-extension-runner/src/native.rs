@@ -18,11 +18,11 @@ use serde_json::json;
 use tracing::{debug, error, warn};
 
 use neomind_extension_sdk::{
-    DataChunk, ExtensionDescriptor, ExtensionMetricValue, ExtensionStats, SessionStats,
-    StreamCapability, StreamDataChunk, StreamDataType, StreamResult, ABI_VERSION,
+    ABI_VERSION, DataChunk, ExtensionDescriptor, ExtensionMetricValue, ExtensionStats,
+    SessionStats, StreamCapability, StreamDataChunk, StreamDataType, StreamResult,
 };
 
-use ipc_routing::{safe_ffi_call, safe_ffi_call_with_timeout, SendPtr};
+use ipc_routing::{SendPtr, safe_ffi_call, safe_ffi_call_with_timeout};
 
 pub(crate) struct NativeExtensionBridge {
     _library: Arc<libloading::Library>,
@@ -157,8 +157,8 @@ impl NativeExtensionBridge {
 
     pub(crate) fn install_capability_bridge(&self, ipc_client: Arc<SyncIpcClient>) {
         let _ = GLOBAL_NATIVE_IPC_CLIENT.set(ipc_client);
-        if let Some(set_bridge) = self.set_capability_bridge {
-            if let Err(e) = safe_ffi_call(
+        if let Some(set_bridge) = self.set_capability_bridge
+            && let Err(e) = safe_ffi_call(
                 "install_capability_bridge",
                 AssertUnwindSafe(|| unsafe {
                     set_bridge(
@@ -166,9 +166,9 @@ impl NativeExtensionBridge {
                         runner_native_capability_free,
                     );
                 }),
-            ) {
-                error!(error = %e, "Failed to install capability bridge");
-            }
+            )
+        {
+            error!(error = %e, "Failed to install capability bridge");
         }
 
         // Register push-output writer so extension can push data to host
@@ -593,12 +593,11 @@ pub(crate) fn parse_descriptor_json(
     metadata.author = author;
 
     // Parse config_parameters from metadata JSON
-    if let Some(config_params_json) = metadata_json.get("config_parameters") {
-        if let Ok(config_params) =
+    if let Some(config_params_json) = metadata_json.get("config_parameters")
+        && let Ok(config_params) =
             serde_json::from_value::<Vec<ParameterDefinition>>(config_params_json.clone())
-        {
-            metadata.config_parameters = Some(config_params);
-        }
+    {
+        metadata.config_parameters = Some(config_params);
     }
 
     // Parse metrics

@@ -30,16 +30,16 @@ fn get_tls_dir() -> PathBuf {
 fn get_local_ip() -> Option<IpAddr> {
     let interfaces = get_if_addrs::get_if_addrs().ok()?;
     for iface in interfaces {
-        if !iface.is_loopback() {
-            if let get_if_addrs::IfAddr::V4(iface_addr) = iface.addr {
-                let ip = iface_addr.ip;
-                let octets = ip.octets();
-                if (octets[0] == 192 && octets[1] == 168)
-                    || (octets[0] == 10)
-                    || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31)
-                {
-                    return Some(IpAddr::V4(ip));
-                }
+        if !iface.is_loopback()
+            && let get_if_addrs::IfAddr::V4(iface_addr) = iface.addr
+        {
+            let ip = iface_addr.ip;
+            let octets = ip.octets();
+            if (octets[0] == 192 && octets[1] == 168)
+                || (octets[0] == 10)
+                || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31)
+            {
+                return Some(IpAddr::V4(ip));
             }
         }
     }
@@ -151,10 +151,10 @@ pub fn generate_self_signed_certs() -> Result<CertPaths, String> {
     if let Some(local_ip) = get_local_ip() {
         sans.push(SanType::IpAddress(local_ip));
     }
-    if let Some(hostname) = get_hostname() {
-        if let Ok(dns_name) = hostname.as_str().try_into() {
-            sans.push(SanType::DnsName(dns_name));
-        }
+    if let Some(hostname) = get_hostname()
+        && let Ok(dns_name) = hostname.as_str().try_into()
+    {
+        sans.push(SanType::DnsName(dns_name));
     }
     server_params.subject_alt_names = sans;
 

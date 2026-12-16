@@ -5,8 +5,8 @@
 
 use crate::mdl::MetricValue;
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use futures::{Stream, StreamExt};
 use neomind_core::{EventBus, NeoMindEvent};
 use std::pin::Pin;

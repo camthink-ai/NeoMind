@@ -7,11 +7,11 @@
 //! indicating that static assets are not available.
 
 use axum::{
+    Router,
     extract::Path,
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::IntoResponse,
     routing::get,
-    Router,
 };
 #[cfg(not(feature = "static"))]
 use std::path::PathBuf;
@@ -84,15 +84,15 @@ pub fn resolve_web_dir() -> Option<PathBuf> {
     }
 
     let mut candidates = vec![PathBuf::from("/var/www/neomind"), PathBuf::from("web/dist")];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join("../web"));
-            candidates.push(exe_dir.join("web"));
-            candidates.push(exe_dir.join("web/dist"));
-            candidates.push(exe_dir.join("../web/dist"));
-            candidates.push(exe_dir.join("../../web/dist"));
-            candidates.push(exe_dir.join("../Resources/web"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        candidates.push(exe_dir.join("../web"));
+        candidates.push(exe_dir.join("web"));
+        candidates.push(exe_dir.join("web/dist"));
+        candidates.push(exe_dir.join("../web/dist"));
+        candidates.push(exe_dir.join("../../web/dist"));
+        candidates.push(exe_dir.join("../Resources/web"));
     }
 
     candidates

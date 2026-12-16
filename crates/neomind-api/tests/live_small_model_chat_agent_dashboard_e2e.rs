@@ -16,7 +16,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use neomind_agent::agent::AgentEvent;
 use neomind_agent::llm_backends::instance_manager::{
-    get_instance_manager, set_instance_manager, LlmBackendInstanceManager,
+    LlmBackendInstanceManager, get_instance_manager, set_instance_manager,
 };
 use neomind_ai_agent::model::{
     AgentStatus, DeviceTargetRef, ExecutionStatus, ToolPolicy, TriggerSpec,
@@ -25,9 +25,9 @@ use neomind_api::handlers::ServerState;
 use neomind_api::server::router::create_router_with_state;
 use neomind_devices::telemetry::DataPoint;
 use neomind_devices::{DeviceConfig, DeviceTypeTemplate, MetricValue};
+use neomind_storage::LlmBackendType;
 use neomind_storage::dashboards::DashboardComponent;
 use neomind_storage::llm_backends::{BackendCapabilities, LlmBackendInstance, LlmBackendStore};
-use neomind_storage::LlmBackendType;
 use tokio::net::TcpListener;
 
 fn make_ollama_instance(
@@ -370,10 +370,13 @@ async fn setup_live_harness(active_backend_id: &str) -> LiveHarness {
     let orig_path = std::env::var("PATH").unwrap_or_default();
     let debug_bin_str = debug_bin_dir.to_string_lossy();
     if !orig_path.split(':').any(|p| p == debug_bin_str.as_ref()) {
-        std::env::set_var("PATH", format!("{debug_bin_str}:{orig_path}"));
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("PATH", format!("{debug_bin_str}:{orig_path}")) };
     }
-    std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api"));
-    std::env::set_var("NEOMIND_API_KEY", &api_key);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api")) };
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_KEY", &api_key) };
 
     // Initialize production SessionManager LLM & Tools (real SkillRegistry + ShellTool + SkillTool).
     state.init_llm().await;
@@ -1132,7 +1135,12 @@ async fn live_sparkx26_1_7b_diverse_agent_types_creation_suite() {
         Some(spec) => {
             println!(
                 "  Created A: id={}, name={}, trigger={:?}, inputs={:?}, notify={:?}, tool_policy={:?}",
-                spec.id, spec.name, spec.trigger, spec.input.requirements, spec.notify, spec.tool_policy
+                spec.id,
+                spec.name,
+                spec.trigger,
+                spec.input.requirements,
+                spec.notify,
+                spec.tool_policy
             );
             let is_event = matches!(spec.trigger, TriggerSpec::Event { .. });
             let filter_targets_gh = match &spec.trigger {
@@ -1200,7 +1208,12 @@ async fn live_sparkx26_1_7b_diverse_agent_types_creation_suite() {
         Some(spec) => {
             println!(
                 "  Created B: id={}, name={}, trigger={:?}, inputs={:?}, notify={:?}, tool_policy={:?}",
-                spec.id, spec.name, spec.trigger, spec.input.requirements, spec.notify, spec.tool_policy
+                spec.id,
+                spec.name,
+                spec.trigger,
+                spec.input.requirements,
+                spec.notify,
+                spec.tool_policy
             );
             let is_cron = matches!(&spec.trigger, TriggerSpec::Cron { expr, .. } if expr.trim() == "0 8 * * *" || expr.contains("8 * * *"));
             let input_dbg = format!("{:?}", spec.input.requirements);
@@ -1259,7 +1272,12 @@ async fn live_sparkx26_1_7b_diverse_agent_types_creation_suite() {
         Some(spec) => {
             println!(
                 "  Created C: id={}, name={}, trigger={:?}, inputs={:?}, controlled_actions={:?}, tool_policy={:?}",
-                spec.id, spec.name, spec.trigger, spec.input.requirements, spec.controlled_actions, spec.tool_policy
+                spec.id,
+                spec.name,
+                spec.trigger,
+                spec.input.requirements,
+                spec.controlled_actions,
+                spec.tool_policy
             );
             let is_5m = matches!(spec.trigger, TriggerSpec::Interval { every_secs: 300 });
             let has_gh = format!("{:?}", spec.input.requirements).contains("greenhouse-01");

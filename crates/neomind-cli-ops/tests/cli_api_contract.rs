@@ -11,19 +11,19 @@
 //! Run:
 //!     cargo test -p neomind-cli-ops --test cli_api_contract
 
+use neomind_cli_ops::dispatch::DispatchContext;
 use neomind_cli_ops::dispatch::commands::{ApiKeyCommand, DataCommand};
 use neomind_cli_ops::dispatch::handlers::{
     run_api_key_cmd_with_context, run_data_cmd_with_context,
 };
-use neomind_cli_ops::dispatch::DispatchContext;
 use neomind_cli_ops::types::CliResponse;
 use neomind_cli_ops::{
-    agent_cmd, auth_cmd, connector, dashboard, data_push, device, extension, llm, message,
-    operation, rule, settings, system, transform, widget, ApiClient,
+    ApiClient, agent_cmd, auth_cmd, connector, dashboard, data_push, device, extension, llm,
+    message, operation, rule, settings, system, transform, widget,
 };
 use neomind_storage::BackendCapabilities;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -206,9 +206,11 @@ async fn widget_market_install_body_uses_component_id_not_id() {
         .expect("install");
     let reqs = finish(stop, thread);
     assert!(resp.success);
-    assert!(reqs[0]
-        .line
-        .starts_with("POST /api/frontend-components/market/install "));
+    assert!(
+        reqs[0]
+            .line
+            .starts_with("POST /api/frontend-components/market/install ")
+    );
     let raw = reqs[0].body.as_ref().expect("body");
     let parsed: MarketInstallRequest = serde_json::from_str(raw).expect("API DTO");
     assert_eq!(parsed.component_id, "chart-line");
@@ -803,11 +805,12 @@ async fn data_sources_list_contract() {
     .await
     .expect("data list");
     assert!(resp.success);
-    assert!(resp
-        .message
-        .as_deref()
-        .unwrap_or("")
-        .contains("device:temp-1:temperature"));
+    assert!(
+        resp.message
+            .as_deref()
+            .unwrap_or("")
+            .contains("device:temp-1:temperature")
+    );
     assert_eq!(data(&resp).as_array().map(|a| a.len()), Some(1));
 }
 
@@ -978,11 +981,13 @@ async fn data_query_and_system_sources_contract() {
     .await
     .expect("data list system");
     assert!(list_resp.success);
-    assert!(list_resp
-        .message
-        .as_deref()
-        .unwrap_or("")
-        .contains("system:host:cpu_usage"));
+    assert!(
+        list_resp
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("system:host:cpu_usage")
+    );
 
     let reqs = finish(stop, thread);
     assert_eq!(reqs.len(), 3);
@@ -992,9 +997,11 @@ async fn data_query_and_system_sources_contract() {
     assert!(reqs[0].line.contains("bucketed=true"));
     assert!(reqs[0].line.contains("limit=120"));
     assert!(reqs[1].line.contains("aggregate=avg"));
-    assert!(reqs[2]
-        .line
-        .starts_with("GET /api/data/sources?source_type=system"));
+    assert!(
+        reqs[2]
+            .line
+            .starts_with("GET /api/data/sources?source_type=system")
+    );
 }
 
 #[tokio::test]
@@ -1028,29 +1035,29 @@ async fn device_write_metric_with_ai_source_contract() {
 
 #[tokio::test]
 async fn settings_retention_includes_system_metrics_retention() {
-    let (client, stop, thread) = mock_api(vec![(
-        200,
-        leak(envelope(json!({
-            "enabled": true,
-            "interval_hours": 1,
-            "default_retention": 720,
-            "image_retention": 72,
-            "session_retention_hours": null,
-            "system_metrics_retention": 168
-        }))),
-    )]);
+    let retention_json = leak(envelope(json!({
+        "enabled": true,
+        "interval_hours": 1,
+        "default_retention": 720,
+        "image_retention": 72,
+        "session_retention_hours": null,
+        "system_metrics_retention": 168
+    })));
+    let (client, stop, thread) = mock_api(vec![(200, retention_json), (200, retention_json)]);
 
-    let resp = settings::update_retention(&client, true, 1, Some(720), Some(72), Some(168))
-        .await
-        .expect("update_retention");
+    let resp =
+        settings::update_retention(&client, Some(true), Some(1), Some(720), Some(72), Some(168))
+            .await
+            .expect("update_retention");
     assert!(resp.success);
     assert_eq!(data(&resp)["system_metrics_retention"], json!(168));
 
     let reqs = finish(stop, thread);
-    assert_eq!(reqs.len(), 1);
-    assert!(reqs[0].line.starts_with("PUT /api/settings/retention"));
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].line.starts_with("GET /api/settings/retention"));
+    assert!(reqs[1].line.starts_with("PUT /api/settings/retention"));
     let body: Value =
-        serde_json::from_str(reqs[0].body.as_deref().expect("body")).expect("json body");
+        serde_json::from_str(reqs[1].body.as_deref().expect("body")).expect("json body");
     assert_eq!(body["system_metrics_retention"], json!(168));
 }
 
@@ -1503,21 +1510,33 @@ async fn device_create_sample_auto_registers_type_and_populates_webhook_curl() {
         d["webhook_url"],
         json!("http://127.0.0.1:9375/api/devices/xiamen-weather-01/webhook")
     );
+    assert_eq!(d["metrics_ingested"], json!(0));
+    let wm = d["write_metric_example"]
+        .as_str()
+        .expect("write_metric_example");
+    assert!(
+        wm.contains("neomind device write-metric xiamen-weather-01"),
+        "{wm}"
+    );
     let curl = d["curl_example"].as_str().expect("curl_example");
     assert!(curl.contains("\"temperature\":30"), "{curl}");
     assert!(curl.contains("\"humidity\":60"), "{curl}");
 
     let reqs = finish(stop, thread);
     assert_eq!(reqs.len(), 5);
-    assert!(reqs[0]
-        .line
-        .starts_with("GET /api/device-types/xiamenweather"));
+    assert!(
+        reqs[0]
+            .line
+            .starts_with("GET /api/device-types/xiamenweather")
+    );
     assert!(reqs[1].line.starts_with("POST /api/devices/generate-mdl"));
     assert!(reqs[2].line.starts_with("POST /api/device-types"));
     assert!(reqs[3].line.starts_with("POST /api/devices"));
-    assert!(reqs[4]
-        .line
-        .starts_with("GET /api/devices/xiamen-weather-01/webhook-url"));
+    assert!(
+        reqs[4]
+            .line
+            .starts_with("GET /api/devices/xiamen-weather-01/webhook-url")
+    );
 }
 
 #[tokio::test]
@@ -1551,9 +1570,11 @@ async fn device_write_metric_batch_data_posts_each_metric_contract() {
 
     let reqs = finish(stop, thread);
     assert_eq!(reqs.len(), 1);
-    assert!(reqs[0]
-        .line
-        .starts_with("POST /api/devices/xiamen-weather-01/metrics"));
+    assert!(
+        reqs[0]
+            .line
+            .starts_with("POST /api/devices/xiamen-weather-01/metrics")
+    );
     let b: Value = serde_json::from_str(reqs[0].body.as_deref().unwrap()).unwrap();
     assert_eq!(
         b["data"],

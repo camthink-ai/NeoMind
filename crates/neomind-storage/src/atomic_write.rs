@@ -65,10 +65,10 @@ pub fn write(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
     // power loss. Unix only — std has no directory fsync on Windows, and
     // losing the rename just means the OLD complete version stays.
     #[cfg(unix)]
-    if let Some(parent) = path.parent() {
-        if let Ok(dir) = fs::File::open(parent) {
-            let _ = dir.sync_all();
-        }
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
     }
 
     Ok(())

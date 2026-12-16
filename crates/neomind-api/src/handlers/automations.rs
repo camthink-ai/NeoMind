@@ -4,21 +4,21 @@
 //! allowing them to be managed through a single interface.
 
 use axum::{
-    extract::{Path, Query, State},
     Json,
+    extract::{Path, Query, State},
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use crate::automation::{
-    transform::JsTransformExecutor, Automation, AutomationType, IntentResult, TransformAutomation,
+    Automation, AutomationType, IntentResult, TransformAutomation, transform::JsTransformExecutor,
 };
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -212,10 +212,10 @@ pub async fn list_automations_handler(
         .into_iter()
         .filter(|a| {
             // Filter by enabled status
-            if let Some(enabled) = filter.enabled {
-                if a.is_enabled() != enabled {
-                    return false;
-                }
+            if let Some(enabled) = filter.enabled
+                && a.is_enabled() != enabled
+            {
+                return false;
             }
 
             // Search in name/description
@@ -367,16 +367,15 @@ pub async fn create_automation_handler(
     // Syntax-check JS code at create time: broken code used to be accepted
     // with a success response and only failed later at execution (CLI
     // feedback audit 2026-11-17). The check compiles WITHOUT executing.
-    if let Some(code) = automation.js_code.as_deref() {
-        if !code.trim().is_empty() {
-            if let Err(syntax_err) = JsTransformExecutor::check_syntax(code) {
-                return Err(ErrorResponse::bad_request(format!(
-                    "Transform JS code has a syntax error and was NOT saved: {}. \
+    if let Some(code) = automation.js_code.as_deref()
+        && !code.trim().is_empty()
+        && let Err(syntax_err) = JsTransformExecutor::check_syntax(code)
+    {
+        return Err(ErrorResponse::bad_request(format!(
+            "Transform JS code has a syntax error and was NOT saved: {}. \
                      Fix the code and retry; use `neomind transform test-code` to iterate.",
-                    syntax_err
-                )));
-            }
-        }
+            syntax_err
+        )));
     }
 
     // Save the automation
@@ -453,34 +452,34 @@ pub async fn update_automation_handler(
 
     // Merge definition fields if provided
     let mut js_code_touched = false;
-    if let Some(definition) = req.definition {
-        if let Some(obj) = definition.as_object() {
-            if let Some(scope) = obj.get("scope") {
-                if let Ok(s) = serde_json::from_value(scope.clone()) {
-                    updated.scope = s;
-                }
-            }
-            if let Some(js_code) = obj.get("js_code") {
-                updated.js_code = js_code.as_str().map(|s| s.to_string());
-                // Only code the request actually WRITES is validated below —
-                // a legacy record with broken JS must still be renamable
-                // (review 2026-11-17: checking untouched code blocked
-                // name-only edits of old records).
-                js_code_touched = true;
-            }
-            if let Some(output_prefix) = obj.get("output_prefix") {
-                if let Some(s) = output_prefix.as_str() {
-                    updated.output_prefix = s.to_string();
-                }
-            }
-            if let Some(operations) = obj.get("operations") {
-                if let Ok(ops) = serde_json::from_value(operations.clone()) {
-                    updated.operations = Some(ops);
-                }
-            }
-            if let Some(intent) = obj.get("intent") {
-                updated.intent = intent.as_str().map(|s| s.to_string());
-            }
+    if let Some(definition) = req.definition
+        && let Some(obj) = definition.as_object()
+    {
+        if let Some(scope) = obj.get("scope")
+            && let Ok(s) = serde_json::from_value(scope.clone())
+        {
+            updated.scope = s;
+        }
+        if let Some(js_code) = obj.get("js_code") {
+            updated.js_code = js_code.as_str().map(|s| s.to_string());
+            // Only code the request actually WRITES is validated below —
+            // a legacy record with broken JS must still be renamable
+            // (review 2026-11-17: checking untouched code blocked
+            // name-only edits of old records).
+            js_code_touched = true;
+        }
+        if let Some(output_prefix) = obj.get("output_prefix")
+            && let Some(s) = output_prefix.as_str()
+        {
+            updated.output_prefix = s.to_string();
+        }
+        if let Some(operations) = obj.get("operations")
+            && let Ok(ops) = serde_json::from_value(operations.clone())
+        {
+            updated.operations = Some(ops);
+        }
+        if let Some(intent) = obj.get("intent") {
+            updated.intent = intent.as_str().map(|s| s.to_string());
         }
     }
 
@@ -489,18 +488,16 @@ pub async fn update_automation_handler(
     // Save the updated automation
     // Same create-time syntax check on the update path — but ONLY for code
     // this request actually wrote (see js_code_touched).
-    if js_code_touched {
-        if let Some(code) = updated.js_code.as_deref() {
-            if !code.trim().is_empty() {
-                if let Err(syntax_err) = JsTransformExecutor::check_syntax(code) {
-                    return Err(ErrorResponse::bad_request(format!(
-                        "Transform JS code has a syntax error and was NOT saved: {}. \
+    if js_code_touched
+        && let Some(code) = updated.js_code.as_deref()
+        && !code.trim().is_empty()
+        && let Err(syntax_err) = JsTransformExecutor::check_syntax(code)
+    {
+        return Err(ErrorResponse::bad_request(format!(
+            "Transform JS code has a syntax error and was NOT saved: {}. \
                          Fix the code and retry; use `neomind transform test-code` to iterate.",
-                        syntax_err
-                    )));
-                }
-            }
-        }
+            syntax_err
+        )));
     }
 
     match store.save_automation(&updated).await {

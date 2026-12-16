@@ -3,27 +3,27 @@
 //! Provides API endpoints for managing visual dashboards with components.
 
 use axum::{
+    Json,
     body::Body,
     extract::{Path, Query, State},
     http::{Method, Request, StatusCode},
     response::{IntoResponse, Response},
-    Json,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::automation::types::{AutomationMetadata, TransformAutomation};
 use crate::models::ErrorResponse;
 use crate::rate_limit::{RateLimitConfig, RateLimitExceeded, RateLimiter};
 use neomind_core::event::NeoMindEvent;
 use neomind_storage::dashboards::{
-    default_templates, Dashboard as StoredDashboard, DashboardComponent as StoredComponent,
+    Dashboard as StoredDashboard, DashboardComponent as StoredComponent,
     DashboardLayout as StoredLayout, DashboardSettings as StoredSettings,
     DashboardTemplate as StoredTemplate, SharePermissions as StoredSharePermissions,
-    ShareToken as StoredShareToken,
+    ShareToken as StoredShareToken, default_templates,
 };
 
 /// Reject ephemeral static payload keys that serde would silently drop.
@@ -44,7 +44,10 @@ fn reject_ephemeral_static_fields(c: &serde_json::Value, index: usize) -> Result
     }
     Err(format!(
         "component[{index}] has unknown field(s) {} — they are NOT persisted.          Bind live values with `data_source` (telemetry / extension-metric).          Static text belongs on `markdown-display` via `config.content`, not on value-card `data`/`label`.",
-        bad.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")
+        bad.iter()
+            .map(|k| format!("`{k}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
     ))
 }
 
@@ -587,10 +590,10 @@ fn normalize_single_data_source(
         ("command_params", "commandParams"),
         ("value_mapping", "valueMapping"),
     ] {
-        if !obj.contains_key(camel) {
-            if let Some(val) = obj.get(snake).cloned() {
-                obj.insert(camel.to_string(), val);
-            }
+        if !obj.contains_key(camel)
+            && let Some(val) = obj.get(snake).cloned()
+        {
+            obj.insert(camel.to_string(), val);
         }
     }
 
@@ -790,10 +793,10 @@ fn normalize_single_data_source(
                             serde_json::Value::String("device".to_string()),
                         );
                     }
-                    if !obj.contains_key("id") {
-                        if let Some(sid) = obj.get("sourceId").cloned() {
-                            obj.insert("id".to_string(), sid);
-                        }
+                    if !obj.contains_key("id")
+                        && let Some(sid) = obj.get("sourceId").cloned()
+                    {
+                        obj.insert("id".to_string(), sid);
                     }
                     if !obj.contains_key("mode") {
                         let mode = if is_timeseries_widget(component_type) {
@@ -843,15 +846,13 @@ fn normalize_component_json(val: &mut serde_json::Value) {
         .to_string();
 
     // Hoist camelCase/lowercase dataSource keys at top level
-    if !obj.contains_key("data_source") {
-        if let Some(ds) = obj
+    if !obj.contains_key("data_source")
+        && let Some(ds) = obj
             .remove("dataSource")
             .or_else(|| obj.remove("datasource"))
-        {
-            if !ds.is_null() {
-                obj.insert("data_source".to_string(), ds);
-            }
-        }
+        && !ds.is_null()
+    {
+        obj.insert("data_source".to_string(), ds);
     }
     // Hoist nested config.dataSource / config.data_source when top-level data_source is missing
     if !obj.contains_key("data_source") {
@@ -1112,13 +1113,13 @@ fn api_to_stored_component(component: &CreateDashboardComponent) -> (StoredCompo
     let mut config = component.config.clone();
     let mut data_source = component.data_source.clone();
 
-    if data_source.is_none() {
-        if let Some(cfg_obj) = config.as_mut().and_then(|c| c.as_object_mut()) {
-            data_source = cfg_obj
-                .remove("dataSource")
-                .or_else(|| cfg_obj.remove("data_source"))
-                .filter(|v| !v.is_null());
-        }
+    if data_source.is_none()
+        && let Some(cfg_obj) = config.as_mut().and_then(|c| c.as_object_mut())
+    {
+        data_source = cfg_obj
+            .remove("dataSource")
+            .or_else(|| cfg_obj.remove("data_source"))
+            .filter(|v| !v.is_null());
     }
     if let Some(ref mut ds) = data_source {
         normalize_data_source_value(ds, &component.component_type);
@@ -1430,7 +1431,7 @@ pub async fn update_dashboard_handler(
                              Use 'neomind dashboard add-components' instead of full replacement.\n\
                              Do not use ephemeral `data`/`label` — bind with `data_source`.",
                     ),
-                )
+                );
             }
         }
     } else {
@@ -1820,11 +1821,10 @@ pub async fn update_component_handler(
                 let alias_ds = sanitized
                     .remove("dataSource")
                     .or_else(|| sanitized.remove("datasource"));
-                if !sanitized.contains_key("data_source") {
-                    if let Some(ds) = alias_ds {
+                if !sanitized.contains_key("data_source")
+                    && let Some(ds) = alias_ds {
                         sanitized.insert("data_source".to_string(), ds);
                     }
-                }
                 if let Some(ds) = sanitized.get_mut("data_source") {
                     normalize_data_source_value(ds, &component.component_type);
                 }
@@ -2268,14 +2268,14 @@ pub async fn get_shared_dashboard_handler(
         .ok_or_else(|| ErrorResponse::not_found("Dashboard not found"))?;
 
     // Check expiration
-    if let Some(exp) = share.expires_at {
-        if chrono::Utc::now().timestamp() > exp {
-            return Err(ErrorResponse::new(
-                "GONE",
-                "This share link has expired",
-                StatusCode::GONE,
-            ));
-        }
+    if let Some(exp) = share.expires_at
+        && chrono::Utc::now().timestamp() > exp
+    {
+        return Err(ErrorResponse::new(
+            "GONE",
+            "This share link has expired",
+            StatusCode::GONE,
+        ));
     }
 
     ok(SharedDashboardResponse {
@@ -2314,11 +2314,11 @@ pub async fn share_proxy_handler(
     };
 
     // 2. Check expiration
-    if let Some(exp) = share.expires_at {
-        if chrono::Utc::now().timestamp() > exp {
-            return ErrorResponse::new("GONE", "This share link has expired", StatusCode::GONE)
-                .into_response();
-        }
+    if let Some(exp) = share.expires_at
+        && chrono::Utc::now().timestamp() > exp
+    {
+        return ErrorResponse::new("GONE", "This share link has expired", StatusCode::GONE)
+            .into_response();
     }
 
     let allow_interactive = share.permissions.allow_interactive;
@@ -2424,17 +2424,18 @@ pub async fn share_proxy_handler(
         }
         // Operator notes are replayed into every later run of this agent; an anonymous
         // holder of an interactive link must not be able to flood them.
-        if method == Method::POST && path_matches_pattern(path_str, "agents/:id/messages") {
-            if let Err(e) = share_message_limit_exceeded(&share.token) {
-                if e.should_log() {
-                    tracing::warn!(
-                        category = "rate_limit",
-                        wait_seconds = e.wait_seconds,
-                        "Share-link agent note rate limit exceeded"
-                    );
-                }
-                return e.into_response();
+        if method == Method::POST
+            && path_matches_pattern(path_str, "agents/:id/messages")
+            && let Err(e) = share_message_limit_exceeded(&share.token)
+        {
+            if e.should_log() {
+                tracing::warn!(
+                    category = "rate_limit",
+                    wait_seconds = e.wait_seconds,
+                    "Share-link agent note rate limit exceeded"
+                );
             }
+            return e.into_response();
         }
     }
 
@@ -2501,20 +2502,19 @@ pub async fn share_proxy_handler(
                 .unwrap_or("application/json")
                 .to_string();
             let mut body_bytes = resp.bytes().await.unwrap_or_default();
-            if redact_shared_agent_detail
+            if (redact_shared_agent_detail
                 || redact_shared_agent_execution
-                || redact_shared_system_stats
+                || redact_shared_system_stats)
+                && let Ok(mut json_val) = serde_json::from_slice::<serde_json::Value>(&body_bytes)
             {
-                if let Ok(mut json_val) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
-                    redact_share_proxy_payload(
-                        &mut json_val,
-                        redact_shared_agent_detail,
-                        redact_shared_agent_execution,
-                        redact_shared_system_stats,
-                    );
-                    if let Ok(redacted) = serde_json::to_vec(&json_val) {
-                        body_bytes = redacted.into();
-                    }
+                redact_share_proxy_payload(
+                    &mut json_val,
+                    redact_shared_agent_detail,
+                    redact_shared_agent_execution,
+                    redact_shared_system_stats,
+                );
+                if let Ok(redacted) = serde_json::to_vec(&json_val) {
+                    body_bytes = redacted.into();
                 }
             }
 
@@ -2581,12 +2581,11 @@ fn collect_bound_agent_ids(val: &serde_json::Value, out: &mut std::collections::
             }
             for v in map.values() {
                 if let Some(s) = v.as_str() {
-                    if let Some(rest) = s.strip_prefix("ai:") {
-                        if let Some(agent_id) = rest.split(':').next() {
-                            if !agent_id.is_empty() {
-                                out.insert(agent_id.to_string());
-                            }
-                        }
+                    if let Some(rest) = s.strip_prefix("ai:")
+                        && let Some(agent_id) = rest.split(':').next()
+                        && !agent_id.is_empty()
+                    {
+                        out.insert(agent_id.to_string());
                     }
                 } else {
                     collect_bound_agent_ids(v, out);
@@ -2855,14 +2854,14 @@ fn rewrite_component_transform_refs(
         let prefix_replacements = ["metricId", "field"];
         let old_prefix_dot = format!("{}.", old_prefix);
         for key in prefix_replacements {
-            if let Some(serde_json::Value::String(s)) = ds.get(key).cloned() {
-                if s.starts_with(&old_prefix_dot) {
-                    let suffix = &s[old_prefix_dot.len()..];
-                    ds.insert(
-                        key.to_string(),
-                        serde_json::Value::String(format!("{}.{}", new_prefix, suffix)),
-                    );
-                }
+            if let Some(serde_json::Value::String(s)) = ds.get(key).cloned()
+                && s.starts_with(&old_prefix_dot)
+            {
+                let suffix = &s[old_prefix_dot.len()..];
+                ds.insert(
+                    key.to_string(),
+                    serde_json::Value::String(format!("{}.{}", new_prefix, suffix)),
+                );
             }
         }
     }
@@ -4170,27 +4169,41 @@ mod dto_contract_tests {
         assert_eq!(payload["data"]["disks"][0]["total"], 1000);
         assert_eq!(payload["data"]["disks"][0]["used"], 420);
         assert_eq!(payload["data"]["disks"][0]["available"], 580);
-        assert!(payload["data"]["stats"]["system"]["data_dir"]
-            .get("path")
-            .is_none());
-        assert!(payload["data"]["stats"]["system"]["process"]
-            .get("pid")
-            .is_none());
-        assert!(payload["data"]["stats"]["system"]["networks"][0]
-            .get("ip")
-            .is_none());
-        assert!(payload["data"]["stats"]["system"]["networks"][0]
-            .get("mac")
-            .is_none());
-        assert!(payload["data"]["stats"]["system"]["disks"][0]
-            .get("name")
-            .is_none());
-        assert!(payload["data"]["stats"]["system"]["disks"][0]
-            .get("mount")
-            .is_none());
-        assert!(payload["data"]["stats"]["system"]["disks"][0]
-            .get("mount_point")
-            .is_none());
+        assert!(
+            payload["data"]["stats"]["system"]["data_dir"]
+                .get("path")
+                .is_none()
+        );
+        assert!(
+            payload["data"]["stats"]["system"]["process"]
+                .get("pid")
+                .is_none()
+        );
+        assert!(
+            payload["data"]["stats"]["system"]["networks"][0]
+                .get("ip")
+                .is_none()
+        );
+        assert!(
+            payload["data"]["stats"]["system"]["networks"][0]
+                .get("mac")
+                .is_none()
+        );
+        assert!(
+            payload["data"]["stats"]["system"]["disks"][0]
+                .get("name")
+                .is_none()
+        );
+        assert!(
+            payload["data"]["stats"]["system"]["disks"][0]
+                .get("mount")
+                .is_none()
+        );
+        assert!(
+            payload["data"]["stats"]["system"]["disks"][0]
+                .get("mount_point")
+                .is_none()
+        );
     }
 
     #[test]

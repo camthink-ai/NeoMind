@@ -183,7 +183,7 @@ fn openapi_spec_paths_are_all_routed() {
     let mut missing: Vec<String> = Vec::new();
     for path in spec.paths.paths.keys() {
         let utoipa_path = path.clone(); // annotations already carry the /api prefix
-                                        // utoipa emits {param}; the router uses :param — normalize for the check.
+        // utoipa emits {param}; the router uses :param — normalize for the check.
         let router_style = utoipa_path.replace('{', ":").replace('}', "");
         if !src.contains(&router_style) {
             missing.push(utoipa_path);

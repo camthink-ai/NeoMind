@@ -513,11 +513,12 @@ mod tests {
         let err = create_backup(dir.path(), "test").unwrap_err();
         assert!(matches!(err, BackupError::NothingToBackup(_)));
         // And no tmp dir left behind.
-        assert!(!dir
-            .path()
-            .join(BACKUP_DIR_NAME)
-            .join("backup-*.tmp")
-            .exists());
+        assert!(
+            !dir.path()
+                .join(BACKUP_DIR_NAME)
+                .join("backup-*.tmp")
+                .exists()
+        );
     }
 
     #[test]

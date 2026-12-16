@@ -125,8 +125,8 @@ impl AutomationStore {
         let write_txn = self.db.begin_write()?;
         let existed = {
             let mut table = write_txn.open_table(AUTOMATIONS_TABLE)?;
-            let result = table.remove(id)?.is_some();
-            result
+
+            table.remove(id)?.is_some()
         };
         // Also remove the automation's execution records — previously they
         // were orphaned and stayed forever (an unbounded-growth blind spot:
@@ -294,8 +294,8 @@ impl AutomationStore {
         let write_txn = self.db.begin_write()?;
         let existed = {
             let mut table = write_txn.open_table(TEMPLATES_TABLE)?;
-            let result = table.remove(key.as_str())?.is_some();
-            result
+
+            table.remove(key.as_str())?.is_some()
         };
         write_txn.commit()?;
         Ok(existed)

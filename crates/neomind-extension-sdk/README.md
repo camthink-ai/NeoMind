@@ -1,6 +1,6 @@
 # NeoMind Extension SDK
 
-**Version**: 0.7.1 | **ABI version**: 3 | **MSRV**: 1.75 | **License**: MIT OR Apache-2.0
+**Version**: 0.8.1 | **ABI version**: 3 | **MSRV**: 1.75 | **License**: MIT OR Apache-2.0
 
 Unified SDK for developing NeoMind Edge AI Platform extensions — a single codebase
 that compiles to both **Native** (dynamic library, loaded by the extension runner)
@@ -44,7 +44,7 @@ Add the SDK to your extension's `Cargo.toml`:
 
 ```toml
 [dependencies]
-neomind-extension-sdk = "0.7"
+neomind-extension-sdk = "0.8"
 
 [lib]
 crate-type = ["cdylib"]
@@ -284,7 +284,7 @@ The SDK compiles to `wasm32-unknown-unknown` with the same API surface:
 
 ```toml
 [dependencies]
-neomind-extension-sdk = "0.7"
+neomind-extension-sdk = "0.8"
 
 [lib]
 crate-type = ["cdylib"]

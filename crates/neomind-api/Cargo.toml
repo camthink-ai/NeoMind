@@ -2,6 +2,7 @@
 name = "neomind-api"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 # OpenAPI schema generation (utoipa) — first batch covers auth + devices +
 # telemetry, the domains third parties integrate against. The spec is served

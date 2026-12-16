@@ -372,10 +372,10 @@ async fn generate_recent_operation_suggestions(state: &ServerState) -> Vec<Sugge
 
     for session_info in sessions.iter().take(10) {
         // Check last 10 sessions
-        if let Some(ref title) = session_info.title {
-            if !title.is_empty() {
-                *operation_counts.entry(title.clone()).or_insert(0) += 1;
-            }
+        if let Some(ref title) = session_info.title
+            && !title.is_empty()
+        {
+            *operation_counts.entry(title.clone()).or_insert(0) += 1;
         }
     }
 

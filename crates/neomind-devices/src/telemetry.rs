@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -111,13 +111,11 @@ impl DataPoint {
                 if s.len() >= 16
                     && s.chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '=' || c == '/')
+                    && let Ok(decoded) = BASE64.decode(s)
                 {
-                    if let Ok(decoded) = BASE64.decode(s) {
-                        let non_printable =
-                            decoded.iter().filter(|&b| !(32..=126).contains(b)).count();
-                        if decoded.len() >= 8 && non_printable * 2 > decoded.len() {
-                            return Some(MetricValue::Binary(decoded));
-                        }
+                    let non_printable = decoded.iter().filter(|&b| !(32..=126).contains(b)).count();
+                    if decoded.len() >= 8 && non_printable * 2 > decoded.len() {
+                        return Some(MetricValue::Binary(decoded));
                     }
                 }
                 Some(MetricValue::String(s.clone()))
@@ -507,7 +505,12 @@ impl TimeSeriesStorage {
     ) -> Result<(Vec<DataPoint>, Option<usize>), DeviceError> {
         tracing::debug!(
             "TimeSeriesStorage::query_with_limit: source_id={}, metric={}, start={}, end={}, limit={:?}, offset={}",
-            source_id, metric, start_timestamp, end_timestamp, limit, offset
+            source_id,
+            metric,
+            start_timestamp,
+            end_timestamp,
+            limit,
+            offset
         );
 
         let (filtered, total_count) = if limit.is_some() {
@@ -740,10 +743,10 @@ impl TimeSeriesStorage {
         // Extract unique source IDs from "source_id:metric_name" format
         let mut source_ids = std::collections::HashSet::new();
         for metric in metrics {
-            if let Some(source_id) = metric.split(':').next() {
-                if !source_id.is_empty() {
-                    source_ids.insert(source_id.to_string());
-                }
+            if let Some(source_id) = metric.split(':').next()
+                && !source_id.is_empty()
+            {
+                source_ids.insert(source_id.to_string());
             }
         }
 

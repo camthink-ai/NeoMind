@@ -269,12 +269,16 @@ async fn test_device_provider_manifest() {
     let manifest = provider.capability_manifest();
 
     assert_eq!(manifest.capabilities.len(), 2);
-    assert!(manifest
-        .capabilities
-        .contains(&ExtensionCapability::DeviceMetricsRead));
-    assert!(manifest
-        .capabilities
-        .contains(&ExtensionCapability::DeviceControl));
+    assert!(
+        manifest
+            .capabilities
+            .contains(&ExtensionCapability::DeviceMetricsRead)
+    );
+    assert!(
+        manifest
+            .capabilities
+            .contains(&ExtensionCapability::DeviceControl)
+    );
 }
 
 #[tokio::test]
@@ -337,12 +341,16 @@ async fn test_event_provider_manifest() {
     let manifest = provider.capability_manifest();
 
     assert_eq!(manifest.capabilities.len(), 2);
-    assert!(manifest
-        .capabilities
-        .contains(&ExtensionCapability::EventPublish));
-    assert!(manifest
-        .capabilities
-        .contains(&ExtensionCapability::EventSubscribe));
+    assert!(
+        manifest
+            .capabilities
+            .contains(&ExtensionCapability::EventPublish)
+    );
+    assert!(
+        manifest
+            .capabilities
+            .contains(&ExtensionCapability::EventSubscribe)
+    );
 }
 
 #[tokio::test]
@@ -393,12 +401,16 @@ async fn test_telemetry_provider_manifest() {
     let manifest = provider.capability_manifest();
 
     assert_eq!(manifest.capabilities.len(), 2);
-    assert!(manifest
-        .capabilities
-        .contains(&ExtensionCapability::TelemetryHistory));
-    assert!(manifest
-        .capabilities
-        .contains(&ExtensionCapability::StorageQuery));
+    assert!(
+        manifest
+            .capabilities
+            .contains(&ExtensionCapability::TelemetryHistory)
+    );
+    assert!(
+        manifest
+            .capabilities
+            .contains(&ExtensionCapability::StorageQuery)
+    );
 }
 
 #[tokio::test]
@@ -447,9 +459,11 @@ async fn test_agent_provider_manifest() {
     let manifest = provider.capability_manifest();
 
     assert_eq!(manifest.capabilities.len(), 1);
-    assert!(manifest
-        .capabilities
-        .contains(&ExtensionCapability::AgentTrigger));
+    assert!(
+        manifest
+            .capabilities
+            .contains(&ExtensionCapability::AgentTrigger)
+    );
 }
 
 #[tokio::test]
@@ -484,9 +498,11 @@ async fn test_rule_provider_manifest() {
     let manifest = provider.capability_manifest();
 
     assert_eq!(manifest.capabilities.len(), 1);
-    assert!(manifest
-        .capabilities
-        .contains(&ExtensionCapability::RuleTrigger));
+    assert!(
+        manifest
+            .capabilities
+            .contains(&ExtensionCapability::RuleTrigger)
+    );
 }
 
 #[tokio::test]
@@ -550,9 +566,11 @@ async fn test_extension_call_provider_manifest() {
     let manifest = provider.capability_manifest();
 
     assert_eq!(manifest.capabilities.len(), 1);
-    assert!(manifest
-        .capabilities
-        .contains(&ExtensionCapability::ExtensionCall));
+    assert!(
+        manifest
+            .capabilities
+            .contains(&ExtensionCapability::ExtensionCall)
+    );
 }
 
 #[tokio::test]

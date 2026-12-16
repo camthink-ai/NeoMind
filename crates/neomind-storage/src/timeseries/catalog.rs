@@ -2,7 +2,7 @@
 
 use redb::{Database, ReadableTable, TableDefinition};
 
-use super::{TimeSeriesStore, TIMESERIES_TABLE};
+use super::{TIMESERIES_TABLE, TimeSeriesStore};
 use crate::Error;
 
 /// Companion catalog table: `(source_id, metric) -> latest timestamp seen in this DB`.
@@ -32,10 +32,10 @@ pub(super) fn mark_catalog_ready_new_db(db: &Database) -> Result<(), Error> {
 pub(super) fn ensure_series_catalog_ready(db: &Database) -> Result<(), Error> {
     {
         let read_txn = db.begin_read()?;
-        if let Ok(meta) = read_txn.open_table(TIMESERIES_META_TABLE) {
-            if meta.get(CATALOG_READY_KEY)?.is_some_and(|v| v.value() == 1) {
-                return Ok(());
-            }
+        if let Ok(meta) = read_txn.open_table(TIMESERIES_META_TABLE)
+            && meta.get(CATALOG_READY_KEY)?.is_some_and(|v| v.value() == 1)
+        {
+            return Ok(());
         }
     }
 

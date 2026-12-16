@@ -1,6 +1,6 @@
 //! Webhook push target (HTTP POST/PUT).
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -151,13 +151,13 @@ fn validate_webhook_url_with_policy(url_str: &str, allow_loopback: bool) -> Resu
         ));
     }
 
-    if let Ok(ip) = host_unbracketed.parse::<std::net::IpAddr>() {
-        if is_blocked_webhook_ip(&ip, allow_loopback) {
-            return Err(anyhow!(
-                "Webhook URL target IP '{}' is blocked (loopback/link-local/metadata)",
-                ip
-            ));
-        }
+    if let Ok(ip) = host_unbracketed.parse::<std::net::IpAddr>()
+        && is_blocked_webhook_ip(&ip, allow_loopback)
+    {
+        return Err(anyhow!(
+            "Webhook URL target IP '{}' is blocked (loopback/link-local/metadata)",
+            ip
+        ));
     }
 
     Ok(parsed)

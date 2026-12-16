@@ -64,10 +64,10 @@ impl SkillRegistry {
                 registry.load_user_skills_from_dir(&skills_dir);
             }
             let usage_path = skills_dir.join(".usage.json");
-            if let Ok(raw) = std::fs::read_to_string(&usage_path) {
-                if let Ok(parsed) = serde_json::from_str::<HashMap<String, SkillUsageStats>>(&raw) {
-                    *registry.usage.write() = parsed;
-                }
+            if let Ok(raw) = std::fs::read_to_string(&usage_path)
+                && let Ok(parsed) = serde_json::from_str::<HashMap<String, SkillUsageStats>>(&raw)
+            {
+                *registry.usage.write() = parsed;
             }
             registry.usage_path = Some(usage_path);
         }
@@ -565,9 +565,11 @@ mod tests {
             "---\nid: skill-0\nname: Big\n---\n{}",
             "x".repeat(MAX_SKILL_CONTENT_BYTES + 1)
         );
-        assert!(registry
-            .update_user_skill("skill-0", &oversized_update)
-            .is_err());
+        assert!(
+            registry
+                .update_user_skill("skill-0", &oversized_update)
+                .is_err()
+        );
     }
 }
 

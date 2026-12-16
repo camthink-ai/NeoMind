@@ -341,9 +341,11 @@ mod feishu_tests {
                 .is_ok(),
             "pasting the address the console shows must be accepted"
         );
-        assert!(factory
-            .create(&serde_json::json!({ "hook_id": id }))
-            .is_ok());
+        assert!(
+            factory
+                .create(&serde_json::json!({ "hook_id": id }))
+                .is_ok()
+        );
 
         // And it lands on the URL Feishu documents, not on a double-pasted one.
         let parsed = normalize_hook_id(&address).expect("the address parses");
@@ -405,10 +407,12 @@ mod feishu_tests {
         assert!(title.contains("Test Alert"));
         let elements = body["card"]["elements"].as_array().unwrap();
         assert_eq!(elements[0]["tag"], "markdown");
-        assert!(elements[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("Temperature exceeded 80°C"));
+        assert!(
+            elements[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Temperature exceeded 80°C")
+        );
         assert_eq!(elements[1]["tag"], "hr");
         assert_eq!(elements[2]["tag"], "note");
         let note = elements[2]["elements"][0]["content"].as_str().unwrap();
@@ -422,9 +426,11 @@ mod feishu_tests {
     fn lark_url_and_no_secret_echo_on_error() {
         let lark_url = "https://open.larksuite.com/open-apis/bot/v2/hook/lark-hook-123";
         let factory = FeishuChannelFactory;
-        assert!(factory
-            .create(&serde_json::json!({ "hook_id": lark_url }))
-            .is_ok());
+        assert!(
+            factory
+                .create(&serde_json::json!({ "hook_id": lark_url }))
+                .is_ok()
+        );
 
         let parsed = normalize_hook_id(lark_url).unwrap();
         let lark_ch = FeishuChannel::new("lark".to_string(), parsed, None).with_lark(true);

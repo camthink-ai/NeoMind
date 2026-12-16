@@ -5,7 +5,7 @@
 //! `trailing characters at line 1 column N`. Normalize once here so every
 //! domain handler shares the same contract.
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use serde_json::Value;
 
 /// Parse a CLI JSON argument with common quote-wrapping tolerance.
@@ -201,10 +201,10 @@ fn strip_unpaired_edge_quotes(s: &str) -> String {
 }
 
 pub use neomind_core::command_contract::{
+    DomainCommandContract, DomainCommandSideEffect, ExpectedJsonKind, PrimaryJsonSpec,
     core_domain_contracts, domain_action_from_argv, domain_token_index,
     find_domain_command_contract, find_domain_command_contract_for_argv, strip_global_cli_flags,
-    strip_leading_global_cli_flags, DomainCommandContract, DomainCommandSideEffect,
-    ExpectedJsonKind, PrimaryJsonSpec,
+    strip_leading_global_cli_flags,
 };
 
 /// Canonical `(domain, action) -> PrimaryJsonSpec` table shared by structured
@@ -513,7 +513,7 @@ mod tests {
         assert_eq!(spec.flag, "--set");
 
         // With params injected, classify must be Mutating (not bare-config RO).
-        use crate::dispatch::capability::{classify_argv, CliSideEffect};
+        use crate::dispatch::capability::{CliSideEffect, classify_argv};
         let mut with_set = argv.clone();
         with_set.push("--set".to_string());
         with_set.push(r#"{"k":1}"#.to_string());
@@ -642,7 +642,7 @@ mod tests {
     /// 4) `dispatch::capability::classify_argv` side-effect classification.
     #[test]
     fn core_domain_command_contracts_align_with_clap_specs_and_capability() {
-        use crate::dispatch::capability::{classify_argv, CliSideEffect};
+        use crate::dispatch::capability::{CliSideEffect, classify_argv};
         use clap::{CommandFactory, Parser};
 
         let root = crate::dispatch::commands::Args::command();

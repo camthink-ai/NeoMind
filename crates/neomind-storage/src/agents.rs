@@ -1085,15 +1085,14 @@ impl AgentStore {
         // are rejected untouched without stamping prematurely.
         if let Some(stored) = crate::schema::read_version(&db)
             .map_err(|e| Error::Storage(format!("schema version: {e}")))?
+            && stored > crate::schema::AGENTS_SCHEMA_VERSION
         {
-            if stored > crate::schema::AGENTS_SCHEMA_VERSION {
-                return Err(Error::Storage(format!(
-                    "schema version: database schema version {stored} is NEWER than this build supports ({}). \
+            return Err(Error::Storage(format!(
+                "schema version: database schema version {stored} is NEWER than this build supports ({}). \
                      The data was written by a newer NeoMind — upgrade the server instead of rolling back \
                      (opening it now would silently destroy newer-format rows on the next save).",
-                    crate::schema::AGENTS_SCHEMA_VERSION
-                )));
-            }
+                crate::schema::AGENTS_SCHEMA_VERSION
+            )));
         }
 
         // Automatically migrate any residual legacy `agents` table into the
@@ -1386,28 +1385,28 @@ impl AgentStore {
         execution: &AgentExecutionRecord,
         filter: &ExecutionFilter,
     ) -> bool {
-        if let Some(agent_id) = &filter.agent_id {
-            if &execution.agent_id != agent_id {
-                return false;
-            }
+        if let Some(agent_id) = &filter.agent_id
+            && &execution.agent_id != agent_id
+        {
+            return false;
         }
 
-        if let Some(status) = filter.status {
-            if execution.status != status {
-                return false;
-            }
+        if let Some(status) = filter.status
+            && execution.status != status
+        {
+            return false;
         }
 
-        if let Some(start_time) = filter.start_time {
-            if execution.timestamp < start_time {
-                return false;
-            }
+        if let Some(start_time) = filter.start_time
+            && execution.timestamp < start_time
+        {
+            return false;
         }
 
-        if let Some(end_time) = filter.end_time {
-            if execution.timestamp > end_time {
-                return false;
-            }
+        if let Some(end_time) = filter.end_time
+            && execution.timestamp > end_time
+        {
+            return false;
         }
 
         true

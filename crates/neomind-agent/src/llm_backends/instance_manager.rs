@@ -124,10 +124,10 @@ async fn probe_local_endpoint(inst: &LlmBackendInstance) -> bool {
             let base = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
             let url = format!("{base}/health");
             let mut req = client.get(&url);
-            if let Some(ref key) = inst.api_key {
-                if !key.is_empty() {
-                    req = req.bearer_auth(key);
-                }
+            if let Some(ref key) = inst.api_key
+                && !key.is_empty()
+            {
+                req = req.bearer_auth(key);
             }
             match req.send().await {
                 Ok(resp) => resp.status().is_success(),
@@ -382,7 +382,7 @@ impl LlmRuntime for HealthTrackingRuntime {
 use super::backends::create_backend;
 #[cfg(feature = "llamacpp")]
 use super::backends::llamacpp::{LlamaCppConfig, LlamaCppRuntime};
-use super::backends::ollama::{detect_model_context, OllamaConfig, OllamaRuntime};
+use super::backends::ollama::{OllamaConfig, OllamaRuntime, detect_model_context};
 
 /// Honor an explicitly configured backend `max_context` (anything other than
 /// unset `0` or the constructor default `4_096`) while capping against the
@@ -1477,11 +1477,11 @@ impl LlmBackendInstanceManager {
 
         // Set active ONLY if no active backend exists — never steal active status
         // from a user-configured backend.
-        if self.get_active_instance().is_none() {
-            if let Err(e) = self.set_active(&id).await {
-                tracing::warn!(error = %e, id = %id, "llama.cpp auto-register: failed to set active");
-                return;
-            }
+        if self.get_active_instance().is_none()
+            && let Err(e) = self.set_active(&id).await
+        {
+            tracing::warn!(error = %e, id = %id, "llama.cpp auto-register: failed to set active");
+            return;
         }
 
         tracing::info!(id = %id, endpoint = %endpoint, "Auto-registered llama.cpp backend");
@@ -2294,12 +2294,16 @@ mod tests {
     #[serial_test::serial]
     async fn test_auto_register_llamacpp_skips_when_unreachable() {
         let manager = LlmBackendInstanceManager::new(test_store("skips-unreach"));
-        std::env::set_var(
-            "NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT",
-            "http://127.0.0.1:9",
-        ); // refused
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe {
+            std::env::set_var(
+                "NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT",
+                "http://127.0.0.1:9",
+            )
+        }; // refused
         manager.auto_register_llamacpp().await;
-        std::env::remove_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT") };
         assert!(
             manager.list_instances().is_empty(),
             "unreachable server must not create a backend"
@@ -2319,12 +2323,16 @@ mod tests {
             ))
             .await
             .unwrap();
-        std::env::set_var(
-            "NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT",
-            "http://127.0.0.1:9",
-        );
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe {
+            std::env::set_var(
+                "NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT",
+                "http://127.0.0.1:9",
+            )
+        };
         manager.auto_register_llamacpp().await;
-        std::env::remove_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT") };
         assert_eq!(
             manager.list_instances().len(),
             1,
@@ -2337,9 +2345,11 @@ mod tests {
     #[serial_test::serial]
     async fn test_auto_register_llamacpp_opt_out_with_empty_endpoint() {
         let manager = LlmBackendInstanceManager::new(test_store("opt-out"));
-        std::env::set_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT", ""); // empty → opt out
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT", "") }; // empty → opt out
         manager.auto_register_llamacpp().await;
-        std::env::remove_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT") };
         assert!(manager.list_instances().is_empty());
     }
 
@@ -2373,12 +2383,16 @@ mod tests {
         });
 
         let manager = LlmBackendInstanceManager::new(test_store("auto-reg"));
-        std::env::set_var(
-            "NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT",
-            format!("http://{}", addr),
-        );
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe {
+            std::env::set_var(
+                "NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT",
+                format!("http://{}", addr),
+            )
+        };
         manager.auto_register_llamacpp().await;
-        std::env::remove_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_LLAMACPP_AUTOREGISTER_ENDPOINT") };
         server.abort();
 
         let instances = manager.list_instances();

@@ -5,12 +5,12 @@
 //! receive count stays 1 and the delivery is `OutcomeUnknown`.
 //! This is **not** an OS process kill; a hard-kill gate is optional follow-up.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use neomind_ai_agent::input::{CountingSourcePort, InputPipeline};
-use neomind_ai_agent::model::{daily_brief_draft, ControlledAction, DeliveryState, NotifyPolicy};
+use neomind_ai_agent::model::{ControlledAction, DeliveryState, NotifyPolicy, daily_brief_draft};
 use neomind_ai_agent::persist::DurableAgentStore;
 use neomind_ai_agent::ports::{
     FixedClock, LocalBriefLlm, NotifyPort, SideEffectPort, SideEffectReceipt, SourceReadResult,
@@ -18,8 +18,8 @@ use neomind_ai_agent::ports::{
 use neomind_ai_agent::runner::SinglePassRunner;
 use neomind_ai_agent::service::{AgentApplicationService, NotifyCounter, WriteCounter};
 use neomind_ai_agent::side_effects::{Notifier, SideEffectBoundary};
-use neomind_storage::agent_store::{AgentRecordStore, DeliveryState as StorageDeliveryState};
 use neomind_storage::AgentStore;
+use neomind_storage::agent_store::{AgentRecordStore, DeliveryState as StorageDeliveryState};
 
 /// Counts accepts, signals the test, then hangs so the task can be aborted.
 struct AcceptThenHang {
@@ -285,8 +285,9 @@ fn with_store_save_execution_mirrors_without_mirror_after_run() {
         .get_execution("exec-pre")
         .unwrap()
         .expect("mirrored");
-    assert!(row
-        .deliveries
-        .iter()
-        .any(|d| matches!(d.state, StorageDeliveryState::IntentPending)));
+    assert!(
+        row.deliveries
+            .iter()
+            .any(|d| matches!(d.state, StorageDeliveryState::IntentPending))
+    );
 }

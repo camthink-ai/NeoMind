@@ -92,6 +92,7 @@ pub(super) struct ReactTurnState {
     pub(super) status_poll_progress_rounds: usize,
     pub(super) narration_nudge_pending: Option<String>,
     pub(super) foreshadow_continues: usize,
+    pub(super) post_failure_foreshadow_continues: usize,
     pub(super) consecutive_foreshadow_stalls: usize,
     pub(super) transient_guard_assistant: Option<String>,
     pub(super) no_execution_requested: bool,
@@ -106,6 +107,10 @@ pub(super) struct ReactTurnState {
     pub(super) long_thinking_warned: bool,
     pub(super) round_new_calls: usize,
     pub(super) guide_recovery_this_round: bool,
+    pub(super) consecutive_same_file_write: Option<(String, usize)>,
+    pub(super) unverified_edited_file: Option<String>,
+    pub(super) unverified_edit_nudges: usize,
+    pub(super) had_shell_failure_before_edit: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,6 +202,9 @@ pub(super) async fn init_turn_state(
         let st = internal_state.read().await;
         let mut bb =
             crate::tool_graph::EntityBlackboard::begin_turn_from(&st.tool_graph_blackboard);
+        bb.platform_intent_seen |= crate::tool_graph::has_platform_domain_cue(&user_message);
+        bb.platform_intent_persisted |=
+            crate::tool_graph::has_explicit_session_platform_cue(&user_message);
         let call_site_turn_u32 = u32::try_from(call_site_turn).unwrap_or(u32::MAX);
         bb.current_turn = call_site_turn_u32;
         bb.enforce_host_confirm_turn_scope = true;
@@ -222,8 +230,36 @@ pub(super) async fn init_turn_state(
         neomind_storage::AgentDefaults::get().chat_turn_timeout_secs,
     );
     let turn_started_at = Instant::now();
-    let all_round_tool_results: Vec<(String, String)> = Vec::new();
-    let has_unrecovered_tool_failure = false;
+    let mut all_round_tool_results: Vec<(String, String)> = Vec::new();
+    let mut has_unrecovered_tool_failure = false;
+    {
+        // On idle auto-continuation (Path B), `st.memory` ends directly with
+        // `[assistant(bg_*), tool(bg_*)]` and no trailing user message. Seed
+        // this turn's result/failure trackers from those injected results so
+        // backend-error or forced-summary fallbacks include `bg_*` accurately.
+        let st = internal_state.read().await;
+        let bg_floor = super::turn_prep::prior_len_excluding_unanswered_bg_results(
+            &st.memory,
+            st.memory.len(),
+        );
+        if bg_floor < st.memory.len() {
+            for msg in &st.memory[bg_floor..] {
+                if msg.role == "tool" {
+                    let tool_name = msg
+                        .tool_call_name
+                        .clone()
+                        .unwrap_or_else(|| "shell".to_string());
+                    all_round_tool_results.push((tool_name, msg.content.to_string()));
+                    if serde_json::from_str::<serde_json::Value>(msg.content.as_ref())
+                        .ok()
+                        .is_some_and(|v| v.get("exit_code").and_then(|c| c.as_i64()) != Some(0))
+                    {
+                        has_unrecovered_tool_failure = true;
+                    }
+                }
+            }
+        }
+    }
     let last_round_had_failed_tool_call = false;
     let recent_failed_tool_calls: usize = 0;
     let seen_tool_sigs: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -270,6 +306,7 @@ pub(super) async fn init_turn_state(
     let status_poll_progress_rounds: usize = 0;
     let narration_nudge_pending: Option<String> = None;
     let foreshadow_continues = 0usize;
+    let post_failure_foreshadow_continues = 0usize;
     let consecutive_foreshadow_stalls = 0usize;
     let transient_guard_assistant: Option<String> = None;
     let no_execution_requested = crate::agent::user_requested_no_execution(&user_message)
@@ -398,6 +435,7 @@ pub(super) async fn init_turn_state(
         status_poll_progress_rounds,
         narration_nudge_pending,
         foreshadow_continues,
+        post_failure_foreshadow_continues,
         consecutive_foreshadow_stalls,
         transient_guard_assistant,
         no_execution_requested,
@@ -412,6 +450,10 @@ pub(super) async fn init_turn_state(
         long_thinking_warned: false,
         round_new_calls: 0,
         guide_recovery_this_round: false,
+        consecutive_same_file_write: None,
+        unverified_edited_file: None,
+        unverified_edit_nudges: 0,
+        had_shell_failure_before_edit: false,
     };
     (rt, initial_events)
 }

@@ -546,10 +546,10 @@ impl AgentRecordStore {
                 let row_opt = serde_json::from_slice::<AgentExecutionRow>(raw)
                     .ok()
                     .or_else(|| legacy_execution_to_row(raw));
-                if let Some(row) = row_opt {
-                    if row.agent_id == id {
-                        exec_ids.push(k.value().to_string());
-                    }
+                if let Some(row) = row_opt
+                    && row.agent_id == id
+                {
+                    exec_ids.push(k.value().to_string());
                 }
             }
             for exec_id in exec_ids {
@@ -1067,10 +1067,10 @@ impl AgentRecordStore {
                 .map_err(|e| Error::Serialization(e.to_string()))?,
             None => Vec::new(),
         };
-        if let Some(limit) = limit {
-            if msgs.len() > limit {
-                return Ok(msgs[msgs.len() - limit..].to_vec());
-            }
+        if let Some(limit) = limit
+            && msgs.len() > limit
+        {
+            return Ok(msgs[msgs.len() - limit..].to_vec());
         }
         Ok(msgs)
     }
@@ -1550,9 +1550,11 @@ mod tests {
     #[test]
     fn agent_record_store_user_messages_and_journal_roundtrip() {
         let store = AgentRecordStore::memory().unwrap();
-        assert!(store
-            .add_user_message("ghost", "hi".into(), None, 50)
-            .is_err());
+        assert!(
+            store
+                .add_user_message("ghost", "hi".into(), None, 50)
+                .is_err()
+        );
         assert!(store.get_user_messages_checked("ghost", None).is_err());
 
         store.save_spec(&sample_spec("u1")).unwrap();
@@ -1575,10 +1577,12 @@ mod tests {
         assert!(store.delete_user_message("u1", &m2.id).unwrap());
         assert!(!store.delete_user_message("u1", &m2.id).unwrap());
         assert_eq!(store.clear_user_messages("u1").unwrap(), 1);
-        assert!(store
-            .get_user_messages_checked("u1", None)
-            .unwrap()
-            .is_empty());
+        assert!(
+            store
+                .get_user_messages_checked("u1", None)
+                .unwrap()
+                .is_empty()
+        );
 
         let rec = crate::agents::ExecutionRecord {
             timestamp: 100,
@@ -1702,10 +1706,12 @@ mod tests {
 
         // Deleting agt-legacy must remove both v2-1 and leg-1 while leaving leg-2 intact.
         assert!(store.delete_agent_rows("agt-legacy").unwrap());
-        assert!(store
-            .list_formal_executions("agt-legacy")
-            .unwrap()
-            .is_empty());
+        assert!(
+            store
+                .list_formal_executions("agt-legacy")
+                .unwrap()
+                .is_empty()
+        );
         assert!(store.get_execution("leg-1").unwrap().is_none());
         assert!(store.get_execution("v2-1").unwrap().is_none());
         assert!(store.get_execution("leg-2").unwrap().is_some());

@@ -10,18 +10,18 @@
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use base64::Engine;
 use futures::{SinkExt, StreamExt};
 use image::{
+    DynamicImage, ImageEncoder, RgbImage, RgbaImage,
     codecs::{
         jpeg::JpegEncoder,
         png::{CompressionType, FilterType as PngFilterType, PngEncoder},
     },
     imageops::{self, FilterType},
-    DynamicImage, ImageEncoder, RgbImage, RgbaImage,
 };
 use neomind_storage::dashboards::{Dashboard, SharePermissions, ShareToken};
 use serde::Deserialize;
@@ -32,18 +32,18 @@ use std::{
     path::{Path as FsPath, PathBuf},
     process::Stdio,
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
-use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message as WsMessage};
+use tokio_tungstenite::tungstenite::{Message as WsMessage, protocol::WebSocketConfig};
 
 use crate::{
     handlers::{
-        dashboards::{resolve_dashboard, validate_share_token},
         ServerState,
+        dashboards::{resolve_dashboard, validate_share_token},
     },
     models::error::ErrorResponse,
     rate_limit::{RateLimitConfig, RateLimitExceeded, RateLimiter},
@@ -428,11 +428,11 @@ pub async fn get_shared_dashboard_snapshot_handler(
         Err(e) => return e.into_response(),
     };
 
-    if let Some(exp) = share.expires_at {
-        if chrono::Utc::now().timestamp() > exp {
-            return ErrorResponse::new("GONE", "This share link has expired", StatusCode::GONE)
-                .into_response();
-        }
+    if let Some(exp) = share.expires_at
+        && chrono::Utc::now().timestamp() > exp
+    {
+        return ErrorResponse::new("GONE", "This share link has expired", StatusCode::GONE)
+            .into_response();
     }
 
     let dashboard = match state.dashboard_store.load(&share.dashboard_id) {
@@ -537,10 +537,8 @@ async fn render_and_serve_dashboard_snapshot(
     );
 
     let bypass_cache = query.nocache.unwrap_or(false);
-    if !bypass_cache {
-        if let Some(cached) = cached_snapshot_response(&cache_key, req_headers) {
-            return cached;
-        }
+    if !bypass_cache && let Some(cached) = cached_snapshot_response(&cache_key, req_headers) {
+        return cached;
     }
 
     let Some(browser_path) = find_headless_browser() else {
@@ -566,10 +564,8 @@ async fn render_and_serve_dashboard_snapshot(
     // A request that waited for a slot may have been overtaken by an identical render
     // (same cache key, e.g. every viewer of a popular image at cache expiry): serve
     // that result instead of launching another browser for it.
-    if !bypass_cache {
-        if let Some(cached) = cached_snapshot_response(&cache_key, req_headers) {
-            return cached;
-        }
+    if !bypass_cache && let Some(cached) = cached_snapshot_response(&cache_key, req_headers) {
+        return cached;
     }
 
     if let Err(e) = snapshot_render_limit_exceeded(limiter, limit_key) {
@@ -627,14 +623,13 @@ async fn render_and_serve_dashboard_snapshot(
         let now = Instant::now();
         let mut guard = snapshot_cache().lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|_, v| v.expires_at > now);
-        if guard.len() >= SNAPSHOT_CACHE_MAX_ENTRIES {
-            if let Some(oldest_key) = guard
+        if guard.len() >= SNAPSHOT_CACHE_MAX_ENTRIES
+            && let Some(oldest_key) = guard
                 .iter()
                 .min_by_key(|(_, v)| v.expires_at)
                 .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest_key);
-            }
+        {
+            guard.remove(&oldest_key);
         }
         guard.insert(
             cache_key,
@@ -790,10 +785,10 @@ async fn resolve_snapshot_base_url(req_headers: &HeaderMap) -> String {
     }
 
     for hdr in [header::ORIGIN, header::REFERER] {
-        if let Some(val) = req_headers.get(&hdr).and_then(|v| v.to_str().ok()) {
-            if let Some(origin) = extract_loopback_origin(val) {
-                return origin;
-            }
+        if let Some(val) = req_headers.get(&hdr).and_then(|v| v.to_str().ok())
+            && let Some(origin) = extract_loopback_origin(val)
+        {
+            return origin;
         }
     }
 
@@ -1275,14 +1270,12 @@ async fn wait_for_devtools_port(
                 chrome_stderr_tail(user_data_dir)
             ));
         }
-        if let Ok(raw) = tokio::fs::read_to_string(&port_file).await {
-            if let Some(first_line) = raw.lines().next() {
-                if let Ok(port) = first_line.trim().parse::<u16>() {
-                    if port > 0 {
-                        return Ok(port);
-                    }
-                }
-            }
+        if let Ok(raw) = tokio::fs::read_to_string(&port_file).await
+            && let Some(first_line) = raw.lines().next()
+            && let Ok(port) = first_line.trim().parse::<u16>()
+            && port > 0
+        {
+            return Ok(port);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -2668,9 +2661,11 @@ mod tests {
             image::Rgb([128, 128, 128]),
         ));
         assert_eq!(grey_frame.len(), EK410_FRAME_BYTES);
-        assert!(grey_frame
-            .iter()
-            .all(|&b| matches!(b >> 4, 0x0 | 0x1) && matches!(b & 0x0F, 0x0 | 0x1)));
+        assert!(
+            grey_frame
+                .iter()
+                .all(|&b| matches!(b >> 4, 0x0 | 0x1) && matches!(b & 0x0F, 0x0 | 0x1))
+        );
 
         // 2b. Sky-blue gradient stay blue+white with OKLab wC=12 (no green-ink cast).
         let sky_frame = encode_ek410_native_frame(&image::RgbImage::from_pixel(
@@ -2737,7 +2732,7 @@ mod tests {
 
     #[tokio::test]
     async fn ek410_response_keeps_exact_content_length_through_compression_layer() {
-        use axum::{body::Body, http::Request, routing::get, Router};
+        use axum::{Router, body::Body, http::Request, routing::get};
         use tower::ServiceExt;
 
         let app = Router::new()

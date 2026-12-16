@@ -100,10 +100,10 @@ pub fn snapshot() -> Arc<LlmSourcesSnapshot> {
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some((at, snap)) = slot.as_ref() {
-        if at.elapsed() < SNAPSHOT_TTL {
-            return snap.clone();
-        }
+    if let Some((at, snap)) = slot.as_ref()
+        && at.elapsed() < SNAPSHOT_TTL
+    {
+        return snap.clone();
     }
     let (hf, hf_custom) = resolve(HF_SETTING, HF_ENV, HF_BASE_DEFAULT);
     let (catalog, catalog_custom) =

@@ -373,10 +373,10 @@ impl DeviceRegistryStore {
         // Check if we already have a store for this path
         {
             let singleton = REGISTRY_STORE_SINGLETON.lock();
-            if let Some(store) = singleton.as_ref() {
-                if store.path == path_str {
-                    return Ok(store.clone());
-                }
+            if let Some(store) = singleton.as_ref()
+                && store.path == path_str
+            {
+                return Ok(store.clone());
             }
         }
 
@@ -507,8 +507,8 @@ impl DeviceRegistryStore {
         let write_txn = self.db.begin_write()?;
         let deleted = {
             let mut table = write_txn.open_table(TEMPLATES_TABLE)?;
-            let result = table.remove(device_type)?.is_some();
-            result
+
+            table.remove(device_type)?.is_some()
         };
         write_txn.commit()?;
         Ok(deleted)
@@ -708,46 +708,46 @@ impl DeviceRegistryStore {
             devices_table.insert(device_id, json.as_str())?;
 
             // Update type index if type changed
-            if let Some(old_type) = old_device_type {
-                if old_type != new_device_type {
-                    let mut index_table = write_txn.open_table(TYPE_INDEX_TABLE)?;
+            if let Some(old_type) = old_device_type
+                && old_type != new_device_type
+            {
+                let mut index_table = write_txn.open_table(TYPE_INDEX_TABLE)?;
 
-                    // Remove from old type
-                    let old_type_key = old_type.as_str();
-                    let old_device_ids: Vec<String> = match index_table.get(old_type_key)? {
-                        Some(value) => value
-                            .value()
-                            .split(',')
-                            .filter(|s| !s.is_empty() && *s != device_id)
-                            .map(String::from)
-                            .collect(),
-                        None => Vec::new(),
-                    };
+                // Remove from old type
+                let old_type_key = old_type.as_str();
+                let old_device_ids: Vec<String> = match index_table.get(old_type_key)? {
+                    Some(value) => value
+                        .value()
+                        .split(',')
+                        .filter(|s| !s.is_empty() && *s != device_id)
+                        .map(String::from)
+                        .collect(),
+                    None => Vec::new(),
+                };
 
-                    if old_device_ids.is_empty() {
-                        index_table.remove(old_type_key)?;
-                    } else {
-                        index_table.insert(old_type_key, old_device_ids.join(",").as_str())?;
-                    }
-
-                    // Add to new type
-                    let key = new_device_type.as_str();
-                    let mut device_ids: Vec<String> = match index_table.get(key)? {
-                        Some(value) => value
-                            .value()
-                            .split(',')
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                            .collect(),
-                        None => Vec::new(),
-                    };
-
-                    if !device_ids.contains(&device_id.to_string()) {
-                        device_ids.push(device_id.to_string());
-                    }
-
-                    index_table.insert(key, device_ids.join(",").as_str())?;
+                if old_device_ids.is_empty() {
+                    index_table.remove(old_type_key)?;
+                } else {
+                    index_table.insert(old_type_key, old_device_ids.join(",").as_str())?;
                 }
+
+                // Add to new type
+                let key = new_device_type.as_str();
+                let mut device_ids: Vec<String> = match index_table.get(key)? {
+                    Some(value) => value
+                        .value()
+                        .split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect(),
+                    None => Vec::new(),
+                };
+
+                if !device_ids.contains(&device_id.to_string()) {
+                    device_ids.push(device_id.to_string());
+                }
+
+                index_table.insert(key, device_ids.join(",").as_str())?;
             }
         }
         write_txn.commit()?;
@@ -1275,10 +1275,12 @@ mod tests {
         assert!(ne302.name.contains("NE302") || ne302.name.contains("Edge AI"));
         assert!(!ne302.metrics.is_empty());
         assert!(!ne302.commands.is_empty()); // NE302 shares NE301 capture/sleep commands
-        assert!(ne302
-            .metrics
-            .iter()
-            .any(|m| m.name == "metadata.trigger_type")); // NE302-only field
+        assert!(
+            ne302
+                .metrics
+                .iter()
+                .any(|m| m.name == "metadata.trigger_type")
+        ); // NE302-only field
         assert_eq!(ne302.store_raw, Some(false)); // NE301 parity: skip _raw
         assert!(
             ne302.builtin_version.is_some(),

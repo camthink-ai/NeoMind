@@ -1,6 +1,6 @@
 use super::super::thinking::cleanup_thinking_content;
 use super::super::tool_detect::detect_json_tool_calls;
-use super::super::{next_chunk_or_timeout_or_interrupt, StreamWait};
+use super::super::{StreamWait, next_chunk_or_timeout_or_interrupt};
 use crate::agent::tool_parser::{
     is_degenerate_final_output, parse_tool_calls, remove_tool_calls_from_response,
 };
@@ -43,7 +43,10 @@ pub(super) fn run_stream_phase<'a>(
                     StreamWait::Chunk(Some(item)) => item,
                     // Stream ended (or stalled past max duration) —
                     // fall through to tool-call processing below.
-                    StreamWait::Chunk(None) => break,
+                    StreamWait::Chunk(None) => {
+                        rt.stream = Box::pin(futures::stream::empty());
+                        break;
+                    }
                     StreamWait::Interrupted => {
                         tracing::info!("Stream interrupted by user");
                         {
@@ -82,9 +85,11 @@ pub(super) fn run_stream_phase<'a>(
                     // Just log the timeout and continue to check for tool calls
                     if rt.tool_calls_detected {
                         tracing::debug!("Timeout with tool calls detected, proceeding to execution");
+                        rt.stream = Box::pin(futures::stream::empty());
                         break;
                     } else {
                         yield PhaseItem::Event(AgentEvent::error(format!("Request timeout ({:.1}s elapsed), completing processing...", elapsed.as_secs_f64())));
+                        rt.stream = Box::pin(futures::stream::empty());
                         break;
                     }
                 } else if elapsed > warning_threshold && !rt.timeout_warned {
@@ -223,6 +228,7 @@ pub(super) fn run_stream_phase<'a>(
                                     yield PhaseItem::Event(AgentEvent::warning(
                                         "The model is stuck in a thinking loop — cutting it off and retrying without thinking. / 模型陷入思考循环，正在切断并以禁用思考的方式重试。".to_string()
                                     ));
+                                    rt.stream = Box::pin(futures::stream::empty());
                                     break;
                                 }
                             }
@@ -239,31 +245,30 @@ pub(super) fn run_stream_phase<'a>(
                             let thinking_with_new = rt.thinking_content.as_str();
                             let mut had_tool_calls = false;
 
-                            // Check for XML tool calls in thinking: <tool_calls>...</tool_calls>
-                            if let Some(tool_start) = thinking_with_new.find("<tool_calls>") {
-                                if let Some(rel_end) = thinking_with_new[tool_start..].find("</tool_calls>") {
-                                    let tool_end = tool_start + rel_end;
-                                    let tool_content = thinking_with_new[tool_start..tool_end + 13].to_string();
+                            // Check for XML tool calls in thinking: <tool_calls>...</tool_calls> or <tool_call>...</tool_call>
+                            if let Some((tool_start, _, close_tag)) = find_xml_tool_block_open(thinking_with_new) {
+                                if let Some(rel_end) = thinking_with_new[tool_start..].rfind(close_tag) {
+                                    let tool_end = tool_start + rel_end + close_tag.len();
+                                    let tool_content = thinking_with_new[tool_start..tool_end].to_string();
 
                                     // Parse the tool calls from thinking
-                                    if let Ok((_, calls)) = parse_tool_calls(&tool_content) {
-                                        if !calls.is_empty() {
+                                    if let Ok((_, calls)) = parse_tool_calls(&tool_content)
+                                        && !calls.is_empty() {
                                             rt.tool_calls_detected = true;
                                             rt.tool_calls.extend(calls);
                                             had_tool_calls = true;
                                             // Remove tool calls from thinking content
-                                            rt.thinking_content = format!("{}{}", &thinking_with_new[..tool_start], &thinking_with_new[tool_end + 13..]);
+                                            rt.thinking_content = format!("{}{}", &thinking_with_new[..tool_start], &thinking_with_new[tool_end..]);
                                             // Don't yield tool call XML as thinking content
                                             text_to_yield = String::new();
                                             tracing::debug!("Extracted {} tool calls from thinking content", rt.tool_calls.len());
                                         }
-                                    }
                                 }
                             }
                             // Also check for JSON tool calls in thinking
-                            else if let Some((json_start, tool_json, remaining)) = detect_json_tool_calls(thinking_with_new) {
-                                if let Ok((_, calls)) = parse_tool_calls(&tool_json) {
-                                    if !calls.is_empty() {
+                            else if let Some((json_start, tool_json, remaining)) = detect_json_tool_calls(thinking_with_new)
+                                && let Ok((_, calls)) = parse_tool_calls(&tool_json)
+                                    && !calls.is_empty() {
                                         rt.tool_calls_detected = true;
                                         rt.tool_calls.extend(calls);
                                         had_tool_calls = true;
@@ -273,8 +278,6 @@ pub(super) fn run_stream_phase<'a>(
                                         text_to_yield = String::new();
                                         tracing::debug!("Extracted {} JSON tool calls from thinking content", rt.tool_calls.len());
                                     }
-                                }
-                            }
 
                             // Only yield non-empty thinking content (without tool calls)
                             if !text_to_yield.is_empty() {
@@ -297,6 +300,7 @@ pub(super) fn run_stream_phase<'a>(
                         {
                             tracing::warn!("Content exceeded max length ({}), stopping stream", rt.safeguards.max_content_length);
                             yield PhaseItem::Event(AgentEvent::error("Response too long - content limit reached".to_string()));
+                            rt.stream = Box::pin(futures::stream::empty());
                             break;
                         }
 
@@ -322,12 +326,11 @@ pub(super) fn run_stream_phase<'a>(
                             }
 
                             // Parse the JSON tool calls
-                            if let Ok((_, calls)) = parse_tool_calls(&tool_json) {
-                                if !calls.is_empty() {
+                            if let Ok((_, calls)) = parse_tool_calls(&tool_json)
+                                && !calls.is_empty() {
                                     rt.tool_calls_detected = true;
                                     rt.tool_calls.extend(calls);
                                 }
-                            }
 
                             // Discard remaining content after embedded tool calls.
                             // Models often fabricate tool results after outputting JSON tool calls
@@ -336,8 +339,8 @@ pub(super) fn run_stream_phase<'a>(
                             rt.buffer.clear();
                             rt.yielded_up_to = 0;
                         } else {
-                            // No JSON tool calls detected - check for XML format
-                            if let Some(tool_start) = rt.buffer.find("<tool_calls>") {
+                            // No JSON tool calls detected - check for XML formats (<tool_calls> or <tool_call>)
+                            if let Some((tool_start, _, close_tag)) = find_xml_tool_block_open(&rt.buffer) {
                                 // Only yield content NOT already yielded
                                 if tool_start > rt.yielded_up_to {
                                     let new_content = &rt.buffer[rt.yielded_up_to..tool_start];
@@ -345,57 +348,59 @@ pub(super) fn run_stream_phase<'a>(
                                         rt.content_before_tools.push_str(new_content);
                                         yield PhaseItem::Event(AgentEvent::content(new_content));
                                     }
+                                    rt.yielded_up_to = tool_start;
                                 }
                                 let before_tool = &rt.buffer[..tool_start];
                                 if before_tool.len() > rt.content_before_tools.len() {
                                     rt.content_before_tools = before_tool.to_string();
                                 }
 
-                                if let Some(rel_end) = rt.buffer[tool_start..].find("</tool_calls>") {
-                                    let tool_end = tool_start + rel_end;
-                                    let tool_content = rt.buffer[tool_start..tool_end + 13].to_string();
+                                if let Some(rel_end) = rt.buffer[tool_start..].rfind(close_tag) {
+                                    let tool_end = tool_start + rel_end + close_tag.len();
+                                    let tool_content = rt.buffer[tool_start..tool_end].to_string();
                                     // Discard remaining content after XML tool calls (same reason as JSON)
                                     rt.buffer.clear();
                                     rt.yielded_up_to = 0;
 
-                                    if let Ok((_, calls)) = parse_tool_calls(&tool_content) {
-                                        if !calls.is_empty() {
+                                    if let Ok((_, calls)) = parse_tool_calls(&tool_content)
+                                        && !calls.is_empty() {
                                             rt.tool_calls_detected = true;
                                             rt.tool_calls.extend(calls);
                                         }
-                                    }
                                 }
                             } else {
-                                // Check if buffer might contain the START of a JSON tool call.
-                                // Hold back suspicious content to prevent partial JSON
-                                // from being yielded before the full JSON is detected.
-                                let might_be_json_start = rt.buffer.ends_with("[{")
+                                // Check if buffer might contain the START of a JSON or XML tool call.
+                                // Hold back suspicious content to prevent partial JSON/XML
+                                // from being yielded before the full call is detected.
+                                let xml_prefix_pos = partial_xml_tool_prefix_pos(&rt.buffer[rt.yielded_up_to..])
+                                    .map(|rel| rt.yielded_up_to + rel);
+                                let might_be_tool_start = rt.buffer.ends_with("[{")
                                     || rt.buffer.ends_with("{\"")
                                     || rt.buffer.ends_with("\"name\"")
                                     || rt.buffer.ends_with("```")
                                     || rt.buffer.ends_with("```json")
                                     || (rt.buffer.contains("[{\"name") && !rt.buffer.contains("]}"))
                                     || (rt.buffer.contains("{\"name\"") && !rt.buffer.contains("}]}"))
+                                    || xml_prefix_pos.is_some()
                                     // Nudge/redirect round: the model was ordered to
                                     // answer with a JSON array — a leading `[` is
                                     // suspicious even before anything else arrives.
                                     || (rt.round_forces_tool_array_guard
                                         && rt.buffer.trim_start().starts_with('['));
 
-                                if might_be_json_start {
+                                if might_be_tool_start {
                                     // Don't yield yet — wait for more chunks to determine
-                                    // if this is a tool call JSON or normal text.
+                                    // if this is a tool call or normal text.
                                     // Find the earliest suspicious position
                                     let suspicious_pos = {
                                         let mut pos = rt.buffer.len();
                                         if let Some(p) = rt.buffer.rfind("[{") { pos = pos.min(p); }
                                         if let Some(p) = rt.buffer.rfind("{\"") { pos = pos.min(p); }
                                         if let Some(p) = rt.buffer.rfind("```") { pos = pos.min(p); }
+                                        if let Some(p) = xml_prefix_pos { pos = pos.min(p); }
                                         if rt.round_forces_tool_array_guard
                                             && rt.buffer.trim_start().starts_with('[')
-                                        {
-                                            if let Some(p) = rt.buffer.find('[') { pos = pos.min(p); }
-                                        }
+                                            && let Some(p) = rt.buffer.find('[') { pos = pos.min(p); }
                                         pos
                                     };
                                     if suspicious_pos > rt.yielded_up_to {
@@ -406,9 +411,10 @@ pub(super) fn run_stream_phase<'a>(
                                         }
                                         rt.yielded_up_to = suspicious_pos;
                                     }
-                                } else if !text.is_empty() {
-                                    // Safe to yield — no JSON pattern detected
-                                    yield PhaseItem::Event(AgentEvent::content(text.clone()));
+                                } else if rt.yielded_up_to < rt.buffer.len() {
+                                    // Safe to yield all un-yielded bytes — no JSON/XML pattern detected
+                                    let safe_content = &rt.buffer[rt.yielded_up_to..];
+                                    yield PhaseItem::Event(AgentEvent::content(safe_content));
                                     rt.yielded_up_to = rt.buffer.len();
                                 }
                                 if !rt.tool_calls_detected
@@ -557,6 +563,7 @@ pub(super) fn run_stream_phase<'a>(
                 truncation_retries: rt.truncation_retries,
                 max_truncation_retries: 1,
                 foreshadow_continues: rt.foreshadow_continues,
+                post_failure_foreshadow_continues: rt.post_failure_foreshadow_continues,
                 max_foreshadow_continues: FORESHADOW_CONTINUE_MAX,
                 consecutive_foreshadow_stalls: rt.consecutive_foreshadow_stalls,
                 forced_continue_max: FORCED_CONTINUE_MAX,
@@ -566,7 +573,7 @@ pub(super) fn run_stream_phase<'a>(
                 no_execution_requested: rt.no_execution_requested,
                 greeting_input: rt.greeting_input,
                 native_tools: rt.llm_interface.supports_native_tools().await,
-                prefers_chinese: crate::agent::text_prefers_chinese(&rt.user_message),
+                prefers_chinese: rt.session_prefers_chinese,
                 task_state_primary_signal: true,
             };
             if saw_finish_length && !rt.tool_calls_detected {
@@ -605,18 +612,17 @@ pub(super) fn run_stream_phase<'a>(
             // and should be discarded (it will not be displayed).
             if !rt.tool_calls_detected && rt.yielded_up_to < rt.buffer.len() {
                 let remaining = &rt.buffer[rt.yielded_up_to..];
-                // Filter out incomplete tool call JSON patterns that leaked through
+                // Filter out incomplete JSON or XML tool-call tails that leaked through
                 // (happens when LLM hits max_tokens mid-tool-call or stream ends abruptly)
-                let should_suppress = (remaining.trim_start().starts_with('[')
-                    && (remaining.contains("\"name\"") || remaining.contains("\"arguments\""))
-                    && !remaining.trim_end().ends_with(']'))
+                let incomplete_tool_tail = is_incomplete_tool_tail(remaining);
+                let should_suppress = incomplete_tool_tail
                     || (rt.round_is_nudge && is_degenerate_final_output(remaining));
                 if !remaining.is_empty() && !should_suppress {
                     rt.content_before_tools.push_str(remaining);
                     yield PhaseItem::Event(AgentEvent::content(remaining));
-                } else if should_suppress && !(rt.round_is_nudge && is_degenerate_final_output(remaining)) {
+                } else if incomplete_tool_tail {
                     tracing::warn!(
-                        "Detected incomplete tool call JSON ({} chars) — LLM stopped mid-output. \
+                        "Detected incomplete tool call tail ({} chars) — LLM stopped mid-output. \
                          Will trigger summary to guide next step.",
                         remaining.len()
                     );
@@ -628,4 +634,109 @@ pub(super) fn run_stream_phase<'a>(
 
         yield PhaseItem::Done(StreamPhaseOutcome::Proceed);
     })
+}
+
+pub(super) fn find_xml_tool_block_open(s: &str) -> Option<(usize, &'static str, &'static str)> {
+    match (s.find("<tool_calls>"), s.find("<tool_call>")) {
+        (Some(a), Some(b)) if a <= b => Some((a, "<tool_calls>", "</tool_calls>")),
+        (Some(_), Some(b)) => Some((b, "<tool_call>", "</tool_call>")),
+        (Some(a), None) => Some((a, "<tool_calls>", "</tool_calls>")),
+        (None, Some(b)) => Some((b, "<tool_call>", "</tool_call>")),
+        (None, None) => None,
+    }
+}
+
+pub(super) fn partial_xml_tool_prefix_pos(unyielded: &str) -> Option<usize> {
+    let pos = unyielded.rfind('<')?;
+    let tail = &unyielded[pos..];
+    if "<tool_call>".starts_with(tail) || "<tool_calls>".starts_with(tail) {
+        Some(pos)
+    } else {
+        None
+    }
+}
+
+/// Incremental streaming filter for tool-free summary streams so raw XML
+/// tool calls emitted by small models (`<tool_call>...</tool_call>`,
+/// `<tool_calls>...</tool_calls>`) never leak onto WebSocket `Content` events.
+#[derive(Default)]
+pub(super) struct XmlToolStreamFilter {
+    buf: String,
+    inside_close_tag: Option<&'static str>,
+}
+
+impl XmlToolStreamFilter {
+    pub(super) fn push(&mut self, chunk: &str) -> String {
+        if chunk.is_empty() && self.buf.is_empty() {
+            return String::new();
+        }
+        self.buf.push_str(chunk);
+        let mut out = String::new();
+        loop {
+            if let Some(close_tag) = self.inside_close_tag {
+                if let Some(end_idx) = self.buf.find(close_tag) {
+                    let drop_through = end_idx + close_tag.len();
+                    self.buf.drain(..drop_through);
+                    self.inside_close_tag = None;
+                    continue;
+                }
+                let keep = close_tag.len().saturating_sub(1);
+                if self.buf.len() > keep {
+                    let mut cut = self.buf.len() - keep;
+                    while cut < self.buf.len() && !self.buf.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    self.buf.drain(..cut);
+                }
+                break;
+            }
+
+            if let Some((start, open_tag, close_tag)) = find_xml_tool_block_open(&self.buf) {
+                if start > 0 {
+                    out.push_str(&self.buf[..start]);
+                }
+                self.buf.drain(..start + open_tag.len());
+                self.inside_close_tag = Some(close_tag);
+                continue;
+            }
+
+            if let Some(prefix_pos) = partial_xml_tool_prefix_pos(&self.buf) {
+                if prefix_pos > 0 {
+                    out.push_str(&self.buf[..prefix_pos]);
+                    self.buf.drain(..prefix_pos);
+                }
+                break;
+            }
+
+            out.push_str(&self.buf);
+            self.buf.clear();
+            break;
+        }
+        out
+    }
+
+    /// Flush any safe buffered text at EOF. Any `>= 2`-byte `<tool_call>`/`<tool_calls>`
+    /// prefix or unclosed XML tool block is intentionally dropped as a truncated tag tail
+    /// (whereas lone `<` and normal comparisons like `x < 5` are preserved).
+    pub(super) fn flush(&mut self) -> String {
+        if self.inside_close_tag.is_some() {
+            self.buf.clear();
+            return String::new();
+        }
+        if self.buf.len() >= 2 && partial_xml_tool_prefix_pos(&self.buf) == Some(0) {
+            self.buf.clear();
+            return String::new();
+        }
+        std::mem::take(&mut self.buf)
+    }
+}
+
+pub(super) fn is_incomplete_tool_tail(remaining: &str) -> bool {
+    let trimmed_start = remaining.trim_start();
+    let json_tail = trimmed_start.starts_with('[')
+        && (remaining.contains("\"name\"") || remaining.contains("\"arguments\""))
+        && !remaining.trim_end().ends_with(']');
+    let xml_tail = find_xml_tool_block_open(remaining).is_some()
+        || (trimmed_start.len() >= 2 && partial_xml_tool_prefix_pos(trimmed_start) == Some(0));
+    json_tail || xml_tail
 }

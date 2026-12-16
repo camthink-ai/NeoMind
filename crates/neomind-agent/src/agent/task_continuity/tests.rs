@@ -474,9 +474,10 @@ fn continue_keeps_corrected_constraints_and_blocks_push() {
     });
     assert_eq!(s.content.as_deref(), Some("晴"));
     assert_eq!(s.method, Some(ExecutionMethod::DeviceNativeCommand));
-    assert!(s
-        .excluded_routes
-        .contains(&ExcludedRoute::NotificationOrWebhook));
+    assert!(
+        s.excluded_routes
+            .contains(&ExcludedRoute::NotificationOrWebhook)
+    );
 
     s.note_user_turn();
     s.apply_directive(TaskDirective::Continue);
@@ -484,9 +485,10 @@ fn continue_keeps_corrected_constraints_and_blocks_push() {
     assert_eq!(s.object.as_deref(), Some("cam-1"));
     assert_eq!(s.content.as_deref(), Some("晴"));
     assert_eq!(s.method, Some(ExecutionMethod::DeviceNativeCommand));
-    assert!(s
-        .excluded_routes
-        .contains(&ExcludedRoute::NotificationOrWebhook));
+    assert!(
+        s.excluded_routes
+            .contains(&ExcludedRoute::NotificationOrWebhook)
+    );
 
     let prompt = s.to_prompt_section().expect("prompt");
     assert!(prompt.contains("Constraints"));
@@ -809,7 +811,27 @@ fn g3_identical_rounds_halt_is_not_success() {
 fn status_poll_helper_recognizes_common_signatures() {
     assert!(looks_like_status_poll("shell|neomind device status"));
     assert!(looks_like_status_poll("shell|list"));
+    assert!(looks_like_status_poll("device|get"));
     assert!(!looks_like_status_poll("shell|render_text --device EK410"));
+    assert!(!looks_like_status_poll(
+        "file_write|/Users/foo/Library/Application Support/com.neomind.neomind/data/port22_listener.py"
+    ));
+    assert!(!looks_like_status_poll(
+        "shell|python3 \"$NEOMIND_DATA_DIR/port22_listener.py\" --listen 22 --check"
+    ));
+    assert!(!looks_like_status_poll(
+        "shell|neomind transform create --name list"
+    ));
+    assert!(looks_like_status_poll(
+        r#"task|{"action":"wait","task_id":"t1","until":"127.0.0.1:8080"}"#
+    ));
+    assert!(looks_like_status_poll(
+        r#"task|{"action":"status","task_id":"t1"}"#
+    ));
+    assert!(looks_like_status_poll(r#"task|{"action":"list"}"#));
+    assert!(!looks_like_status_poll(
+        r#"task|{"action":"stop","task_id":"t1"}"#
+    ));
 }
 
 #[test]
@@ -997,9 +1019,10 @@ fn queued_dispatch_allows_sent_not_physical_or_screen_claim() {
         Some(GoalEvidenceLevel::CommandDispatched)
     );
     assert!(s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_ok());
-    assert!(s
-        .evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-        .is_err());
+    assert!(
+        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
+            .is_err()
+    );
     // Completing as "screen refreshed" must fail; completing after dispatch OK.
     assert!(!s.complete_with_evidence("screen-refreshed"));
     assert_eq!(s.status, TaskStatus::Active);
@@ -1097,9 +1120,10 @@ fn delivery_note_negation_text_does_not_raise_physical() {
         s.current_goal_evidence().map(|e| e.level),
         Some(GoalEvidenceLevel::CommandDispatched)
     );
-    assert!(s
-        .evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-        .is_err());
+    assert!(
+        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
+            .is_err()
+    );
 }
 
 #[test]
@@ -1133,9 +1157,10 @@ fn echo_content_prose_does_not_raise_delivery_level() {
             .and_then(|e| e.delivery.as_deref()),
         Some("physical_effect_verified")
     );
-    assert!(s
-        .evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-        .is_err());
+    assert!(
+        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
+            .is_err()
+    );
 }
 
 #[test]
@@ -1168,9 +1193,10 @@ fn unknown_delivery_enum_physical_effect_unverified_stays_lower() {
             .and_then(|e| e.delivery.as_deref()),
         Some("physical_effect_unverified")
     );
-    assert!(s
-        .evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-        .is_err());
+    assert!(
+        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
+            .is_err()
+    );
     assert!(s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_ok());
 }
 
@@ -1197,9 +1223,10 @@ fn later_queued_op_does_not_inherit_prior_physical_evidence() {
         }),
         Some("op-A"),
     );
-    assert!(s
-        .evaluate_goal_claim_for(GoalClaimKind::PhysicalEffect, Some("op-A"))
-        .is_ok());
+    assert!(
+        s.evaluate_goal_claim_for(GoalClaimKind::PhysicalEffect, Some("op-A"))
+            .is_ok()
+    );
 
     // Op B — only queued / adapter_accepted. Must NOT inherit A's physical.
     s.current_operation_id = "op-B".into();
@@ -1229,12 +1256,14 @@ fn later_queued_op_does_not_inherit_prior_physical_evidence() {
     assert!(s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect).is_ok());
     assert!(s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_ok());
     // Per-op: op-B alone still must not look physically verified.
-    assert!(s
-        .evaluate_goal_claim_for(GoalClaimKind::PhysicalEffect, Some("op-B"))
-        .is_err());
-    assert!(s
-        .evaluate_goal_claim_for(GoalClaimKind::PhysicalEffect, Some("op-A"))
-        .is_ok());
+    assert!(
+        s.evaluate_goal_claim_for(GoalClaimKind::PhysicalEffect, Some("op-B"))
+            .is_err()
+    );
+    assert!(
+        s.evaluate_goal_claim_for(GoalClaimKind::PhysicalEffect, Some("op-A"))
+            .is_ok()
+    );
     match s.system_goal_status() {
         SystemGoalStatus::CompleteEligible {
             physical_ok: true,
@@ -1278,9 +1307,10 @@ fn observe_without_explicit_op_id_does_not_raise_write_op_evidence() {
         "implicit current-op fallback must not raise write-op evidence"
     );
     assert!(s.goal_evidences.is_empty());
-    assert!(s
-        .evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-        .is_err());
+    assert!(
+        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
+            .is_err()
+    );
 }
 
 #[test]
@@ -1624,6 +1654,17 @@ fn outcome_is_unknown_detects_timeout_flags() {
     assert!(outcome_is_unknown(&Err(
         crate::toolkit::error::ToolError::Execution("Tool 'shell' timed out after 30s".into())
     )));
+    // Script stderr mentioning per-host/socket connect timeout is NOT an unknown write.
+    let script_connect_timeout = ToolOutput::success(serde_json::json!({
+        "exit_code": 1,
+        "timed_out": false,
+        "stdout": "",
+        "stderr": "warn: 192.168.93.88 connect timeout (1.0s)\nsocket.timeout: timed_probe"
+    }));
+    assert!(
+        !outcome_is_unknown(&Ok(script_connect_timeout)),
+        "host probe connect timeout / socket.timeout in script stderr must stay Failed, not Unknown"
+    );
 }
 
 /// Regression (canceled-mid-effect classification): replay-unsafe cancels
@@ -1737,6 +1778,64 @@ fn timed_out_readonly_host_shell_finalizes_as_failed_not_unknown() {
         OperationStatus::Unknown,
         "mutating shell timeout must remain Unknown"
     );
+}
+
+#[test]
+fn timed_out_local_script_finalizes_as_failed_while_destructive_stays_unknown() {
+    let mut cache = crate::agent::types::LargeDataCache::new();
+    let timed_out = Ok(crate::toolkit::tool::ToolOutput {
+        success: false,
+        data: serde_json::json!({
+            "exit_code": null,
+            "timed_out": true,
+            "stdout": "",
+            "stderr": "Command timed out after 30s"
+        }),
+        error: Some("Command timed out after 30s".into()),
+        metadata: None,
+    });
+
+    for cmd in [
+        "python3 /opt/neomind/data/scan_lan.py",
+        "timeout 60 python3 \"$NEOMIND_DATA_DIR/port22_listener.py\" --check",
+    ] {
+        let mut s = TaskState::default();
+        let turn = s.turn_count;
+        let args = serde_json::json!({ "command": cmd });
+        let fp = write_fingerprint("shell", cmd);
+        let MutatingGateOutcome::Proceed { operation_id } =
+            evaluate_mutating_gate(&mut s, "shell", &args, &fp, None, turn)
+        else {
+            panic!("local script should proceed: {cmd}");
+        };
+        finalize_operation_from_tool_result(&mut s, &mut cache, &operation_id, "shell", &timed_out);
+        assert_eq!(
+            s.operation(&operation_id).unwrap().status,
+            OperationStatus::Failed,
+            "local script timeout must finalize as Failed, not Unknown: {cmd}"
+        );
+    }
+
+    for cmd in [
+        "python3 scan.py && rm -rf /tmp/x",
+        "neomind ext invoke render --device EK410",
+    ] {
+        let mut s = TaskState::default();
+        let turn = s.turn_count;
+        let args = serde_json::json!({ "command": cmd });
+        let fp = write_fingerprint("shell", cmd);
+        let MutatingGateOutcome::Proceed { operation_id } =
+            evaluate_mutating_gate(&mut s, "shell", &args, &fp, None, turn)
+        else {
+            panic!("command should proceed: {cmd}");
+        };
+        finalize_operation_from_tool_result(&mut s, &mut cache, &operation_id, "shell", &timed_out);
+        assert_eq!(
+            s.operation(&operation_id).unwrap().status,
+            OperationStatus::Unknown,
+            "destructive/platform command timeout must remain Unknown: {cmd}"
+        );
+    }
 }
 
 /// Case-c / NM-247: execute canonicalize must not drop the host ticket
@@ -2332,11 +2431,12 @@ async fn successful_write_recovery_reload_skill_ok_write_still_gated() {
     // the completed write gate.
     llm.set_skill_context("weather".into(), "GUIDE RELOADED".into())
         .await;
-    assert!(llm
-        .get_skill_context()
-        .await
-        .unwrap()
-        .contains("GUIDE RELOADED"));
+    assert!(
+        llm.get_skill_context()
+            .await
+            .unwrap()
+            .contains("GUIDE RELOADED")
+    );
     assert!(!state.task_state.may_execute_write(&fp));
     assert_eq!(state.task_state.status, TaskStatus::Active);
 }
@@ -3078,13 +3178,17 @@ fn static_llm_schema_declares_param_only_on_mutating_tools() {
     };
     let mut defs = vec![mk("shell"), mk("web_fetch")];
     inject_new_operation_protocol_for_all_llm_tools(&mut defs);
-    assert!(defs[0].parameters["properties"]
-        .get(NEW_OPERATION_ARG)
-        .is_some());
+    assert!(
+        defs[0].parameters["properties"]
+            .get(NEW_OPERATION_ARG)
+            .is_some()
+    );
     assert_eq!(defs[0].description, "desc", "no description suffix");
-    assert!(defs[1].parameters["properties"]
-        .get(NEW_OPERATION_ARG)
-        .is_none());
+    assert!(
+        defs[1].parameters["properties"]
+            .get(NEW_OPERATION_ARG)
+            .is_none()
+    );
     // Idempotent / byte-stable across calls.
     let snapshot = serde_json::to_string(&defs[0].parameters).unwrap();
     inject_new_operation_protocol_for_all_llm_tools(&mut defs);
@@ -4776,10 +4880,11 @@ fn operation_get_reconciles_unknown_operation_to_succeeded_and_failed() {
     assert_eq!(op.action.as_deref(), Some("control"));
     assert_eq!(op.target.as_deref(), Some("device_a"));
     assert!(s.pending_confirm_requests.is_empty());
-    assert!(s
-        .write_ledger
-        .iter()
-        .any(|w| w.operation_id == op_ok && w.fingerprint == fp_a));
+    assert!(
+        s.write_ledger
+            .iter()
+            .any(|w| w.operation_id == op_ok && w.fingerprint == fp_a)
+    );
     assert!(s.tools_needing_new_operation_protocol().contains("shell"));
 
     // Second op: Unknown -> Failed reconciliation.
@@ -5607,6 +5712,60 @@ fn invalidate_failed_shell_operations_clears_workspace_failures_only() {
 }
 
 #[test]
+fn invalidate_succeeded_workspace_shell_operations_invalidates_all_workspace_scripts_only() {
+    let mut ts = TaskState::default();
+    let target_fp = "shell|python3 \"/var/tmp/proj-a/calc tool.py\" --tag neomind";
+    let entry_fp = "shell|python3 run.py";
+    let cargo_fp = "shell|cargo test";
+    let nm_fp = "shell|neomind device create";
+
+    for (fp, cmd) in [
+        (
+            target_fp,
+            "python3 \"/var/tmp/proj-a/calc tool.py\" --tag neomind",
+        ),
+        (entry_fp, "python3 run.py"),
+        (cargo_fp, "cargo test"),
+        (nm_fp, "neomind device create --name x"),
+    ] {
+        let op_id = ts.begin_new_operation(
+            "shell",
+            None,
+            serde_json::json!({ "command": cmd }).to_string(),
+            Some(fp.to_string()),
+        );
+        if let Some(op) = ts.operation_mut(&op_id) {
+            op.status = OperationStatus::Succeeded;
+            op.result = Some(StructuredResult {
+                success: true,
+                summary: "recorded".into(),
+                body: "{\"exit_code\": 0}".into(),
+                details_ref: None,
+            });
+        }
+    }
+
+    ts.invalidate_succeeded_workspace_shell_operations();
+
+    assert!(matches!(
+        ts.dispatch_mutating_write(target_fp),
+        WriteDispatch::Execute { .. }
+    ));
+    assert!(matches!(
+        ts.dispatch_mutating_write(entry_fp),
+        WriteDispatch::Execute { .. }
+    ));
+    assert!(matches!(
+        ts.dispatch_mutating_write(cargo_fp),
+        WriteDispatch::Execute { .. }
+    ));
+    assert!(matches!(
+        ts.dispatch_mutating_write(nm_fp),
+        WriteDispatch::PreferKnown { .. }
+    ));
+}
+
+#[test]
 fn bulk_delete_confirm_handles_english_gerunds_and_keeps_caveat_guard() {
     assert!(PendingBulkDelete::is_confirm_message(
         "Yes, confirm deleting all of them."
@@ -5696,4 +5855,69 @@ fn complete_operation_succeeded_clears_progress_loop_next_action_only() {
     };
     ts.resume_from_cancelled_for_new_turn();
     assert!(ts.next_action.is_none());
+}
+
+#[test]
+fn release_background_handoff_operation_clears_running_lease_without_locking_prefer_known() {
+    let mut ts = TaskState::default();
+    let owner: StreamOwnerId = "s-bg".to_string();
+    let fp = "shell|python3 \"$NEOMIND_DATA_DIR/scan.py\"";
+    let args = serde_json::json!({ "command": "python3 \"$NEOMIND_DATA_DIR/scan.py\"" });
+    let op_id = match evaluate_mutating_gate(&mut ts, "shell", &args, fp, Some(owner.as_str()), 1) {
+        MutatingGateOutcome::Proceed { operation_id } => operation_id,
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+    assert_eq!(
+        ts.operation(&op_id).unwrap().status,
+        OperationStatus::Running
+    );
+
+    assert!(ts.release_background_handoff_operation(&op_id));
+    assert!(ts.operation(&op_id).is_none());
+    assert!(ts.current_operation_id.is_empty());
+
+    // Stream termination / interrupt afterwards must leave zero Unknown operations,
+    // and re-running the script later must be allowed cleanly.
+    ts.abandon_owned_operations_on_interrupt(&owner, "stream finished after background handoff");
+    assert!(
+        !ts.operations
+            .iter()
+            .any(|op| op.status == OperationStatus::Unknown)
+    );
+    assert!(matches!(
+        ts.dispatch_mutating_write(fp),
+        WriteDispatch::Execute { .. }
+    ));
+}
+
+#[test]
+fn finalize_operation_preserves_stderr_diagnostic_line_when_outer_error_is_none() {
+    let mut ts = TaskState::default();
+    let mut cache = crate::agent::types::LargeDataCache::default();
+    let fp = "shell|python3 test_parser.py";
+    let args = serde_json::json!({ "command": "python3 test_parser.py" });
+    let op_id = match evaluate_mutating_gate(&mut ts, "shell", &args, fp, Some("s1"), 1) {
+        MutatingGateOutcome::Proceed { operation_id } => operation_id,
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+
+    let out = crate::toolkit::tool::ToolOutput {
+        success: true,
+        data: serde_json::json!({
+            "exit_code": 1,
+            "stdout": "",
+            "stderr": "Traceback (most recent call last):\n  File \"test_parser.py\", line 7, in <module>\nAssertionError: bad false bool: True\n",
+            "command": "python3 test_parser.py",
+            "timed_out": false
+        }),
+        error: None,
+        metadata: None,
+    };
+    finalize_operation_from_tool_result(&mut ts, &mut cache, &op_id, "shell", &Ok(out));
+    let op = ts.operation(&op_id).unwrap();
+    let summary = &op.result.as_ref().unwrap().summary;
+    assert!(
+        summary.contains("AssertionError: bad false bool: True"),
+        "expected traceback tail error in summary, got: {summary}"
+    );
 }

@@ -173,10 +173,10 @@ impl DataPushStore {
         let mut all = Vec::new();
         for entry in table.iter()? {
             let (_, value) = entry?;
-            if let Ok(l) = serde_json::from_str::<DeliveryLog>(value.value()) {
-                if l.target_id == target_id {
-                    all.push(l);
-                }
+            if let Ok(l) = serde_json::from_str::<DeliveryLog>(value.value())
+                && l.target_id == target_id
+            {
+                all.push(l);
             }
         }
         // LOGS_TABLE is keyed by UUID (not time), so iteration order is
@@ -198,10 +198,10 @@ impl DataPushStore {
             let mut to_remove = Vec::new();
             for entry in table.iter()? {
                 let (key, value) = entry?;
-                if let Ok(l) = serde_json::from_str::<DeliveryLog>(value.value()) {
-                    if predicate(&l) {
-                        to_remove.push(key.value().to_string());
-                    }
+                if let Ok(l) = serde_json::from_str::<DeliveryLog>(value.value())
+                    && predicate(&l)
+                {
+                    to_remove.push(key.value().to_string());
                 }
             }
             let count = to_remove.len();

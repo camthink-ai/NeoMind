@@ -2,6 +2,7 @@
 name = "neomind-devices"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 neomind-core = { path = "../neomind-core" }

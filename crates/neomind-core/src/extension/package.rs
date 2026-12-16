@@ -1855,7 +1855,7 @@ mod install_budget_tests {
         // must trip on the CUMULATIVE total, which is the whole point.
         let mut b = InstallBudget::new();
         let per = 200 * 1024 * 1024 + 1; // exceeds nothing alone? 200MB+1 each
-                                         // 500MB cap / (200MB+1) → third charge must blow the total.
+        // 500MB cap / (200MB+1) → third charge must blow the total.
         assert!(b.charge(200 * 1024 * 1024).is_ok());
         assert!(b.charge(200 * 1024 * 1024).is_ok());
         let err = b.charge(per).unwrap_err().to_string();

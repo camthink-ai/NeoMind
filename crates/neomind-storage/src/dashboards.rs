@@ -651,10 +651,10 @@ impl DashboardStore {
         // Check if we already have a store for this path
         {
             let singleton = DASHBOARD_STORE_SINGLETON.lock();
-            if let Some(store) = singleton.as_ref() {
-                if store.path == path_str {
-                    return Ok(store.clone());
-                }
+            if let Some(store) = singleton.as_ref()
+                && store.path == path_str
+            {
+                return Ok(store.clone());
             }
         }
 
@@ -915,12 +915,11 @@ impl DashboardStore {
         let mut max: i32 = 0;
         for result in table.iter()? {
             let (_key, value) = result?;
-            if let Ok(dashboard) = serde_json::from_slice::<Dashboard>(value.value().as_slice()) {
-                if let Some(order) = dashboard.sort_order {
-                    if order > max {
-                        max = order;
-                    }
-                }
+            if let Ok(dashboard) = serde_json::from_slice::<Dashboard>(value.value().as_slice())
+                && let Some(order) = dashboard.sort_order
+                && order > max
+            {
+                max = order;
             }
         }
         Ok(max)
@@ -1057,10 +1056,10 @@ impl DashboardStore {
         let mut tokens = Vec::new();
         for result in table.iter()? {
             let (_key, value) = result?;
-            if let Ok(share) = serde_json::from_slice::<ShareToken>(value.value().as_slice()) {
-                if share.dashboard_id == dashboard_id {
-                    tokens.push(share);
-                }
+            if let Ok(share) = serde_json::from_slice::<ShareToken>(value.value().as_slice())
+                && share.dashboard_id == dashboard_id
+            {
+                tokens.push(share);
             }
         }
         Ok(tokens)

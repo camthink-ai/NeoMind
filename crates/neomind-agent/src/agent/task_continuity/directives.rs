@@ -132,14 +132,13 @@ pub fn parse_user_directive(text: &str) -> Option<TaskDirective> {
     // "帮我查一下状态是不是正常" never get misclassified as TaskDirective::Correct.
     if t.chars().count() < 80 && !t.ends_with('?') && !t.ends_with('？') {
         let without_q = t.replace("是不是", "");
-        if let Some((_before, after)) = without_q.split_once("不是") {
-            if after.contains("而是")
+        if let Some((_before, after)) = without_q.split_once("不是")
+            && (after.contains("而是")
                 || after.contains("，是")
                 || after.contains(", 是")
-                || after.contains(" 是")
-            {
-                return Some(correct_directive_from_text(t));
-            }
+                || after.contains(" 是"))
+        {
+            return Some(correct_directive_from_text(t));
         }
     }
     // General reject+prefer route correction (zh/en), e.g. "not webhook,

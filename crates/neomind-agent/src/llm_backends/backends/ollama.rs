@@ -301,10 +301,10 @@ impl OllamaRuntime {
                 let mut text = msg.text();
 
                 // Inject tool instructions into system message for models without native tool support
-                if msg.role == MessageRole::System {
-                    if let Some(instructions) = &tool_instructions {
-                        text = format!("{}\n\n{}", text, instructions);
-                    }
+                if msg.role == MessageRole::System
+                    && let Some(instructions) = &tool_instructions
+                {
+                    text = format!("{}\n\n{}", text, instructions);
                 }
 
                 // Extract images from multimodal content
@@ -442,16 +442,15 @@ impl LlmRuntime for OllamaRuntime {
 
     async fn is_available(&self) -> bool {
         // Try to ping Ollama
-        if let Ok(resp) = self
+        match self
             .client
             .get(format!("{}/api/tags", self.config.endpoint))
             .timeout(Duration::from_secs(10))
             .send()
             .await
         {
-            resp.status().is_success()
-        } else {
-            false
+            Ok(resp) => resp.status().is_success(),
+            _ => false,
         }
     }
 
@@ -1117,8 +1116,8 @@ impl LlmRuntime for OllamaRuntime {
                                             // Set a flag to ignore any further thinking/content after tool_calls
                                             // But still process the stream until Ollama sends done=true
                                             println!(
-                                                    "[ollama.rs] Tool calls sent, will continue consuming stream until done=true (ignoring further content)"
-                                                );
+                                                "[ollama.rs] Tool calls sent, will continue consuming stream until done=true (ignoring further content)"
+                                            );
                                             tool_calls_sent = true;
                                             // Don't return here - let the stream continue until done=true
                                             // Continue to the next iteration to process remaining chunks
@@ -1144,10 +1143,10 @@ impl LlmRuntime for OllamaRuntime {
                                             // SAFETY CHECK 1: Total characters limit (hard cutoff)
                                             if total_chars > stream_config.max_total_chars {
                                                 tracing::error!(
-                                                        "[ollama.rs] CRITICAL: Total chars limit reached ({} > {}). Terminating stream to prevent infinite loop.",
-                                                        total_chars,
-                                                        stream_config.max_total_chars
-                                                    );
+                                                    "[ollama.rs] CRITICAL: Total chars limit reached ({} > {}). Terminating stream to prevent infinite loop.",
+                                                    total_chars,
+                                                    stream_config.max_total_chars
+                                                );
                                                 terminate_early_reason = Some(format!(
                                                     "Total output limit reached: {} chars",
                                                     total_chars
@@ -1162,20 +1161,19 @@ impl LlmRuntime for OllamaRuntime {
                                             }
 
                                             // Check if thinking has gone on too long
-                                            if let Some(start) = thinking_start_time {
-                                                if start.elapsed()
+                                            if let Some(start) = thinking_start_time
+                                                && start.elapsed()
                                                     > stream_config.max_thinking_time()
-                                                    && !skip_remaining_thinking
-                                                {
-                                                    tracing::warn!(
-                                                        "[ollama.rs] Thinking timeout ({:?} elapsed, {} chars). Skipping remaining thinking, waiting for content.",
-                                                        start.elapsed(),
-                                                        thinking_chars
-                                                    );
-                                                    // Skip future thinking chunks but continue stream for content
-                                                    skip_remaining_thinking = true;
-                                                    thinking_skip_start = Some(Instant::now());
-                                                }
+                                                && !skip_remaining_thinking
+                                            {
+                                                tracing::warn!(
+                                                    "[ollama.rs] Thinking timeout ({:?} elapsed, {} chars). Skipping remaining thinking, waiting for content.",
+                                                    start.elapsed(),
+                                                    thinking_chars
+                                                );
+                                                // Skip future thinking chunks but continue stream for content
+                                                skip_remaining_thinking = true;
+                                                thinking_skip_start = Some(Instant::now());
                                             }
 
                                             // If thinking was skipped but model keeps producing
@@ -1186,18 +1184,15 @@ impl LlmRuntime for OllamaRuntime {
                                             // outer guard fires. Cut it short so the caller sees
                                             // a fast failure and can recover (e.g. voice-assistant
                                             // FSM returns to LISTENING, user can retry).
-                                            if skip_remaining_thinking {
-                                                if let Some(skip_start) = thinking_skip_start {
-                                                    if skip_start.elapsed()
-                                                        > Duration::from_secs(30)
-                                                    {
-                                                        tracing::warn!(
-                                                                "[ollama.rs] Model still producing thinking 30s after skip. Terminating stream."
-                                                            );
-                                                        terminate_early = true;
-                                                        terminate_early_reason = Some("Thinking timeout - model stuck in thinking loop".to_string());
-                                                    }
-                                                }
+                                            if skip_remaining_thinking
+                                                && let Some(skip_start) = thinking_skip_start
+                                                && skip_start.elapsed() > Duration::from_secs(30)
+                                            {
+                                                tracing::warn!(
+                                                    "[ollama.rs] Model still producing thinking 30s after skip. Terminating stream."
+                                                );
+                                                terminate_early = true;
+                                                terminate_early_reason = Some("Thinking timeout - model stuck in thinking loop".to_string());
                                             }
 
                                             // Detect consecutive identical thinking chunks (model stuck in loop)
@@ -1207,10 +1202,10 @@ impl LlmRuntime for OllamaRuntime {
                                                     > stream_config.max_thinking_loop
                                                 {
                                                     tracing::warn!(
-                                                            "[ollama.rs] Model stuck in thinking loop ({} identical chunks: \"{}\"). Skipping remaining thinking, waiting for content.",
-                                                            consecutive_same_thinking,
-                                                            thinking_content
-                                                        );
+                                                        "[ollama.rs] Model stuck in thinking loop ({} identical chunks: \"{}\"). Skipping remaining thinking, waiting for content.",
+                                                        consecutive_same_thinking,
+                                                        thinking_content
+                                                    );
                                                     // Skip future thinking chunks but continue stream for content
                                                     if !skip_remaining_thinking {
                                                         skip_remaining_thinking = true;
@@ -1225,10 +1220,10 @@ impl LlmRuntime for OllamaRuntime {
                                             // SAFETY CHECK 2: Detect if model is stuck in thinking loop
                                             if thinking_chars > stream_config.max_thinking_chars {
                                                 tracing::warn!(
-                                                        "[ollama.rs] Max thinking chars reached ({} > {}). Skipping remaining thinking chunks, waiting for content.",
-                                                        thinking_chars,
-                                                        stream_config.max_thinking_chars
-                                                    );
+                                                    "[ollama.rs] Max thinking chars reached ({} > {}). Skipping remaining thinking chunks, waiting for content.",
+                                                    thinking_chars,
+                                                    stream_config.max_thinking_chars
+                                                );
                                                 // Skip future thinking chunks but continue stream for content
                                                 if !skip_remaining_thinking {
                                                     skip_remaining_thinking = true;
@@ -1246,16 +1241,12 @@ impl LlmRuntime for OllamaRuntime {
                                             } else {
                                                 // Skip thinking content - model generated it but we don't want it
                                                 tracing::debug!(
-                                                        "Ollama generated thinking (len={}, total_thinking={}) but filtering it out (effort={:?}, model_supports={})",
-                                                        ollama_chunk
-                                                            .message
-                                                            .thinking
-                                                            .chars()
-                                                            .count(),
-                                                        thinking_chars,
-                                                        input.params.thinking_effort,
-                                                        caps.supports_thinking
-                                                    );
+                                                    "Ollama generated thinking (len={}, total_thinking={}) but filtering it out (effort={:?}, model_supports={})",
+                                                    ollama_chunk.message.thinking.chars().count(),
+                                                    thinking_chars,
+                                                    input.params.thinking_effort,
+                                                    caps.supports_thinking
+                                                );
                                                 // Don't send thinking chunks to the client
                                             }
                                         }
@@ -1279,13 +1270,13 @@ impl LlmRuntime for OllamaRuntime {
                                                 total_chars.saturating_sub(thinking_chars);
 
                                             tracing::info!(
-                                                    "✅ LLM stream complete: thinking={} chars, content={} chars, total_chunks={}, prompt_eval={:?}, eval={:?}",
-                                                    thinking_chars,
-                                                    actual_content_len,
-                                                    total_bytes / 300, // Rough chunk count estimate
-                                                    ollama_chunk.prompt_eval_count,
-                                                    ollama_chunk.eval_count
-                                                );
+                                                "✅ LLM stream complete: thinking={} chars, content={} chars, total_chunks={}, prompt_eval={:?}, eval={:?}",
+                                                thinking_chars,
+                                                actual_content_len,
+                                                total_bytes / 300, // Rough chunk count estimate
+                                                ollama_chunk.prompt_eval_count,
+                                                ollama_chunk.eval_count
+                                            );
 
                                             // Emit usage even when 0/MAX so End can
                                             // distinguish invalid meters from missing usage.
@@ -1319,12 +1310,12 @@ impl LlmRuntime for OllamaRuntime {
                                             // that is the line worth reading.
                                             if actual_content_len == 0 && tool_calls_sent {
                                                 tracing::debug!(
-                                                        "Stream ended with tool calls and no prose — the ordinary shape of a tool round"
-                                                    );
+                                                    "Stream ended with tool calls and no prose — the ordinary shape of a tool round"
+                                                );
                                             } else if actual_content_len == 0 {
                                                 tracing::warn!(
-                                                        "⚠️  Stream ended with no content! Token budget may have been exhausted during thinking."
-                                                    );
+                                                    "⚠️  Stream ended with no content! Token budget may have been exhausted during thinking."
+                                                );
                                             }
 
                                             _sent_done = true;
@@ -1578,10 +1569,10 @@ fn request_capabilities(
     self_model: &str,
     model: &str,
 ) -> ModelCapability {
-    if model == self_model {
-        if let Some(caps) = self_override {
-            return caps.clone();
-        }
+    if model == self_model
+        && let Some(caps) = self_override
+    {
+        return caps.clone();
     }
     detect_model_capabilities(model)
 }
@@ -1814,10 +1805,10 @@ impl OllamaShowResponse {
     /// Get the context length
     fn context_length(&self) -> Option<usize> {
         for (key, value) in &self.model_info {
-            if key.ends_with(".context_length") {
-                if let Some(v) = value.as_u64() {
-                    return Some(v as usize);
-                }
+            if key.ends_with(".context_length")
+                && let Some(v) = value.as_u64()
+            {
+                return Some(v as usize);
             }
         }
         None

@@ -13,8 +13,8 @@
 //!   automation subscriber is too slow and events are being missed.
 //! - `neomind_uptime_seconds`, `neomind_build_info` — scrape correlation.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 pub static HTTP_REQUESTS_TOTAL: AtomicU64 = AtomicU64::new(0);

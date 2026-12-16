@@ -248,19 +248,18 @@ fn detect_local_ip() -> String {
     use std::net::IpAddr;
 
     // Try UDP socket trick to find the default-route interface IP
-    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        if socket.connect("8.8.8.8:80").is_ok() {
-            if let Ok(local_addr) = socket.local_addr() {
-                let ip = local_addr.ip();
-                if let IpAddr::V4(ipv4) = ip {
-                    let o = ipv4.octets();
-                    if is_private_ip(o) {
-                        return ip.to_string();
-                    }
-                    // Public IP from default route — return it directly
-                    return ip.to_string();
-                }
+    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0")
+        && socket.connect("8.8.8.8:80").is_ok()
+        && let Ok(local_addr) = socket.local_addr()
+    {
+        let ip = local_addr.ip();
+        if let IpAddr::V4(ipv4) = ip {
+            let o = ipv4.octets();
+            if is_private_ip(o) {
+                return ip.to_string();
             }
+            // Public IP from default route — return it directly
+            return ip.to_string();
         }
     }
 
@@ -689,7 +688,8 @@ mod tests {
         const KEY: &str = "NEOMIND_SERVER_URL";
         let prev = std::env::var(KEY).ok();
         // Start each sub-case from a clean slate.
-        std::env::remove_var(KEY);
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var(KEY) };
 
         // 1. Fallback when nothing else applies: auto-detected LAN IP.
         //    The host varies by machine, so only check the structural shape.
@@ -718,7 +718,8 @@ mod tests {
 
         // 3. Env var wins over both proxy headers and fallback.
         {
-            std::env::set_var(KEY, "https://from-env.example.com");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var(KEY, "https://from-env.example.com") };
             let (url, src) =
                 resolve_server_url(Some(&make_headers(Some("proxy.host"), Some("http"))));
             assert_eq!(url, "https://from-env.example.com");
@@ -727,8 +728,10 @@ mod tests {
 
         // Restore so we don't leak state into other tests.
         match prev {
-            Some(v) => std::env::set_var(KEY, v),
-            None => std::env::remove_var(KEY),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var(KEY, v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var(KEY) },
         }
     }
 
@@ -741,7 +744,8 @@ mod tests {
     fn test_resolve_server_url_host_alone_not_trusted() {
         const KEY: &str = "NEOMIND_SERVER_URL";
         let prev = std::env::var(KEY).ok();
-        std::env::remove_var(KEY);
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var(KEY) };
 
         let (url, src) = resolve_server_url(Some(&make_headers(Some("localhost:9375"), None)));
         assert_eq!(src, ServerUrlSource::Fallback);
@@ -757,8 +761,10 @@ mod tests {
         );
 
         match prev {
-            Some(v) => std::env::set_var(KEY, v),
-            None => std::env::remove_var(KEY),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var(KEY, v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var(KEY) },
         }
     }
 
@@ -768,7 +774,8 @@ mod tests {
     fn test_resolve_server_url_forwarded_host_alone_trusted() {
         const KEY: &str = "NEOMIND_SERVER_URL";
         let prev = std::env::var(KEY).ok();
-        std::env::remove_var(KEY);
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var(KEY) };
 
         let mut h = axum::http::HeaderMap::new();
         h.insert("x-forwarded-host", "example.com".parse().unwrap());
@@ -777,8 +784,10 @@ mod tests {
         assert_eq!(url, "http://example.com");
 
         match prev {
-            Some(v) => std::env::set_var(KEY, v),
-            None => std::env::remove_var(KEY),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var(KEY, v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var(KEY) },
         }
     }
 }

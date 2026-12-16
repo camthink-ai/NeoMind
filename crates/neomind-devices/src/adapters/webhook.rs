@@ -49,7 +49,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{RwLock, broadcast};
 use tracing::{debug, error};
 use tracing::{info, warn};
 
@@ -279,15 +279,15 @@ impl WebhookAdapter {
         }
 
         // Check IP whitelist (if configured)
-        if !self.config.allowed_ips.is_empty() {
-            if let Some(ip) = remote_ip {
-                let ip_str = ip.to_string();
-                if !self.config.allowed_ips.contains(&ip_str) {
-                    return Err(AdapterError::Connection(format!(
-                        "IP {} not in whitelist",
-                        ip_str
-                    )));
-                }
+        if !self.config.allowed_ips.is_empty()
+            && let Some(ip) = remote_ip
+        {
+            let ip_str = ip.to_string();
+            if !self.config.allowed_ips.contains(&ip_str) {
+                return Err(AdapterError::Connection(format!(
+                    "IP {} not in whitelist",
+                    ip_str
+                )));
             }
         }
 
@@ -339,25 +339,24 @@ impl WebhookAdapter {
         self.validate_request(device_id, provided_api_key, remote_ip)?;
 
         let registry = self.device_registry.read().await;
-        if let Some(device) = registry.get_device(device_id) {
-            if let Some(expected) = device
+        if let Some(device) = registry.get_device(device_id)
+            && let Some(expected) = device
                 .connection_config
                 .extra
                 .get("webhook_token")
                 .and_then(|v| v.as_str())
-            {
-                match provided_token {
-                    Some(token) if constant_time_eq(token, expected) => {}
-                    Some(_) => {
-                        return Err(AdapterError::Connection(
-                            "Invalid webhook token".to_string(),
-                        ));
-                    }
-                    None => {
-                        return Err(AdapterError::Connection(
-                            "Webhook token required".to_string(),
-                        ));
-                    }
+        {
+            match provided_token {
+                Some(token) if constant_time_eq(token, expected) => {}
+                Some(_) => {
+                    return Err(AdapterError::Connection(
+                        "Invalid webhook token".to_string(),
+                    ));
+                }
+                None => {
+                    return Err(AdapterError::Connection(
+                        "Webhook token required".to_string(),
+                    ));
                 }
             }
         }
@@ -399,25 +398,24 @@ impl WebhookAdapter {
             .unwrap_or_else(|| "webhook".to_string());
 
         // Verify per-device webhook token (if configured)
-        if let Some(device) = device_info {
-            if let Some(expected) = device
+        if let Some(device) = device_info
+            && let Some(expected) = device
                 .connection_config
                 .extra
                 .get("webhook_token")
                 .and_then(|v| v.as_str())
-            {
-                match provided_token {
-                    Some(token) if constant_time_eq(token, expected) => {}
-                    Some(_) => {
-                        return Err(AdapterError::Connection(
-                            "Invalid webhook token".to_string(),
-                        ));
-                    }
-                    None => {
-                        return Err(AdapterError::Connection(
-                            "Webhook token required".to_string(),
-                        ));
-                    }
+        {
+            match provided_token {
+                Some(token) if constant_time_eq(token, expected) => {}
+                Some(_) => {
+                    return Err(AdapterError::Connection(
+                        "Invalid webhook token".to_string(),
+                    ));
+                }
+                None => {
+                    return Err(AdapterError::Connection(
+                        "Webhook token required".to_string(),
+                    ));
                 }
             }
         }
@@ -519,17 +517,15 @@ impl WebhookAdapter {
         };
 
         // Emit DeviceOnline only on first sighting of a registered device
-        if is_new {
-            if let Some(bus) = &self.event_bus {
-                use neomind_core::NeoMindEvent;
+        if is_new && let Some(bus) = &self.event_bus {
+            use neomind_core::NeoMindEvent;
 
-                bus.publish(NeoMindEvent::DeviceOnline {
-                    device_id: device_id.clone(),
-                    device_type: device_type.clone(),
-                    timestamp,
-                })
-                .await;
-            }
+            bus.publish(NeoMindEvent::DeviceOnline {
+                device_id: device_id.clone(),
+                device_type: device_type.clone(),
+                timestamp,
+            })
+            .await;
         }
 
         // Use UnifiedExtractor for consistent data processing
@@ -1036,13 +1032,17 @@ mod tests {
         // Missing key
         assert!(adapter.validate_request("dev-1", None, None).is_err());
         // Wrong key
-        assert!(adapter
-            .validate_request("dev-1", Some("wrong"), None)
-            .is_err());
+        assert!(
+            adapter
+                .validate_request("dev-1", Some("wrong"), None)
+                .is_err()
+        );
         // Correct key
-        assert!(adapter
-            .validate_request("dev-1", Some("secret"), None)
-            .is_ok());
+        assert!(
+            adapter
+                .validate_request("dev-1", Some("secret"), None)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1051,9 +1051,11 @@ mod tests {
         // requests without an X-API-Key header are accepted.
         let adapter = make_adapter_with_config(WebhookAdapterConfig::new("t"));
         assert!(adapter.validate_request("dev-1", None, None).is_ok());
-        assert!(adapter
-            .validate_request("dev-1", Some("anything"), None)
-            .is_ok());
+        assert!(
+            adapter
+                .validate_request("dev-1", Some("anything"), None)
+                .is_ok()
+        );
     }
 
     // ----- discovery throttle -----
@@ -1199,11 +1201,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(n_unreg, 0);
-        assert!(storage
-            .latest("device:ghost-1", "temp")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            storage
+                .latest("device:ghost-1", "temp")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(!adapter.list_devices().contains(&"ghost-1".to_string()));
 
         // Registered post stores metrics and tracks device.
@@ -1218,11 +1222,13 @@ mod tests {
             .await
             .unwrap();
         assert!(n_reg >= 1, "registered device must ingest metrics");
-        assert!(storage
-            .latest("device:reg-1", "temp")
-            .await
-            .unwrap()
-            .is_some());
+        assert!(
+            storage
+                .latest("device:reg-1", "temp")
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert!(adapter.list_devices().contains(&"reg-1".to_string()));
     }
 

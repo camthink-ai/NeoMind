@@ -85,13 +85,13 @@ pub(crate) fn detect_json_tool_calls(buffer: &str) -> Option<(usize, String, Str
                             .or_else(|| obj.get("tool"))
                             .or_else(|| obj.get("function"));
 
-                        if let Some(name) = name_value {
-                            if let Some(name_str) = name.as_str() {
-                                // Ensure the name is a simple string (not a JSON string containing nested JSON)
-                                // A valid tool name should not start with '[' or '{'
-                                let trimmed = name_str.trim();
-                                return !trimmed.starts_with('[') && !trimmed.starts_with('{');
-                            }
+                        if let Some(name) = name_value
+                            && let Some(name_str) = name.as_str()
+                        {
+                            // Ensure the name is a simple string (not a JSON string containing nested JSON)
+                            // A valid tool name should not start with '[' or '{'
+                            let trimmed = name_str.trim();
+                            return !trimmed.starts_with('[') && !trimmed.starts_with('{');
                         }
                     }
                     false

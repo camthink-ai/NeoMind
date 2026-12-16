@@ -3,8 +3,8 @@
 use anyhow::Result;
 use serde_json::json;
 
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 
 /// Parse comma-separated source patterns into a Vec<String>.
 /// Empty/blank input → `[]` (matches all sources). Filters blank pieces so
@@ -266,7 +266,9 @@ pub async fn create_target(
                 "INVALID_JSON",
                 match target_type {
                     "webhook" => "Example: --config '{\"url\":\"https://example.com/webhook\"}'",
-                    "mqtt" => "Example: --config '{\"broker\":\"tcp://broker:1883\",\"topic\":\"neomind/data\"}'",
+                    "mqtt" => {
+                        "Example: --config '{\"broker\":\"tcp://broker:1883\",\"topic\":\"neomind/data\"}'"
+                    }
                     _ => "Provide a valid JSON object for --config.",
                 },
             ));

@@ -5,10 +5,10 @@
 //! 3. Non-vision task runs without any image inputs
 
 use neomind_ai_agent::harness::build_harness;
-use neomind_ai_agent::input::{fixture_image_with_report_id, FrameBinding, ReportMetricPoint};
+use neomind_ai_agent::input::{FrameBinding, ReportMetricPoint, fixture_image_with_report_id};
 use neomind_ai_agent::model::{
-    event_vision_draft, temperature_glance_draft, EvidenceDetail, EvidenceQuality, ExecutionStatus,
-    FreshnessPolicy, InputModality,
+    EvidenceDetail, EvidenceQuality, ExecutionStatus, FreshnessPolicy, InputModality,
+    event_vision_draft, temperature_glance_draft,
 };
 use neomind_ai_agent::ports::SourceReadResult;
 use serde_json::json;
@@ -155,16 +155,18 @@ async fn t1_non_vision_task_runs_without_images() {
     let (spec, plan) = h.service.create(draft).expect("create");
 
     // Spec has no Image / SameReport requirements.
-    assert!(spec
-        .input
-        .requirements
-        .iter()
-        .all(|r| !matches!(r.result_type, InputModality::Image)));
-    assert!(spec
-        .input
-        .requirements
-        .iter()
-        .all(|r| !matches!(r.freshness, FreshnessPolicy::SameReport)));
+    assert!(
+        spec.input
+            .requirements
+            .iter()
+            .all(|r| !matches!(r.result_type, InputModality::Image))
+    );
+    assert!(
+        spec.input
+            .requirements
+            .iter()
+            .all(|r| !matches!(r.freshness, FreshnessPolicy::SameReport))
+    );
     assert_eq!(plan.external_read_counts.total(), 0);
 
     h.sources.set_device(
@@ -198,7 +200,7 @@ async fn t1_non_vision_task_runs_without_images() {
 
 #[test]
 fn t1_unit_orphan_co_stamp_stays_unconfirmed() {
-    use neomind_ai_agent::input::{bind_image_to_report, SameReportAnchor};
+    use neomind_ai_agent::input::{SameReportAnchor, bind_image_to_report};
 
     let anchor = SameReportAnchor {
         report_id: "rpt-A".into(),

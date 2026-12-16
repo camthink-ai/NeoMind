@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use std::time::Duration;
 
-use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, broadcast};
 
 use tracing::{debug, info, warn};
 
@@ -1149,16 +1149,17 @@ impl MqttAdapter {
     /// Remove a broker connection from this adapter.
     pub async fn remove_broker(&self, broker_id: &str) -> AdapterResult<()> {
         let mut clients = self.mqtt_clients.write().await;
-        if let Some(inner) = clients.remove(broker_id) {
-            // Stop the running flag
-            *inner.running.write().await = false;
-            info!("Removed MQTT broker: {}", broker_id);
-            Ok(())
-        } else {
-            Err(AdapterError::Configuration(format!(
+        match clients.remove(broker_id) {
+            Some(inner) => {
+                // Stop the running flag
+                *inner.running.write().await = false;
+                info!("Removed MQTT broker: {}", broker_id);
+                Ok(())
+            }
+            _ => Err(AdapterError::Configuration(format!(
                 "Broker not found: {}",
                 broker_id
-            )))
+            ))),
         }
     }
 
@@ -1585,8 +1586,8 @@ impl MqttAdapter {
         let Some(inner) = clients.get(broker_id) else {
             return false;
         };
-        let hit = inner.subscribed_topics.read().await.contains(topic);
-        hit
+
+        inner.subscribed_topics.read().await.contains(topic)
     }
 
     /// Test/helper: insert a topic into the confirmed set (e.g. seed `"#"`).

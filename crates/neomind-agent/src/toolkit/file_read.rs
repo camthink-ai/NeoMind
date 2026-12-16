@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use neomind_core::tools::ToolCategory;
 
 use super::error::{Result, ToolError};
-use super::path_validator::{PathValidator, MAX_FILE_SIZE};
-use super::tool::{object_schema, Tool, ToolOutput};
+use super::path_validator::{MAX_FILE_SIZE, PathValidator};
+use super::tool::{Tool, ToolOutput, object_schema};
 
 enum BoundedRead {
     Text(String),
@@ -810,10 +810,12 @@ mod tests {
             .await
             .expect("host file outside data_dir must be readable");
         assert!(host_read.success);
-        assert!(host_read.data["content"]
-            .as_str()
-            .unwrap()
-            .contains("2: listen 1883"));
+        assert!(
+            host_read.data["content"]
+                .as_str()
+                .unwrap()
+                .contains("2: listen 1883")
+        );
 
         let host_dir_search = t
             .execute(serde_json::json!({
@@ -824,10 +826,12 @@ mod tests {
             .expect("host directory search outside data_dir must succeed without symlink hang");
         assert!(host_dir_search.success);
         assert_eq!(host_dir_search.data["match_count"], serde_json::json!(1));
-        assert!(host_dir_search.data["content"]
-            .as_str()
-            .unwrap()
-            .contains("host-service.log:2: listen 1883"));
+        assert!(
+            host_dir_search.data["content"]
+                .as_str()
+                .unwrap()
+                .contains("host-service.log:2: listen 1883")
+        );
 
         for blocked in [
             host_dir.path().join(".env"),
@@ -873,10 +877,12 @@ mod tests {
                 .execute(serde_json::json!({"path": host_dir.path().to_str().unwrap()}))
                 .await
                 .unwrap();
-            assert!(!spaced_list.data["content"]
-                .as_str()
-                .unwrap()
-                .contains("note "));
+            assert!(
+                !spaced_list.data["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("note ")
+            );
             let spaced_search = t
                 .execute(serde_json::json!({
                     "path": host_dir.path().to_str().unwrap(),
@@ -929,10 +935,12 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(rel_search.data["match_count"], serde_json::json!(1));
-            assert!(rel_search.data["content"]
-                .as_str()
-                .unwrap()
-                .contains("PUBLIC_REL_OK"));
+            assert!(
+                rel_search.data["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("PUBLIC_REL_OK")
+            );
         }
     }
 }

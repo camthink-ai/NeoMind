@@ -1,14 +1,14 @@
 //! Device telemetry and command history handlers.
 
 use axum::extract::{Path, Query, State};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::handlers::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -172,14 +172,14 @@ pub async fn get_device_telemetry_handler(
     // only survived as side fields). Validate up front so an unknown value
     // is a 400, not a silent avg.
     const AGGREGATE_FNS: [&str; 5] = ["avg", "min", "max", "sum", "last"];
-    if let Some(ref requested) = aggregate {
-        if !AGGREGATE_FNS.contains(&requested.as_str()) {
-            return Err(ErrorResponse::bad_request(format!(
-                "Invalid aggregate '{}': expected one of {}",
-                requested,
-                AGGREGATE_FNS.join("/")
-            )));
-        }
+    if let Some(ref requested) = aggregate
+        && !AGGREGATE_FNS.contains(&requested.as_str())
+    {
+        return Err(ErrorResponse::bad_request(format!(
+            "Invalid aggregate '{}': expected one of {}",
+            requested,
+            AGGREGATE_FNS.join("/")
+        )));
     }
 
     // Bucketed downsampling: when true, use server-side time-bucket aggregation
@@ -226,16 +226,15 @@ pub async fn get_device_telemetry_handler(
         .get("history")
         .map(|v| v == "true" || v == "1")
         .unwrap_or(false);
-    if !allow_deleted_history {
-        if let Err(ref e) = device_with_template {
-            if matches!(
-                e,
-                neomind_devices::DeviceError::NotFoundStr(_)
-                    | neomind_devices::DeviceError::NotFound(_)
-            ) {
-                return Err(ErrorResponse::not_found("Device"));
-            }
-        }
+    if !allow_deleted_history
+        && let Err(ref e) = device_with_template
+        && matches!(
+            e,
+            neomind_devices::DeviceError::NotFoundStr(_)
+                | neomind_devices::DeviceError::NotFound(_)
+        )
+    {
+        return Err(ErrorResponse::not_found("Device"));
     }
 
     // Get device template to find available metrics
@@ -913,14 +912,14 @@ pub async fn get_device_telemetry_summary_handler(
             .service
             .get_device_with_template(&device_id)
             .await;
-        if let Err(ref e) = probe {
-            if matches!(
+        if let Err(ref e) = probe
+            && matches!(
                 e,
                 neomind_devices::DeviceError::NotFoundStr(_)
                     | neomind_devices::DeviceError::NotFound(_)
-            ) {
-                return Err(ErrorResponse::not_found("Device"));
-            }
+            )
+        {
+            return Err(ErrorResponse::not_found("Device"));
         }
     }
 

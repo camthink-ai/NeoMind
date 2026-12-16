@@ -1,8 +1,8 @@
 //! Device CRUD operations.
 
 use axum::{
-    extract::{Path, Query, State},
     Json,
+    extract::{Path, Query, State},
 };
 use serde_json::json;
 use std::sync::OnceLock;
@@ -14,8 +14,8 @@ use super::models::{
     UpdateDeviceRequest,
 };
 use crate::handlers::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 use neomind_devices::{
@@ -228,10 +228,10 @@ pub async fn list_devices_handler(
             .unwrap_or_default();
 
         // Filter by device_type
-        if let Some(ref filter_type) = pagination.device_type {
-            if &config.device_type != filter_type {
-                continue;
-            }
+        if let Some(ref filter_type) = pagination.device_type
+            && &config.device_type != filter_type
+        {
+            continue;
         }
 
         // Filter by status
@@ -931,15 +931,15 @@ pub async fn add_device_handler(
     // silently landing in extra metadata.
     let mut raw_conn = req.connection_config;
     if let Some(obj) = raw_conn.as_object_mut() {
-        if !obj.contains_key("telemetry_topic") {
-            if let Some(v) = obj.remove("topic").or_else(|| obj.remove("telemetryTopic")) {
-                obj.insert("telemetry_topic".to_string(), v);
-            }
+        if !obj.contains_key("telemetry_topic")
+            && let Some(v) = obj.remove("topic").or_else(|| obj.remove("telemetryTopic"))
+        {
+            obj.insert("telemetry_topic".to_string(), v);
         }
-        if !obj.contains_key("command_topic") {
-            if let Some(v) = obj.remove("commandTopic") {
-                obj.insert("command_topic".to_string(), v);
-            }
+        if !obj.contains_key("command_topic")
+            && let Some(v) = obj.remove("commandTopic")
+        {
+            obj.insert("command_topic".to_string(), v);
         }
     }
 
@@ -1032,15 +1032,15 @@ pub async fn update_device_handler(
     // silently misbind telemetry_topic / command_topic).
     let connection_config = if let Some(mut config_json) = req.connection_config {
         if let Some(obj) = config_json.as_object_mut() {
-            if !obj.contains_key("telemetry_topic") {
-                if let Some(v) = obj.remove("topic").or_else(|| obj.remove("telemetryTopic")) {
-                    obj.insert("telemetry_topic".to_string(), v);
-                }
+            if !obj.contains_key("telemetry_topic")
+                && let Some(v) = obj.remove("topic").or_else(|| obj.remove("telemetryTopic"))
+            {
+                obj.insert("telemetry_topic".to_string(), v);
             }
-            if !obj.contains_key("command_topic") {
-                if let Some(v) = obj.remove("commandTopic") {
-                    obj.insert("command_topic".to_string(), v);
-                }
+            if !obj.contains_key("command_topic")
+                && let Some(v) = obj.remove("commandTopic")
+            {
+                obj.insert("command_topic".to_string(), v);
             }
         }
         // Merge incoming keys onto existing connection_config so partial updates
@@ -1213,34 +1213,35 @@ pub async fn refresh_device_handler(
         .as_ref()
         .unwrap_or(&"internal-mqtt".to_string())
         .clone();
-    if let Some(adapter) = state.devices.service.get_adapter(&adapter_id).await {
-        // List devices from adapter to refresh state
-        let devices = adapter.list_devices();
-        let is_online = devices.contains(&device_id);
+    match state.devices.service.get_adapter(&adapter_id).await {
+        Some(adapter) => {
+            // List devices from adapter to refresh state
+            let devices = adapter.list_devices();
+            let is_online = devices.contains(&device_id);
 
-        // Update device status based on adapter state
-        let new_status = if is_online {
-            AdapterConnectionStatus::Connected
-        } else {
-            AdapterConnectionStatus::Disconnected
-        };
-        state
-            .devices
-            .service
-            .update_device_status(&device_id, new_status)
-            .await;
+            // Update device status based on adapter state
+            let new_status = if is_online {
+                AdapterConnectionStatus::Connected
+            } else {
+                AdapterConnectionStatus::Disconnected
+            };
+            state
+                .devices
+                .service
+                .update_device_status(&device_id, new_status)
+                .await;
 
-        ok(json!({
-            "device_id": device_id,
-            "refreshed": true,
-            "online": is_online,
-        }))
-    } else {
-        ok(json!({
+            ok(json!({
+                "device_id": device_id,
+                "refreshed": true,
+                "online": is_online,
+            }))
+        }
+        _ => ok(json!({
             "device_id": device_id,
             "refreshed": false,
             "error": "Adapter not available",
-        }))
+        })),
     }
 }
 
@@ -1527,8 +1528,8 @@ mod device_error_mapping_tests {
     #[tokio::test]
     async fn current_batch_rejects_over_200_and_fixes_cold_cache_template_lookup() {
         use neomind_devices::{
-            mdl::MetricDataType, mdl_format::MetricDefinition, ConnectionConfig, DeviceConfig,
-            DeviceTypeTemplate, MetricValue,
+            ConnectionConfig, DeviceConfig, DeviceTypeTemplate, MetricValue, mdl::MetricDataType,
+            mdl_format::MetricDefinition,
         };
 
         let state = ServerState::new_for_testing().await;

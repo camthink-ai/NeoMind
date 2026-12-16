@@ -1,12 +1,12 @@
 //! `lifecycle` handlers — split from the former extensions.rs monolith.
 
 use axum::{
-    extract::{Path, Query, State},
     Json,
+    extract::{Path, Query, State},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::ServerState;
 
@@ -328,14 +328,12 @@ pub async fn unregister_extension_handler(
     }
 
     // Unregister from memory if present (handles both in-process and isolated)
-    if in_memory {
-        if let Err(e) = runtime.unregister(&id).await {
-            tracing::warn!(
-                extension_id = %id,
-                error = %e,
-                "Failed to unregister extension from memory (continuing with storage cleanup)"
-            );
-        }
+    if in_memory && let Err(e) = runtime.unregister(&id).await {
+        tracing::warn!(
+            extension_id = %id,
+            error = %e,
+            "Failed to unregister extension from memory (continuing with storage cleanup)"
+        );
     }
 
     // Mark as uninstalled in storage (instead of deleting) to prevent auto-discovery

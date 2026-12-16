@@ -1,10 +1,10 @@
 //! Device metric queries and commands.
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -13,8 +13,8 @@ use neomind_devices::{DataPoint, MetricValue};
 use super::models::SendCommandRequest;
 use crate::automation::metric_publish;
 use crate::handlers::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -45,17 +45,17 @@ pub async fn send_command_handler(
     // which the CLI appends to error output — every caller (HTTP, CLI, chat
     // via shell) gets the same corrective loop. DeviceService validation
     // remains the authority below.
-    if let Some(config) = state.devices.service.get_device(&device_id) {
-        if let Some(template) = state.devices.service.get_template(&config.device_type) {
-            let catalog = neomind_devices::command_validation::catalog_from_template(&template);
-            if let Err(pf) =
-                neomind_devices::command_validation::preflight(&catalog, &command, &req.params)
-            {
-                let mut err =
-                    ErrorResponse::bad_request(format!("Failed to send command: {}", pf.message));
-                err.hint = pf.hint;
-                return Err(err);
-            }
+    if let Some(config) = state.devices.service.get_device(&device_id)
+        && let Some(template) = state.devices.service.get_template(&config.device_type)
+    {
+        let catalog = neomind_devices::command_validation::catalog_from_template(&template);
+        if let Err(pf) =
+            neomind_devices::command_validation::preflight(&catalog, &command, &req.params)
+        {
+            let mut err =
+                ErrorResponse::bad_request(format!("Failed to send command: {}", pf.message));
+            err.hint = pf.hint;
+            return Err(err);
         }
     }
 
@@ -245,11 +245,7 @@ fn extract_batch_entries(
         let is_webhook_envelope = top
             .keys()
             .all(|k| matches!(k.as_str(), "data" | "timestamp" | "quality"));
-        if is_webhook_envelope {
-            inner
-        } else {
-            top
-        }
+        if is_webhook_envelope { inner } else { top }
     } else {
         top
     };
@@ -535,8 +531,8 @@ fn json_to_metric_value(value: &serde_json::Value) -> MetricValue {
 mod event_publish_tests {
     use super::*;
     use crate::handlers::ServerState;
-    use axum::extract::{Path, State};
     use axum::Json;
+    use axum::extract::{Path, State};
 
     /// REST metric writes must publish DeviceMetric to the EventBus, matching
     /// the MQTT and webhook ingestion paths. Without this, data arriving via
@@ -607,11 +603,11 @@ mod event_publish_tests {
                     if let neomind_core::NeoMindEvent::DeviceMetric {
                         device_id, metric, ..
                     } = &event
+                        && device_id == "rest-write-dev"
+                        && metric == "temperature"
                     {
-                        if device_id == "rest-write-dev" && metric == "temperature" {
-                            saw = true;
-                            break;
-                        }
+                        saw = true;
+                        break;
                     }
                 }
                 _ => break,
@@ -675,12 +671,12 @@ mod event_publish_tests {
                 is_virtual,
                 ..
             } = event
+                && device_id == "device:cam-zone-a"
+                && metric == "person_count"
             {
-                if device_id == "device:cam-zone-a" && metric == "person_count" {
-                    assert_eq!(is_virtual, Some(true));
-                    saw_virtual = true;
-                    break;
-                }
+                assert_eq!(is_virtual, Some(true));
+                saw_virtual = true;
+                break;
             }
         }
         assert!(saw_virtual, "expected is_virtual DeviceMetric event");

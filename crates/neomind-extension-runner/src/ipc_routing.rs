@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 use std::panic::UnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use dashmap::DashMap;
@@ -382,7 +382,9 @@ pub(crate) fn push_event(message: IpcMessage) {
             tracing::warn!("IPC event channel full or closed, dropping event: {}", e);
         }
     } else {
-        tracing::error!("IPC event channel not initialized, dropping message - event channel must be created before stdin reader starts");
+        tracing::error!(
+            "IPC event channel not initialized, dropping message - event channel must be created before stdin reader starts"
+        );
     }
 }
 

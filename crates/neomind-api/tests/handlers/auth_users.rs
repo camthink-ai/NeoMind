@@ -1,13 +1,13 @@
 //! Tests for auth_users handlers.
 
+use axum::Json;
 use axum::extract::{ConnectInfo, Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
 use neomind_api::auth_users::{
     ChangePasswordRequest, LoginRequest, RegisterRequest, SessionInfo, UserRole,
 };
-use neomind_api::handlers::auth_users::*;
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::auth_users::*;
 use std::net::SocketAddr;
 
 /// Loopback address for the ConnectInfo arg the throttled handlers take.

@@ -432,16 +432,16 @@ mod tests {
                     {
                         continue;
                     }
-                    if let Some(allowed) = valid_actions.get(dom) {
-                        if !allowed.contains(act) {
-                            problems.push(format!(
-                                "skill '{}' L{}: unknown CLI command `neomind {} {}`",
-                                skill.metadata.id,
-                                line_idx + 1,
-                                dom,
-                                act
-                            ));
-                        }
+                    if let Some(allowed) = valid_actions.get(dom)
+                        && !allowed.contains(act)
+                    {
+                        problems.push(format!(
+                            "skill '{}' L{}: unknown CLI command `neomind {} {}`",
+                            skill.metadata.id,
+                            line_idx + 1,
+                            dom,
+                            act
+                        ));
                     }
                 }
             }

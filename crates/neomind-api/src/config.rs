@@ -36,14 +36,14 @@ impl ConfigSource {
     /// Priority: redb > TOML > Env
     fn detect() -> Self {
         // Try redb database first (highest priority - Web UI saved settings)
-        if let Ok(store) = get_settings_store() {
-            if store.get_llm_settings().model != "default" {
-                info!(
-                    category = "config",
-                    "Loading config from settings store (canonical data dir)"
-                );
-                return ConfigSource::Database;
-            }
+        if let Ok(store) = get_settings_store()
+            && store.get_llm_settings().model != "default"
+        {
+            info!(
+                category = "config",
+                "Loading config from settings store (canonical data dir)"
+            );
+            return ConfigSource::Database;
         }
 
         // Try TOML second
@@ -321,8 +321,8 @@ pub async fn load_llm_settings_from_db() -> Result<Option<LlmSettings>, Box<dyn 
 }
 
 /// Get the settings store (for advanced usage).
-pub fn open_settings_store(
-) -> Result<Arc<neomind_storage::SettingsStore>, Box<dyn std::error::Error>> {
+pub fn open_settings_store()
+-> Result<Arc<neomind_storage::SettingsStore>, Box<dyn std::error::Error>> {
     get_settings_store()
 }
 
@@ -467,15 +467,15 @@ pub fn load_embedded_broker_config() -> Option<EmbeddedBrokerConfig> {
 /// server never sets this var and is unaffected.
 pub fn get_embedded_broker_config() -> EmbeddedBrokerConfig {
     let mut config = resolve_embedded_broker_config();
-    if let Ok(bind) = std::env::var("NEOMIND_MQTT_BIND") {
-        if !bind.is_empty() {
-            info!(
-                category = "mqtt",
-                bind = %bind,
-                "NEOMIND_MQTT_BIND override applied to broker listen address"
-            );
-            config.listen = bind;
-        }
+    if let Ok(bind) = std::env::var("NEOMIND_MQTT_BIND")
+        && !bind.is_empty()
+    {
+        info!(
+            category = "mqtt",
+            bind = %bind,
+            "NEOMIND_MQTT_BIND override applied to broker listen address"
+        );
+        config.listen = bind;
     }
     config
 }
@@ -545,35 +545,34 @@ fn resolve_embedded_broker_config() -> EmbeddedBrokerConfig {
 /// override, so its precedence is unchanged.
 pub fn get_server_config() -> (String, u16) {
     // 0. Desktop LAN-policy session override beats everything.
-    if let Ok(bind) = std::env::var("NEOMIND_BIND_OVERRIDE") {
-        if !bind.is_empty() {
-            let port = std::env::var("NEOMIND_PORT")
-                .ok()
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(9375);
-            info!(
-                category = "config",
-                host = %bind,
-                port,
-                "Loading server config from desktop bind override"
-            );
-            return (bind, port);
-        }
+    if let Ok(bind) = std::env::var("NEOMIND_BIND_OVERRIDE")
+        && !bind.is_empty()
+    {
+        let port = std::env::var("NEOMIND_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(9375);
+        info!(
+            category = "config",
+            host = %bind,
+            port,
+            "Loading server config from desktop bind override"
+        );
+        return (bind, port);
     }
 
     // 1. Try config.toml
-    if let Ok(content) = std::fs::read_to_string("config.toml") {
-        if let Ok(config) = toml::from_str::<TomlConfig>(&content) {
-            if let Some(server) = config.server {
-                info!(
-                    category = "config",
-                    host = %server.host,
-                    port = server.port,
-                    "Loading server config from config.toml"
-                );
-                return (server.host, server.port);
-            }
-        }
+    if let Ok(content) = std::fs::read_to_string("config.toml")
+        && let Ok(config) = toml::from_str::<TomlConfig>(&content)
+        && let Some(server) = config.server
+    {
+        info!(
+            category = "config",
+            host = %server.host,
+            port = server.port,
+            "Loading server config from config.toml"
+        );
+        return (server.host, server.port);
     }
 
     // 2. Try environment variables

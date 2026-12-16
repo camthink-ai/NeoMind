@@ -1,11 +1,11 @@
 //! Rules engine handlers.
 
 use axum::{
-    extract::{Path, Query, State},
     Json,
+    extract::{Path, Query, State},
 };
 use chrono;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use neomind_devices::MetricDataType as DeviceMetricDataType;
 use neomind_rules::{
@@ -14,8 +14,8 @@ use neomind_rules::{
 };
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -89,10 +89,10 @@ pub struct SetRuleStatusRequest {
 fn extract_input_number(body: &serde_json::Value) -> Option<f64> {
     if let Some(obj) = body.as_object() {
         for key in ["value", "input"] {
-            if let Some(v) = obj.get(key) {
-                if let Some(n) = v.as_f64() {
-                    return Some(n);
-                }
+            if let Some(v) = obj.get(key)
+                && let Some(n) = v.as_f64()
+            {
+                return Some(n);
             }
         }
     }
@@ -107,10 +107,10 @@ fn extract_input_number(body: &serde_json::Value) -> Option<f64> {
 fn extract_input_text(body: &serde_json::Value) -> Option<String> {
     if let Some(obj) = body.as_object() {
         for key in ["value", "input"] {
-            if let Some(v) = obj.get(key) {
-                if let Some(s) = v.as_str() {
-                    return Some(s.to_string());
-                }
+            if let Some(v) = obj.get(key)
+                && let Some(s) = v.as_str()
+            {
+                return Some(s.to_string());
             }
         }
     }
@@ -541,22 +541,23 @@ pub async fn update_rule_handler(
     }
     // Type checks for the scalar partial fields: a wrong-typed field must be
     // rejected, not silently treated as absent.
-    if let Some(v) = obj.get("name") {
-        if !v.is_string() {
-            return Err(ErrorResponse::bad_request("'name' must be a string"));
-        }
+    if let Some(v) = obj.get("name")
+        && !v.is_string()
+    {
+        return Err(ErrorResponse::bad_request("'name' must be a string"));
     }
-    if let Some(v) = obj.get("description") {
-        if !v.is_null() && !v.is_string() {
-            return Err(ErrorResponse::bad_request(
-                "'description' must be a string or null",
-            ));
-        }
+    if let Some(v) = obj.get("description")
+        && !v.is_null()
+        && !v.is_string()
+    {
+        return Err(ErrorResponse::bad_request(
+            "'description' must be a string or null",
+        ));
     }
-    if let Some(v) = obj.get("enabled") {
-        if !v.is_boolean() {
-            return Err(ErrorResponse::bad_request("'enabled' must be a boolean"));
-        }
+    if let Some(v) = obj.get("enabled")
+        && !v.is_boolean()
+    {
+        return Err(ErrorResponse::bad_request("'enabled' must be a boolean"));
     }
 
     // Extract fields from request (clone before potential move)
@@ -585,8 +586,17 @@ pub async fn update_rule_handler(
         || req.get("actions").is_some();
 
     if has_full_definition {
+        let existing = state
+            .automation
+            .rule_engine
+            .get_rule(&rule_id)
+            .await
+            .ok_or_else(|| ErrorResponse::not_found("Rule"))?;
+
         // Normalize `RuleDetailDto`'s `{"condition_type": "none"}` placeholder back to null
-        // so round-tripping a Schedule/Manual rule through PUT /api/rules/:id succeeds.
+        // so round-tripping a Schedule/Manual rule through PUT /api/rules/:id succeeds,
+        // and inherit omitted top-level CompiledRule fields from the existing rule so
+        // callers updating e.g. only `condition` or `actions` don't hit `missing field trigger`.
         if let Some(obj) = req.as_object_mut() {
             if obj
                 .get("condition")
@@ -595,6 +605,26 @@ pub async fn update_rule_handler(
                 == Some("none")
             {
                 obj.insert("condition".to_string(), serde_json::Value::Null);
+            }
+            if let Ok(existing_val) = serde_json::to_value(&existing)
+                && let Some(existing_obj) = existing_val.as_object()
+            {
+                for key in [
+                    "trigger",
+                    "name",
+                    "actions",
+                    "condition",
+                    "for_duration",
+                    "cooldown",
+                    "tags",
+                    "description",
+                ] {
+                    if !obj.contains_key(key)
+                        && let Some(val) = existing_obj.get(key)
+                    {
+                        obj.insert(key.to_string(), val.clone());
+                    }
+                }
             }
         }
         // Full update: deserialize the entire JSON body as a CompiledRule
@@ -618,12 +648,6 @@ pub async fn update_rule_handler(
         rule.source = source;
 
         // Preserve runtime state, created_at, and enabled from existing rule
-        let existing = state
-            .automation
-            .rule_engine
-            .get_rule(&rule_id)
-            .await
-            .ok_or_else(|| ErrorResponse::not_found("Rule"))?;
         rule.state = existing.state.clone();
         rule.created_at = existing.created_at;
         rule.enabled = enabled.unwrap_or(existing.enabled);
@@ -645,16 +669,15 @@ pub async fn update_rule_handler(
             }
             v
         };
-        if let Some(ref old) = existing {
-            if strip_volatile(serde_json::to_value(&rule).unwrap_or_default())
+        if let Some(ref old) = existing
+            && strip_volatile(serde_json::to_value(&rule).unwrap_or_default())
                 == strip_volatile(serde_json::to_value(old).unwrap_or_default())
-            {
-                return ok(json!({
-                    "rule": RuleDetailDto::from(old),
-                    "updated": true,
-                    "changed": false,
-                }));
-            }
+        {
+            return ok(json!({
+                "rule": RuleDetailDto::from(old),
+                "updated": true,
+                "changed": false,
+            }));
         }
 
         // Validate cron expression for Schedule triggers
@@ -704,10 +727,10 @@ pub async fn update_rule_handler(
             .map_err(|e| ErrorResponse::internal(format!("Failed to update rule: {}", e)))?;
 
         // Persist to store
-        if let Some(ref store) = state.automation.rule_store {
-            if let Err(e) = store.save(&rule) {
-                tracing::warn!("Failed to save rule to store: {}", e);
-            }
+        if let Some(ref store) = state.automation.rule_store
+            && let Err(e) = store.save(&rule)
+        {
+            tracing::warn!("Failed to save rule to store: {}", e);
         }
 
         return ok(json!({
@@ -878,14 +901,14 @@ pub async fn set_rule_status_handler(
         })?;
 
     // Also update in persistent store
-    if let Some(ref store) = state.automation.rule_store {
-        if let Some(rule) = state.automation.rule_engine.get_rule(&rule_id).await {
-            if let Err(e) = store.save(&rule) {
-                tracing::warn!("Failed to update rule status in store: {}", e);
-                // Don't fail the request if persistence fails
-            } else {
-                tracing::debug!("Updated rule {} status in persistent store", rule_id);
-            }
+    if let Some(ref store) = state.automation.rule_store
+        && let Some(rule) = state.automation.rule_engine.get_rule(&rule_id).await
+    {
+        if let Err(e) = store.save(&rule) {
+            tracing::warn!("Failed to update rule status in store: {}", e);
+            // Don't fail the request if persistence fails
+        } else {
+            tracing::debug!("Updated rule {} status in persistent store", rule_id);
         }
     }
 
@@ -973,7 +996,9 @@ pub async fn test_rule_handler(
             max,
         } => (source.clone(), ComparisonOperator::GreaterThan, *max, None),
         RuleCondition::Logical { .. } => {
-            return Err(ErrorResponse::bad_request("Cannot test logical (compound) conditions directly. Test individual sub-conditions instead."));
+            return Err(ErrorResponse::bad_request(
+                "Cannot test logical (compound) conditions directly. Test individual sub-conditions instead.",
+            ));
         }
     };
 
@@ -1361,13 +1386,13 @@ pub async fn create_rule_handler(
     // fails with "missing field `trigger`", and agents get trapped
     // cycling through wrong enum shapes (string / externally-tagged /
     // flat) even when the 400-error hint shows the correct one.
-    if req.get("trigger").is_none() {
-        if let Some(obj) = req.as_object_mut() {
-            obj.insert(
-                "trigger".to_string(),
-                serde_json::json!({"trigger_type": "data_change"}),
-            );
-        }
+    if req.get("trigger").is_none()
+        && let Some(obj) = req.as_object_mut()
+    {
+        obj.insert(
+            "trigger".to_string(),
+            serde_json::json!({"trigger_type": "data_change"}),
+        );
     }
 
     // Deserialize JSON body into a CompiledRule
@@ -1899,33 +1924,33 @@ fn build_device_metrics_for_validation(
     use neomind_rules::{MetricDataType, MetricInfo};
 
     // Preferred: pull real metrics from the registered device-type template.
-    if let Some(template) = service.get_template(&device.device_type) {
-        if !template.metrics.is_empty() {
-            return template
-                .metrics
-                .iter()
-                .map(|m| MetricInfo {
-                    name: m.name.clone(),
-                    data_type: match m.data_type {
-                        DevicesMetricDataType::Float | DevicesMetricDataType::Integer => {
-                            MetricDataType::Number
-                        }
-                        DevicesMetricDataType::Boolean => MetricDataType::Boolean,
-                        // String / Array / Binary / Enum all map to String for
-                        // rule-validation purposes (rules compare against the
-                        // string representation of the value).
-                        _ => MetricDataType::String,
-                    },
-                    unit: if m.unit.is_empty() {
-                        None
-                    } else {
-                        Some(m.unit.clone())
-                    },
-                    min_value: m.min,
-                    max_value: m.max,
-                })
-                .collect();
-        }
+    if let Some(template) = service.get_template(&device.device_type)
+        && !template.metrics.is_empty()
+    {
+        return template
+            .metrics
+            .iter()
+            .map(|m| MetricInfo {
+                name: m.name.clone(),
+                data_type: match m.data_type {
+                    DevicesMetricDataType::Float | DevicesMetricDataType::Integer => {
+                        MetricDataType::Number
+                    }
+                    DevicesMetricDataType::Boolean => MetricDataType::Boolean,
+                    // String / Array / Binary / Enum all map to String for
+                    // rule-validation purposes (rules compare against the
+                    // string representation of the value).
+                    _ => MetricDataType::String,
+                },
+                unit: if m.unit.is_empty() {
+                    None
+                } else {
+                    Some(m.unit.clone())
+                },
+                min_value: m.min,
+                max_value: m.max,
+            })
+            .collect();
     }
 
     // Legacy fallback: hardcoded metric shapes for ad-hoc device types that
@@ -2113,10 +2138,10 @@ mod online_virtual_metric_tests {
         expected: u64,
     ) -> u64 {
         for _ in 0..100 {
-            if let Some(rule) = engine.get_rule(rule_id).await {
-                if rule.state.trigger_count >= expected {
-                    return rule.state.trigger_count;
-                }
+            if let Some(rule) = engine.get_rule(rule_id).await
+                && rule.state.trigger_count >= expected
+            {
+                return rule.state.trigger_count;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -2333,12 +2358,12 @@ mod online_virtual_metric_tests {
 
     #[tokio::test]
     async fn compound_online_rule_evaluates_after_startup_seed_without_device_online_event() {
-        use neomind_core::datasource::DataSourceId;
         use neomind_core::NeoMindEvent;
+        use neomind_core::datasource::DataSourceId;
         use neomind_devices::{
             ConnectionConfig, ConnectionStatus, DeviceConfig, DeviceTypeTemplate,
         };
-        use neomind_rules::{RuleTrigger, DEVICE_ONLINE_METRIC};
+        use neomind_rules::{DEVICE_ONLINE_METRIC, RuleTrigger};
 
         let state = ServerState::new_for_testing().await;
         state
@@ -2430,12 +2455,12 @@ mod online_virtual_metric_tests {
 
     #[tokio::test]
     async fn device_transport_connected_virtual_metric_and_update_device_status_sync() {
-        use neomind_core::datasource::DataSourceId;
         use neomind_core::NeoMindEvent;
+        use neomind_core::datasource::DataSourceId;
         use neomind_devices::{
             ConnectionConfig, ConnectionStatus, DeviceConfig, DeviceTypeTemplate,
         };
-        use neomind_rules::{LogicalOperator, RuleTrigger, DEVICE_TRANSPORT_CONNECTED_METRIC};
+        use neomind_rules::{DEVICE_TRANSPORT_CONNECTED_METRIC, LogicalOperator, RuleTrigger};
 
         let state = ServerState::new_for_testing().await;
         state
@@ -2579,9 +2604,9 @@ mod online_virtual_metric_tests {
 
     #[tokio::test]
     async fn extension_online_virtual_metric_tracks_lifecycle_events() {
-        use neomind_core::datasource::DataSourceId;
         use neomind_core::NeoMindEvent;
-        use neomind_rules::{RuleTrigger, ValueProvider, EXTENSION_ONLINE_METRIC};
+        use neomind_core::datasource::DataSourceId;
+        use neomind_rules::{EXTENSION_ONLINE_METRIC, RuleTrigger, ValueProvider};
 
         let state = ServerState::new_for_testing().await;
         let mut ext_off_rule = CompiledRule::new("Extension Down Rule");

@@ -112,20 +112,20 @@ pub(crate) fn looks_like_failed_json_fragment(s: &str) -> bool {
     let mut search_from = 0usize;
     while let Some(rel) = s[search_from..].find("\"success\"") {
         let after_key = s[search_from + rel + "\"success\"".len()..].trim_start();
-        if let Some(after_colon) = after_key.strip_prefix(':') {
-            if after_colon.trim_start().starts_with("false") {
-                return true;
-            }
+        if let Some(after_colon) = after_key.strip_prefix(':')
+            && after_colon.trim_start().starts_with("false")
+        {
+            return true;
         }
         search_from += rel + "\"success\"".len();
     }
     let mut err_from = 0usize;
     while let Some(rel) = s[err_from..].find("\"error\"") {
         let after_key = s[err_from + rel + "\"error\"".len()..].trim_start();
-        if let Some(after_colon) = after_key.strip_prefix(':') {
-            if !after_colon.trim_start().starts_with("null") {
-                return true;
-            }
+        if let Some(after_colon) = after_key.strip_prefix(':')
+            && !after_colon.trim_start().starts_with("null")
+        {
+            return true;
         }
         err_from += rel + "\"error\"".len();
     }
@@ -165,30 +165,29 @@ fn collect_durable_urls_from_json(v: &serde_json::Value, out: &mut Vec<String>) 
                 ) {
                     continue;
                 }
-                if k == "stdout" {
-                    if let Some(s) = val.as_str() {
-                        if let Ok(inner) = serde_json::from_str::<serde_json::Value>(s) {
-                            collect_durable_urls_from_json(&inner, out);
-                            continue;
-                        }
-                        if s.contains("\n--- ; ---\n") || s.contains("\n--- && ---\n") {
-                            for seg in s
-                                .split("\n--- ; ---\n")
-                                .flat_map(|p| p.split("\n--- && ---\n"))
-                            {
-                                let seg_t = seg.trim();
-                                if let Ok(inner) = serde_json::from_str::<serde_json::Value>(seg_t)
-                                {
-                                    collect_durable_urls_from_json(&inner, out);
-                                } else if !looks_like_failed_json_fragment(seg_t) {
-                                    scan_durable_urls_in_text(seg_t, out);
-                                }
+                if k == "stdout"
+                    && let Some(s) = val.as_str()
+                {
+                    if let Ok(inner) = serde_json::from_str::<serde_json::Value>(s) {
+                        collect_durable_urls_from_json(&inner, out);
+                        continue;
+                    }
+                    if s.contains("\n--- ; ---\n") || s.contains("\n--- && ---\n") {
+                        for seg in s
+                            .split("\n--- ; ---\n")
+                            .flat_map(|p| p.split("\n--- && ---\n"))
+                        {
+                            let seg_t = seg.trim();
+                            if let Ok(inner) = serde_json::from_str::<serde_json::Value>(seg_t) {
+                                collect_durable_urls_from_json(&inner, out);
+                            } else if !looks_like_failed_json_fragment(seg_t) {
+                                scan_durable_urls_in_text(seg_t, out);
                             }
-                            continue;
                         }
-                        if looks_like_failed_json_fragment(s) {
-                            continue;
-                        }
+                        continue;
+                    }
+                    if looks_like_failed_json_fragment(s) {
+                        continue;
                     }
                 }
                 collect_durable_urls_from_json(val, out);
@@ -250,10 +249,10 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                 return;
             };
             if let Some(&idx) = by_path.get(path) {
-                if entries[idx].caption.is_none() {
-                    if let Some(cap) = caption.filter(|c| !c.trim().is_empty()) {
-                        entries[idx].caption = Some(cap);
-                    }
+                if entries[idx].caption.is_none()
+                    && let Some(cap) = caption.filter(|c| !c.trim().is_empty())
+                {
+                    entries[idx].caption = Some(cap);
                 }
                 return;
             }
@@ -288,23 +287,22 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
             // 1. Persisted `image` attachments on the assistant reply.
             if let Some(attachments) = msg.attachments.as_ref() {
                 for att in attachments {
-                    if att.get("kind").and_then(|v| v.as_str()) == Some("image") {
-                        if let Some(url) = att
+                    if att.get("kind").and_then(|v| v.as_str()) == Some("image")
+                        && let Some(url) = att
                             .get("imageUrl")
                             .or_else(|| att.get("image_url"))
                             .and_then(|v| v.as_str())
-                        {
-                            let title = att
-                                .get("title")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string);
-                            push_path(
-                                url,
-                                None,
-                                title.or_else(|| Some("generated image".into())),
-                                true,
-                            );
-                        }
+                    {
+                        let title = att
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        push_path(
+                            url,
+                            None,
+                            title.or_else(|| Some("generated image".into())),
+                            true,
+                        );
                     }
                 }
             }
@@ -450,13 +448,14 @@ pub fn format_album_prompt_block(
     let start = album.len().saturating_sub(keep);
     let omitted = start;
     let mut window: Vec<&SessionImageEntry> = album[start..].iter().collect();
-    if omitted > 0 && window.iter().all(|e| e.is_edited) {
-        if let Some(orig) = album[..start].iter().rfind(|e| !e.is_edited) {
-            if !window.is_empty() {
-                window.remove(0);
-            }
-            window.insert(0, orig);
+    if omitted > 0
+        && window.iter().all(|e| e.is_edited)
+        && let Some(orig) = album[..start].iter().rfind(|e| !e.is_edited)
+    {
+        if !window.is_empty() {
+            window.remove(0);
         }
+        window.insert(0, orig);
     }
     let mut out = String::from(
         "## Session images (durable refs — pass these paths to vision / OCR / image_edit)\n\

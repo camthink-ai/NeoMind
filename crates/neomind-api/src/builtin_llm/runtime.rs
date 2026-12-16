@@ -15,9 +15,9 @@ use std::sync::{Arc, OnceLock};
 use neomind_core::builtin_llm::find::find_runtime_server_for_variant;
 use neomind_core::builtin_llm::manifest::MODEL_FORMAT_RKNN3;
 use neomind_core::builtin_llm::runtime::{
-    llama_asset_is_zip, llama_asset_name, llama_cudart_marker, llama_cudart_url_tagged,
-    llama_server_bin_name, llama_server_cache_dir_for_tag, runtime_bin_name_for_variant,
-    try_llama_server_url_for_tag, RuntimeVariant,
+    RuntimeVariant, llama_asset_is_zip, llama_asset_name, llama_cudart_marker,
+    llama_cudart_url_tagged, llama_server_bin_name, llama_server_cache_dir_for_tag,
+    runtime_bin_name_for_variant, try_llama_server_url_for_tag,
 };
 
 use super::runtime_manager::{self, Decision};
@@ -143,7 +143,7 @@ pub async fn ensure_runtime_for_variant(
                         return Err(format!(
                             "cache dir {} is incomplete and no fallback remains",
                             dir.display()
-                        ))
+                        ));
                     }
                 }
             }
@@ -555,13 +555,13 @@ async fn download_runtime_for_bin_staged_check(
             resp.status()
         ));
     }
-    if let Some(len) = resp.content_length() {
-        if len > MAX_RUNTIME_ARCHIVE_BYTES {
-            return Err(format!(
-                "download llama.cpp runtime: archive size {len} exceeds {} byte limit",
-                MAX_RUNTIME_ARCHIVE_BYTES
-            ));
-        }
+    if let Some(len) = resp.content_length()
+        && len > MAX_RUNTIME_ARCHIVE_BYTES
+    {
+        return Err(format!(
+            "download llama.cpp runtime: archive size {len} exceeds {} byte limit",
+            MAX_RUNTIME_ARCHIVE_BYTES
+        ));
     }
     let tmp_dir = cache_dir
         .parent()
@@ -688,13 +688,13 @@ pub(crate) async fn download_runtime_for_bin(
         ));
     }
     let total = resp.content_length();
-    if let Some(len) = total {
-        if len > MAX_RUNTIME_ARCHIVE_BYTES {
-            return Err(format!(
-                "download llama.cpp runtime: archive size {len} exceeds {} byte limit",
-                MAX_RUNTIME_ARCHIVE_BYTES
-            ));
-        }
+    if let Some(len) = total
+        && len > MAX_RUNTIME_ARCHIVE_BYTES
+    {
+        return Err(format!(
+            "download llama.cpp runtime: archive size {len} exceeds {} byte limit",
+            MAX_RUNTIME_ARCHIVE_BYTES
+        ));
     }
 
     let tmp_dir = cache_dir
@@ -792,7 +792,7 @@ pub(crate) async fn download_runtime_for_bin(
 /// Catches missing/old NVIDIA drivers (cudart DLL load failure) at download
 /// time instead of at first spawn.
 pub(crate) async fn exec_check(bin: &Path) -> Result<(), String> {
-    use tokio::time::{timeout, Duration};
+    use tokio::time::{Duration, timeout};
     let mut cmd = tokio::process::Command::new(bin);
     cmd.arg("--version")
         .stdout(std::process::Stdio::piped())
@@ -970,24 +970,21 @@ fn resolve_tar_link_target(
                         .to_path_buf();
                     resolved =
                         resolve_tar_link_target(canonical_out, &dir, next, links, hops + 1, steps)?;
-                } else if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
-                    if meta.file_type().is_symlink() {
-                        // Left by an earlier extraction into this dir (not from
-                        // this archive): only its on-disk resolution is known.
-                        let real = resolved.canonicalize().map_err(|_| {
-                            anyhow::anyhow!(
-                                "unsafe symlink chain in tar archive: {}",
-                                target.display()
-                            )
-                        })?;
-                        if !real.starts_with(canonical_out) {
-                            anyhow::bail!(
-                                "unsafe symlink chain escapes output directory: {}",
-                                target.display()
-                            );
-                        }
-                        resolved = real;
+                } else if let Ok(meta) = std::fs::symlink_metadata(&resolved)
+                    && meta.file_type().is_symlink()
+                {
+                    // Left by an earlier extraction into this dir (not from
+                    // this archive): only its on-disk resolution is known.
+                    let real = resolved.canonicalize().map_err(|_| {
+                        anyhow::anyhow!("unsafe symlink chain in tar archive: {}", target.display())
+                    })?;
+                    if !real.starts_with(canonical_out) {
+                        anyhow::bail!(
+                            "unsafe symlink chain escapes output directory: {}",
+                            target.display()
+                        );
                     }
+                    resolved = real;
                 }
             }
             std::path::Component::ParentDir => {
@@ -1321,13 +1318,13 @@ fn extract_archive_reader<R: std::io::Read + std::io::Seek>(
                         );
                     }
                 }
-                if let Ok(meta) = std::fs::symlink_metadata(&dest) {
-                    if meta.file_type().is_symlink() {
-                        anyhow::bail!(
-                            "refusing to overwrite pre-existing symlink in tar archive: {}",
-                            clean.display()
-                        );
-                    }
+                if let Ok(meta) = std::fs::symlink_metadata(&dest)
+                    && meta.file_type().is_symlink()
+                {
+                    anyhow::bail!(
+                        "refusing to overwrite pre-existing symlink in tar archive: {}",
+                        clean.display()
+                    );
                 }
                 let mut out = std::fs::File::create(&dest)?;
                 copy_bounded(

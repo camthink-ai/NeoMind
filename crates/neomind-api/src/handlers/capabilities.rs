@@ -2,11 +2,11 @@
 //!
 //! Provides endpoints for listing and querying extension capabilities.
 
-use axum::{extract::State, Json};
+use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::ServerState;
 use neomind_core::event::{MetricValue as CoreMetricValue, NeoMindEvent};

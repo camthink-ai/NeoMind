@@ -22,8 +22,8 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use super::mdl::DeviceError;
 use super::mdl::MetricDataType;
@@ -933,12 +933,11 @@ impl DeviceRegistry {
         self.templates.insert(device_type, template);
 
         // Save to storage if enabled
-        if self.is_auto_save() {
-            if let Some(store) = &self.storage {
-                if let Err(e) = store.save_template(&storage_template) {
-                    tracing::warn!("Failed to save template to storage: {}", e);
-                }
-            }
+        if self.is_auto_save()
+            && let Some(store) = &self.storage
+            && let Err(e) = store.save_template(&storage_template)
+        {
+            tracing::warn!("Failed to save template to storage: {}", e);
         }
 
         Ok(())
@@ -957,25 +956,24 @@ impl DeviceRegistry {
     /// Unregister a device type template
     pub async fn unregister_template(&self, device_type: &str) -> Result<(), DeviceError> {
         // Check if any devices are using this template
-        if let Some(type_entry) = self.type_index.get(device_type) {
-            if !type_entry.is_empty() {
-                return Err(DeviceError::InvalidParameter(format!(
-                    "Cannot unregister template '{}': {} devices still use it",
-                    device_type,
-                    type_entry.len()
-                )));
-            }
+        if let Some(type_entry) = self.type_index.get(device_type)
+            && !type_entry.is_empty()
+        {
+            return Err(DeviceError::InvalidParameter(format!(
+                "Cannot unregister template '{}': {} devices still use it",
+                device_type,
+                type_entry.len()
+            )));
         }
 
         self.templates.remove(device_type);
 
         // Delete from storage if enabled
-        if self.is_auto_save() {
-            if let Some(store) = &self.storage {
-                if let Err(e) = store.delete_template(device_type) {
-                    tracing::warn!("Failed to delete template from storage: {}", e);
-                }
-            }
+        if self.is_auto_save()
+            && let Some(store) = &self.storage
+            && let Err(e) = store.delete_template(device_type)
+        {
+            tracing::warn!("Failed to delete template from storage: {}", e);
         }
 
         Ok(())
@@ -1072,12 +1070,12 @@ impl DeviceRegistry {
 
         // Save to storage FIRST (before modifying memory)
         // This ensures atomicity - if storage fails, nothing is modified in memory
-        if let Some(storage_config) = &storage_config {
-            if let Some(store) = &self.storage {
-                store.save_device(storage_config).map_err(|e| {
-                    DeviceError::Storage(format!("Failed to save device to storage: {}", e))
-                })?;
-            }
+        if let Some(storage_config) = &storage_config
+            && let Some(store) = &self.storage
+        {
+            store.save_device(storage_config).map_err(|e| {
+                DeviceError::Storage(format!("Failed to save device to storage: {}", e))
+            })?;
         }
 
         // Store device configuration in memory
@@ -1127,10 +1125,10 @@ impl DeviceRegistry {
         if !should_persist {
             return;
         }
-        if let Some(store) = &self.storage {
-            if let Err(e) = store.update_last_seen(device_id, last_seen) {
-                tracing::warn!("Failed to persist last_seen for {}: {}", device_id, e);
-            }
+        if let Some(store) = &self.storage
+            && let Err(e) = store.update_last_seen(device_id, last_seen)
+        {
+            tracing::warn!("Failed to persist last_seen for {}: {}", device_id, e);
         }
     }
 
@@ -1147,11 +1145,12 @@ impl DeviceRegistry {
     }
 
     fn topic_index_remove_device(&self, topic: &str, device_id: &str) {
-        let empty = if let Some(mut entry) = self.topic_index.get_mut(topic) {
-            entry.retain(|id| id != device_id);
-            entry.is_empty()
-        } else {
-            false
+        let empty = match self.topic_index.get_mut(topic) {
+            Some(mut entry) => {
+                entry.retain(|id| id != device_id);
+                entry.is_empty()
+            }
+            _ => false,
         };
         if empty {
             self.topic_index.remove(topic);
@@ -1166,11 +1165,11 @@ impl DeviceRegistry {
             drop(ids_ref);
             let mut still_valid = Vec::new();
             for id in ids {
-                if let Some(config) = self.devices.get(&id) {
-                    if config.connection_config.telemetry_topic.as_deref() == Some(topic) {
-                        still_valid.push(id.clone());
-                        out.push((id, config.clone()));
-                    }
+                if let Some(config) = self.devices.get(&id)
+                    && config.connection_config.telemetry_topic.as_deref() == Some(topic)
+                {
+                    still_valid.push(id.clone());
+                    out.push((id, config.clone()));
                 }
             }
             if still_valid.is_empty() {
@@ -1254,12 +1253,11 @@ impl DeviceRegistry {
         }
 
         // Delete from storage if enabled
-        if self.is_auto_save() {
-            if let Some(store) = &self.storage {
-                if let Err(e) = store.delete_device(device_id) {
-                    tracing::warn!("Failed to delete device from storage: {}", e);
-                }
-            }
+        if self.is_auto_save()
+            && let Some(store) = &self.storage
+            && let Err(e) = store.delete_device(device_id)
+        {
+            tracing::warn!("Failed to delete device from storage: {}", e);
         }
 
         Ok(())
@@ -1355,12 +1353,11 @@ impl DeviceRegistry {
         }
 
         // Update storage if enabled
-        if let Some(storage_config) = storage_config {
-            if let Some(store) = &self.storage {
-                if let Err(e) = store.update_device(device_id, &storage_config) {
-                    tracing::warn!("Failed to update device in storage: {}", e);
-                }
-            }
+        if let Some(storage_config) = storage_config
+            && let Some(store) = &self.storage
+            && let Err(e) = store.update_device(device_id, &storage_config)
+        {
+            tracing::warn!("Failed to update device in storage: {}", e);
         }
 
         Ok(())
@@ -1501,10 +1498,12 @@ mod tests {
             Some("sensors/retry-device"),
             "retry must update connection_config"
         );
-        assert!(registry
-            .list_devices_by_type("new")
-            .iter()
-            .any(|d| d.device_id == "retry-device"));
+        assert!(
+            registry
+                .list_devices_by_type("new")
+                .iter()
+                .any(|d| d.device_id == "retry-device")
+        );
         assert!(
             !registry
                 .list_devices_by_type("old")

@@ -1,6 +1,6 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
-use anyhow::{bail, Result};
+use crate::types::CliResponse;
+use anyhow::{Result, bail};
 use serde_json::json;
 
 /// PUT /brokers replaces configuration. Preserve the observed DTO rather than
@@ -147,7 +147,10 @@ pub async fn create_connector(
     let type_label = connector_type.unwrap_or("mqtt");
     if type_label != "mqtt" {
         return Ok(CliResponse::error_with_suggestion(
-            format!("Unsupported connector type '{}': connector create supports mqtt only.", type_label),
+            format!(
+                "Unsupported connector type '{}': connector create supports mqtt only.",
+                type_label
+            ),
             "UNSUPPORTED_CONNECTOR_TYPE",
             "For external MQTT subscriptions use connector create --connector-type mqtt. For outbound data targets see neomind push create --help; for notification channels see neomind message channel-create --help. Choose the resource matching the user's purpose.",
         ));
@@ -511,7 +514,11 @@ mod creation_tests {
                 assert_eq!(body["name"], "source");
                 assert_eq!(body["subscribe_topics"], json!(["sensor/#"]));
                 let body = r#"{"broker":{"connected":false}}"#;
-                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
                 socket.write_all(response.as_bytes()).await.unwrap();
             });
             let result = create_connector(
@@ -528,10 +535,12 @@ mod creation_tests {
             .await
             .unwrap();
             assert!(result.success);
-            assert!(result
-                .message
-                .unwrap()
-                .starts_with("mqtt connector created"));
+            assert!(
+                result
+                    .message
+                    .unwrap()
+                    .starts_with("mqtt connector created")
+            );
             tokio::time::timeout(std::time::Duration::from_secs(3), server)
                 .await
                 .unwrap()

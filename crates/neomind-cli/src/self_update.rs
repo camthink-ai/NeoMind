@@ -21,7 +21,7 @@
 //! `neomind_api::upgrade::common` so the web-triggered path (API staging) and
 //! this CLI share one implementation.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
 
 use neomind_api::upgrade::common as up;
@@ -508,10 +508,10 @@ fn find_staged_manifest(root: &std::path::Path, wanted: Option<&str>) -> Result<
         let Ok(clean_ver) = up::validate_semver_version(&m.version) else {
             continue;
         };
-        if let Some(v) = wanted {
-            if clean_ver == v {
-                return Ok(manifest);
-            }
+        if let Some(v) = wanted
+            && clean_ver == v
+        {
+            return Ok(manifest);
         }
         if newest
             .as_ref()
@@ -534,7 +534,9 @@ fn find_staged_manifest(root: &std::path::Path, wanted: Option<&str>) -> Result<
 
 pub async fn run_uninstall(purge: bool, yes: bool) -> Result<()> {
     if !cfg!(target_os = "linux") {
-        eprintln!("`neomind uninstall` targets Linux. On other OS, remove the binary + service files manually.");
+        eprintln!(
+            "`neomind uninstall` targets Linux. On other OS, remove the binary + service files manually."
+        );
         return Ok(());
     }
 
@@ -756,14 +758,12 @@ fn find_running_neomind_serve(
             continue;
         }
         // If exe parent is available and differs from install_dir, ignore unrelated binaries.
-        if let Some(parent) = exe.parent() {
-            if let Ok(canon_install) = install_dir.canonicalize() {
-                if let Ok(canon_parent) = parent.canonicalize() {
-                    if canon_parent != canon_install {
-                        continue;
-                    }
-                }
-            }
+        if let Some(parent) = exe.parent()
+            && let Ok(canon_install) = install_dir.canonicalize()
+            && let Ok(canon_parent) = parent.canonicalize()
+            && canon_parent != canon_install
+        {
+            continue;
         }
         let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
             continue;
@@ -777,10 +777,11 @@ fn find_running_neomind_serve(
 }
 
 fn validate_standalone_server_args(args: Option<&[String]>) -> Vec<String> {
-    if let Some(raw) = args {
-        if !raw.is_empty() && raw.iter().any(|a| a == "serve") {
-            return raw.to_vec();
-        }
+    if let Some(raw) = args
+        && !raw.is_empty()
+        && raw.iter().any(|a| a == "serve")
+    {
+        return raw.to_vec();
     }
     vec!["serve".to_string()]
 }
@@ -817,18 +818,22 @@ fn spawn_standalone_server(
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(out) = std::fs::OpenOptions::new()
+    match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&log_path)
     {
-        if let Ok(err) = out.try_clone() {
-            cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
-        } else {
-            cmd.stdout(Stdio::from(out)).stderr(Stdio::null());
+        Ok(out) => match out.try_clone() {
+            Ok(err) => {
+                cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+            }
+            _ => {
+                cmd.stdout(Stdio::from(out)).stderr(Stdio::null());
+            }
+        },
+        _ => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
-    } else {
-        cmd.stdout(Stdio::null()).stderr(Stdio::null());
     }
 
     #[cfg(unix)]
@@ -866,10 +871,10 @@ fn restore_standalone_backups(
 
 fn sync_pidfile_if_matches(expected_pid: u32, new_pid: u32) {
     let pidfile = std::path::Path::new("/run/neomind.pid");
-    if let Ok(content) = std::fs::read_to_string(pidfile) {
-        if content.trim() == expected_pid.to_string() {
-            let _ = std::fs::write(pidfile, format!("{new_pid}\n"));
-        }
+    if let Ok(content) = std::fs::read_to_string(pidfile)
+        && content.trim() == expected_pid.to_string()
+    {
+        let _ = std::fs::write(pidfile, format!("{new_pid}\n"));
     }
 }
 
@@ -902,12 +907,15 @@ fn restart_standalone_server(
         }
     }
 
-    if let Some(pid) = old_pid {
-        if is_pid_neomind(pid) {
-            println!("Stopping previous neomind server (pid={pid})...");
-            if let Err(e) = send_signal(pid, "-TERM") {
+    if let Some(pid) = old_pid
+        && is_pid_neomind(pid)
+    {
+        println!("Stopping previous neomind server (pid={pid})...");
+        match send_signal(pid, "-TERM") {
+            Err(e) => {
                 eprintln!("⚠️ failed to send SIGTERM to pid {pid}: {e}");
-            } else {
+            }
+            _ => {
                 let term_deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
                 while is_pid_alive(pid) && std::time::Instant::now() < term_deadline {
                     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -980,14 +988,13 @@ fn chrono_now_millis() -> i64 {
 /// Execute an async future from synchronous `run_apply_staged`, supporting both
 /// an existing multi-threaded Tokio runtime (`#[tokio::main]`) and standalone callers.
 fn block_on_async<F: std::future::Future>(fut: F) -> F::Output {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        tokio::task::block_in_place(|| handle.block_on(fut))
-    } else {
-        tokio::runtime::Builder::new_current_thread()
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(fut)),
+        _ => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("failed to build temporary tokio runtime")
-            .block_on(fut)
+            .block_on(fut),
     }
 }
 

@@ -12,10 +12,10 @@ pub fn quota_timezone(pacing: &PacingPolicy, trigger: &TriggerSpec) -> String {
     if let Some(tz) = pacing.timezone.as_ref().filter(|s| !s.is_empty()) {
         return tz.clone();
     }
-    if let TriggerSpec::Cron { timezone, .. } = trigger {
-        if !timezone.is_empty() {
-            return timezone.clone();
-        }
+    if let TriggerSpec::Cron { timezone, .. } = trigger
+        && !timezone.is_empty()
+    {
+        return timezone.clone();
     }
     "UTC".into()
 }

@@ -32,7 +32,7 @@
 //! - Extensions should handle errors gracefully using `Result` types
 //! - Extensions should avoid using `unwrap()` or `expect()` in FFI boundary
 
-use crate::extension::system::{CExtensionMetadata, ABI_VERSION};
+use crate::extension::system::{ABI_VERSION, CExtensionMetadata};
 use crate::extension::types::{ExtensionError, ExtensionMetadata, Result};
 use std::panic;
 use std::path::{Path, PathBuf};

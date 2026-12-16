@@ -8,7 +8,7 @@ use neomind_core::tools::ToolCategory;
 
 use super::error::{Result, ToolError};
 use super::timeouts;
-use super::tool::{object_schema, Tool, ToolOutput};
+use super::tool::{Tool, ToolOutput, object_schema};
 
 /// Browser-like User-Agent so documentation sites do not serve 403/stub pages.
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
@@ -227,7 +227,7 @@ impl WebFetchTool {
             _ => {
                 return Err(ToolError::PermissionDenied(
                     "Only http:// and https:// URLs are allowed".into(),
-                ))
+                ));
             }
         }
 
@@ -923,35 +923,23 @@ impl Tool for WebFetchTool {
             if format == "text"
                 && matches!(status.as_u16(), 403 | 429 | 503)
                 && jina_fallback_enabled()
-            {
-                if let Some((jina_md, jina_bytes, jina_dl_trunc)) =
+                && let Some((jina_md, jina_bytes, jina_dl_trunc)) =
                     self.fetch_via_jina_reader(&response_url, deadline).await
-                {
-                    let mut jina_query_matched = false;
-                    let (final_content, truncated, next_offset) = if offset == 0 {
-                        match query {
-                            Some(q) => {
-                                let (focused, matched) =
-                                    extract_query_focused_chunks(&jina_md, q, max_length);
-                                if matched {
-                                    jina_query_matched = true;
-                                    (
-                                        focused.clone(),
-                                        focused.chars().count() < jina_md.chars().count(),
-                                        None,
-                                    )
-                                } else {
-                                    let Some(res) = window(&jina_md, offset, max_length) else {
-                                        return Ok(ToolOutput::error(format!(
-                                            "offset {} is beyond the end of the content ({} chars)",
-                                            offset,
-                                            jina_md.chars().count()
-                                        )));
-                                    };
-                                    res
-                                }
-                            }
-                            None => {
+            {
+                let mut jina_query_matched = false;
+                let (final_content, truncated, next_offset) = if offset == 0 {
+                    match query {
+                        Some(q) => {
+                            let (focused, matched) =
+                                extract_query_focused_chunks(&jina_md, q, max_length);
+                            if matched {
+                                jina_query_matched = true;
+                                (
+                                    focused.clone(),
+                                    focused.chars().count() < jina_md.chars().count(),
+                                    None,
+                                )
+                            } else {
                                 let Some(res) = window(&jina_md, offset, max_length) else {
                                     return Ok(ToolOutput::error(format!(
                                         "offset {} is beyond the end of the content ({} chars)",
@@ -962,44 +950,54 @@ impl Tool for WebFetchTool {
                                 res
                             }
                         }
-                    } else {
-                        let Some(res) = window(&jina_md, offset, max_length) else {
-                            return Ok(ToolOutput::error(format!(
-                                "offset {} is beyond the end of the content ({} chars)",
-                                offset,
-                                jina_md.chars().count()
-                            )));
-                        };
-                        res
+                        None => {
+                            let Some(res) = window(&jina_md, offset, max_length) else {
+                                return Ok(ToolOutput::error(format!(
+                                    "offset {} is beyond the end of the content ({} chars)",
+                                    offset,
+                                    jina_md.chars().count()
+                                )));
+                            };
+                            res
+                        }
+                    }
+                } else {
+                    let Some(res) = window(&jina_md, offset, max_length) else {
+                        return Ok(ToolOutput::error(format!(
+                            "offset {} is beyond the end of the content ({} chars)",
+                            offset,
+                            jina_md.chars().count()
+                        )));
                     };
-                    let mut out = serde_json::json!({
-                        "url": response_url.as_str(),
-                        "status": status.as_u16(),
-                        "jina_status": 200,
-                        "content_type": "text/markdown",
-                        "extractor": "jina_reader",
-                        "content": final_content,
-                        "truncated": truncated,
-                        "download_truncated": jina_dl_trunc,
-                        "offset": offset,
-                        "length": jina_md.chars().count(),
-                        "bytes_kept": jina_bytes,
-                    });
-                    if jina_dl_trunc {
-                        out["download_note"] = serde_json::Value::String(format!(
-                            "Wire body exceeded {} bytes; kept the first {} bytes for extraction. Text `offset`/`next_offset` still apply within the extracted prefix.",
-                            256 * 1024,
-                            jina_bytes
-                        ));
-                    }
-                    if jina_query_matched {
-                        out["query_matched"] = serde_json::json!(true);
-                    }
-                    if let Some(next) = next_offset {
-                        out["next_offset"] = serde_json::json!(next);
-                    }
-                    return Ok(ToolOutput::success(out));
+                    res
+                };
+                let mut out = serde_json::json!({
+                    "url": response_url.as_str(),
+                    "status": status.as_u16(),
+                    "jina_status": 200,
+                    "content_type": "text/markdown",
+                    "extractor": "jina_reader",
+                    "content": final_content,
+                    "truncated": truncated,
+                    "download_truncated": jina_dl_trunc,
+                    "offset": offset,
+                    "length": jina_md.chars().count(),
+                    "bytes_kept": jina_bytes,
+                });
+                if jina_dl_trunc {
+                    out["download_note"] = serde_json::Value::String(format!(
+                        "Wire body exceeded {} bytes; kept the first {} bytes for extraction. Text `offset`/`next_offset` still apply within the extracted prefix.",
+                        256 * 1024,
+                        jina_bytes
+                    ));
                 }
+                if jina_query_matched {
+                    out["query_matched"] = serde_json::json!(true);
+                }
+                if let Some(next) = next_offset {
+                    out["next_offset"] = serde_json::json!(next);
+                }
+                return Ok(ToolOutput::success(out));
             }
             return Ok(ToolOutput::error(format!(
                 "HTTP {}: {}",
@@ -1087,20 +1085,16 @@ impl Tool for WebFetchTool {
             && body.len() > 1500
             && content.chars().count() < 200
             && jina_fallback_enabled()
+            && let Ok(parsed_final) = reqwest::Url::parse(&final_url)
+            && let Some((jina_md, jina_bytes, jina_dl_trunc)) =
+                self.fetch_via_jina_reader(&parsed_final, deadline).await
+            && jina_md.chars().count() > content.chars().count() + 50
         {
-            if let Ok(parsed_final) = reqwest::Url::parse(&final_url) {
-                if let Some((jina_md, jina_bytes, jina_dl_trunc)) =
-                    self.fetch_via_jina_reader(&parsed_final, deadline).await
-                {
-                    if jina_md.chars().count() > content.chars().count() + 50 {
-                        content = jina_md;
-                        extractor = Some("jina_reader");
-                        content_type = "text/markdown".to_string();
-                        bytes_kept = jina_bytes;
-                        download_truncated = jina_dl_trunc;
-                    }
-                }
-            }
+            content = jina_md;
+            extractor = Some("jina_reader");
+            content_type = "text/markdown".to_string();
+            bytes_kept = jina_bytes;
+            download_truncated = jina_dl_trunc;
         }
 
         let mut query_matched = false;

@@ -35,163 +35,147 @@ pub(crate) async fn resolve_input_mapping(
     let mut image_dimensions = HashMap::new();
 
     for (key, param) in parameters {
-        if let Some(obj) = param.as_object() {
-            if let Some(from_path) = obj.get("from").and_then(|v| v.as_str()) {
-                // Extract value from raw_data using dot-path
-                let extracted = json_path_extract(raw_data, from_path);
+        if let Some(obj) = param.as_object()
+            && let Some(from_path) = obj.get("from").and_then(|v| v.as_str())
+        {
+            // Extract value from raw_data using dot-path
+            let extracted = json_path_extract(raw_data, from_path);
 
-                // Apply conversion if specified
-                if let Some(convert) = obj.get("convert").and_then(|v| v.as_str()) {
-                    match convert {
-                        "url_to_base64" => {
-                            if let Some(s) = extracted.as_str() {
-                                // If already base64 (data URI or raw base64), pass through
-                                if s.starts_with("data:image/") || is_likely_base64(s) {
-                                    // Decode base64 to get image dimensions if possible
-                                    use base64::Engine;
-                                    let b64_data = if let Some(rest) = s.strip_prefix("data:image/")
-                                    {
-                                        // data:image/png;base64,xxxxx
-                                        rest.find(';')
-                                            .and_then(|pos| rest.get(pos + 1..))
-                                            .and_then(|after_semi| {
-                                                after_semi.strip_prefix("base64,")
-                                            })
-                                            .unwrap_or(s)
-                                    } else {
-                                        s
-                                    };
-                                    if let Ok(bytes) =
-                                        base64::engine::general_purpose::STANDARD.decode(b64_data)
-                                    {
-                                        if let Ok(reader) =
-                                            ::image::ImageReader::new(std::io::Cursor::new(&bytes))
-                                                .with_guessed_format()
-                                        {
-                                            if let Ok(dims) = reader.into_dimensions() {
-                                                image_dimensions.insert(key.clone(), dims);
-                                            }
-                                        }
-                                    }
-                                    resolved.insert(key.clone(), Value::String(s.to_string()));
+            // Apply conversion if specified
+            if let Some(convert) = obj.get("convert").and_then(|v| v.as_str()) {
+                match convert {
+                    "url_to_base64" => {
+                        if let Some(s) = extracted.as_str() {
+                            // If already base64 (data URI or raw base64), pass through
+                            if s.starts_with("data:image/") || is_likely_base64(s) {
+                                // Decode base64 to get image dimensions if possible
+                                use base64::Engine;
+                                let b64_data = if let Some(rest) = s.strip_prefix("data:image/") {
+                                    // data:image/png;base64,xxxxx
+                                    rest.find(';')
+                                        .and_then(|pos| rest.get(pos + 1..))
+                                        .and_then(|after_semi| after_semi.strip_prefix("base64,"))
+                                        .unwrap_or(s)
                                 } else {
-                                    // It's a URL — fetch and convert to base64.
-                                    // [SSRF guard] the URL comes from DEVICE DATA —
-                                    // resolve DNS and reject any private/local/reserved
-                                    // IP (including CGNAT & IPv4-mapped IPv6) before
-                                    // connecting; the shared client also disables redirects.
-                                    if let Err(reason) =
-                                        neomind_core::net::resolve_and_validate_public_url(s).await
-                                    {
-                                        tracing::warn!(
-                                            url = %s,
-                                            key = %key,
-                                            reason = %reason,
-                                            "url_to_base64: blocked URL (SSRF guard)"
-                                        );
-                                        resolved.insert(key.clone(), extracted);
-                                        continue;
-                                    }
-                                    match http_client.get(s).send().await {
-                                        Ok(mut resp) => {
-                                            // [size cap] reject declared-oversized bodies up
-                                            // front AND enforce a hard 10 MB streaming cap on
-                                            // chunked/lying bodies so a device-controlled URL
-                                            // cannot OOM the process.
-                                            const MAX_FETCH_BYTES: usize = 10 * 1024 * 1024;
-                                            if resp
-                                                .content_length()
-                                                .is_some_and(|l| l > MAX_FETCH_BYTES as u64)
-                                            {
+                                    s
+                                };
+                                if let Ok(bytes) =
+                                    base64::engine::general_purpose::STANDARD.decode(b64_data)
+                                    && let Ok(reader) =
+                                        ::image::ImageReader::new(std::io::Cursor::new(&bytes))
+                                            .with_guessed_format()
+                                    && let Ok(dims) = reader.into_dimensions()
+                                {
+                                    image_dimensions.insert(key.clone(), dims);
+                                }
+                                resolved.insert(key.clone(), Value::String(s.to_string()));
+                            } else {
+                                // It's a URL — fetch and convert to base64.
+                                // [SSRF guard] the URL comes from DEVICE DATA —
+                                // resolve DNS and reject any private/local/reserved
+                                // IP (including CGNAT & IPv4-mapped IPv6) before
+                                // connecting; the shared client also disables redirects.
+                                if let Err(reason) =
+                                    neomind_core::net::resolve_and_validate_public_url(s).await
+                                {
+                                    tracing::warn!(
+                                        url = %s,
+                                        key = %key,
+                                        reason = %reason,
+                                        "url_to_base64: blocked URL (SSRF guard)"
+                                    );
+                                    resolved.insert(key.clone(), extracted);
+                                    continue;
+                                }
+                                match http_client.get(s).send().await {
+                                    Ok(mut resp) => {
+                                        // [size cap] reject declared-oversized bodies up
+                                        // front AND enforce a hard 10 MB streaming cap on
+                                        // chunked/lying bodies so a device-controlled URL
+                                        // cannot OOM the process.
+                                        const MAX_FETCH_BYTES: usize = 10 * 1024 * 1024;
+                                        if resp
+                                            .content_length()
+                                            .is_some_and(|l| l > MAX_FETCH_BYTES as u64)
+                                        {
+                                            tracing::warn!(
+                                                "url_to_base64: body too large for {}, skipping",
+                                                key
+                                            );
+                                            resolved.insert(key.clone(), extracted);
+                                        } else {
+                                            let mut bytes = Vec::new();
+                                            let mut exceeded = false;
+                                            let mut read_err = None;
+                                            loop {
+                                                match resp.chunk().await {
+                                                    Ok(Some(chunk)) => {
+                                                        if bytes.len().saturating_add(chunk.len())
+                                                            > MAX_FETCH_BYTES
+                                                        {
+                                                            exceeded = true;
+                                                            break;
+                                                        }
+                                                        bytes.extend_from_slice(&chunk);
+                                                    }
+                                                    Ok(None) => break,
+                                                    Err(e) => {
+                                                        read_err = Some(e);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if exceeded {
                                                 tracing::warn!(
-                                                    "url_to_base64: body too large for {}, skipping",
+                                                    "url_to_base64: streamed body exceeded {} bytes for {}, skipping",
+                                                    MAX_FETCH_BYTES,
                                                     key
                                                 );
                                                 resolved.insert(key.clone(), extracted);
+                                            } else if let Some(e) = read_err {
+                                                tracing::warn!(
+                                                    "Failed to read response bytes for {}: {}",
+                                                    key,
+                                                    e
+                                                );
+                                                resolved.insert(key.clone(), extracted);
                                             } else {
-                                                let mut bytes = Vec::new();
-                                                let mut exceeded = false;
-                                                let mut read_err = None;
-                                                loop {
-                                                    match resp.chunk().await {
-                                                        Ok(Some(chunk)) => {
-                                                            if bytes
-                                                                .len()
-                                                                .saturating_add(chunk.len())
-                                                                > MAX_FETCH_BYTES
-                                                            {
-                                                                exceeded = true;
-                                                                break;
-                                                            }
-                                                            bytes.extend_from_slice(&chunk);
-                                                        }
-                                                        Ok(None) => break,
-                                                        Err(e) => {
-                                                            read_err = Some(e);
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                                if exceeded {
-                                                    tracing::warn!(
-                                                        "url_to_base64: streamed body exceeded {} bytes for {}, skipping",
-                                                        MAX_FETCH_BYTES,
-                                                        key
-                                                    );
-                                                    resolved.insert(key.clone(), extracted);
-                                                } else if let Some(e) = read_err {
-                                                    tracing::warn!(
-                                                        "Failed to read response bytes for {}: {}",
-                                                        key,
-                                                        e
-                                                    );
-                                                    resolved.insert(key.clone(), extracted);
-                                                } else {
-                                                    use base64::Engine;
-                                                    let b64 =
-                                                        base64::engine::general_purpose::STANDARD
-                                                            .encode(&bytes);
-                                                    resolved
-                                                        .insert(key.clone(), Value::String(b64));
+                                                use base64::Engine;
+                                                let b64 = base64::engine::general_purpose::STANDARD
+                                                    .encode(&bytes);
+                                                resolved.insert(key.clone(), Value::String(b64));
 
-                                                    // Try to get image dimensions for normalization
-                                                    if let Ok(reader) = ::image::ImageReader::new(
-                                                        std::io::Cursor::new(&bytes),
-                                                    )
-                                                    .with_guessed_format()
-                                                    {
-                                                        if let Ok(dims) = reader.into_dimensions() {
-                                                            image_dimensions
-                                                                .insert(key.clone(), dims);
-                                                        }
-                                                    }
+                                                // Try to get image dimensions for normalization
+                                                if let Ok(reader) = ::image::ImageReader::new(
+                                                    std::io::Cursor::new(&bytes),
+                                                )
+                                                .with_guessed_format()
+                                                    && let Ok(dims) = reader.into_dimensions()
+                                                {
+                                                    image_dimensions.insert(key.clone(), dims);
                                                 }
                                             }
                                         }
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                "Failed to fetch URL for {}: {}",
-                                                key,
-                                                e
-                                            );
-                                            resolved.insert(key.clone(), extracted);
-                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!("Failed to fetch URL for {}: {}", key, e);
+                                        resolved.insert(key.clone(), extracted);
                                     }
                                 }
-                            } else {
-                                resolved.insert(key.clone(), extracted);
                             }
-                        }
-                        other => {
-                            tracing::warn!("Unknown convert type: {}", other);
+                        } else {
                             resolved.insert(key.clone(), extracted);
                         }
                     }
-                } else {
-                    resolved.insert(key.clone(), extracted);
+                    other => {
+                        tracing::warn!("Unknown convert type: {}", other);
+                        resolved.insert(key.clone(), extracted);
+                    }
                 }
-                continue;
+            } else {
+                resolved.insert(key.clone(), extracted);
             }
+            continue;
         }
         // Not a mapping object — pass through as-is
         resolved.insert(key.clone(), param.clone());
@@ -474,22 +458,22 @@ pub(crate) fn normalize_boxes(boxes_value: &Value, dims: Option<(u32, u32)>) -> 
         if let Some(obj) = normalized.as_object_mut() {
             // Normalize x/w by width
             for key in &["x1", "x2", "x", "w"] {
-                if let Some(v) = obj.get_mut(*key) {
-                    if let Some(f) = v.as_f64() {
-                        *v = serde_json::Number::from_f64(f / img_w)
-                            .map(Value::Number)
-                            .unwrap_or_else(|| Value::Number(serde_json::Number::from(0)));
-                    }
+                if let Some(v) = obj.get_mut(*key)
+                    && let Some(f) = v.as_f64()
+                {
+                    *v = serde_json::Number::from_f64(f / img_w)
+                        .map(Value::Number)
+                        .unwrap_or_else(|| Value::Number(serde_json::Number::from(0)));
                 }
             }
             // Normalize y/h by height
             for key in &["y1", "y2", "y", "h"] {
-                if let Some(v) = obj.get_mut(*key) {
-                    if let Some(f) = v.as_f64() {
-                        *v = serde_json::Number::from_f64(f / img_h)
-                            .map(Value::Number)
-                            .unwrap_or_else(|| Value::Number(serde_json::Number::from(0)));
-                    }
+                if let Some(v) = obj.get_mut(*key)
+                    && let Some(f) = v.as_f64()
+                {
+                    *v = serde_json::Number::from_f64(f / img_h)
+                        .map(Value::Number)
+                        .unwrap_or_else(|| Value::Number(serde_json::Number::from(0)));
                 }
             }
         }

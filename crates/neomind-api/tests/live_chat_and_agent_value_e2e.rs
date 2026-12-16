@@ -11,13 +11,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use neomind_agent::SessionManager;
 use neomind_agent::agent::{Agent, AgentConfig};
 use neomind_agent::llm_backends::instance_manager::{
-    set_instance_manager, LlmBackendInstanceManager,
+    LlmBackendInstanceManager, set_instance_manager,
 };
-use neomind_agent::toolkit::shell::{ShellConfig, ShellTool};
 use neomind_agent::toolkit::ToolRegistry;
-use neomind_agent::SessionManager;
+use neomind_agent::toolkit::shell::{ShellConfig, ShellTool};
 use neomind_ai_agent::model::{
     AgentSpecDraft, AgentStatus, AlertVerdict, ExecutionStatus, FreshnessPolicy, InputContract,
     InputModality, InputRequirement, InputSourceRef, MissingPolicy, NotifyPolicy, OutputContract,
@@ -592,9 +592,12 @@ async fn live_chat_builds_and_manages_ai_agent_full_lifecycle() {
 
     let orig_path = std::env::var("PATH").unwrap_or_default();
     let new_path = format!("{}:{orig_path}", debug_bin_dir.display());
-    std::env::set_var("PATH", &new_path);
-    std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api"));
-    std::env::set_var("NEOMIND_API_KEY", &api_key);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("PATH", &new_path) };
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api")) };
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_KEY", &api_key) };
 
     // 2. Build a real Chat Agent with ShellTool + real Ollama qwen3.5:4b runtime.
     let runtime = mgr
@@ -896,9 +899,12 @@ async fn live_chat_builds_5_agent_archetypes() {
         "Build CLI first: cargo build -p neomind-cli --bin neomind"
     );
     let orig_path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var("PATH", format!("{}:{orig_path}", debug_bin_dir.display()));
-    std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api"));
-    std::env::set_var("NEOMIND_API_KEY", &api_key);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("PATH", format!("{}:{orig_path}", debug_bin_dir.display())) };
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api")) };
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_KEY", &api_key) };
 
     let runtime = mgr
         .get_runtime("ollama-qwen35")
@@ -1187,8 +1193,16 @@ async fn live_chat_builds_5_agent_archetypes() {
         let run = rt.invoke(&spec.id).await.expect("invoke c5");
         let exec = run.execution.as_ref().unwrap();
         check(
-            exec.status == ExecutionStatus::Completed && exec.alert_verdict == Some(AlertVerdict::CriteriaMet),
-            format!("C5 live alert invoke Completed & CriteriaMet (status={:?}, alert={:?}, structured={:?}, conclusion={:?}, deliveries={:?})", exec.status, exec.alert_verdict, exec.structured_result, exec.conclusion, exec.deliveries),
+            exec.status == ExecutionStatus::Completed
+                && exec.alert_verdict == Some(AlertVerdict::CriteriaMet),
+            format!(
+                "C5 live alert invoke Completed & CriteriaMet (status={:?}, alert={:?}, structured={:?}, conclusion={:?}, deliveries={:?})",
+                exec.status,
+                exec.alert_verdict,
+                exec.structured_result,
+                exec.conclusion,
+                exec.deliveries
+            ),
         );
     }
 

@@ -104,15 +104,15 @@ fn looks_like_store(dir: &Path) -> bool {
 pub fn resolve(explicit: Option<String>) -> Result<PathBuf, Vec<PathBuf>> {
     let mut examined: Vec<PathBuf> = Vec::new();
 
-    if let Some(d) = explicit {
-        if !d.is_empty() {
-            return Ok(PathBuf::from(d));
-        }
+    if let Some(d) = explicit
+        && !d.is_empty()
+    {
+        return Ok(PathBuf::from(d));
     }
-    if let Ok(dir) = std::env::var("NEOMIND_DATA_DIR") {
-        if !dir.is_empty() {
-            return Ok(PathBuf::from(dir));
-        }
+    if let Ok(dir) = std::env::var("NEOMIND_DATA_DIR")
+        && !dir.is_empty()
+    {
+        return Ok(PathBuf::from(dir));
     }
     for cand in desktop_data_dirs() {
         examined.push(cand.clone());

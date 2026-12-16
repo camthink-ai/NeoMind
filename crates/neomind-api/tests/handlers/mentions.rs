@@ -1,11 +1,11 @@
 //! Server-side mention search + resolve preflight (1.3 iter C).
 
-use axum::extract::{Query, State};
 use axum::Json;
-use neomind_api::handlers::mentions::{
-    resolve_mentions_handler, search_mentions_handler, MentionResolveRequest, MentionSearchQuery,
-};
+use axum::extract::{Query, State};
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::mentions::{
+    MentionResolveRequest, MentionSearchQuery, resolve_mentions_handler, search_mentions_handler,
+};
 use neomind_api::models::ChatReference;
 use neomind_rules::models::*;
 
@@ -200,9 +200,11 @@ async fn duplicate_names_flagged_with_short_id_and_hint() {
     assert_eq!(dupes.len(), 2);
     assert!(dupes.iter().all(|i| i.duplicate_name));
     assert!(dupes.iter().all(|i| !i.short_id.is_empty()));
-    assert!(dupes
-        .iter()
-        .all(|i| i.hint.as_ref().is_some_and(|h| h.contains("temp_humidity"))));
+    assert!(
+        dupes
+            .iter()
+            .all(|i| i.hint.as_ref().is_some_and(|h| h.contains("temp_humidity")))
+    );
 }
 
 #[tokio::test]

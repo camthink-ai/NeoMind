@@ -85,10 +85,10 @@ impl FeishuMessenger {
     async fn tenant_access_token(&self) -> anyhow::Result<String> {
         let mut guard = self.token_cache.lock().await;
         let now = now_unix();
-        if let Some((token, expire)) = guard.as_ref() {
-            if *expire - now >= 60 {
-                return Ok(token.clone());
-            }
+        if let Some((token, expire)) = guard.as_ref()
+            && *expire - now >= 60
+        {
+            return Ok(token.clone());
         }
 
         // Cache empty / stale → fetch a fresh token. `guard` stays held across
@@ -295,11 +295,11 @@ fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
+    use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
     use std::net::SocketAddr;
     use std::sync::{
-        atomic::{AtomicI64, AtomicU64, Ordering},
         Arc, Mutex,
+        atomic::{AtomicI64, AtomicU64, Ordering},
     };
     use std::time::Duration;
     use tokio::net::TcpListener;
@@ -658,8 +658,10 @@ mod tests {
         let chunks = send_bodies.lock().unwrap().clone();
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks.concat(), long_text);
-        assert!(chunks
-            .iter()
-            .all(|c| c.chars().count() <= 3500 && c.len() <= 12_000));
+        assert!(
+            chunks
+                .iter()
+                .all(|c| c.chars().count() <= 3500 && c.len() <= 12_000)
+        );
     }
 }

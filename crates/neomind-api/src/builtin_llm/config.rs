@@ -89,33 +89,33 @@ impl Default for BuiltinConfig {
 impl BuiltinConfig {
     pub fn from_env() -> Self {
         let mut c = Self::default();
-        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_LLM") {
-            if v.trim().eq_ignore_ascii_case("off") {
-                c.enabled = false;
-            }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_LLM")
+            && v.trim().eq_ignore_ascii_case("off")
+        {
+            c.enabled = false;
         }
-        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_LLM_PORT") {
-            if let Ok(p) = v.trim().parse() {
-                c.port = p;
-            }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_LLM_PORT")
+            && let Ok(p) = v.trim().parse()
+        {
+            c.port = p;
         }
         if let Ok(v) = std::env::var("NEOMIND_BUILTIN_LLM_CTX") {
             // 0 / garbage is ignored rather than bricking the spawn.
-            if let Ok(n) = v.trim().parse::<usize>() {
-                if n >= 1024 {
-                    c.ctx = Some(n);
-                }
+            if let Ok(n) = v.trim().parse::<usize>()
+                && n >= 1024
+            {
+                c.ctx = Some(n);
             }
         }
-        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_MODEL_PATH") {
-            if !v.trim().is_empty() {
-                c.model_path = Some(PathBuf::from(v.trim()));
-            }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_MODEL_PATH")
+            && !v.trim().is_empty()
+        {
+            c.model_path = Some(PathBuf::from(v.trim()));
         }
-        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_MODEL_NGL") {
-            if let Ok(n) = v.trim().parse() {
-                c.ngl = Some(n);
-            }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_MODEL_NGL")
+            && let Ok(n) = v.trim().parse()
+        {
+            c.ngl = Some(n);
         }
         if let Ok(v) = std::env::var("NEOMIND_BUILTIN_LLM_PARALLEL") {
             match v.trim().parse::<usize>() {
@@ -136,20 +136,19 @@ impl BuiltinConfig {
                 c.vlm_enabled = false;
             }
         }
-        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_PORT") {
-            if let Ok(p) = v.trim().parse() {
-                c.vlm_port = p;
-            }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_PORT")
+            && let Ok(p) = v.trim().parse()
+        {
+            c.vlm_port = p;
         }
         // Companion-specific engine overrides — the DECOUPLING matters more
         // than the knobs themselves: without these, the main-model
         // NEOMIND_BUILTIN_LLM_CTX/KV/NGL silently moved the companion too.
-        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_CTX") {
-            if let Ok(n) = v.trim().parse::<usize>() {
-                if n >= 1024 {
-                    c.vlm_ctx = Some(n);
-                }
-            }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_CTX")
+            && let Ok(n) = v.trim().parse::<usize>()
+            && n >= 1024
+        {
+            c.vlm_ctx = Some(n);
         }
         if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_KV") {
             let v = v.trim().to_ascii_lowercase();
@@ -159,10 +158,10 @@ impl BuiltinConfig {
                 c.vlm_kv_quant = Some(true);
             }
         }
-        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_NGL") {
-            if let Ok(n) = v.trim().parse() {
-                c.vlm_ngl = Some(n);
-            }
+        if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_NGL")
+            && let Ok(n) = v.trim().parse()
+        {
+            c.vlm_ngl = Some(n);
         }
         apply_persisted_overrides(&mut c);
         c
@@ -270,10 +269,10 @@ impl EngineOverrides {
         }
         if self.ctx_default {
             c.ctx = None;
-        } else if let Some(v) = self.ctx {
-            if v >= 1024 {
-                c.ctx = Some(v);
-            }
+        } else if let Some(v) = self.ctx
+            && v >= 1024
+        {
+            c.ctx = Some(v);
         }
         if self.ngl_auto {
             c.ngl = None;
@@ -290,10 +289,10 @@ impl EngineOverrides {
         if let Some(v) = self.kv_quant {
             c.kv_quant = v;
         }
-        if let Some(v) = self.vlm_ctx {
-            if v >= 1024 {
-                c.vlm_ctx = Some(v);
-            }
+        if let Some(v) = self.vlm_ctx
+            && v >= 1024
+        {
+            c.vlm_ctx = Some(v);
         }
         if let Some(v) = self.vlm_kv_quant {
             c.vlm_kv_quant = Some(v);
@@ -416,7 +415,8 @@ mod tests {
             "NEOMIND_BUILTIN_VLM_KV",
             "NEOMIND_BUILTIN_VLM_NGL",
         ] {
-            std::env::remove_var(var);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var(var) };
         }
         let c = BuiltinConfig::from_env();
         assert!(c.enabled);
@@ -445,16 +445,20 @@ mod tests {
     fn vlm_env_knobs() {
         let _g = env_lock().lock().unwrap();
         for v in ["off", "0", "false", "OFF"] {
-            std::env::set_var("NEOMIND_BUILTIN_VLM", v);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM", v) };
             assert!(!BuiltinConfig::from_env().vlm_enabled, "{v:?} must disable");
         }
         for v in ["on", "1", ""] {
-            std::env::set_var("NEOMIND_BUILTIN_VLM", v);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM", v) };
             assert!(BuiltinConfig::from_env().vlm_enabled, "{v:?} keeps default");
         }
-        std::env::set_var("NEOMIND_BUILTIN_VLM_PORT", "30000");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM_PORT", "30000") };
         assert_eq!(BuiltinConfig::from_env().vlm_port, 30000);
-        std::env::set_var("NEOMIND_BUILTIN_VLM_PORT", "garbage");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM_PORT", "garbage") };
         assert_eq!(
             BuiltinConfig::from_env().vlm_port,
             29385,
@@ -462,19 +466,24 @@ mod tests {
         );
         // Dedicated companion overrides parse; None (unset) means "follow the
         // shared knob".
-        std::env::set_var("NEOMIND_BUILTIN_VLM_CTX", "8192");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM_CTX", "8192") };
         assert_eq!(BuiltinConfig::from_env().vlm_ctx, Some(8192));
-        std::env::set_var("NEOMIND_BUILTIN_VLM_CTX", "512");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM_CTX", "512") };
         assert_eq!(
             BuiltinConfig::from_env().vlm_ctx,
             None,
             "sub-1024 ctx is ignored, same floor as the main knob"
         );
-        std::env::set_var("NEOMIND_BUILTIN_VLM_KV", "f16");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM_KV", "f16") };
         assert_eq!(BuiltinConfig::from_env().vlm_kv_quant, Some(false));
-        std::env::set_var("NEOMIND_BUILTIN_VLM_KV", "q8_0");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM_KV", "q8_0") };
         assert_eq!(BuiltinConfig::from_env().vlm_kv_quant, Some(true));
-        std::env::set_var("NEOMIND_BUILTIN_VLM_NGL", "99");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM_NGL", "99") };
         assert_eq!(BuiltinConfig::from_env().vlm_ngl, Some(99));
         for var in [
             "NEOMIND_BUILTIN_VLM",
@@ -483,7 +492,8 @@ mod tests {
             "NEOMIND_BUILTIN_VLM_KV",
             "NEOMIND_BUILTIN_VLM_NGL",
         ] {
-            std::env::remove_var(var);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var(var) };
         }
     }
 
@@ -492,53 +502,66 @@ mod tests {
     fn kv_quant_env_kill_switch() {
         let _g = env_lock().lock().unwrap();
         for v in ["f16", "off", "0", "false", "F16"] {
-            std::env::set_var("NEOMIND_BUILTIN_LLM_KV", v);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_KV", v) };
             assert!(
                 !BuiltinConfig::from_env().kv_quant,
                 "value {v:?} must disable"
             );
         }
         for v in ["q8_0", "on", "1", ""] {
-            std::env::set_var("NEOMIND_BUILTIN_LLM_KV", v);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_KV", v) };
             assert!(
                 BuiltinConfig::from_env().kv_quant,
                 "value {v:?} must keep the default"
             );
         }
-        std::env::remove_var("NEOMIND_BUILTIN_LLM_KV");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_BUILTIN_LLM_KV") };
     }
 
     #[serial_test::serial]
     #[test]
     fn parallel_env_knob() {
         let _g = env_lock().lock().unwrap();
-        std::env::remove_var("NEOMIND_BUILTIN_LLM_PARALLEL");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_BUILTIN_LLM_PARALLEL") };
         assert_eq!(BuiltinConfig::from_env().parallel, Some(1));
-        std::env::set_var("NEOMIND_BUILTIN_LLM_PARALLEL", "4");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_PARALLEL", "4") };
         assert_eq!(BuiltinConfig::from_env().parallel, Some(4));
-        std::env::set_var("NEOMIND_BUILTIN_LLM_PARALLEL", "0");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_PARALLEL", "0") };
         assert_eq!(
             BuiltinConfig::from_env().parallel,
             None,
             "0 = omit flag (upstream default)"
         );
-        std::env::set_var("NEOMIND_BUILTIN_LLM_PARALLEL", "99");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_PARALLEL", "99") };
         assert_eq!(
             BuiltinConfig::from_env().parallel,
             Some(1),
             "out of range ignored"
         );
-        std::env::remove_var("NEOMIND_BUILTIN_LLM_PARALLEL");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_BUILTIN_LLM_PARALLEL") };
     }
     #[serial_test::serial]
     #[test]
     fn env_overrides_apply() {
         let _g = env_lock().lock().unwrap();
-        std::env::set_var("NEOMIND_BUILTIN_LLM", "off");
-        std::env::set_var("NEOMIND_BUILTIN_LLM_PORT", "9001");
-        std::env::set_var("NEOMIND_BUILTIN_LLM_CTX", "65536");
-        std::env::set_var("NEOMIND_BUILTIN_MODEL_PATH", "/tmp/custom.gguf");
-        std::env::set_var("NEOMIND_BUILTIN_MODEL_NGL", "99");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM", "off") };
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_PORT", "9001") };
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_CTX", "65536") };
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_MODEL_PATH", "/tmp/custom.gguf") };
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_MODEL_NGL", "99") };
         let c = BuiltinConfig::from_env();
         assert!(!c.enabled);
         assert_eq!(c.port, 9001);
@@ -556,18 +579,22 @@ mod tests {
             "NEOMIND_BUILTIN_MODEL_PATH",
             "NEOMIND_BUILTIN_MODEL_NGL",
         ] {
-            std::env::remove_var(var);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var(var) };
         }
     }
     #[serial_test::serial]
     #[test]
     fn invalid_ctx_env_is_ignored() {
         let _g = env_lock().lock().unwrap();
-        std::env::set_var("NEOMIND_BUILTIN_LLM_CTX", "0");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_CTX", "0") };
         assert_eq!(BuiltinConfig::from_env().ctx, None);
-        std::env::set_var("NEOMIND_BUILTIN_LLM_CTX", "not-a-number");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_LLM_CTX", "not-a-number") };
         assert_eq!(BuiltinConfig::from_env().ctx, None);
-        std::env::remove_var("NEOMIND_BUILTIN_LLM_CTX");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_BUILTIN_LLM_CTX") };
     }
 
     /// Persisted engine overrides round-trip and apply on top of the env

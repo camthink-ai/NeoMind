@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::automation::{store::SharedAutomationStore, transform::TransformEngine};
-use neomind_rules::{store::RuleStore, RuleEngine, UnifiedValueProvider};
+use neomind_rules::{RuleEngine, UnifiedValueProvider, store::RuleStore};
 
 /// Automation and rules state.
 ///

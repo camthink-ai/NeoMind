@@ -1,5 +1,5 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 use serde_json::json;
 use std::fs;
@@ -383,17 +383,17 @@ fn display_i18n_name(name: &serde_json::Value) -> String {
     }
     if let Some(obj) = name.as_object() {
         for key in ["en", "zh", "zh-CN", "zh_CN"] {
-            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                if !s.is_empty() {
-                    return s.to_string();
-                }
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str())
+                && !s.is_empty()
+            {
+                return s.to_string();
             }
         }
         for v in obj.values() {
-            if let Some(s) = v.as_str() {
-                if !s.is_empty() {
-                    return s.to_string();
-                }
+            if let Some(s) = v.as_str()
+                && !s.is_empty()
+            {
+                return s.to_string();
             }
         }
     }
@@ -423,11 +423,10 @@ fn summarize_extension_widgets(ext_data: &serde_json::Value) -> Vec<serde_json::
             if let Some(ext_id) = w.get("extension_id").and_then(|v| v.as_str()) {
                 entry["extension_id"] = json!(ext_id);
             }
-            if let Some(desc) = w.get("description").and_then(|v| v.as_str()) {
-                if !desc.is_empty() {
+            if let Some(desc) = w.get("description").and_then(|v| v.as_str())
+                && !desc.is_empty() {
                     entry["description"] = json!(desc);
                 }
-            }
             entry
         })
         .collect()
@@ -444,10 +443,10 @@ fn find_extension_widget(ext_data: &serde_json::Value, id: &str) -> Option<serde
 
 /// Produce a placeholder JSON value from a JSON Schema property definition.
 fn sample_value_from_schema(prop: &serde_json::Value, key: &str) -> serde_json::Value {
-    if let Some(default) = prop.get("default") {
-        if !default.is_null() {
-            return default.clone();
-        }
+    if let Some(default) = prop.get("default")
+        && !default.is_null()
+    {
+        return default.clone();
     }
     if let Some(first_enum) = prop
         .get("enum")
@@ -803,17 +802,16 @@ fn build_usage_example(id: &str, component: &serde_json::Value, source: &str) ->
         _ => {
             // For custom / marketplace / extension widgets with a flat JSON Schema,
             // populate missing schema properties with defaults or typed placeholders.
-            if source != "builtin" {
-                if let Some(props) = component
+            if source != "builtin"
+                && let Some(props) = component
                     .get("config_schema")
                     .and_then(|s| s.get("properties"))
                     .and_then(|p| p.as_object())
-                {
-                    for (k, prop_schema) in props {
-                        config_obj
-                            .entry(k.clone())
-                            .or_insert_with(|| sample_value_from_schema(prop_schema, k));
-                    }
+            {
+                for (k, prop_schema) in props {
+                    config_obj
+                        .entry(k.clone())
+                        .or_insert_with(|| sample_value_from_schema(prop_schema, k));
                 }
             }
         }
@@ -940,19 +938,19 @@ pub async fn get_widget(client: &ApiClient, id: &str) -> Result<CliResponse> {
     let mut data = match client.get(&format!("/frontend-components/{}", id)).await {
         Ok(d) => d,
         Err(primary_err) => {
-            if let Ok(ext_data) = client.get("/extensions/dashboard-components").await {
-                if let Some(ext_widget) = find_extension_widget(&ext_data, id) {
-                    let usage_example = build_usage_example(id, &ext_widget, "extension");
-                    return Ok(CliResponse::success(
-                        json!({
-                            "component": ext_widget,
-                            "source": "extension",
-                            "registered": true,
-                            "usage_example": usage_example,
-                        }),
-                        "Widget retrieved (extension-provided component, ready to use)",
-                    ));
-                }
+            if let Ok(ext_data) = client.get("/extensions/dashboard-components").await
+                && let Some(ext_widget) = find_extension_widget(&ext_data, id)
+            {
+                let usage_example = build_usage_example(id, &ext_widget, "extension");
+                return Ok(CliResponse::success(
+                    json!({
+                        "component": ext_widget,
+                        "source": "extension",
+                        "registered": true,
+                        "usage_example": usage_example,
+                    }),
+                    "Widget retrieved (extension-provided component, ready to use)",
+                ));
             }
             return Err(primary_err);
         }
@@ -1300,13 +1298,13 @@ fn validate_widget_contents(
         Some(b) => {
             if b.trim().is_empty() {
                 errors.push("bundle.js is empty".to_string());
-            } else if let Some(ref gn) = global_name {
-                if !b.contains(gn) {
-                    errors.push(format!(
-                        "bundle.js does not reference manifest global_name '{}'",
-                        gn
-                    ));
-                }
+            } else if let Some(ref gn) = global_name
+                && !b.contains(gn)
+            {
+                errors.push(format!(
+                    "bundle.js does not reference manifest global_name '{}'",
+                    gn
+                ));
             }
             b.len()
         }
@@ -1652,10 +1650,12 @@ mod tests {
             "builtin",
         );
         assert_eq!(dev_ex["params"][0]["data_source"]["type"], "device");
-        assert!(dev_ex["params"][0]
-            .get("config")
-            .and_then(|c| c.get("deviceBinding"))
-            .is_none());
+        assert!(
+            dev_ex["params"][0]
+                .get("config")
+                .and_then(|c| c.get("deviceBinding"))
+                .is_none()
+        );
 
         let header_ex = build_usage_example(
             "section-header",

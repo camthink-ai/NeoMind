@@ -26,7 +26,7 @@ use base64::Engine as _;
 use futures::StreamExt;
 use neomind_agent::agent::AgentEvent;
 use neomind_agent::llm_backends::instance_manager::{
-    set_instance_manager, LlmBackendInstanceManager,
+    LlmBackendInstanceManager, set_instance_manager,
 };
 use neomind_api::handlers::ServerState;
 use neomind_api::server::router::create_router_with_state;
@@ -132,20 +132,28 @@ impl Drop for LiveImageHarness {
     fn drop(&mut self) {
         self.server_handle.abort();
         match &self.orig_data_dir {
-            Some(v) => std::env::set_var("NEOMIND_DATA_DIR", v),
-            None => std::env::remove_var("NEOMIND_DATA_DIR"),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var("NEOMIND_DATA_DIR", v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var("NEOMIND_DATA_DIR") },
         }
         match &self.orig_api_base {
-            Some(v) => std::env::set_var("NEOMIND_API_BASE", v),
-            None => std::env::remove_var("NEOMIND_API_BASE"),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var("NEOMIND_API_BASE", v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var("NEOMIND_API_BASE") },
         }
         match &self.orig_api_key {
-            Some(v) => std::env::set_var("NEOMIND_API_KEY", v),
-            None => std::env::remove_var("NEOMIND_API_KEY"),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var("NEOMIND_API_KEY", v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var("NEOMIND_API_KEY") },
         }
         match &self.orig_path {
-            Some(v) => std::env::set_var("PATH", v),
-            None => std::env::remove_var("PATH"),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var("PATH", v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var("PATH") },
         }
     }
 }
@@ -180,7 +188,8 @@ async fn setup_live_image_harness(include_vlm: bool) -> LiveImageHarness {
     let orig_path = std::env::var("PATH").ok();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    std::env::set_var("NEOMIND_DATA_DIR", dir.path());
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_DATA_DIR", dir.path()) };
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir.parent().and_then(|p| p.parent()).unwrap();
@@ -196,14 +205,17 @@ async fn setup_live_image_harness(include_vlm: bool) -> LiveImageHarness {
         "Missing neomind-extension-runner binary in target/debug or web/src-tauri/target/debug"
     );
     let current_path = orig_path.clone().unwrap_or_default();
-    std::env::set_var(
-        "PATH",
-        format!(
-            "{}:{}:{current_path}",
-            debug_bin_dir.display(),
-            runner_bin_dir.display()
-        ),
-    );
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            format!(
+                "{}:{}:{current_path}",
+                debug_bin_dir.display(),
+                runner_bin_dir.display()
+            ),
+        )
+    };
 
     let state = ServerState::new_for_testing().await;
 
@@ -411,8 +423,10 @@ async fn setup_live_image_harness(include_vlm: bool) -> LiveImageHarness {
         let _ = axum::serve(listener, app).await;
     });
 
-    std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api"));
-    std::env::set_var("NEOMIND_API_KEY", &api_key);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api")) };
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_KEY", &api_key) };
 
     state.init_llm().await;
     state.init_tools().await;
@@ -704,7 +718,9 @@ async fn live_e2e_sparkx26_no_vlm_fuzzy_device_image_uses_extension_cleanly() {
         .await
         .expect("create_session");
 
-    println!("\n=== Scenario 4 (NO VLM, fuzzy phrasing): \"随便找个有画面的设备，看看最新图片里能不能识别出什么物体\" ===");
+    println!(
+        "\n=== Scenario 4 (NO VLM, fuzzy phrasing): \"随便找个有画面的设备，看看最新图片里能不能识别出什么物体\" ==="
+    );
     let trace = send_production_chat_turn(
         &h.state,
         &session_id,
@@ -771,7 +787,9 @@ async fn live_e2e_sparkx26_with_vlm_fuzzy_new_phrasing_uses_vision() {
         .await
         .expect("create_session");
 
-    println!("\n=== Scenario 5 (WITH VLM, fuzzy phrasing): \"帮我看看摄像头最近拍到的画面大概是什么场景\" ===");
+    println!(
+        "\n=== Scenario 5 (WITH VLM, fuzzy phrasing): \"帮我看看摄像头最近拍到的画面大概是什么场景\" ==="
+    );
     let trace = send_production_chat_turn(
         &h.state,
         &session_id,

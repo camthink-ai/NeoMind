@@ -595,10 +595,8 @@ impl AuthState {
     pub async fn delete_key_by_hash(&self, hash: &str) -> bool {
         let removed = self.api_keys.remove(hash).is_some();
 
-        if removed {
-            if let Err(e) = self.save_to_db(&self.db_path) {
-                warn!(category = "auth", error = %e, "Failed to save API keys to database");
-            }
+        if removed && let Err(e) = self.save_to_db(&self.db_path) {
+            warn!(category = "auth", error = %e, "Failed to save API keys to database");
         }
 
         removed
@@ -606,21 +604,24 @@ impl AuthState {
 
     /// Ensure persistent storage is in sync with in-memory state.
     pub async fn init_storage(&self) {
-        if let Some(parent) = std::path::Path::new(&self.db_path).parent() {
-            if let Err(e) = tokio::fs::create_dir_all(parent).await {
-                error!(category = "auth", error = %e, "Failed to create data directory");
-            }
+        if let Some(parent) = std::path::Path::new(&self.db_path).parent()
+            && let Err(e) = tokio::fs::create_dir_all(parent).await
+        {
+            error!(category = "auth", error = %e, "Failed to create data directory");
         }
 
         // Persist all in-memory keys to database
-        if let Err(e) = self.save_to_db(&self.db_path) {
-            error!(category = "auth", error = %e, "Failed to persist API keys to database");
-        } else {
-            info!(
-                category = "auth",
-                count = self.api_keys.len(),
-                "API keys persisted to storage"
-            );
+        match self.save_to_db(&self.db_path) {
+            Err(e) => {
+                error!(category = "auth", error = %e, "Failed to persist API keys to database");
+            }
+            _ => {
+                info!(
+                    category = "auth",
+                    count = self.api_keys.len(),
+                    "API keys persisted to storage"
+                );
+            }
         }
     }
 
@@ -764,11 +765,11 @@ pub async fn optional_auth_middleware(
                 .and_then(|v| v.strip_prefix("Bearer "))
         });
 
-    if let Some(key) = api_key {
-        if auth.validate_key(key) {
-            req.extensions_mut()
-                .insert(ValidatedApiKey(key.to_string()));
-        }
+    if let Some(key) = api_key
+        && auth.validate_key(key)
+    {
+        req.extensions_mut()
+            .insert(ValidatedApiKey(key.to_string()));
     }
 
     next.run(req).await
@@ -827,19 +828,19 @@ pub async fn hybrid_auth_middleware(
     }
 
     // First, try to extract and validate JWT token from Authorization header
-    if let Some(auth_header) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
-        if let Some(token) = auth_header.strip_prefix("Bearer ") {
-            // Try JWT authentication first
-            match state.auth.user_state.validate_token(token) {
-                Ok(session_info) => {
-                    // JWT token is valid, store session info and proceed
-                    req.extensions_mut().insert(session_info);
-                    return Ok(next.run(req).await);
-                }
-                Err(_) => {
-                    // JWT token is invalid or expired, fall through to API key check
-                    // (but don't fail yet - maybe they're using API key)
-                }
+    if let Some(auth_header) = headers.get("authorization").and_then(|v| v.to_str().ok())
+        && let Some(token) = auth_header.strip_prefix("Bearer ")
+    {
+        // Try JWT authentication first
+        match state.auth.user_state.validate_token(token) {
+            Ok(session_info) => {
+                // JWT token is valid, store session info and proceed
+                req.extensions_mut().insert(session_info);
+                return Ok(next.run(req).await);
+            }
+            Err(_) => {
+                // JWT token is invalid or expired, fall through to API key check
+                // (but don't fail yet - maybe they're using API key)
             }
         }
     }
@@ -855,25 +856,25 @@ pub async fn hybrid_auth_middleware(
                 .and_then(|v| v.strip_prefix("Bearer "))
         });
 
-    if let Some(key) = api_key {
-        if let Some(info) = state.auth.api_key_state.validate_key_info(key) {
-            req.extensions_mut()
-                .insert(ValidatedApiKey(key.to_string()));
-            // Construct service account SessionInfo from API key info
-            let service_account = crate::auth_users::SessionInfo {
-                user_id: format!("apikey:{}", info.id),
-                username: info.name,
-                role: if info.permissions.contains(&"*".to_string()) {
-                    crate::auth_users::UserRole::Admin
-                } else {
-                    crate::auth_users::UserRole::User
-                },
-                created_at: info.created_at,
-                expires_at: i64::MAX,
-            };
-            req.extensions_mut().insert(service_account);
-            return Ok(next.run(req).await);
-        }
+    if let Some(key) = api_key
+        && let Some(info) = state.auth.api_key_state.validate_key_info(key)
+    {
+        req.extensions_mut()
+            .insert(ValidatedApiKey(key.to_string()));
+        // Construct service account SessionInfo from API key info
+        let service_account = crate::auth_users::SessionInfo {
+            user_id: format!("apikey:{}", info.id),
+            username: info.name,
+            role: if info.permissions.contains(&"*".to_string()) {
+                crate::auth_users::UserRole::Admin
+            } else {
+                crate::auth_users::UserRole::User
+            },
+            created_at: info.created_at,
+            expires_at: i64::MAX,
+        };
+        req.extensions_mut().insert(service_account);
+        return Ok(next.run(req).await);
     }
 
     // Neither JWT nor API key was provided/valid
@@ -972,7 +973,8 @@ mod tests {
     struct EnvDirGuard;
     impl Drop for EnvDirGuard {
         fn drop(&mut self) {
-            std::env::remove_var("NEOMIND_DATA_DIR");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
         }
     }
 
@@ -1003,7 +1005,8 @@ mod tests {
 
         // From here on: no awaits — the env lock guards the whole window.
         let _lock = DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("NEOMIND_DATA_DIR", &dir_str);
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_DATA_DIR", &dir_str) };
         let _guard = EnvDirGuard;
 
         let serve_state = AuthState::new();

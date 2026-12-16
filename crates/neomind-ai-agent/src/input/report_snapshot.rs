@@ -72,15 +72,15 @@ pub fn bind_image_to_report(
             reason: "empty report_id on event".into(),
         };
     }
-    if let Some(ts) = anchor.anchor_ts {
-        if image.timestamp != ts {
-            return FrameBinding::Unconfirmed {
-                reason: format!(
-                    "image ts={} != anchor_ts={} (same-second required for SameReport)",
-                    image.timestamp, ts
-                ),
-            };
-        }
+    if let Some(ts) = anchor.anchor_ts
+        && image.timestamp != ts
+    {
+        return FrameBinding::Unconfirmed {
+            reason: format!(
+                "image ts={} != anchor_ts={} (same-second required for SameReport)",
+                image.timestamp, ts
+            ),
+        };
     }
     if image_point_belongs_to_report_id(image, &anchor.report_id, report) {
         FrameBinding::Confirmed {
@@ -203,10 +203,10 @@ fn image_refs_equal_normalized_or_bytes_identical(a: &Value, b: &Value) -> bool 
     if a == b {
         return true;
     }
-    if let (Some(na), Some(nb)) = (normalize_image_ref(a), normalize_image_ref(b)) {
-        if na == nb {
-            return true;
-        }
+    if let (Some(na), Some(nb)) = (normalize_image_ref(a), normalize_image_ref(b))
+        && na == nb
+    {
+        return true;
     }
     image_bytes_identical(a, b)
 }

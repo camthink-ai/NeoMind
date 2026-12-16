@@ -13,7 +13,7 @@ use neomind_core::extension::context::{
     AvailableCapabilities, CapabilityError, CapabilityManifest, ExtensionCapability,
     ExtensionCapabilityProvider, ExtensionContext, ExtensionContextConfig,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;

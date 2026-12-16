@@ -12,16 +12,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use neomind_core::datasource::DataSourceId;
 use neomind_core::MetricValue as CoreMetricValue;
+use neomind_core::datasource::DataSourceId;
 use neomind_devices::DeviceService;
 use neomind_messages::{MessageManager, MessageSeverity, MessageStatus};
-use neomind_rules::{store::RuleStore, RuleEngine};
+use neomind_rules::{RuleEngine, store::RuleStore};
 use tokio::sync::{Mutex as AsyncMutex, RwLock};
 
 use crate::automation::metric_publish::VirtualMetricPublisher;
 use crate::handlers::stats::{
-    detect_gpus, kick_and_get_data_dir_usage, DataDirInfo, DiskInfo, GpuInfo, NetInfo, ProcessInfo,
+    DataDirInfo, DiskInfo, GpuInfo, NetInfo, ProcessInfo, detect_gpus, kick_and_get_data_dir_usage,
 };
 
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
@@ -540,18 +540,18 @@ impl SystemMetricsService {
     /// Return cached host snapshot if fresh (`< 15s`), otherwise perform a single-flight sample.
     pub async fn get_host_snapshot(&self) -> HostMetricsSnapshot {
         let now = chrono::Utc::now().timestamp();
-        if let Some(snap) = self.snapshot.read().await.as_ref() {
-            if now - snap.captured_at < HOST_SNAPSHOT_TTL_SECS {
-                return snap.clone();
-            }
+        if let Some(snap) = self.snapshot.read().await.as_ref()
+            && now - snap.captured_at < HOST_SNAPSHOT_TTL_SECS
+        {
+            return snap.clone();
         }
 
         let _guard = self.sample_lock.lock().await;
         let now = chrono::Utc::now().timestamp();
-        if let Some(snap) = self.snapshot.read().await.as_ref() {
-            if now - snap.captured_at < HOST_SNAPSHOT_TTL_SECS {
-                return snap.clone();
-            }
+        if let Some(snap) = self.snapshot.read().await.as_ref()
+            && now - snap.captured_at < HOST_SNAPSHOT_TTL_SECS
+        {
+            return snap.clone();
         }
 
         let fresh = self.sample_host_blocking().await;
@@ -950,15 +950,15 @@ fn parse_macos_ioreg_gpu_stats(output: &str, total_memory: u64) -> (Option<f64>,
     let mut in_use_bytes: Option<u64> = None;
 
     for line in output.lines() {
-        if gpu_usage.is_none() {
-            if let Some(pct) = extract_ioreg_number(line, "Device Utilization %") {
-                gpu_usage = Some((pct as f64).clamp(0.0, 100.0));
-            }
+        if gpu_usage.is_none()
+            && let Some(pct) = extract_ioreg_number(line, "Device Utilization %")
+        {
+            gpu_usage = Some((pct as f64).clamp(0.0, 100.0));
         }
-        if in_use_bytes.is_none() {
-            if let Some(bytes) = extract_ioreg_number(line, "In use system memory") {
-                in_use_bytes = Some(bytes);
-            }
+        if in_use_bytes.is_none()
+            && let Some(bytes) = extract_ioreg_number(line, "In use system memory")
+        {
+            in_use_bytes = Some(bytes);
         }
     }
 

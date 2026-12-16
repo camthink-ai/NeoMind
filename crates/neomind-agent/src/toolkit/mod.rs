@@ -14,6 +14,7 @@ pub mod policy;
 pub mod registry;
 pub mod shell;
 pub mod skill_tool;
+pub mod task_tool;
 pub mod time_utils;
 pub mod timeouts;
 pub mod tool;
@@ -28,10 +29,11 @@ pub use tool::{Tool, ToolDefinition, ToolExample, ToolOutput};
 
 // Re-exports from core (backward compatibility)
 pub use neomind_core::tools::{
-    object_schema, string_property, ToolCategory, ToolRelationships, UsageScenario,
+    ToolCategory, ToolRelationships, UsageScenario, object_schema, string_property,
 };
 
 pub use shell::ShellConfig;
+pub use task_tool::TaskTool;
 
 pub use memory_tool::MemoryTool;
 

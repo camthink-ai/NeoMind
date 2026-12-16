@@ -374,19 +374,19 @@ impl BackupConfig {
     /// store yet.
     pub fn from_env_or_default() -> Self {
         let mut config = Self::default();
-        if let Ok(v) = std::env::var("NEOMIND_BACKUP_INTERVAL_SECS") {
-            if let Ok(secs) = v.parse::<u64>() {
-                if secs == 0 {
-                    config.enabled = false;
-                } else {
-                    config.interval_secs = secs.max(300);
-                }
+        if let Ok(v) = std::env::var("NEOMIND_BACKUP_INTERVAL_SECS")
+            && let Ok(secs) = v.parse::<u64>()
+        {
+            if secs == 0 {
+                config.enabled = false;
+            } else {
+                config.interval_secs = secs.max(300);
             }
         }
-        if let Ok(v) = std::env::var("NEOMIND_BACKUP_KEEP") {
-            if let Ok(keep) = v.parse::<usize>() {
-                config.keep = keep.clamp(1, 50);
-            }
+        if let Ok(v) = std::env::var("NEOMIND_BACKUP_KEEP")
+            && let Ok(keep) = v.parse::<usize>()
+        {
+            config.keep = keep.clamp(1, 50);
         }
         if let Ok(v) = std::env::var("NEOMIND_BACKUP_INCLUDE_TELEMETRY") {
             let trimmed = v.trim().to_ascii_lowercase();
@@ -823,11 +823,7 @@ impl ExternalBroker {
 
     /// Get the default port for the broker (MQTT or MQTTS).
     pub fn default_port_for_tls(tls: bool) -> u16 {
-        if tls {
-            8883
-        } else {
-            1883
-        }
+        if tls { 8883 } else { 1883 }
     }
 
     /// Check if authentication is configured.
@@ -980,10 +976,10 @@ impl SettingsStore {
         // Check if we already have a store for this path
         {
             let singleton = SETTINGS_STORE_SINGLETON.lock();
-            if let Some(store) = singleton.as_ref() {
-                if store.path == path_str {
-                    return Ok(store.clone());
-                }
+            if let Some(store) = singleton.as_ref()
+                && store.path == path_str
+            {
+                return Ok(store.clone());
             }
         }
 
@@ -1125,10 +1121,10 @@ impl SettingsStore {
         let iter = table.iter()?;
         for result in iter {
             let (_, data) = result?;
-            if let Ok(entry) = serde_json::from_slice::<ConfigChangeEntry>(data.value()) {
-                if entry.config_key == config_key {
-                    entries.push(entry);
-                }
+            if let Ok(entry) = serde_json::from_slice::<ConfigChangeEntry>(data.value())
+                && entry.config_key == config_key
+            {
+                entries.push(entry);
             }
         }
 
@@ -1228,13 +1224,14 @@ impl SettingsStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
 
-        if let Some(data) = table.get("llm_config")? {
-            let mut settings: LlmSettings = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            settings.api_key = crate::secret::unseal(&self.crypto, settings.api_key.take());
-            Ok(Some(settings))
-        } else {
-            Ok(None)
+        match table.get("llm_config")? {
+            Some(data) => {
+                let mut settings: LlmSettings = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                settings.api_key = crate::secret::unseal(&self.crypto, settings.api_key.take());
+                Ok(Some(settings))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1248,8 +1245,8 @@ impl SettingsStore {
         let write_txn = self.db.begin_write()?;
         let existed = {
             let mut table = write_txn.open_table(SETTINGS_TABLE)?;
-            let result = table.remove("llm_config")?.is_some();
-            result
+
+            table.remove("llm_config")?.is_some()
         };
         write_txn.commit()?;
         Ok(existed)
@@ -1276,14 +1273,13 @@ impl SettingsStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
 
-        if let Some(data) = table.get(key)? {
-            Ok(Some(
+        match table.get(key)? {
+            Some(data) => Ok(Some(
                 std::str::from_utf8(data.value())
                     .map_err(|e| Error::Serialization(e.to_string()))?
                     .to_string(),
-            ))
-        } else {
-            Ok(None)
+            )),
+            _ => Ok(None),
         }
     }
 
@@ -1305,12 +1301,13 @@ impl SettingsStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
 
-        if let Some(data) = table.get("mqtt_config")? {
-            let settings: MqttSettings = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            Ok(Some(settings))
-        } else {
-            Ok(None)
+        match table.get("mqtt_config")? {
+            Some(data) => {
+                let settings: MqttSettings = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(settings))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1324,8 +1321,8 @@ impl SettingsStore {
         let write_txn = self.db.begin_write()?;
         let existed = {
             let mut table = write_txn.open_table(SETTINGS_TABLE)?;
-            let result = table.remove("mqtt_config")?.is_some();
-            result
+
+            table.remove("mqtt_config")?.is_some()
         };
         write_txn.commit()?;
         Ok(existed)
@@ -1354,12 +1351,13 @@ impl SettingsStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(EXTERNAL_BROKERS_TABLE)?;
 
-        if let Some(data) = table.get(id)? {
-            let broker: ExternalBroker = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            Ok(Some(broker))
-        } else {
-            Ok(None)
+        match table.get(id)? {
+            Some(data) => {
+                let broker: ExternalBroker = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(broker))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1384,8 +1382,8 @@ impl SettingsStore {
         let write_txn = self.db.begin_write()?;
         let existed = {
             let mut table = write_txn.open_table(EXTERNAL_BROKERS_TABLE)?;
-            let result = table.remove(id)?.is_some();
-            result
+
+            table.remove(id)?.is_some()
         };
         write_txn.commit()?;
         Ok(existed)
@@ -1442,12 +1440,13 @@ impl SettingsStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
 
-        if let Some(data) = table.get(KEY_RETENTION_CONFIG)? {
-            let config: RetentionConfig = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            Ok(Some(config))
-        } else {
-            Ok(None)
+        match table.get(KEY_RETENTION_CONFIG)? {
+            Some(data) => {
+                let config: RetentionConfig = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(config))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1470,12 +1469,13 @@ impl SettingsStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
 
-        if let Some(data) = table.get(KEY_BACKUP_CONFIG)? {
-            let config: BackupConfig = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            Ok(Some(config))
-        } else {
-            Ok(None)
+        match table.get(KEY_BACKUP_CONFIG)? {
+            Some(data) => {
+                let config: BackupConfig = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(config))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1503,16 +1503,19 @@ impl SettingsStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
 
-        if let Some(data) = table.get(KEY_WEB_SEARCH_CONFIG)? {
-            let mut config: WebSearchConfig = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            config.bocha_api_key = crate::secret::unseal(&self.crypto, config.bocha_api_key.take());
-            config.tavily_api_key =
-                crate::secret::unseal(&self.crypto, config.tavily_api_key.take());
-            config.brave_api_key = crate::secret::unseal(&self.crypto, config.brave_api_key.take());
-            Ok(Some(config))
-        } else {
-            Ok(None)
+        match table.get(KEY_WEB_SEARCH_CONFIG)? {
+            Some(data) => {
+                let mut config: WebSearchConfig = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                config.bocha_api_key =
+                    crate::secret::unseal(&self.crypto, config.bocha_api_key.take());
+                config.tavily_api_key =
+                    crate::secret::unseal(&self.crypto, config.tavily_api_key.take());
+                config.brave_api_key =
+                    crate::secret::unseal(&self.crypto, config.brave_api_key.take());
+                Ok(Some(config))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1543,12 +1546,13 @@ impl SettingsStore {
     pub fn load_agent_defaults(&self) -> Result<Option<AgentDefaults>, Error> {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
-        if let Some(data) = table.get(KEY_AGENT_DEFAULTS)? {
-            let config: AgentDefaults = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            Ok(Some(config))
-        } else {
-            Ok(None)
+        match table.get(KEY_AGENT_DEFAULTS)? {
+            Some(data) => {
+                let config: AgentDefaults = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(config))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1577,12 +1581,13 @@ impl SettingsStore {
     pub fn load_device_defaults(&self) -> Result<Option<DeviceDefaults>, Error> {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
-        if let Some(data) = table.get(KEY_DEVICE_DEFAULTS)? {
-            let config: DeviceDefaults = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            Ok(Some(config))
-        } else {
-            Ok(None)
+        match table.get(KEY_DEVICE_DEFAULTS)? {
+            Some(data) => {
+                let config: DeviceDefaults = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(config))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1615,12 +1620,13 @@ impl SettingsStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
 
-        if let Some(data) = table.get(KEY_MQTT_BROKER_CONFIG)? {
-            let config: serde_json::Value = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            Ok(Some(config))
-        } else {
-            Ok(None)
+        match table.get(KEY_MQTT_BROKER_CONFIG)? {
+            Some(data) => {
+                let config: serde_json::Value = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(config))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1720,12 +1726,13 @@ impl SettingsStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(SETTINGS_TABLE)?;
 
-        if let Some(data) = table.get(KEY_SYSTEM_MQTT_CREDENTIAL)? {
-            let password = std::str::from_utf8(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            Ok(Some(password.to_string()))
-        } else {
-            Ok(None)
+        match table.get(KEY_SYSTEM_MQTT_CREDENTIAL)? {
+            Some(data) => {
+                let password = std::str::from_utf8(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                Ok(Some(password.to_string()))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1898,9 +1905,11 @@ mod broker_security_tests {
     /// TLS on a public broker with auth configured = clean bill.
     #[test]
     fn public_broker_with_tls_and_auth_is_clean() {
-        assert!(broker_at("broker.emqx.io", true, Some("u"), Some("p"))
-            .validate_security()
-            .is_empty());
+        assert!(
+            broker_at("broker.emqx.io", true, Some("u"), Some("p"))
+                .validate_security()
+                .is_empty()
+        );
     }
 
     /// RFC1918 / loopback / link-local addresses are NOT public: a LAN

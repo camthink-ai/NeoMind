@@ -19,7 +19,7 @@
 #![allow(clippy::await_holding_lock)]
 
 use neomind_agent::llm_backends::LlmBackendInstanceManager;
-use neomind_api::builtin_llm::state::{bootstrap, BootstrapOutcome, BUILTIN_INSTANCE_ID};
+use neomind_api::builtin_llm::state::{BUILTIN_INSTANCE_ID, BootstrapOutcome, bootstrap};
 use neomind_storage::LlmBackendStore;
 use std::io::Write;
 use std::sync::Arc;
@@ -246,12 +246,16 @@ async fn bootstrap_full_chain_spawns_registers_activates() {
     );
 
     let saved_path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var(
-        "PATH",
-        format!("{}:{}", fx.bin_dir.path().display(), saved_path),
-    );
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}", fx.bin_dir.path().display(), saved_path),
+        )
+    };
     let outcome = bootstrap(fx.data_dir.path(), &fx.cfg(), &fx.manager).await;
-    std::env::set_var("PATH", &saved_path);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("PATH", &saved_path) };
 
     match &outcome {
         BootstrapOutcome::ServerReady { endpoint } => {
@@ -357,15 +361,19 @@ async fn port_squatted_by_foreign_server_is_rejected() {
     // previously-run sibling test had left behind (env is process-global),
     // so it passed or failed depending on test order. The marker + this
     // PATH entry make the spawn deterministic: shell gate exits in ~10ms.
-    std::env::set_var(
-        "PATH",
-        format!("{}:{}", fx.bin_dir.path().display(), saved_path),
-    );
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}", fx.bin_dir.path().display(), saved_path),
+        )
+    };
     // Deterministic bind-failure: drop the marker next to fx's fake binary;
     // the shell-level gate in the fake template exits(1) on startup.
     std::fs::write(fx.bin_dir.path().join("FAST_FAIL"), "1").unwrap();
     let outcome = bootstrap(fx.data_dir.path(), &fx.cfg(), &fx.manager).await;
-    std::env::set_var("PATH", &saved_path);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("PATH", &saved_path) };
 
     assert!(
         matches!(outcome, BootstrapOutcome::Failed(_)),
@@ -418,10 +426,13 @@ async fn already_running_refresh_honors_ctx_override() {
     cfg.ctx = Some(65536); // explicit override beats the 32K registry default
 
     let saved_path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var(
-        "PATH",
-        format!("{}:{}", fx.bin_dir.path().display(), saved_path),
-    );
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}", fx.bin_dir.path().display(), saved_path),
+        )
+    };
     // 1. Live /props reports n_ctx=32768: AlreadyRunning adopts live /props over
     // both stale 4096 and cold override.
     let outcome = bootstrap(fx.data_dir.path(), &cfg, &fx.manager).await;
@@ -443,7 +454,8 @@ async fn already_running_refresh_honors_ctx_override() {
     fx.manager.upsert_instance(stale).await.unwrap();
 
     let outcome = bootstrap(fx.data_dir.path(), &cfg, &fx.manager).await;
-    std::env::set_var("PATH", &saved_path);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("PATH", &saved_path) };
 
     assert!(
         matches!(outcome, BootstrapOutcome::ServerAlreadyRunning),
@@ -512,12 +524,16 @@ async fn bootstrap_spawns_with_mmproj_and_stamps_vision() {
     .unwrap();
 
     let saved_path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var(
-        "PATH",
-        format!("{}:{}", fx.bin_dir.path().display(), saved_path),
-    );
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}", fx.bin_dir.path().display(), saved_path),
+        )
+    };
     let outcome = bootstrap(fx.data_dir.path(), &fx.cfg(), &fx.manager).await;
-    std::env::set_var("PATH", &saved_path);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("PATH", &saved_path) };
 
     assert!(
         matches!(outcome, BootstrapOutcome::ServerReady { .. }),
@@ -588,12 +604,16 @@ async fn missing_mmproj_file_degrades_to_text_only() {
     .unwrap();
 
     let saved_path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var(
-        "PATH",
-        format!("{}:{}", fx.bin_dir.path().display(), saved_path),
-    );
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}", fx.bin_dir.path().display(), saved_path),
+        )
+    };
     let outcome = bootstrap(fx.data_dir.path(), &fx.cfg(), &fx.manager).await;
-    std::env::set_var("PATH", &saved_path);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("PATH", &saved_path) };
 
     assert!(
         matches!(outcome, BootstrapOutcome::ServerReady { .. }),
@@ -662,12 +682,16 @@ async fn bootstrap_spawns_vision_companion_alongside_main() {
     cfg.vlm_port = vlm_port;
 
     let saved_path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var(
-        "PATH",
-        format!("{}:{}", fx.bin_dir.path().display(), saved_path),
-    );
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}", fx.bin_dir.path().display(), saved_path),
+        )
+    };
     let outcome = bootstrap(fx.data_dir.path(), &cfg, &fx.manager).await;
-    std::env::set_var("PATH", &saved_path);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("PATH", &saved_path) };
 
     assert!(
         matches!(outcome, BootstrapOutcome::ServerReady { .. }),
@@ -742,12 +766,16 @@ async fn vlm_disabled_skips_companion_main_unaffected() {
     cfg.vlm_enabled = false;
 
     let saved_path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var(
-        "PATH",
-        format!("{}:{}", fx.bin_dir.path().display(), saved_path),
-    );
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe {
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}", fx.bin_dir.path().display(), saved_path),
+        )
+    };
     let outcome = bootstrap(fx.data_dir.path(), &cfg, &fx.manager).await;
-    std::env::set_var("PATH", &saved_path);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("PATH", &saved_path) };
 
     assert!(
         matches!(outcome, BootstrapOutcome::ServerReady { .. }),

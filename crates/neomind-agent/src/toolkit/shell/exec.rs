@@ -57,6 +57,10 @@ impl ShellTool {
             cmd.env("NEOMIND_API_KEY", key);
         }
 
+        // Ensure Python writes unbuffered output when stdout/stderr are piped,
+        // so live output streaming and partial output on timeout are immediate.
+        cmd.env("PYTHONUNBUFFERED", "1");
+
         // Force JSON output — the AI agent is a machine consumer that needs
         // structured data. Without this, CLI defaults to human-readable format
         // which strips most useful information from the output.
@@ -185,34 +189,31 @@ impl ShellTool {
         if let Some(rest) = trimmed
             .strip_prefix("${NEOMIND_DATA_DIR}")
             .or_else(|| trimmed.strip_prefix("$NEOMIND_DATA_DIR"))
+            && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\'))
         {
-            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
-                let base = Self::resolve_abs_data_dir();
-                let sub = strip_sep(rest);
-                return if sub.is_empty() { base } else { base.join(sub) };
-            }
+            let base = Self::resolve_abs_data_dir();
+            let sub = strip_sep(rest);
+            return if sub.is_empty() { base } else { base.join(sub) };
         }
         if let Some(rest) = trimmed
             .strip_prefix("${NEOMIND_IMAGES_DIR}")
             .or_else(|| trimmed.strip_prefix("$NEOMIND_IMAGES_DIR"))
+            && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\'))
         {
-            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
-                let base = Self::resolve_raw_images_dir();
-                let sub = strip_sep(rest);
-                return if sub.is_empty() { base } else { base.join(sub) };
-            }
+            let base = Self::resolve_raw_images_dir();
+            let sub = strip_sep(rest);
+            return if sub.is_empty() { base } else { base.join(sub) };
         }
-        if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
-            if let Some(home) = std::env::var_os("HOME")
+        if (trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\"))
+            && let Some(home) = std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(std::path::PathBuf::from)
-            {
-                return if trimmed == "~" {
-                    home
-                } else {
-                    home.join(&trimmed[2..])
-                };
-            }
+        {
+            return if trimmed == "~" {
+                home
+            } else {
+                home.join(&trimmed[2..])
+            };
         }
         std::path::PathBuf::from(trimmed)
     }
@@ -302,12 +303,27 @@ impl ShellTool {
         })
     }
 
-    /// Execute a command with timeout and output capture.
+    /// Execute a command with timeout and output capture (test convenience wrapper).
+    #[cfg(test)]
     pub(super) async fn execute_command(
         &self,
         command: &str,
         working_dir: Option<&str>,
         timeout: Duration,
+    ) -> Result<CommandOutput> {
+        self.execute_command_with_timeout_origin(command, working_dir, timeout, false)
+            .await
+    }
+
+    /// Execute a command with timeout (distinguishing explicit caller-supplied
+    /// `timeout` so background handoffs honor explicit deadlines instead of
+    /// stretching to `max_ttl`).
+    pub(super) async fn execute_command_with_timeout_origin(
+        &self,
+        command: &str,
+        working_dir: Option<&str>,
+        timeout: Duration,
+        explicit_timeout: bool,
     ) -> Result<CommandOutput> {
         // [fabricated-output guard] A small model asked to install an
         // extension once answered by ECHOING a fake tool-result JSON
@@ -404,53 +420,178 @@ impl ShellTool {
         // us: the PID stays associated with this handle until we drop it.
         let stdout_handle = child.stdout.take();
         let stderr_handle = child.stderr.take();
+        let live_sink = current_live_output_sink();
 
-        // B3 fix: guard holds the Child (not just PID). Drop fires killpg
-        // on the child's PID, which is guaranteed to still refer to OUR
-        // process because the Child handle owns that PID slot in tokio's
-        // process table.
+        let started_at = std::time::Instant::now();
+        let started_at_ms = chrono::Utc::now().timestamp_millis();
+        let bg_handoff = match (self.task_manager(), self.session_id()) {
+            (Some(tm), Some(sid))
+                if tm.is_handoff_enabled(sid)
+                    && timeout > tm.soft_handoff()
+                    && tm.has_capacity(sid) =>
+            {
+                Some((tm, sid.to_string()))
+            }
+            _ => None,
+        };
+
         let mut guard = SubprocessGuard { child: Some(child) };
 
-        let result = tokio::time::timeout(timeout, async {
-            // Read stdout/stderr concurrently with wait(). Both pipes
-            // were taken above, so they live independently of the Child.
-            let stdout_fut = async {
-                if let Some(mut s) = stdout_handle {
-                    let mut buf = Vec::new();
-                    s.read_to_end(&mut buf).await?;
-                    Ok::<_, std::io::Error>(buf)
-                } else {
-                    Ok(Vec::new())
-                }
-            };
-            let stderr_fut = async {
-                if let Some(mut s) = stderr_handle {
-                    let mut buf = Vec::new();
-                    s.read_to_end(&mut buf).await?;
-                    Ok::<_, std::io::Error>(buf)
-                } else {
-                    Ok(Vec::new())
-                }
-            };
-            let (out_bytes, err_bytes) = tokio::try_join!(stdout_fut, stderr_fut)?;
-            let status = guard
+        let (out_cap, err_cap) = if bg_handoff.is_some() {
+            (tasks::STDOUT_RING_BYTES, tasks::STDERR_RING_BYTES)
+        } else {
+            (512 * 1024, 128 * 1024)
+        };
+        let out_acc = std::sync::Arc::new(std::sync::Mutex::new(tasks::ByteRing::new(out_cap)));
+        let err_acc = std::sync::Arc::new(std::sync::Mutex::new(tasks::ByteRing::new(err_cap)));
+        let output_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let live_sink_active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut out_task = Some(spawn_stream_reader(
+            stdout_handle,
+            "stdout",
+            std::sync::Arc::clone(&out_acc),
+            std::sync::Arc::clone(&output_notify),
+            live_sink.clone(),
+            std::sync::Arc::clone(&live_sink_active),
+        ));
+        let mut err_task = Some(spawn_stream_reader(
+            stderr_handle,
+            "stderr",
+            std::sync::Arc::clone(&err_acc),
+            std::sync::Arc::clone(&output_notify),
+            live_sink,
+            std::sync::Arc::clone(&live_sink_active),
+        ));
+
+        let wait_limit = bg_handoff
+            .as_ref()
+            .map(|(tm, _)| tm.soft_handoff())
+            .unwrap_or(timeout);
+
+        let mut result = tokio::time::timeout(wait_limit, async {
+            guard
                 .child
                 .as_mut()
                 .ok_or_else(|| std::io::Error::other("child disarmed before wait"))?
                 .wait()
-                .await?;
-            Ok::<_, std::io::Error>((out_bytes, err_bytes, status))
+                .await
         })
         .await;
 
+        if result.is_err()
+            && let Some((tm, sid)) = bg_handoff
+            && let Some(child) = guard.child.take()
+        {
+            // Detach the foreground turn's live_sink BEFORE handoff so post-handoff
+            // reader chunks cannot emit ToolOutputDelta onto an already-finished callId.
+            live_sink_active.store(false, std::sync::atomic::Ordering::Release);
+            let effective_max_ttl = if explicit_timeout {
+                timeout
+            } else {
+                tm.max_ttl()
+            };
+            let remaining_ttl = effective_max_ttl.saturating_sub(started_at.elapsed());
+            match tm.adopt_running_process_in_dir_with_notify(
+                &sid,
+                command.to_string(),
+                resolved_working_dir
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                child,
+                std::sync::Arc::clone(&out_acc),
+                std::sync::Arc::clone(&err_acc),
+                out_task.take(),
+                err_task.take(),
+                output_notify,
+                started_at,
+                started_at_ms,
+                remaining_ttl,
+            ) {
+                tasks::AdoptOutcome::Adopted(adopted) => {
+                    let (stdout, stderr, spill_path) = spill_truncated_output(
+                        &adopted.stdout_tail,
+                        &adopted.stderr_tail,
+                        self.config.max_output_chars,
+                    );
+                    return Ok(CommandOutput {
+                        exit_code: None,
+                        stdout,
+                        stderr,
+                        timed_out: false,
+                        domain_index: None,
+                        usage_hint: None,
+                        background_task_id: Some(adopted.snapshot.id),
+                        elapsed_ms: Some(adopted.snapshot.elapsed_ms),
+                        ttl_remaining_secs: adopted.snapshot.ttl_remaining_secs,
+                        full_output_path: spill_path.map(|p| p.display().to_string()),
+                    });
+                }
+                tasks::AdoptOutcome::SessionClosed => {
+                    return Err(ToolError::Execution(
+                        "Session was closed before background handoff".to_string(),
+                    ));
+                }
+                tasks::AdoptOutcome::CapacityFull {
+                    child: returned_child,
+                    out_task: returned_out,
+                    err_task: returned_err,
+                } => {
+                    live_sink_active.store(true, std::sync::atomic::Ordering::Release);
+                    guard.child = Some(returned_child);
+                    out_task = returned_out;
+                    err_task = returned_err;
+                    let remaining_wait = timeout.saturating_sub(started_at.elapsed());
+                    result = tokio::time::timeout(remaining_wait, async {
+                        guard
+                            .child
+                            .as_mut()
+                            .ok_or_else(|| std::io::Error::other("child disarmed before wait"))?
+                            .wait()
+                            .await
+                    })
+                    .await;
+                }
+            }
+        }
+
         match result {
-            Ok(Ok((out, err, status))) => {
+            Ok(Ok(status)) => {
+                let child_pid = guard.child.as_ref().and_then(|c| c.id());
                 // Clean exit — disarm the guard so its Drop doesn't kill
-                // an already-exited process group (would be a benign ESRCH
-                // but disarming makes the intent obvious).
+                // an already-exited process group when no descendant holds pipes.
                 guard.child = None;
-                let raw_stdout = String::from_utf8_lossy(&out).into_owned();
-                let raw_stderr = String::from_utf8_lossy(&err).into_owned();
+                let mut out_handle = out_task.take();
+                let mut err_handle = err_task.take();
+                let drain_res = tokio::time::timeout(Duration::from_millis(500), async {
+                    if let Some(h) = &mut out_handle {
+                        let _ = h.await;
+                    }
+                    out_handle = None;
+                    if let Some(h) = &mut err_handle {
+                        let _ = h.await;
+                    }
+                    err_handle = None;
+                })
+                .await;
+                let detached_child_held_pipes =
+                    drain_res.is_err() || out_handle.is_some() || err_handle.is_some();
+                if let Some(h) = out_handle.take() {
+                    h.abort();
+                }
+                if let Some(h) = err_handle.take() {
+                    h.abort();
+                }
+                if detached_child_held_pipes {
+                    kill_process_by_pid(child_pid);
+                }
+                let (raw_stdout, out_dropped) = {
+                    let g = out_acc.lock().unwrap();
+                    (g.full_snapshot(), g.dropped_from_capacity())
+                };
+                let (raw_stderr, err_dropped) = {
+                    let g = err_acc.lock().unwrap();
+                    (g.full_snapshot(), g.dropped_from_capacity())
+                };
                 // Truncate SUBPROCESS output here (not in execute()) so that
                 // in-process `neomind` output — returned unchanged by
                 // try_in_process_dispatch above — reaches the streaming slim
@@ -460,10 +601,29 @@ impl ShellTool {
                 // large payloads are images/base64 the slim layer caches as
                 // `$cached` refs, and the old 10k-char cap destroyed those
                 // bytes before slim could cache them.
-                let (stdout, mut stderr) =
-                    truncate_output(&raw_stdout, &raw_stderr, self.config.max_output_chars);
+                let (mut stdout, mut stderr, spill_path) =
+                    spill_truncated_output(&raw_stdout, &raw_stderr, self.config.max_output_chars);
+                if detached_child_held_pipes {
+                    stderr.push_str(
+                        "\n[Note: command exited but a detached child process kept stdout/stderr open; terminated residual process group. To run a long-lived script or temporary service in this session, run it directly without `&` so it is managed as a background task.]",
+                    );
+                }
+                if out_dropped > 0 || err_dropped > 0 {
+                    let drop_note = format!(
+                        "\n[Note: earliest {out_dropped} stdout / {err_dropped} stderr bytes exceeded the in-memory ring capture cap and were evicted before saving.]"
+                    );
+                    if err_dropped > out_dropped {
+                        stderr.push_str(&drop_note);
+                    } else {
+                        stdout.push_str(&drop_note);
+                    }
+                }
                 if status.code().is_some_and(|c| c != 0) {
-                    if let Some(hint) = subprocess_split_path_hint(command, &stderr) {
+                    if let Some(hint) =
+                        subprocess_non_executable_hint(command, status.code(), &stderr)
+                    {
+                        stderr.push_str(hint);
+                    } else if let Some(hint) = subprocess_split_path_hint(command, &stderr) {
                         stderr.push_str(hint);
                     } else if let Some(hint) = subprocess_missing_path_hint(
                         command,
@@ -480,7 +640,9 @@ impl ShellTool {
                 } else {
                     stdout
                 };
-                Ok(CommandOutput::plain(status.code(), stdout, stderr, false))
+                let mut out = CommandOutput::plain(status.code(), stdout, stderr, false);
+                out.full_output_path = spill_path.map(|p| p.display().to_string());
+                Ok(out)
             }
             Ok(Err(e)) => {
                 // Pipe/wait error — let guard's Drop handle cleanup so we
@@ -500,12 +662,42 @@ impl ShellTool {
                     let _ = child.wait().await;
                 }
                 guard.child = None;
-                Ok(CommandOutput::plain(
-                    None,
-                    String::new(),
-                    format!("Command timed out after {}s", timeout.as_secs()),
-                    true,
-                ))
+                // Drain briefly so readers flush any bytes written before SIGKILL.
+                let mut out_handle = out_task.take();
+                let mut err_handle = err_task.take();
+                let _ = tokio::time::timeout(Duration::from_millis(200), async {
+                    if let Some(h) = &mut out_handle {
+                        let _ = h.await;
+                    }
+                    out_handle = None;
+                    if let Some(h) = &mut err_handle {
+                        let _ = h.await;
+                    }
+                    err_handle = None;
+                })
+                .await;
+                if let Some(h) = out_handle.take() {
+                    h.abort();
+                }
+                if let Some(h) = err_handle.take() {
+                    h.abort();
+                }
+                let raw_stdout = out_acc.lock().unwrap().full_snapshot();
+                let raw_stderr = err_acc.lock().unwrap().full_snapshot();
+                let timeout_msg = format!("Command timed out after {}s", timeout.as_secs());
+                let combined_raw_stderr = if raw_stderr.is_empty() {
+                    timeout_msg
+                } else {
+                    format!("{}\n{}", raw_stderr.trim_end(), timeout_msg)
+                };
+                let (stdout, stderr, spill_path) = spill_truncated_output(
+                    &raw_stdout,
+                    &combined_raw_stderr,
+                    self.config.max_output_chars,
+                );
+                let mut out = CommandOutput::plain(None, stdout, stderr, true);
+                out.full_output_path = spill_path.map(|p| p.display().to_string());
+                Ok(out)
             }
         }
     }
@@ -774,4 +966,108 @@ impl ShellTool {
             first, first
         ))
     }
+}
+
+/// Spawn a bounded background reader that feeds pipe bytes into a [`tasks::ByteRing`]
+/// (preserving partial/tail output on timeout or handoff) and flushes coalesced
+pub(super) fn decode_utf8_streaming(carry: &mut Vec<u8>, incoming: &[u8], out: &mut String) {
+    carry.extend_from_slice(incoming);
+    while !carry.is_empty() {
+        match std::str::from_utf8(carry) {
+            Ok(valid) => {
+                out.push_str(valid);
+                carry.clear();
+                break;
+            }
+            Err(e) => {
+                let valid_len = e.valid_up_to();
+                if valid_len > 0 {
+                    out.push_str(std::str::from_utf8(&carry[..valid_len]).unwrap());
+                }
+                match e.error_len() {
+                    Some(bad_len) => {
+                        out.push('\u{FFFD}');
+                        carry.drain(..valid_len + bad_len);
+                    }
+                    None => {
+                        carry.drain(..valid_len);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn flush_utf8_carry(carry: &mut Vec<u8>, out: &mut String) {
+    if !carry.is_empty() {
+        out.push_str(&String::from_utf8_lossy(carry));
+        carry.clear();
+    }
+}
+
+/// Read stdout/stderr from a subprocess pipe into `acc`, waking `output_notify`
+/// on each chunk and forwarding complete UTF-8 chunks to `live_sink` at throttled intervals.
+fn spawn_stream_reader<R>(
+    pipe: Option<R>,
+    stream_name: &'static str,
+    acc: std::sync::Arc<std::sync::Mutex<tasks::ByteRing>>,
+    output_notify: std::sync::Arc<tokio::sync::Notify>,
+    live_sink: Option<LiveOutputCallback>,
+    live_sink_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    const FLUSH_BYTES: usize = 2048;
+    let flush_line_interval = Duration::from_millis(250);
+    let flush_max_interval = Duration::from_millis(450);
+
+    tokio::spawn(async move {
+        let Some(mut reader) = pipe else {
+            return;
+        };
+        let mut buf = [0u8; 4096];
+        let mut utf8_carry = Vec::<u8>::with_capacity(4);
+        let mut pending = String::new();
+        let mut last_emit = std::time::Instant::now();
+
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let slice = &buf[..n];
+                    acc.lock().unwrap_or_else(|e| e.into_inner()).push(slice);
+                    output_notify.notify_waiters();
+                    if live_sink.is_some()
+                        && live_sink_active.load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        decode_utf8_streaming(&mut utf8_carry, slice, &mut pending);
+                        let elapsed = last_emit.elapsed();
+                        let should_flush = pending.len() >= FLUSH_BYTES
+                            || (pending.contains('\n') && elapsed >= flush_line_interval)
+                            || elapsed >= flush_max_interval;
+                        if should_flush
+                            && let Some(ref cb) = live_sink
+                            && !pending.is_empty()
+                        {
+                            cb(stream_name, &pending);
+                            pending.clear();
+                            last_emit = std::time::Instant::now();
+                        }
+                    } else if !utf8_carry.is_empty() {
+                        utf8_carry.clear();
+                    }
+                }
+            }
+        }
+
+        flush_utf8_carry(&mut utf8_carry, &mut pending);
+        if live_sink_active.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(ref cb) = live_sink
+            && !pending.is_empty()
+        {
+            cb(stream_name, &pending);
+        }
+    })
 }

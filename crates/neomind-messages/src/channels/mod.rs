@@ -180,18 +180,14 @@ impl ChannelRegistry {
         // Pre-populate the in-memory filter cache from persisted configs so
         // get_filter never has to open redb on the hot delivery path.
         let mut initial_filters = HashMap::new();
-        if let Ok(read_txn) = db.begin_read() {
-            if let Ok(table) =
+        if let Ok(read_txn) = db.begin_read()
+            && let Ok(table) =
                 read_txn.open_table(redb::TableDefinition::<&str, &str>::new("channels"))
-            {
-                if let Ok(iter) = table.iter() {
-                    for (_, value) in iter.flatten() {
-                        if let Ok(stored) =
-                            serde_json::from_str::<StoredChannelConfig>(value.value())
-                        {
-                            initial_filters.insert(stored.name, stored.filter);
-                        }
-                    }
+            && let Ok(iter) = table.iter()
+        {
+            for (_, value) in iter.flatten() {
+                if let Ok(stored) = serde_json::from_str::<StoredChannelConfig>(value.value()) {
+                    initial_filters.insert(stored.name, stored.filter);
                 }
             }
         }
@@ -387,10 +383,10 @@ impl ChannelRegistry {
         if let Err(e) = self.save_channel(&stored).await {
             tracing::warn!("Failed to persist channel config: {}", e);
         }
-        if email_recipients.is_some() {
-            if let Err(e) = self.save_recipients(&name).await {
-                tracing::warn!("Failed to persist channel recipients: {}", e);
-            }
+        if email_recipients.is_some()
+            && let Err(e) = self.save_recipients(&name).await
+        {
+            tracing::warn!("Failed to persist channel recipients: {}", e);
         }
     }
 
@@ -708,15 +704,15 @@ impl ChannelRegistry {
 
         // Update the channel with new recipients first (recreate for email channels)
         // Do this before persisting so we can rollback on failure
-        if channel_type == "email" {
-            if let Err(e) = self.recreate_email_channel(channel_name).await {
-                // Rollback: remove from memory
-                let mut state = self.state.write().await;
-                if let Some(channel_recipients) = state.recipients.get_mut(channel_name) {
-                    channel_recipients.retain(|r| r != email);
-                }
-                return Err(e);
+        if channel_type == "email"
+            && let Err(e) = self.recreate_email_channel(channel_name).await
+        {
+            // Rollback: remove from memory
+            let mut state = self.state.write().await;
+            if let Some(channel_recipients) = state.recipients.get_mut(channel_name) {
+                channel_recipients.retain(|r| r != email);
             }
+            return Err(e);
         }
 
         // Persist to storage only after channel recreation succeeds
@@ -755,17 +751,17 @@ impl ChannelRegistry {
         }
 
         // Update the channel with new recipients first (recreate for email channels)
-        if channel_type == "email" {
-            if let Err(e) = self.recreate_email_channel(channel_name).await {
-                // Rollback: add back to memory
-                let mut state = self.state.write().await;
-                let channel_recipients = state
-                    .recipients
-                    .entry(channel_name.to_string())
-                    .or_default();
-                channel_recipients.push(email.to_string());
-                return Err(e);
-            }
+        if channel_type == "email"
+            && let Err(e) = self.recreate_email_channel(channel_name).await
+        {
+            // Rollback: add back to memory
+            let mut state = self.state.write().await;
+            let channel_recipients = state
+                .recipients
+                .entry(channel_name.to_string())
+                .or_default();
+            channel_recipients.push(email.to_string());
+            return Err(e);
         }
 
         // Persist to storage only after channel recreation succeeds
@@ -955,12 +951,12 @@ impl ChannelRegistry {
                     }
                 };
 
-            if let Ok(Some(value)) = table.get(channel_name) {
-                if let Ok(loaded) = serde_json::from_str::<Vec<String>>(value.value()) {
-                    let mut state = self.state.write().await;
-                    state.recipients.insert(channel_name.to_string(), loaded);
-                    tracing::debug!("Loaded recipients for channel '{}'", channel_name);
-                }
+            if let Ok(Some(value)) = table.get(channel_name)
+                && let Ok(loaded) = serde_json::from_str::<Vec<String>>(value.value())
+            {
+                let mut state = self.state.write().await;
+                state.recipients.insert(channel_name.to_string(), loaded);
+                tracing::debug!("Loaded recipients for channel '{}'", channel_name);
             }
         }
     }
@@ -1470,15 +1466,15 @@ pub(crate) fn detect_error_body(body: &str) -> Option<String> {
             c.as_i64()
                 .or_else(|| c.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
         });
-        if let Some(code) = parsed_code {
-            if code != 0 {
-                let msg = obj
-                    .get("msg")
-                    .and_then(|m| m.as_str())
-                    .or_else(|| obj.get("errmsg").and_then(|m| m.as_str()))
-                    .unwrap_or("");
-                return Some(format!("{key} {code}: {msg}"));
-            }
+        if let Some(code) = parsed_code
+            && code != 0
+        {
+            let msg = obj
+                .get("msg")
+                .and_then(|m| m.as_str())
+                .or_else(|| obj.get("errmsg").and_then(|m| m.as_str()))
+                .unwrap_or("");
+            return Some(format!("{key} {code}: {msg}"));
         }
     }
     // Telegram/Slack style: {"ok": false} / generic {"success": false}
@@ -1553,11 +1549,11 @@ pub(crate) fn credential_in_query(raw: &str, param: &str) -> Option<String> {
     }
     if let Some((_, query)) = raw.split_once('?') {
         for pair in query.split('&') {
-            if let Some((key, value)) = pair.split_once('=') {
-                if key == param {
-                    let value = value.trim_end_matches('/');
-                    return (!value.is_empty()).then(|| value.to_string());
-                }
+            if let Some((key, value)) = pair.split_once('=')
+                && key == param
+            {
+                let value = value.trim_end_matches('/');
+                return (!value.is_empty()).then(|| value.to_string());
             }
         }
         // A URL that does not carry the parameter we need.
@@ -2038,11 +2034,13 @@ mod tests {
             info_after.config.unwrap().get("recipients"),
             Some(&serde_json::json!([]))
         );
-        assert!(registry
-            .get("alerts-email")
-            .await
-            .unwrap()
-            .get_recipients()
-            .is_empty());
+        assert!(
+            registry
+                .get("alerts-email")
+                .await
+                .unwrap()
+                .get_recipients()
+                .is_empty()
+        );
     }
 }

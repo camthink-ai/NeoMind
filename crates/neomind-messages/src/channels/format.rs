@@ -154,15 +154,15 @@ fn replace_bold_pairs(s: &str, open_tag: &str, close_tag: &str) -> String {
     let mut rest = s;
     while let Some(start) = rest.find("**") {
         let after_open = &rest[start + 2..];
-        if let Some(end) = after_open.find("**") {
-            if end > 0 {
-                out.push_str(&rest[..start]);
-                out.push_str(open_tag);
-                out.push_str(&after_open[..end]);
-                out.push_str(close_tag);
-                rest = &after_open[end + 2..];
-                continue;
-            }
+        if let Some(end) = after_open.find("**")
+            && end > 0
+        {
+            out.push_str(&rest[..start]);
+            out.push_str(open_tag);
+            out.push_str(&after_open[..end]);
+            out.push_str(close_tag);
+            rest = &after_open[end + 2..];
+            continue;
         }
         out.push_str(&rest[..start + 2]);
         rest = after_open;
@@ -251,36 +251,35 @@ pub fn markdown_tables_to_list(md: &str) -> String {
             continue;
         }
 
-        if i + 1 < lines.len() {
-            if let Some(headers) = parse_pipe_row(line) {
-                if is_table_separator(lines[i + 1]) {
-                    i += 2;
-                    while i < lines.len() {
-                        if is_fence_line(lines[i]).is_some() || lines[i].trim().is_empty() {
-                            break;
-                        }
-                        let Some(cells) = parse_pipe_row(lines[i]) else {
-                            break;
-                        };
-                        let mut pairs = Vec::new();
-                        for (idx, cell) in cells.iter().enumerate() {
-                            let header = headers.get(idx).map(String::as_str).unwrap_or("");
-                            if !header.is_empty() && !cell.is_empty() {
-                                pairs.push(format!("**{header}**: {cell}"));
-                            } else if !header.is_empty() {
-                                pairs.push(format!("**{header}**: -"));
-                            } else if !cell.is_empty() {
-                                pairs.push(cell.clone());
-                            }
-                        }
-                        if !pairs.is_empty() {
-                            out.push(format!("- {}", pairs.join(" · ")));
-                        }
-                        i += 1;
-                    }
-                    continue;
+        if i + 1 < lines.len()
+            && let Some(headers) = parse_pipe_row(line)
+            && is_table_separator(lines[i + 1])
+        {
+            i += 2;
+            while i < lines.len() {
+                if is_fence_line(lines[i]).is_some() || lines[i].trim().is_empty() {
+                    break;
                 }
+                let Some(cells) = parse_pipe_row(lines[i]) else {
+                    break;
+                };
+                let mut pairs = Vec::new();
+                for (idx, cell) in cells.iter().enumerate() {
+                    let header = headers.get(idx).map(String::as_str).unwrap_or("");
+                    if !header.is_empty() && !cell.is_empty() {
+                        pairs.push(format!("**{header}**: {cell}"));
+                    } else if !header.is_empty() {
+                        pairs.push(format!("**{header}**: -"));
+                    } else if !cell.is_empty() {
+                        pairs.push(cell.clone());
+                    }
+                }
+                if !pairs.is_empty() {
+                    out.push(format!("- {}", pairs.join(" · ")));
+                }
+                i += 1;
             }
+            continue;
         }
 
         out.push(line.to_string());
@@ -670,43 +669,42 @@ pub fn markdown_to_email_html(md: &str) -> String {
             continue;
         }
 
-        if i + 1 < lines.len() {
-            if let Some(headers) = parse_pipe_row(line) {
-                if is_table_separator(lines[i + 1]) {
-                    i += 2;
-                    let mut table_html = String::from(
-                        "<table style=\"border-collapse:collapse;width:100%;margin:12px 0;font-size:14px;\"><thead><tr>",
-                    );
-                    for h in &headers {
-                        table_html.push_str(&format!(
+        if i + 1 < lines.len()
+            && let Some(headers) = parse_pipe_row(line)
+            && is_table_separator(lines[i + 1])
+        {
+            i += 2;
+            let mut table_html = String::from(
+                "<table style=\"border-collapse:collapse;width:100%;margin:12px 0;font-size:14px;\"><thead><tr>",
+            );
+            for h in &headers {
+                table_html.push_str(&format!(
                             "<th style=\"border:1px solid #dee2e6;padding:8px 12px;background-color:#f8f9fa;text-align:left;font-weight:bold;\">{}</th>",
                             format_email_inline(h)
                         ));
-                    }
-                    table_html.push_str("</tr></thead><tbody>");
-                    while i < lines.len() {
-                        if is_fence_line(lines[i]).is_some() || lines[i].trim().is_empty() {
-                            break;
-                        }
-                        let Some(cells) = parse_pipe_row(lines[i]) else {
-                            break;
-                        };
-                        table_html.push_str("<tr>");
-                        for idx in 0..headers.len().max(cells.len()) {
-                            let cell = cells.get(idx).map(String::as_str).unwrap_or("");
-                            table_html.push_str(&format!(
-                                "<td style=\"border:1px solid #dee2e6;padding:8px 12px;\">{}</td>",
-                                format_email_inline(cell)
-                            ));
-                        }
-                        table_html.push_str("</tr>");
-                        i += 1;
-                    }
-                    table_html.push_str("</tbody></table>");
-                    blocks.push(table_html);
-                    continue;
-                }
             }
+            table_html.push_str("</tr></thead><tbody>");
+            while i < lines.len() {
+                if is_fence_line(lines[i]).is_some() || lines[i].trim().is_empty() {
+                    break;
+                }
+                let Some(cells) = parse_pipe_row(lines[i]) else {
+                    break;
+                };
+                table_html.push_str("<tr>");
+                for idx in 0..headers.len().max(cells.len()) {
+                    let cell = cells.get(idx).map(String::as_str).unwrap_or("");
+                    table_html.push_str(&format!(
+                        "<td style=\"border:1px solid #dee2e6;padding:8px 12px;\">{}</td>",
+                        format_email_inline(cell)
+                    ));
+                }
+                table_html.push_str("</tr>");
+                i += 1;
+            }
+            table_html.push_str("</tbody></table>");
+            blocks.push(table_html);
+            continue;
         }
 
         if parse_bullet_item(line).is_some() {

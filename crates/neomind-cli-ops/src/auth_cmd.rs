@@ -232,21 +232,24 @@ mod tests {
     #[test]
     fn test_resolve_login_data_dir_env() {
         let _lock = DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("NEOMIND_DATA_DIR", "/tmp/env-data-dir-test");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_DATA_DIR", "/tmp/env-data-dir-test") };
         // Explicit takes priority
         let dir = resolve_login_data_dir(Some("/tmp/explicit".to_string())).unwrap();
         assert_eq!(dir, "/tmp/explicit");
         // Without explicit, env is used
         let dir = resolve_login_data_dir(None).unwrap();
         assert_eq!(dir, "/tmp/env-data-dir-test");
-        std::env::remove_var("NEOMIND_DATA_DIR");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
     }
     #[serial_test::serial]
     #[test]
     fn test_resolve_login_data_dir_not_found() {
         let _lock = DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Clear all sources so resolution fails.
-        std::env::remove_var("NEOMIND_DATA_DIR");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
         // This test may pass or fail depending on whether ./data or platform
         // default exists. In CI it likely errors. We only assert that it
         // doesn't panic.

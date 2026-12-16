@@ -1,5 +1,5 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 use serde_json::json;
 
@@ -485,15 +485,21 @@ mod tests {
 
     #[test]
     fn parse_scope_rejects_empty_suffix_and_unknown() {
-        assert!(parse_transform_scope("device:")
-            .unwrap_err()
-            .contains("missing"));
-        assert!(parse_transform_scope("device_type:")
-            .unwrap_err()
-            .contains("missing"));
-        assert!(parse_transform_scope("fleet")
-            .unwrap_err()
-            .contains("Expected"));
+        assert!(
+            parse_transform_scope("device:")
+                .unwrap_err()
+                .contains("missing")
+        );
+        assert!(
+            parse_transform_scope("device_type:")
+                .unwrap_err()
+                .contains("missing")
+        );
+        assert!(
+            parse_transform_scope("fleet")
+                .unwrap_err()
+                .contains("Expected")
+        );
         assert!(parse_transform_scope("").unwrap_err().contains("empty"));
     }
 

@@ -11,7 +11,7 @@ use chrono::Utc;
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::{settings::LlmBackendType, Error};
+use crate::{Error, settings::LlmBackendType};
 
 // LLM backend instances table: key = instance_id, value = LlmBackendInstance (serialized)
 const LLM_BACKENDS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("llm_backends");
@@ -578,10 +578,10 @@ impl LlmBackendStore {
         // Check if we already have a store for this path
         {
             let singleton = LLM_BACKEND_STORE_SINGLETON.lock();
-            if let Some(store) = singleton.as_ref() {
-                if store.path == path_str {
-                    return Ok(store.clone());
-                }
+            if let Some(store) = singleton.as_ref()
+                && store.path == path_str
+            {
+                return Ok(store.clone());
             }
         }
 
@@ -652,14 +652,15 @@ impl LlmBackendStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(LLM_BACKENDS_TABLE)?;
 
-        if let Some(data) = table.get(id)? {
-            let mut instance: LlmBackendInstance = serde_json::from_slice(data.value())
-                .map_err(|e| Error::Serialization(e.to_string()))?;
-            instance.ensure_capabilities(); // Fix missing capabilities for old data
-            instance.api_key = crate::secret::unseal(&self.crypto, instance.api_key.take());
-            Ok(Some(instance))
-        } else {
-            Ok(None)
+        match table.get(id)? {
+            Some(data) => {
+                let mut instance: LlmBackendInstance = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                instance.ensure_capabilities(); // Fix missing capabilities for old data
+                instance.api_key = crate::secret::unseal(&self.crypto, instance.api_key.take());
+                Ok(Some(instance))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -685,19 +686,19 @@ impl LlmBackendStore {
     /// Delete an LLM backend instance
     pub fn delete_instance(&self, id: &str) -> Result<bool, Error> {
         // Check if it's the active backend
-        if let Ok(Some(active_id)) = self.get_active_backend_id() {
-            if active_id == id {
-                return Err(Error::InvalidInput(
-                    "Cannot delete the active backend".to_string(),
-                ));
-            }
+        if let Ok(Some(active_id)) = self.get_active_backend_id()
+            && active_id == id
+        {
+            return Err(Error::InvalidInput(
+                "Cannot delete the active backend".to_string(),
+            ));
         }
 
         let write_txn = self.db.begin_write()?;
         let existed = {
             let mut table = write_txn.open_table(LLM_BACKENDS_TABLE)?;
-            let result = table.remove(id)?.is_some();
-            result
+
+            table.remove(id)?.is_some()
         };
         write_txn.commit()?;
         Ok(existed)
@@ -708,10 +709,9 @@ impl LlmBackendStore {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(ACTIVE_BACKEND_TABLE)?;
 
-        if let Some(id) = table.get("active_backend")? {
-            Ok(Some(id.value().to_string()))
-        } else {
-            Ok(None)
+        match table.get("active_backend")? {
+            Some(id) => Ok(Some(id.value().to_string())),
+            _ => Ok(None),
         }
     }
 
@@ -784,10 +784,10 @@ impl LlmBackendStore {
             }
         }
 
-        if let Some(active_id) = data.get("active_id").and_then(|v| v.as_str()) {
-            if self.load_instance(active_id)?.is_some() {
-                self.set_active_backend(active_id)?;
-            }
+        if let Some(active_id) = data.get("active_id").and_then(|v| v.as_str())
+            && self.load_instance(active_id)?.is_some()
+        {
+            self.set_active_backend(active_id)?;
         }
 
         Ok(())

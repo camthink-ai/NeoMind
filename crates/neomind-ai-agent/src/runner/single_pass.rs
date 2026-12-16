@@ -10,7 +10,7 @@ use super::structured::{
     clean_model_response, extract_json_for_fields, project_output_fields,
     structured_system_addon_with_alert,
 };
-use super::{build_evidence_prompt_with_media, AgentRunner, RunOutcome};
+use super::{AgentRunner, RunOutcome, build_evidence_prompt_with_media};
 use crate::error::Result;
 use crate::model::{AgentSpec, EvidenceDetail, EvidenceQuality, EvidenceReport, ToolPolicy};
 use crate::ports::{LlmPort, LlmRequest};

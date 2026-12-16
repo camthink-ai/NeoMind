@@ -13,8 +13,8 @@ use std::sync::Arc;
 use futures::Stream;
 
 use super::stream_core::{
-    build_turn_context_and_sync_task_state, drive_react_stream, prepare_turn_history_and_budget,
-    InitialStreamMode, PreparedTurn, StreamSafeguards,
+    InitialStreamMode, PreparedTurn, StreamSafeguards, build_turn_context_and_sync_task_state,
+    drive_react_stream, prepare_turn_history_and_budget,
 };
 use crate::agent::types::{AgentEvent, AgentInternalState, AgentMessage, AgentMessageImage};
 use crate::error::{NeoMindError, Result};
@@ -188,7 +188,7 @@ pub async fn process_multimodal_stream_events_with_safeguards(
 mod drop_lease_tests {
     use super::*;
     use crate::agent::task_continuity::{
-        evaluate_mutating_gate, MutatingGateOutcome, OperationStatus, NEW_OPERATION_ARG,
+        MutatingGateOutcome, NEW_OPERATION_ARG, OperationStatus, evaluate_mutating_gate,
     };
     use crate::testing_helpers::mock_llm::{MockLlmRuntime, MockResponse};
     use crate::toolkit::{Tool, ToolError, ToolOutput, ToolRegistry};
@@ -333,7 +333,7 @@ mod drop_lease_tests {
     /// Delayed Drop of stream A must not clear stream B's Running lease.
     #[tokio::test]
     async fn delayed_old_stream_drop_preserves_sibling_running() {
-        use crate::agent::task_continuity::{new_stream_owner, StreamLeaseGuard};
+        use crate::agent::task_continuity::{StreamLeaseGuard, new_stream_owner};
 
         let state = Arc::new(tokio::sync::RwLock::new(AgentInternalState::new(
             "handover-mm".into(),

@@ -1,15 +1,15 @@
 //! `metrics` handlers — split from the former extensions.rs monolith.
 
 use axum::{
-    extract::{Path, Query, State},
     Json,
+    extract::{Path, Query, State},
 };
 use serde::{Deserialize, Serialize};
 
 use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::handlers::devices::models::TimeRangeQuery;
 use crate::models::error::ErrorResponse;
 use crate::server::ServerState;

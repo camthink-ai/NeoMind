@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use neomind_core::tools::ToolCategory;
 
 use super::error::{Result, ToolError};
-use super::path_validator::{PathValidator, MAX_FILE_SIZE};
-use super::tool::{object_schema, Tool, ToolOutput};
+use super::path_validator::{MAX_FILE_SIZE, PathValidator};
+use super::tool::{Tool, ToolOutput, object_schema};
 
 /// File edit tool — performs precise string replacement in files within allowed directories.
 pub struct FileEditTool {
@@ -191,6 +191,7 @@ impl Tool for FileEditTool {
         // the CRLF back-conversion at write time.
         let crlf = original.contains("\r\n");
         let mut content = original.replace("\r\n", "\n");
+        let had_prior_syntax_error = syntax_check(&resolved, &content).is_some();
 
         // ── Validate ALL ops against the content as it will look once the
         // earlier ops have applied (sequential simulation). One failure
@@ -291,8 +292,12 @@ impl Tool for FileEditTool {
             ));
         }
 
-        // ── Syntax gate: never write invalid JSON/TOML.
-        if let Some(err) = syntax_check(&resolved, &content) {
+        // ── Syntax gate: never turn valid JSON/TOML invalid, while allowing
+        // incremental repairs when the file was already syntactically invalid.
+        let remaining_syntax_error = syntax_check(&resolved, &content);
+        if let Some(ref err) = remaining_syntax_error
+            && !had_prior_syntax_error
+        {
             return Ok(ToolOutput::error(
                 serde_json::json!({
                     "message": format!("Result would be INVALID — nothing written. Fix the content and retry: {err}"),
@@ -339,6 +344,17 @@ impl Tool for FileEditTool {
         };
 
         let post_state = super::file_read::FileState::of(&resolved).ok();
+        let mut message = format!(
+            "Applied {} edit(s), {} replacement(s) in {}. The `context` field shows each edited region (±5 lines, numbered) — verify there, no re-read needed.",
+            applied.len(),
+            replacements,
+            resolved.display()
+        );
+        if let Some(ref err) = remaining_syntax_error {
+            message.push_str(&format!(
+                " Note: file was already syntactically invalid before this edit and still has a syntax error to fix next: {err}"
+            ));
+        }
         let mut payload = serde_json::json!({
             "path": resolved.display().to_string(),
             "state": post_state.map(|st| st.to_json()),
@@ -346,13 +362,11 @@ impl Tool for FileEditTool {
             "replacements": replacements,
             "whitespace_tolerant": applied.iter().any(|a| a.whitespace_tolerant),
             "context": echo_regions,
-            "message": format!(
-                "Applied {} edit(s), {} replacement(s) in {}. The `context` field shows each edited region (±5 lines, numbered) — verify there, no re-read needed.",
-                applied.len(),
-                replacements,
-                resolved.display()
-            ),
+            "message": message,
         });
+        if let Some(err) = remaining_syntax_error {
+            payload["remaining_syntax_error"] = serde_json::Value::String(err);
+        }
         super::file_write::apply_shell_path_hint(
             self.validator.data_dir(),
             &resolved,
@@ -699,5 +713,46 @@ mod tests {
             "echo must center the change: {ctx}"
         );
         assert!(ctx.contains("6: line5"), "echo must show ±5 lines: {ctx}");
+    }
+
+    #[tokio::test]
+    async fn incremental_repair_of_already_invalid_json_is_allowed() {
+        let t = tool();
+        let path = t.validator.resolve_path("broken.json").unwrap();
+        std::fs::write(
+            &path,
+            "{\n  \"devices\": [\n    {\"id\": \"dev-1\", \"enabled\": true}\n    {\"id\": \"dev-2\", \"enabled\": false},\n  ]\n}\n",
+        )
+        .unwrap();
+
+        // First edit fixes missing comma while trailing comma still remains invalid -> allowed!
+        let r1 = t
+            .execute(serde_json::json!({
+                "path": "broken.json",
+                "old_string": "    {\"id\": \"dev-1\", \"enabled\": true}\n    {\"id\": \"dev-2\", \"enabled\": false},",
+                "new_string": "    {\"id\": \"dev-1\", \"enabled\": true},\n    {\"id\": \"dev-2\", \"enabled\": false},"
+            }))
+            .await
+            .unwrap();
+        assert!(r1.success, "{:?}", r1.error);
+        assert!(
+            r1.data["remaining_syntax_error"]
+                .as_str()
+                .is_some_and(|s| s.contains("trailing comma")),
+            "expected remaining_syntax_error, got: {:?}",
+            r1.data
+        );
+
+        // Second edit fixes trailing comma -> valid JSON with no remaining_syntax_error
+        let r2 = t
+            .execute(serde_json::json!({
+                "path": "broken.json",
+                "old_string": "    {\"id\": \"dev-2\", \"enabled\": false},\n  ]",
+                "new_string": "    {\"id\": \"dev-2\", \"enabled\": false}\n  ]"
+            }))
+            .await
+            .unwrap();
+        assert!(r2.success, "{:?}", r2.error);
+        assert!(r2.data.get("remaining_syntax_error").is_none());
     }
 }

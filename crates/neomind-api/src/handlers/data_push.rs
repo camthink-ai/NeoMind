@@ -12,8 +12,8 @@
 //! GET    /api/data-push/:id/logs     - List delivery logs
 
 use axum::{
-    extract::{Path, Query, State},
     Json,
+    extract::{Path, Query, State},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -21,8 +21,8 @@ use serde_json::json;
 use neomind_data_push::{CreateTargetRequest, UpdateTargetRequest};
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -175,44 +175,42 @@ fn mask_target_config(config: &mut serde_json::Value) {
     };
 
     // Webhook URL (userinfo / secret query params)
-    if let Some(serde_json::Value::String(url)) = obj.get_mut("url") {
-        if !url.is_empty() {
-            *url = neomind_data_push::scheduler::scrub_credentials(url);
-        }
+    if let Some(serde_json::Value::String(url)) = obj.get_mut("url")
+        && !url.is_empty()
+    {
+        *url = neomind_data_push::scheduler::scrub_credentials(url);
     }
 
     // Webhook Bearer token
-    if let Some(serde_json::Value::String(tok)) = obj.get_mut("auth_token") {
-        if !tok.is_empty() {
-            *tok = SECRET_MASK.to_string();
-        }
+    if let Some(serde_json::Value::String(tok)) = obj.get_mut("auth_token")
+        && !tok.is_empty()
+    {
+        *tok = SECRET_MASK.to_string();
     }
 
     // Webhook Basic auth password
-    if let Some(serde_json::Value::Object(basic)) = obj.get_mut("auth_basic") {
-        if let Some(serde_json::Value::String(pw)) = basic.get_mut("password") {
-            if !pw.is_empty() {
-                *pw = SECRET_MASK.to_string();
-            }
-        }
+    if let Some(serde_json::Value::Object(basic)) = obj.get_mut("auth_basic")
+        && let Some(serde_json::Value::String(pw)) = basic.get_mut("password")
+        && !pw.is_empty()
+    {
+        *pw = SECRET_MASK.to_string();
     }
 
     // MQTT password
-    if let Some(serde_json::Value::String(pw)) = obj.get_mut("password") {
-        if !pw.is_empty() {
-            *pw = SECRET_MASK.to_string();
-        }
+    if let Some(serde_json::Value::String(pw)) = obj.get_mut("password")
+        && !pw.is_empty()
+    {
+        *pw = SECRET_MASK.to_string();
     }
 
     // Sensitive webhook headers (Authorization, X-API-Key, etc.)
     if let Some(serde_json::Value::Object(headers)) = obj.get_mut("headers") {
         for (k, v) in headers.iter_mut() {
-            if is_sensitive_header_name(k) {
-                if let serde_json::Value::String(val) = v {
-                    if !val.is_empty() {
-                        *val = SECRET_MASK.to_string();
-                    }
-                }
+            if is_sensitive_header_name(k)
+                && let serde_json::Value::String(val) = v
+                && !val.is_empty()
+            {
+                *val = SECRET_MASK.to_string();
             }
         }
     }
@@ -246,71 +244,63 @@ fn restore_masked_secrets(new_config: &mut serde_json::Value, existing_config: &
             );
         } else if let (Ok(mut np), Ok(op)) =
             (reqwest::Url::parse(new_url), reqwest::Url::parse(old_url))
+            && np.scheme() == op.scheme()
+            && np.host_str() == op.host_str()
+            && np.port() == op.port()
+            && np.path() == op.path()
         {
-            if np.scheme() == op.scheme()
-                && np.host_str() == op.host_str()
-                && np.port() == op.port()
-                && np.path() == op.path()
-            {
-                let mut changed = false;
-                if np.username() == "***" && np.password().is_none() && !op.username().is_empty() {
-                    let _ = np.set_username(op.username());
-                    let _ = np.set_password(op.password());
-                    changed = true;
-                }
-                let old_pairs: Vec<(String, String)> = op
-                    .query_pairs()
-                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                    .collect();
-                let new_pairs: Vec<(String, String)> = np
-                    .query_pairs()
-                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                    .collect();
-                if new_pairs.iter().any(|(_, v)| v == "***") {
-                    let mut restored_pairs: Vec<(String, String)> =
-                        Vec::with_capacity(new_pairs.len());
-                    for (nk, nv) in new_pairs {
-                        if nv == "***" {
-                            if let Some((_, ov)) = old_pairs
-                                .iter()
-                                .find(|(ok, ov)| ok.eq_ignore_ascii_case(&nk) && ov != "***")
-                            {
-                                restored_pairs.push((nk, ov.clone()));
-                                changed = true;
-                                continue;
-                            }
-                        }
-                        restored_pairs.push((nk, nv));
+            let mut changed = false;
+            if np.username() == "***" && np.password().is_none() && !op.username().is_empty() {
+                let _ = np.set_username(op.username());
+                let _ = np.set_password(op.password());
+                changed = true;
+            }
+            let old_pairs: Vec<(String, String)> = op
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            let new_pairs: Vec<(String, String)> = np
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            if new_pairs.iter().any(|(_, v)| v == "***") {
+                let mut restored_pairs: Vec<(String, String)> = Vec::with_capacity(new_pairs.len());
+                for (nk, nv) in new_pairs {
+                    if nv == "***"
+                        && let Some((_, ov)) = old_pairs
+                            .iter()
+                            .find(|(ok, ov)| ok.eq_ignore_ascii_case(&nk) && ov != "***")
+                    {
+                        restored_pairs.push((nk, ov.clone()));
+                        changed = true;
+                        continue;
                     }
-                    if changed {
-                        np.query_pairs_mut().clear().extend_pairs(restored_pairs);
-                    }
+                    restored_pairs.push((nk, nv));
                 }
                 if changed {
-                    new_obj.insert("url".to_string(), serde_json::Value::String(np.into()));
+                    np.query_pairs_mut().clear().extend_pairs(restored_pairs);
                 }
+            }
+            if changed {
+                new_obj.insert("url".to_string(), serde_json::Value::String(np.into()));
             }
         }
     }
 
     for field in ["auth_token", "password"] {
-        if new_obj.get(field).and_then(|v| v.as_str()) == Some(SECRET_MASK) {
-            if let Some(old_val) = old_obj.get(field) {
-                new_obj.insert(field.to_string(), old_val.clone());
-            }
+        if new_obj.get(field).and_then(|v| v.as_str()) == Some(SECRET_MASK)
+            && let Some(old_val) = old_obj.get(field)
+        {
+            new_obj.insert(field.to_string(), old_val.clone());
         }
     }
 
-    if let (
-        Some(serde_json::Value::Object(new_basic)),
-        Some(serde_json::Value::Object(old_basic)),
-    ) = (new_obj.get_mut("auth_basic"), old_obj.get("auth_basic"))
+    if let (Some(serde_json::Value::Object(new_basic)), Some(serde_json::Value::Object(old_basic))) =
+        (new_obj.get_mut("auth_basic"), old_obj.get("auth_basic"))
+        && new_basic.get("password").and_then(|v| v.as_str()) == Some(SECRET_MASK)
+        && let Some(old_pw) = old_basic.get("password")
     {
-        if new_basic.get("password").and_then(|v| v.as_str()) == Some(SECRET_MASK) {
-            if let Some(old_pw) = old_basic.get("password") {
-                new_basic.insert("password".to_string(), old_pw.clone());
-            }
-        }
+        new_basic.insert("password".to_string(), old_pw.clone());
     }
 
     if let (
@@ -319,15 +309,16 @@ fn restore_masked_secrets(new_config: &mut serde_json::Value, existing_config: &
     ) = (new_obj.get_mut("headers"), old_obj.get("headers"))
     {
         for (k, v) in new_headers.iter_mut() {
-            if is_sensitive_header_name(k) && v.as_str() == Some(SECRET_MASK) {
-                if let Some(old_val) = old_headers.get(k).or_else(|| {
+            if is_sensitive_header_name(k)
+                && v.as_str() == Some(SECRET_MASK)
+                && let Some(old_val) = old_headers.get(k).or_else(|| {
                     old_headers
                         .iter()
                         .find(|(ok, _)| ok.eq_ignore_ascii_case(k))
                         .map(|(_, ov)| ov)
-                }) {
-                    *v = old_val.clone();
-                }
+                })
+            {
+                *v = old_val.clone();
             }
         }
     }

@@ -196,8 +196,8 @@ impl RuleStore {
         let write_txn = self.db.begin_write()?;
         let existed = {
             let mut table = write_txn.open_table(RULES_TABLE)?;
-            let result = table.remove(key.as_str())?.is_some();
-            result
+
+            table.remove(key.as_str())?.is_some()
         };
         write_txn.commit()?;
         Ok(existed)

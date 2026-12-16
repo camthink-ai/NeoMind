@@ -24,7 +24,7 @@
 
 use axum::{
     extract::{Path, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 
@@ -364,10 +364,12 @@ mod tests {
             png_resp.headers().get(header::CACHE_CONTROL).unwrap(),
             "private, max-age=2592000, immutable"
         );
-        assert!(png_resp
-            .headers()
-            .get(header::CONTENT_DISPOSITION)
-            .is_none());
+        assert!(
+            png_resp
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .is_none()
+        );
 
         let bin_resp = serve_image_request(dir.path(), "raw.bin").await;
         assert_eq!(bin_resp.status(), StatusCode::OK);

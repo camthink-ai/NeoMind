@@ -6,14 +6,14 @@
 //! - Manual component installation (multipart upload)
 //! - Listing, serving, and deleting installed components
 
+use axum::Json;
 use axum::extract::{Multipart, Path, State};
 use axum::response::Response;
-use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 use std::io::Read;
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::ServerState;
 
@@ -162,13 +162,13 @@ const MARKETPLACE_DOWNLOAD_CAP_BYTES: usize = 10 * 1024 * 1024;
 /// constructing the error response.
 async fn collect_capped(resp: reqwest::Response, label: &str) -> Result<Vec<u8>, ErrorResponse> {
     // Fast path: trust server-advertised length when present.
-    if let Some(len) = resp.content_length() {
-        if len as usize > MARKETPLACE_DOWNLOAD_CAP_BYTES {
-            return Err(ErrorResponse::bad_request(format!(
-                "{} is too large ({} bytes); marketplace download cap is {} bytes",
-                label, len, MARKETPLACE_DOWNLOAD_CAP_BYTES
-            )));
-        }
+    if let Some(len) = resp.content_length()
+        && len as usize > MARKETPLACE_DOWNLOAD_CAP_BYTES
+    {
+        return Err(ErrorResponse::bad_request(format!(
+            "{} is too large ({} bytes); marketplace download cap is {} bytes",
+            label, len, MARKETPLACE_DOWNLOAD_CAP_BYTES
+        )));
     }
 
     use futures::StreamExt;
@@ -354,15 +354,15 @@ pub async fn check_updates_handler(
 
     let mut updates: Vec<serde_json::Value> = Vec::new();
     for manifest in &installed {
-        if let Some(entry) = index.components.iter().find(|c| c.id == manifest.id) {
-            if manifest.version != entry.version {
-                updates.push(json!({
-                    "id": manifest.id,
-                    "name": manifest.name,
-                    "current_version": manifest.version,
-                    "latest_version": entry.version,
-                }));
-            }
+        if let Some(entry) = index.components.iter().find(|c| c.id == manifest.id)
+            && manifest.version != entry.version
+        {
+            updates.push(json!({
+                "id": manifest.id,
+                "name": manifest.name,
+                "current_version": manifest.version,
+                "latest_version": entry.version,
+            }));
         }
     }
 
@@ -455,7 +455,9 @@ pub async fn market_install_handler(
         }
         Err(e) => {
             tracing::error!("Failed to download manifest: {}", e);
-            return Err(ErrorResponse::internal("Network error: Unable to download component manifest. Please check your internet connection."));
+            return Err(ErrorResponse::internal(
+                "Network error: Unable to download component manifest. Please check your internet connection.",
+            ));
         }
     };
 
@@ -469,7 +471,9 @@ pub async fn market_install_handler(
         }
         Err(e) => {
             tracing::error!("Failed to download bundle: {}", e);
-            return Err(ErrorResponse::internal("Network error: Unable to download component bundle. Please check your internet connection."));
+            return Err(ErrorResponse::internal(
+                "Network error: Unable to download component bundle. Please check your internet connection.",
+            ));
         }
     };
 
@@ -1780,7 +1784,9 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
     let custom_layer = ComponentManifest {
         id: "custom-layer".into(),
         name: json!("Custom Layer"),
-        description: json!("Floorplan / canvas overlay with positioned device, metric, command, text, and icon bindings"),
+        description: json!(
+            "Floorplan / canvas overlay with positioned device, metric, command, text, and icon bindings"
+        ),
         icon: "box".into(),
         category: "spatial".into(),
         version: "1.0.0".into(),
@@ -2434,13 +2440,16 @@ mod bundle_validation_tests {
         impl Drop for EnvRestore {
             fn drop(&mut self) {
                 match &self.0 {
-                    Some(v) => std::env::set_var("NEOMIND_MARKET_URL", v),
-                    None => std::env::remove_var("NEOMIND_MARKET_URL"),
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    Some(v) => unsafe { std::env::set_var("NEOMIND_MARKET_URL", v) },
+                    // SAFETY: Test-scoped environment override serialized within the test harness.
+                    None => unsafe { std::env::remove_var("NEOMIND_MARKET_URL") },
                 }
             }
         }
         let _restore = EnvRestore(std::env::var("NEOMIND_MARKET_URL").ok());
-        std::env::set_var("NEOMIND_MARKET_URL", format!("http://{}", addr));
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_MARKET_URL", format!("http://{}", addr)) };
 
         let state = ServerState::new_for_testing().await;
         let err = market_list_handler(State(state))
@@ -2522,11 +2531,13 @@ mod bundle_validation_tests {
 
         // Spot-check critical complex widget schemas match frontend keys
         let by_id = |id: &str| list.iter().find(|c| c.id == id).unwrap();
-        assert!(by_id("agent-monitor-widget")
-            .config_schema
-            .as_ref()
-            .unwrap()["data_source"]["properties"]["agentId"]
-            .is_object());
+        assert!(
+            by_id("agent-monitor-widget")
+                .config_schema
+                .as_ref()
+                .unwrap()["data_source"]["properties"]["agentId"]
+                .is_object()
+        );
         assert!(
             by_id("ai-analyst").config_schema.as_ref().unwrap()["config"]["properties"]
                 ["contextWindowSize"]

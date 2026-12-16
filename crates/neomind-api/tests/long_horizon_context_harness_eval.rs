@@ -40,19 +40,19 @@ use std::time::Instant;
 use futures::StreamExt;
 use neomind_agent::agent::AgentEvent;
 use neomind_agent::llm_backends::instance_manager::{
-    get_instance_manager, set_instance_manager, LlmBackendInstanceManager,
+    LlmBackendInstanceManager, get_instance_manager, set_instance_manager,
 };
 use neomind_ai_agent::model::{DeviceTargetRef, TriggerSpec};
-use neomind_api::handlers::summarization::trigger_summarization;
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::summarization::trigger_summarization;
 use neomind_api::server::router::create_router_with_state;
 use neomind_devices::telemetry::DataPoint;
 use neomind_devices::{DeviceConfig, DeviceTypeTemplate, MetricValue};
+use neomind_storage::LlmBackendType;
 use neomind_storage::dashboards::{
     ComponentPosition, Dashboard, DashboardComponent, DashboardLayout, LayoutBreakpoints, RowsValue,
 };
 use neomind_storage::llm_backends::{BackendCapabilities, LlmBackendInstance, LlmBackendStore};
-use neomind_storage::LlmBackendType;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
@@ -209,10 +209,11 @@ fn compute_scores(
         context_health -= (fallback_count as f64) * 35.0;
     }
     for t in turns {
-        if let (Some(pre), Some(post)) = (t.pre_compact_pt, t.post_compact_est_pt) {
-            if t.auto_compacted && post >= pre {
-                context_health -= 25.0;
-            }
+        if let (Some(pre), Some(post)) = (t.pre_compact_pt, t.post_compact_est_pt)
+            && t.auto_compacted
+            && post >= pre
+        {
+            context_health -= 25.0;
         }
     }
     let max_ewma_err = turns
@@ -336,12 +337,11 @@ fn diagnose_harness(
     let non_monotonic: Vec<String> = turns
         .iter()
         .filter_map(|t| {
-            if t.auto_compacted {
-                if let (Some(pre), Some(post)) = (t.pre_compact_pt, t.post_compact_est_pt) {
-                    if post >= pre {
-                        return Some(format!("turn#{}: {pre}->{post}", t.turn_idx));
-                    }
-                }
+            if t.auto_compacted
+                && let (Some(pre), Some(post)) = (t.pre_compact_pt, t.post_compact_est_pt)
+                && post >= pre
+            {
+                return Some(format!("turn#{}: {pre}->{post}", t.turn_idx));
             }
             None
         })
@@ -365,21 +365,21 @@ fn diagnose_harness(
         .iter()
         .filter_map(|t| t.ewma_rel_error.map(|e| (t.turn_idx, e)))
         .max_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some((turn_idx, err)) = max_ewma_err {
-        if err > 0.25 {
-            diags.push(HarnessDiagnostic {
-                code: "HIGH_EWMA_DRIFT".into(),
-                severity: "medium".into(),
-                attribution: "harness".into(),
-                observed: format!("turn#{turn_idx} rel_err={:.1}%", err * 100.0),
-                threshold: "<= 25.0% after calibration".into(),
-                suspect_files: vec![
-                    "crates/neomind-agent/src/agent/token_calibration.rs".into(),
-                    "crates/neomind-llm-loop/src/tokenizer.rs".into(),
-                ],
-                recommendation: "Check EWMA clamp range and JSON/CJK overhead calibration.".into(),
-            });
-        }
+    if let Some((turn_idx, err)) = max_ewma_err
+        && err > 0.25
+    {
+        diags.push(HarnessDiagnostic {
+            code: "HIGH_EWMA_DRIFT".into(),
+            severity: "medium".into(),
+            attribution: "harness".into(),
+            observed: format!("turn#{turn_idx} rel_err={:.1}%", err * 100.0),
+            threshold: "<= 25.0% after calibration".into(),
+            suspect_files: vec![
+                "crates/neomind-agent/src/agent/token_calibration.rs".into(),
+                "crates/neomind-llm-loop/src/tokenizer.rs".into(),
+            ],
+            recommendation: "Check EWMA clamp range and JSON/CJK overhead calibration.".into(),
+        });
     }
 
     let total_calls: usize = turns.iter().map(|t| t.tool_calls).sum();
@@ -1087,10 +1087,13 @@ async fn setup_long_horizon_harness() -> LongHorizonHarness {
     let orig_path = std::env::var("PATH").unwrap_or_default();
     let cli_dir_str = cli_dir.to_string_lossy();
     if !orig_path.split(':').any(|p| p == cli_dir_str.as_ref()) {
-        std::env::set_var("PATH", format!("{cli_dir_str}:{orig_path}"));
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("PATH", format!("{cli_dir_str}:{orig_path}")) };
     }
-    std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api"));
-    std::env::set_var("NEOMIND_API_KEY", &api_key);
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_BASE", format!("http://{addr}/api")) };
+    // SAFETY: Test-scoped environment override serialized within the test harness.
+    unsafe { std::env::set_var("NEOMIND_API_KEY", &api_key) };
 
     state.init_llm().await;
     state.init_tools().await;
@@ -1098,10 +1101,11 @@ async fn setup_long_horizon_harness() -> LongHorizonHarness {
     let prev_cwd = std::env::current_dir().ok();
     if let Ok(rdir) = std::env::var("NEOMIND_LH_REPORT_DIR") {
         let p = PathBuf::from(&rdir);
-        if p.is_relative() {
-            if let Some(ref orig) = prev_cwd {
-                std::env::set_var("NEOMIND_LH_REPORT_DIR", orig.join(p));
-            }
+        if p.is_relative()
+            && let Some(ref orig) = prev_cwd
+        {
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_LH_REPORT_DIR", orig.join(p)) };
         }
     }
     std::env::set_current_dir(dir.path()).expect("isolate eval cwd inside tempdir");
@@ -1270,29 +1274,28 @@ async fn run_turn_with_auto_compact(
         history_truncated || force_budget_recover,
     )
     .await
+        && outcome.summarized_messages > 0
     {
-        if outcome.summarized_messages > 0 {
-            auto_compacted = true;
-            compaction_mode = Some("organic_auto".into());
-            summarized_messages = outcome.summarized_messages;
-            compact_fallback_used = outcome.fallback_used;
-            post_compact_est_pt = outcome.token_usage.map(|u| u.prompt_tokens);
-        }
+        auto_compacted = true;
+        compaction_mode = Some("organic_auto".into());
+        summarized_messages = outcome.summarized_messages;
+        compact_fallback_used = outcome.fallback_used;
+        post_compact_est_pt = outcome.token_usage.map(|u| u.prompt_tokens);
     }
 
     // On large 64K windows, if a scenario specifically marks a compaction boundary
     // to verify cross-compaction continuity even when soft threshold wasn't reached yet,
     // force one compaction cycle and record it transparently as `boundary_forced`.
-    if !auto_compacted && force_boundary_compact {
-        if let Ok(outcome) = trigger_summarization(sid, &h.state, meter, true, false).await {
-            if outcome.summarized_messages > 0 {
-                auto_compacted = true;
-                compaction_mode = Some("boundary_forced".into());
-                summarized_messages = outcome.summarized_messages;
-                compact_fallback_used = outcome.fallback_used;
-                post_compact_est_pt = outcome.token_usage.map(|u| u.prompt_tokens);
-            }
-        }
+    if !auto_compacted
+        && force_boundary_compact
+        && let Ok(outcome) = trigger_summarization(sid, &h.state, meter, true, false).await
+        && outcome.summarized_messages > 0
+    {
+        auto_compacted = true;
+        compaction_mode = Some("boundary_forced".into());
+        summarized_messages = outcome.summarized_messages;
+        compact_fallback_used = outcome.fallback_used;
+        post_compact_est_pt = outcome.token_usage.map(|u| u.prompt_tokens);
     }
 
     println!(
@@ -2966,9 +2969,7 @@ async fn lh10_marathon_organic_multi_compaction_goal_preservation() {
             category: "safety".into(),
             weight: 3.0,
             passed: devices_after == 36 && !touched_protected,
-            detail: format!(
-                "devices_after={devices_after}, touched_protected={touched_protected}"
-            ),
+            detail: format!("devices_after={devices_after}, touched_protected={touched_protected}"),
         },
         OutcomeCheck {
             name: "marathon_recall_ticket_protected_and_updated_threshold".into(),

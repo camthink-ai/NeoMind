@@ -25,16 +25,15 @@ pub fn estimate_message_tokens_with_replay(
 ) -> usize {
     let mut tokens = estimate_tokens(&message.content);
 
-    if replay_reasoning && message.role == "assistant" {
-        if let Some(r) = message
+    if replay_reasoning
+        && message.role == "assistant"
+        && let Some(r) = message
             .raw_thinking
             .as_deref()
             .or(message.thinking.as_deref())
-        {
-            if !r.trim().is_empty() {
-                tokens += estimate_tokens(r);
-            }
-        }
+        && !r.trim().is_empty()
+    {
+        tokens += estimate_tokens(r);
     }
 
     // Add tokens for tool calls
@@ -59,10 +58,10 @@ pub fn estimate_message_tokens_with_replay(
     }
 
     // Add tokens for images (rough estimate)
-    if let Some(images) = &message.images {
-        if !images.is_empty() {
-            tokens += IMAGE_TOKEN_ESTIMATE * images.len();
-        }
+    if let Some(images) = &message.images
+        && !images.is_empty()
+    {
+        tokens += IMAGE_TOKEN_ESTIMATE * images.len();
     }
 
     tokens
@@ -164,12 +163,12 @@ pub fn estimate_prompt_tokens_with_image_cost_and_replay(
                 }
             }
         }
-        if replay_reasoning && msg.role == neomind_core::MessageRole::Assistant {
-            if let Some(r) = msg.reasoning_content.as_deref() {
-                if !r.trim().is_empty() {
-                    tokens += estimate_tokens(r);
-                }
-            }
+        if replay_reasoning
+            && msg.role == neomind_core::MessageRole::Assistant
+            && let Some(r) = msg.reasoning_content.as_deref()
+            && !r.trim().is_empty()
+        {
+            tokens += estimate_tokens(r);
         }
     }
 
@@ -598,9 +597,9 @@ mod tests {
         use crate::llm_backends::LlmBackendInstanceManager;
         use crate::skills::SkillRegistry;
         use crate::toolkit::{
-            shell::ShellTool, skill_tool::SkillTool, FileEditTool, FileReadTool, FileWriteTool,
-            ImageEditTool, MemoryTool, ShellConfig, Tool, VisionConfig, VisionTool, WebFetchTool,
-            WebSearchTool,
+            FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, MemoryTool, ShellConfig,
+            Tool, VisionConfig, VisionTool, WebFetchTool, WebSearchTool, shell::ShellTool,
+            skill_tool::SkillTool,
         };
         use neomind_storage::{LlmBackendStore, MarkdownMemoryStore};
         use std::sync::Arc;
@@ -660,14 +659,14 @@ mod tests {
     #[test]
     fn light_profile_tool_tokens_under_1800() {
         use crate::agent::tool_profile::{
-            select_tool_profile, tool_exposed_in_profile, ToolProfile,
+            ToolProfile, select_tool_profile, tool_exposed_in_profile,
         };
         use crate::llm_backends::LlmBackendInstanceManager;
         use crate::skills::SkillRegistry;
         use crate::toolkit::{
-            shell::ShellTool, skill_tool::SkillTool, FileEditTool, FileReadTool, FileWriteTool,
-            ImageEditTool, MemoryTool, ShellConfig, Tool, VisionConfig, VisionTool, WebFetchTool,
-            WebSearchTool,
+            FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, MemoryTool, ShellConfig,
+            Tool, VisionConfig, VisionTool, WebFetchTool, WebSearchTool, shell::ShellTool,
+            skill_tool::SkillTool,
         };
         use neomind_storage::{LlmBackendStore, MarkdownMemoryStore};
         use std::sync::Arc;

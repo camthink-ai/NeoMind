@@ -17,13 +17,13 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use neomind_core::llm::backend::{
-    adapt_event_stream_to_chunks, BackendCapabilities, BackendId, BackendMetrics, EventStreamChunk,
-    FinishReason, LlmError, LlmOutput, LlmRuntime, ReasoningCapabilities, ReasoningControl,
-    StreamChunk, StreamEvent, ThinkingEffort, TokenUsage,
+    BackendCapabilities, BackendId, BackendMetrics, EventStreamChunk, FinishReason, LlmError,
+    LlmOutput, LlmRuntime, ReasoningCapabilities, ReasoningControl, StreamChunk, StreamEvent,
+    ThinkingEffort, TokenUsage, adapt_event_stream_to_chunks,
 };
 use neomind_core::message::{Content, ContentPart, Message, MessageRole};
 
-use super::think_filter::{ThinkContentFilter, GRACE_CHARS};
+use super::think_filter::{GRACE_CHARS, ThinkContentFilter};
 use crate::llm_backends::text_tool_calls;
 
 /// Default llama.cpp server endpoint.
@@ -90,23 +90,21 @@ fn apply_thinking_override(
     if let Some(enabled) = enabled {
         body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(enabled);
     }
-    if send_reasoning_effort {
-        if let Some(effort) = params.thinking_effort {
-            let effort_str = match effort {
-                ThinkingEffort::Low => Some("low"),
-                ThinkingEffort::Medium => Some("medium"),
-                ThinkingEffort::High | ThinkingEffort::XHigh | ThinkingEffort::Max => Some("high"),
-                ThinkingEffort::None => None,
-            };
-            if let Some(level) = effort_str {
-                body["reasoning_effort"] = serde_json::json!(level);
-            }
+    if send_reasoning_effort && let Some(effort) = params.thinking_effort {
+        let effort_str = match effort {
+            ThinkingEffort::Low => Some("low"),
+            ThinkingEffort::Medium => Some("medium"),
+            ThinkingEffort::High | ThinkingEffort::XHigh | ThinkingEffort::Max => Some("high"),
+            ThinkingEffort::None => None,
+        };
+        if let Some(level) = effort_str {
+            body["reasoning_effort"] = serde_json::json!(level);
         }
     }
-    if let Some(budget) = params.reasoning_budget {
-        if enabled != Some(false) || budget == 0 {
-            body["reasoning_budget"] = serde_json::json!(budget);
-        }
+    if let Some(budget) = params.reasoning_budget
+        && (enabled != Some(false) || budget == 0)
+    {
+        body["reasoning_budget"] = serde_json::json!(budget);
     }
 }
 
@@ -139,13 +137,13 @@ async fn wait_for_llama_model_ready(
         let mut req = client
             .get(&health)
             .timeout(std::time::Duration::from_secs(2));
-        if let Some(ref key) = api_key {
+        if let Some(key) = api_key {
             req = req.bearer_auth(key);
         }
-        if let Ok(r) = req.send().await {
-            if r.status().is_success() {
-                return true;
-            }
+        if let Ok(r) = req.send().await
+            && r.status().is_success()
+        {
+            return true;
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
@@ -360,53 +358,51 @@ impl LlamaCppRuntime {
         };
         let mut filtered_tools: Option<Vec<OpenAiTool>> = None;
 
-        if supports_native {
-            if let Some(choice) = tool_choice {
-                match choice {
-                    ToolChoice::Auto => {}
-                    ToolChoice::None => {
-                        req_body["tool_choice"] = serde_json::json!("none");
-                    }
-                    ToolChoice::Required => {
+        if supports_native && let Some(choice) = tool_choice {
+            match choice {
+                ToolChoice::Auto => {}
+                ToolChoice::None => {
+                    req_body["tool_choice"] = serde_json::json!("none");
+                }
+                ToolChoice::Required => {
+                    req_body["tool_choice"] = serde_json::json!("required");
+                }
+                ToolChoice::Named(name) => {
+                    if supports_object_named {
+                        req_body["tool_choice"] = serde_json::json!({
+                            "type": "function",
+                            "function": { "name": name }
+                        });
+                    } else {
+                        // llama-server only parses string tool_choice; simulate Named
+                        // via "required" + filtering tools down to the target tool.
+                        let narrowed: Vec<OpenAiTool> = tools
+                            .iter()
+                            .filter(|t| t.name == *name)
+                            .cloned()
+                            .map(OpenAiTool::from)
+                            .collect();
+                        if !narrowed.is_empty() {
+                            filtered_tools = Some(narrowed);
+                        }
                         req_body["tool_choice"] = serde_json::json!("required");
                     }
-                    ToolChoice::Named(name) => {
-                        if supports_object_named {
-                            req_body["tool_choice"] = serde_json::json!({
-                                "type": "function",
-                                "function": { "name": name }
-                            });
-                        } else {
-                            // llama-server only parses string tool_choice; simulate Named
-                            // via "required" + filtering tools down to the target tool.
-                            let narrowed: Vec<OpenAiTool> = tools
-                                .iter()
-                                .filter(|t| t.name == *name)
-                                .cloned()
-                                .map(OpenAiTool::from)
-                                .collect();
-                            if !narrowed.is_empty() {
-                                filtered_tools = Some(narrowed);
-                            }
-                            req_body["tool_choice"] = serde_json::json!("required");
-                        }
-                    }
                 }
-                if !supports_object_named
-                    && matches!(choice, ToolChoice::Required | ToolChoice::Named(_))
+            }
+            if !supports_object_named
+                && matches!(choice, ToolChoice::Required | ToolChoice::Named(_))
+            {
+                // llama-server's GBNF grammar for tool_choice="required" +
+                // enable_thinking=true + unbounded max_tokens can stall small
+                // thinking models in multi-minute reasoning loops; disable
+                // thinking and bound completion length on forced tool rounds.
+                req_body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(false);
+                if req_body
+                    .get("max_tokens")
+                    .and_then(|v| v.as_u64())
+                    .is_none_or(|m| m > 4096)
                 {
-                    // llama-server's GBNF grammar for tool_choice="required" +
-                    // enable_thinking=true + unbounded max_tokens can stall small
-                    // thinking models in multi-minute reasoning loops; disable
-                    // thinking and bound completion length on forced tool rounds.
-                    req_body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(false);
-                    if req_body
-                        .get("max_tokens")
-                        .and_then(|v| v.as_u64())
-                        .is_none_or(|m| m > 1024)
-                    {
-                        req_body["max_tokens"] = serde_json::json!(1024);
-                    }
+                    req_body["max_tokens"] = serde_json::json!(4096);
                 }
             }
         }
@@ -525,170 +521,189 @@ impl LlamaCppRuntime {
             self.config.replay_reasoning_content || Self::env_replay_reasoning_content();
         let native_rknn_tools = self.is_rkllm_endpoint() && self.capabilities().function_calling;
 
-        messages
-            .iter()
-            .map(|msg| {
-                let mut content = match &msg.content {
-                    Content::Text(text) => ApiContent::Text(text.clone()),
-                    Content::Parts(parts) => {
-                        let mut stripped_paths: Vec<String> = Vec::new();
-                        let mut api_parts: Vec<ApiContentPart> = parts
-                            .iter()
-                            .filter_map(|part| match part {
-                                ContentPart::Text { text } => {
-                                    Some(ApiContentPart::Text { text: text.clone() })
-                                }
-                                ContentPart::ImageUrl { url, .. } => {
-                                    if !can_multimodal {
-                                        if let Some(path) =
-                                            crate::agent::session_album::durable_image_path(url)
-                                        {
-                                            stripped_paths.push(path.to_string());
-                                        }
-                                        return None;
+        let mut out: Vec<ApiMessage> = Vec::with_capacity(messages.len());
+        for msg in messages {
+            let mut content = match &msg.content {
+                Content::Text(text) => ApiContent::Text(text.clone()),
+                Content::Parts(parts) => {
+                    let mut stripped_paths: Vec<String> = Vec::new();
+                    let mut api_parts: Vec<ApiContentPart> = parts
+                        .iter()
+                        .filter_map(|part| match part {
+                            ContentPart::Text { text } => {
+                                Some(ApiContentPart::Text { text: text.clone() })
+                            }
+                            ContentPart::ImageUrl { url, .. } => {
+                                if !can_multimodal {
+                                    if let Some(path) =
+                                        crate::agent::session_album::durable_image_path(url)
+                                    {
+                                        stripped_paths.push(path.to_string());
                                     }
-                                    Some(ApiContentPart::ImageUrl {
-                                        image_url: ImageUrlContent {
-                                            url: url.clone(),
-                                            detail: Some("auto".to_string()),
-                                        },
-                                    })
+                                    return None;
                                 }
-                                ContentPart::ImageBase64 {
-                                    data,
-                                    mime_type,
-                                    detail: _,
-                                } => {
-                                    if !can_multimodal {
-                                        return None;
-                                    }
-                                    Some(ApiContentPart::ImageUrl {
-                                        image_url: ImageUrlContent {
-                                            url: format!("data:{};base64,{}", mime_type, data),
-                                            detail: Some("auto".to_string()),
-                                        },
-                                    })
+                                Some(ApiContentPart::ImageUrl {
+                                    image_url: ImageUrlContent {
+                                        url: url.clone(),
+                                        detail: Some("auto".to_string()),
+                                    },
+                                })
+                            }
+                            ContentPart::ImageBase64 {
+                                data,
+                                mime_type,
+                                detail: _,
+                            } => {
+                                if !can_multimodal {
+                                    return None;
                                 }
-                            })
-                            .collect();
+                                Some(ApiContentPart::ImageUrl {
+                                    image_url: ImageUrlContent {
+                                        url: format!("data:{};base64,{}", mime_type, data),
+                                        detail: Some("auto".to_string()),
+                                    },
+                                })
+                            }
+                        })
+                        .collect();
 
-                        // Text-only primary: fold durable paths into text when
-                        // pixels were stripped (NM-231 / session album).
-                        if !can_multimodal && !stripped_paths.is_empty() {
-                            let handle_block =
-                                crate::agent::session_album::stripped_images_placeholder(
-                                    &stripped_paths,
-                                );
-                            match api_parts.first_mut() {
-                                Some(ApiContentPart::Text { text }) => {
-                                    for path in &stripped_paths {
-                                        if !text.contains(path) {
-                                            if !text.ends_with('\n') && !text.is_empty() {
-                                                text.push('\n');
-                                            }
-                                            text.push_str(
-                                                &crate::agent::session_album::format_attached_handle(
-                                                    None, path,
-                                                ),
-                                            );
+                    // Text-only primary: fold durable paths into text when
+                    // pixels were stripped (NM-231 / session album).
+                    if !can_multimodal && !stripped_paths.is_empty() {
+                        let handle_block = crate::agent::session_album::stripped_images_placeholder(
+                            &stripped_paths,
+                        );
+                        match api_parts.first_mut() {
+                            Some(ApiContentPart::Text { text }) => {
+                                for path in &stripped_paths {
+                                    if !text.contains(path) {
+                                        if !text.ends_with('\n') && !text.is_empty() {
+                                            text.push('\n');
                                         }
+                                        text.push_str(
+                                            &crate::agent::session_album::format_attached_handle(
+                                                None, path,
+                                            ),
+                                        );
                                     }
-                                }
-                                _ => {
-                                    api_parts.insert(
-                                        0,
-                                        ApiContentPart::Text {
-                                            text: handle_block,
-                                        },
-                                    );
                                 }
                             }
+                            _ => {
+                                api_parts.insert(0, ApiContentPart::Text { text: handle_block });
+                            }
                         }
-
-                        // Image-only history turn on a text model: keep a
-                        // non-empty placeholder so the API accepts the message
-                        // and the model knows context was omitted.
-                        if api_parts.is_empty() {
-                            api_parts.push(ApiContentPart::Text {
-                                text: crate::agent::session_album::stripped_images_placeholder(
-                                    &stripped_paths,
-                                ),
-                            });
-                        }
-
-                        ApiContent::Parts(api_parts)
                     }
-                };
 
-                let mut role = match msg.role {
-                    MessageRole::System => "system",
-                    MessageRole::User => "user",
-                    MessageRole::Assistant => "assistant",
-                    MessageRole::Tool => "tool",
-                };
-                let mut tool_name = msg.tool_name.clone();
-                let mut tool_calls: Option<Vec<ApiToolCall>> = None;
+                    // Image-only history turn on a text model: keep a
+                    // non-empty placeholder so the API accepts the message
+                    // and the model knows context was omitted.
+                    if api_parts.is_empty() {
+                        api_parts.push(ApiContentPart::Text {
+                            text: crate::agent::session_album::stripped_images_placeholder(
+                                &stripped_paths,
+                            ),
+                        });
+                    }
 
-                if native_rknn_tools {
-                    if msg.role == MessageRole::Assistant
-                        && msg.tool_calls.as_ref().is_some_and(|t| !t.is_empty())
+                    ApiContent::Parts(api_parts)
+                }
+            };
+
+            let mut role = match msg.role {
+                MessageRole::System => "system",
+                MessageRole::User => "user",
+                MessageRole::Assistant => "assistant",
+                MessageRole::Tool => "tool",
+            };
+            let mut tool_name = msg.tool_name.clone();
+            let mut tool_calls: Option<Vec<ApiToolCall>> = None;
+
+            if native_rknn_tools {
+                if msg.role == MessageRole::Assistant
+                    && msg.tool_calls.as_ref().is_some_and(|t| !t.is_empty())
+                {
+                    if let Some(ref native_text) = msg.native_assistant_text {
+                        content = ApiContent::Text(native_text.clone());
+                    }
+                    if let Some(ref tcs) = msg.tool_calls {
+                        tool_calls = Some(
+                            tcs.iter()
+                                .enumerate()
+                                .map(|(idx, tc)| ApiToolCall {
+                                    id: if tc.id.trim().is_empty() {
+                                        format!("call_{idx}")
+                                    } else {
+                                        tc.id.clone()
+                                    },
+                                    call_type: "function".to_string(),
+                                    function: ApiToolCallFunction {
+                                        name: tc.name.clone(),
+                                        arguments: match &tc.arguments {
+                                            serde_json::Value::String(s) => s.clone(),
+                                            other => other.to_string(),
+                                        },
+                                    },
+                                })
+                                .collect(),
+                        );
+                    }
+                } else if let Some(ref tname) = msg.native_tool_role_name {
+                    role = "tool";
+                    tool_name = Some(tname.clone());
+                    let header = format!("[Tool: {tname} returned]\n");
+                    if let ApiContent::Text(ref mut text) = content
+                        && let Some(stripped) = text.strip_prefix(&header)
                     {
-                        if let Some(ref native_text) = msg.native_assistant_text {
-                            content = ApiContent::Text(native_text.clone());
-                        }
-                        if let Some(ref tcs) = msg.tool_calls {
-                            tool_calls = Some(
-                                tcs.iter()
-                                    .enumerate()
-                                    .map(|(idx, tc)| ApiToolCall {
-                                        id: if tc.id.trim().is_empty() {
-                                            format!("call_{idx}")
-                                        } else {
-                                            tc.id.clone()
-                                        },
-                                        call_type: "function".to_string(),
-                                        function: ApiToolCallFunction {
-                                            name: tc.name.clone(),
-                                            arguments: match &tc.arguments {
-                                                serde_json::Value::String(s) => s.clone(),
-                                                other => other.to_string(),
-                                            },
-                                        },
-                                    })
-                                    .collect(),
-                            );
-                        }
-                    } else if let Some(ref tname) = msg.native_tool_role_name {
-                        role = "tool";
-                        tool_name = Some(tname.clone());
-                        let header = format!("[Tool: {tname} returned]\n");
-                        if let ApiContent::Text(ref mut text) = content {
-                            if let Some(stripped) = text.strip_prefix(&header) {
-                                *text = stripped.to_string();
-                            }
-                        }
+                        *text = stripped.to_string();
                     }
                 }
+            }
 
-                let reasoning_content =
-                    if replay_reasoning && msg.role == MessageRole::Assistant {
-                        msg.reasoning_content
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .map(str::to_string)
-                    } else {
-                        None
-                    };
+            let reasoning_content = if replay_reasoning && msg.role == MessageRole::Assistant {
+                msg.reasoning_content
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            };
 
-                ApiMessage {
-                    role: role.to_string(),
-                    content,
-                    tool_name,
-                    tool_calls,
-                    reasoning_content,
+            let api_msg = ApiMessage {
+                role: role.to_string(),
+                content,
+                tool_name,
+                tool_calls,
+                reasoning_content,
+            };
+            if !native_rknn_tools
+                && api_msg.role == "assistant"
+                && api_msg.tool_calls.is_none()
+                && let Some(prev) = out.last_mut()
+                && prev.role == "assistant"
+                && prev.tool_calls.is_none()
+                && let (ApiContent::Text(prev_text), ApiContent::Text(cur_text)) =
+                    (&mut prev.content, &api_msg.content)
+            {
+                if prev_text.is_empty() {
+                    *prev_text = cur_text.clone();
+                } else if !cur_text.is_empty() {
+                    prev_text.push_str("\n\n");
+                    prev_text.push_str(cur_text);
                 }
-            })
-            .collect()
+                if let Some(cur_reason) = api_msg.reasoning_content {
+                    match prev.reasoning_content.as_mut() {
+                        Some(prev_reason) if !prev_reason.is_empty() => {
+                            prev_reason.push('\n');
+                            prev_reason.push_str(&cur_reason);
+                        }
+                        _ => prev.reasoning_content = Some(cur_reason),
+                    }
+                }
+                continue;
+            }
+            out.push(api_msg);
+        }
+        out
     }
 
     /// Build an authenticated request builder.
@@ -1308,142 +1323,132 @@ impl LlmRuntime for LlamaCppRuntime {
                                         }
                                         continue;
                                     }
-                                    if let Some(json) = line.strip_prefix("data: ") {
-                                        if let Ok(evt) =
+                                    if let Some(json) = line.strip_prefix("data: ")
+                                        && let Ok(evt) =
                                             serde_json::from_str::<StreamChunkEvent>(json)
+                                    {
+                                        if (evt.usage.is_some() || evt.timings.is_some())
+                                            && let Some((cached_tokens, prompt_tokens)) =
+                                                extract_kv_cache_hit(
+                                                    evt.usage.as_ref(),
+                                                    evt.timings.as_ref(),
+                                                )
                                         {
-                                            if evt.usage.is_some() || evt.timings.is_some() {
-                                                if let Some((cached_tokens, prompt_tokens)) =
-                                                    extract_kv_cache_hit(
-                                                        evt.usage.as_ref(),
-                                                        evt.timings.as_ref(),
-                                                    )
-                                                {
-                                                    tracing::info!(
-                                                        category = "kv_cache",
-                                                        cached_tokens,
-                                                        prompt_tokens,
-                                                        hit_ratio = format!(
-                                                            "{:.3}",
-                                                            cached_tokens as f64
-                                                                / prompt_tokens as f64
-                                                        ),
-                                                        "kv_cache_hit"
-                                                    );
+                                            tracing::info!(
+                                                category = "kv_cache",
+                                                cached_tokens,
+                                                prompt_tokens,
+                                                hit_ratio = format!(
+                                                    "{:.3}",
+                                                    cached_tokens as f64 / prompt_tokens as f64
+                                                ),
+                                                "kv_cache_hit"
+                                            );
+                                        }
+                                        if let Some(ref usage) = evt.usage {
+                                            let _ = tx
+                                                .send(Ok(StreamEvent::Usage {
+                                                    prompt_tokens: usage.prompt_tokens,
+                                                    completion_tokens: Some(
+                                                        usage.completion_tokens,
+                                                    ),
+                                                }))
+                                                .await;
+                                        }
+
+                                        if let Some(choice) = evt.choices.first() {
+                                            // Handle content
+                                            if let Some(ref content) = choice.delta.content
+                                                && !content.is_empty()
+                                            {
+                                                let (repaired, visible) =
+                                                    content_filter.feed(content);
+                                                if !repaired.is_empty() {
+                                                    thinking_chars += repaired.chars().count();
+                                                    let _ = tx
+                                                        .send(Ok(StreamEvent::Thinking(repaired)))
+                                                        .await;
+                                                }
+                                                if !visible.is_empty() {
+                                                    has_visible_output = true;
+                                                    let _ = tx
+                                                        .send(Ok(StreamEvent::Text(visible)))
+                                                        .await;
                                                 }
                                             }
-                                            if let Some(ref usage) = evt.usage {
+
+                                            // Handle reasoning_content (thinking)
+                                            if let Some(ref reasoning) =
+                                                choice.delta.reasoning_content
+                                                && !reasoning.is_empty()
+                                            {
+                                                thinking_chars += reasoning.chars().count();
                                                 let _ = tx
-                                                    .send(Ok(StreamEvent::Usage {
-                                                        prompt_tokens: usage.prompt_tokens,
-                                                        completion_tokens: Some(
-                                                            usage.completion_tokens,
-                                                        ),
-                                                    }))
+                                                    .send(Ok(StreamEvent::Thinking(
+                                                        reasoning.clone(),
+                                                    )))
                                                     .await;
                                             }
 
-                                            if let Some(choice) = evt.choices.first() {
-                                                // Handle content
-                                                if let Some(ref content) = choice.delta.content {
-                                                    if !content.is_empty() {
-                                                        let (repaired, visible) =
-                                                            content_filter.feed(content);
-                                                        if !repaired.is_empty() {
-                                                            thinking_chars +=
-                                                                repaired.chars().count();
-                                                            let _ = tx
-                                                                .send(Ok(StreamEvent::Thinking(
-                                                                    repaired,
-                                                                )))
-                                                                .await;
+                                            // Handle tool calls (incremental)
+                                            if let Some(ref tool_calls) = choice.delta.tool_calls {
+                                                if !tool_calls.is_empty() {
+                                                    has_visible_output = true;
+                                                }
+                                                for tc in tool_calls {
+                                                    let entry = accumulated_tool_calls
+                                                        .entry(tc.index)
+                                                        .or_insert(AccumulatedToolCall {
+                                                            id: None,
+                                                            name: None,
+                                                            arguments: String::new(),
+                                                        });
+
+                                                    if let Some(ref id) = tc.id {
+                                                        entry.id = Some(id.clone());
+                                                    }
+
+                                                    if let Some(ref func) = tc.function {
+                                                        if let Some(ref name) = func.name {
+                                                            entry.name = Some(name.clone());
                                                         }
-                                                        if !visible.is_empty() {
-                                                            has_visible_output = true;
-                                                            let _ = tx
-                                                                .send(Ok(StreamEvent::Text(
-                                                                    visible,
-                                                                )))
-                                                                .await;
+                                                        if let Some(ref args) = func.arguments {
+                                                            entry.arguments.push_str(args);
                                                         }
                                                     }
                                                 }
+                                            }
 
-                                                // Handle reasoning_content (thinking)
-                                                if let Some(ref reasoning) =
-                                                    choice.delta.reasoning_content
-                                                {
-                                                    if !reasoning.is_empty() {
-                                                        thinking_chars += reasoning.chars().count();
-                                                        let _ = tx
-                                                            .send(Ok(StreamEvent::Thinking(
-                                                                reasoning.clone(),
-                                                            )))
-                                                            .await;
-                                                    }
-                                                }
+                                            if !has_visible_output
+                                                && thinking_chars >= MAX_PURE_THINKING_CHARS
+                                            {
+                                                tracing::warn!(
+                                                    thinking_chars,
+                                                    "llama.cpp stream exceeded pure-thinking safety cap without visible output; closing stream early"
+                                                );
+                                                abort_thinking_stall = true;
+                                                break;
+                                            }
 
-                                                // Handle tool calls (incremental)
-                                                if let Some(ref tool_calls) =
-                                                    choice.delta.tool_calls
-                                                {
-                                                    if !tool_calls.is_empty() {
-                                                        has_visible_output = true;
-                                                    }
-                                                    for tc in tool_calls {
-                                                        let entry = accumulated_tool_calls
-                                                            .entry(tc.index)
-                                                            .or_insert(AccumulatedToolCall {
-                                                                id: None,
-                                                                name: None,
-                                                                arguments: String::new(),
-                                                            });
-
-                                                        if let Some(ref id) = tc.id {
-                                                            entry.id = Some(id.clone());
-                                                        }
-
-                                                        if let Some(ref func) = tc.function {
-                                                            if let Some(ref name) = func.name {
-                                                                entry.name = Some(name.clone());
-                                                            }
-                                                            if let Some(ref args) = func.arguments {
-                                                                entry.arguments.push_str(args);
-                                                            }
-                                                        }
-                                                    }
-                                                }
-
-                                                if !has_visible_output
-                                                    && thinking_chars >= MAX_PURE_THINKING_CHARS
-                                                {
+                                            let finish = choice.finish_reason.as_deref();
+                                            if finish == Some("length") {
+                                                saw_length_truncation = true;
+                                                if !accumulated_tool_calls.is_empty() {
                                                     tracing::warn!(
-                                                        thinking_chars,
-                                                        "llama.cpp stream exceeded pure-thinking safety cap without visible output; closing stream early"
+                                                        count = accumulated_tool_calls.len(),
+                                                        "llama.cpp stream: dropping partial tool call(s) on finish_reason=length"
                                                     );
-                                                    abort_thinking_stall = true;
-                                                    break;
+                                                    accumulated_tool_calls.clear();
                                                 }
-
-                                                let finish = choice.finish_reason.as_deref();
-                                                if finish == Some("length") {
-                                                    saw_length_truncation = true;
-                                                    if !accumulated_tool_calls.is_empty() {
-                                                        tracing::warn!(
-                                                            count = accumulated_tool_calls.len(),
-                                                            "llama.cpp stream: dropping partial tool call(s) on finish_reason=length"
-                                                        );
-                                                        accumulated_tool_calls.clear();
-                                                    }
-                                                    let _ = tx
-                                                        .send(Ok(StreamEvent::Finish(
-                                                            FinishReason::Length,
-                                                        )))
-                                                        .await;
-                                                } else if finish == Some("tool_calls")
-                                                    && !accumulated_tool_calls.is_empty()
-                                                {
-                                                    let (tool_calls_json, bad) =
+                                                let _ = tx
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::Length,
+                                                    )))
+                                                    .await;
+                                            } else if finish == Some("tool_calls")
+                                                && !accumulated_tool_calls.is_empty()
+                                            {
+                                                let (tool_calls_json, bad) =
                                                         crate::llm_backends::backends::collect_valid_tool_calls(
                                                             accumulated_tool_calls.values().map(
                                                                 |tc| {
@@ -1456,66 +1461,37 @@ impl LlmRuntime for LlamaCppRuntime {
                                                             ),
                                                             false,
                                                         );
-                                                    accumulated_tool_calls.clear();
-                                                    if !tool_calls_json.is_empty() {
-                                                        if !abort_thinking_stall {
-                                                            let (repaired, visible) =
-                                                                content_filter.finish();
-                                                            if !repaired.is_empty() {
-                                                                let _ = tx
-                                                                    .send(Ok(
-                                                                        StreamEvent::Thinking(
-                                                                            repaired,
-                                                                        ),
-                                                                    ))
-                                                                    .await;
-                                                            }
-                                                            if !visible.is_empty() {
-                                                                let _ = tx
-                                                                    .send(Ok(StreamEvent::Text(
-                                                                        visible,
-                                                                    )))
-                                                                    .await;
-                                                            }
+                                                accumulated_tool_calls.clear();
+                                                if !tool_calls_json.is_empty() {
+                                                    if !abort_thinking_stall {
+                                                        let (repaired, visible) =
+                                                            content_filter.finish();
+                                                        if !repaired.is_empty() {
+                                                            let _ = tx
+                                                                .send(Ok(StreamEvent::Thinking(
+                                                                    repaired,
+                                                                )))
+                                                                .await;
                                                         }
-                                                        crate::llm_backends::backends::emit_collected_tool_events(
+                                                        if !visible.is_empty() {
+                                                            let _ = tx
+                                                                .send(Ok(StreamEvent::Text(
+                                                                    visible,
+                                                                )))
+                                                                .await;
+                                                        }
+                                                    }
+                                                    crate::llm_backends::backends::emit_collected_tool_events(
                                                             &tx,
                                                             &tool_calls_json,
                                                         )
                                                         .await;
-                                                        let _ = tx
-                                                            .send(Ok(StreamEvent::Finish(
-                                                                FinishReason::ToolCalls,
-                                                            )))
-                                                            .await;
-                                                    } else if bad {
-                                                        if !abort_thinking_stall {
-                                                            let (repaired, visible) =
-                                                                content_filter.finish();
-                                                            if !repaired.is_empty() {
-                                                                let _ = tx
-                                                                    .send(Ok(
-                                                                        StreamEvent::Thinking(
-                                                                            repaired,
-                                                                        ),
-                                                                    ))
-                                                                    .await;
-                                                            }
-                                                            if !visible.is_empty() {
-                                                                let _ = tx
-                                                                    .send(Ok(StreamEvent::Text(
-                                                                        visible,
-                                                                    )))
-                                                                    .await;
-                                                            }
-                                                        }
-                                                        let _ = tx
-                                                            .send(Ok(StreamEvent::Finish(
-                                                                FinishReason::Length,
-                                                            )))
-                                                            .await;
-                                                    }
-                                                } else if finish == Some("stop") {
+                                                    let _ = tx
+                                                        .send(Ok(StreamEvent::Finish(
+                                                            FinishReason::ToolCalls,
+                                                        )))
+                                                        .await;
+                                                } else if bad {
                                                     if !abort_thinking_stall {
                                                         let (repaired, visible) =
                                                             content_filter.finish();
@@ -1536,10 +1512,32 @@ impl LlmRuntime for LlamaCppRuntime {
                                                     }
                                                     let _ = tx
                                                         .send(Ok(StreamEvent::Finish(
-                                                            FinishReason::Stop,
+                                                            FinishReason::Length,
                                                         )))
                                                         .await;
                                                 }
+                                            } else if finish == Some("stop") {
+                                                if !abort_thinking_stall {
+                                                    let (repaired, visible) =
+                                                        content_filter.finish();
+                                                    if !repaired.is_empty() {
+                                                        let _ = tx
+                                                            .send(Ok(StreamEvent::Thinking(
+                                                                repaired,
+                                                            )))
+                                                            .await;
+                                                    }
+                                                    if !visible.is_empty() {
+                                                        let _ = tx
+                                                            .send(Ok(StreamEvent::Text(visible)))
+                                                            .await;
+                                                    }
+                                                }
+                                                let _ = tx
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::Stop,
+                                                    )))
+                                                    .await;
                                             }
                                         }
                                     }
@@ -2256,9 +2254,15 @@ mod tests {
                     socket.read_exact(&mut bytes).unwrap();
                     let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
                     let (mime, response) = if streaming {
-                        ("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+                        (
+                            "text/event-stream",
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                        )
                     } else {
-                        ("application/json", "{\"choices\":[{\"message\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}")
+                        (
+                            "application/json",
+                            "{\"choices\":[{\"message\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}",
+                        )
                     };
                     write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
                     request
@@ -3142,7 +3146,7 @@ mod kv_cache_hit_telemetry_tests {
         assert_eq!(body_req["tool_choice"], "required");
         assert_eq!(body_req["tools"].as_array().unwrap().len(), 2);
         assert_eq!(body_req["chat_template_kwargs"]["enable_thinking"], false);
-        assert_eq!(body_req["max_tokens"], 1024);
+        assert_eq!(body_req["max_tokens"], 4096);
 
         let mut body_named = serde_json::json!({});
         llama_rt.apply_tools_and_tool_choice(
@@ -3155,7 +3159,7 @@ mod kv_cache_hit_telemetry_tests {
         assert_eq!(narrowed.len(), 1);
         assert_eq!(narrowed[0]["function"]["name"], "shell");
         assert_eq!(body_named["chat_template_kwargs"]["enable_thinking"], false);
-        assert_eq!(body_named["max_tokens"], 1024);
+        assert_eq!(body_named["max_tokens"], 4096);
 
         // 2) RK neomind-rkllm-server endpoint (flagged via `.with_rknn3(true)`,
         //    independent of model display name) sends object format & keeps all tools.
@@ -3253,9 +3257,11 @@ mod kv_cache_hit_telemetry_tests {
             .collect()
             .await;
 
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, Ok(StreamEvent::Text(t)) if t.contains("{\"a\":1}"))));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Ok(StreamEvent::Text(t)) if t.contains("{\"a\":1}")))
+        );
         assert!(events.iter().any(|e| matches!(
             e,
             Ok(StreamEvent::ToolCall { id, name, arguments })
@@ -3268,9 +3274,11 @@ mod kv_cache_hit_telemetry_tests {
                 ..
             })
         )));
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, Ok(StreamEvent::Finish(FinishReason::ToolCalls)))));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Ok(StreamEvent::Finish(FinishReason::ToolCalls))))
+        );
     }
 
     #[test]
@@ -3383,8 +3391,8 @@ mod kv_cache_hit_telemetry_tests {
     async fn dropping_stream_receiver_aborts_prefill_keepalive_upstream_promptly() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3563,5 +3571,27 @@ mod kv_cache_hit_telemetry_tests {
             chat_template_caps: None,
         };
         assert!(!detect_props_is_rknn3(&gguf_with_rk_alias));
+    }
+
+    #[test]
+    fn messages_to_api_merges_consecutive_plain_assistant_messages() {
+        let rt = LlamaCppRuntime::new(LlamaCppConfig::new("sparkx2.6-1.7b"))
+            .unwrap()
+            .with_capabilities_override(false, true, true, 32768);
+        assert!(!rt.is_rkllm_endpoint());
+        let msgs = vec![
+            Message::user("运行扫描脚本"),
+            Message::assistant("已转入后台 t1"),
+            Message::assistant("In a previous turn I called shell"),
+            Message::user("[Tool: shell returned]\n{\"exit_code\":0}"),
+        ];
+        let api = rt.messages_to_api(&msgs);
+        assert_eq!(api.len(), 3);
+        assert_eq!(api[0].role, "user");
+        assert_eq!(api[1].role, "assistant");
+        assert!(
+            matches!(&api[1].content, ApiContent::Text(t) if t == "已转入后台 t1\n\nIn a previous turn I called shell")
+        );
+        assert_eq!(api[2].role, "user");
     }
 }

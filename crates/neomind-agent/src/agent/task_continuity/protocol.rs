@@ -274,10 +274,10 @@ pub fn restore_host_prepared_carriage(
         HOST_ATTACH_ERROR_ARG,
         HOST_TICKET_STRIPPED_ARG,
     ] {
-        if let Some(v) = src.get(key) {
-            if !v.is_null() {
-                dst.insert(key.to_string(), v.clone());
-            }
+        if let Some(v) = src.get(key)
+            && !v.is_null()
+        {
+            dst.insert(key.to_string(), v.clone());
         }
     }
 }
@@ -290,10 +290,10 @@ pub fn strip_host_prepared_from_arguments(arguments: &mut serde_json::Value) {
         obj.remove(PREPARED_OPERATION_ARG);
         obj.remove(HOST_ATTACH_ERROR_ARG);
         obj.remove(HOST_TICKET_STRIPPED_ARG);
-        if let Some(cmd) = obj.get("command").and_then(|v| v.as_str()) {
-            if let Some(stripped) = strip_prepared_id_from_shell_command(cmd) {
-                obj.insert("command".into(), serde_json::Value::String(stripped));
-            }
+        if let Some(cmd) = obj.get("command").and_then(|v| v.as_str())
+            && let Some(stripped) = strip_prepared_id_from_shell_command(cmd)
+        {
+            obj.insert("command".into(), serde_json::Value::String(stripped));
         }
     }
 }
@@ -366,7 +366,9 @@ pub fn derive_tool_capability_resolved(
             // unknown side-effects. Keyword absence is NOT proven read-only.
             crate::toolkit::shell::classify_shell_capability_with_args(cmd, canonical_arguments)
         }
-        "file_read" | "web_search" | "web_fetch" | "vision" => ToolCapability::read_query(),
+        "file_read" | "web_search" | "web_fetch" | "vision" | "task" => {
+            ToolCapability::read_query()
+        }
         // Skill is polymorphic: search/load are RO; create/update/delete
         // mutate persisted skill files — must enter the write gate (a blanket
         // read_query let writes skip it). Missing/unknown action → fail closed.
@@ -485,19 +487,18 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
         .get(HOST_PREPARED_OPERATION_ARG)
         .and_then(|v| v.as_str())
         .map(str::to_string)
+        && let Some(prep) = neomind_core::extension::peek_prepared_invoke(&op_id)
     {
-        if let Some(prep) = neomind_core::extension::peek_prepared_invoke(&op_id) {
-            return match prep.contract.effect {
-                neomind_core::extension::CommandEffect::ReadOnly => {
-                    ToolCapability::read_query().with_prepared_operation_id(Some(op_id))
-                }
-                neomind_core::extension::CommandEffect::Mutating => {
-                    ToolCapability::mutating_write().with_prepared_operation_id(Some(op_id))
-                }
-            };
-        }
-        // Stale host ticket — fall through to re-classify from business call.
+        return match prep.contract.effect {
+            neomind_core::extension::CommandEffect::ReadOnly => {
+                ToolCapability::read_query().with_prepared_operation_id(Some(op_id))
+            }
+            neomind_core::extension::CommandEffect::Mutating => {
+                ToolCapability::mutating_write().with_prepared_operation_id(Some(op_id))
+            }
+        };
     }
+    // Stale host ticket — fall through to re-classify from business call.
 
     // Non-extension shell: ordinary CLI classify (no PreparedInvoke token).
     if !shell_cmd_is_extension_invoke(&cmd) {
@@ -631,13 +632,13 @@ fn attach_extension_tool_prepared_invoke(
         return ToolCapability::mutating_write();
     }
     let bind = neomind_core::extension::classify_and_bind_chat_invoke(ext_id, cmd, arguments);
-    if let Some(op_id) = &bind.prepared_operation_id {
-        if let Some(obj) = arguments.as_object_mut() {
-            obj.insert(
-                PREPARED_OPERATION_ARG.into(),
-                serde_json::Value::String(op_id.clone()),
-            );
-        }
+    if let Some(op_id) = &bind.prepared_operation_id
+        && let Some(obj) = arguments.as_object_mut()
+    {
+        obj.insert(
+            PREPARED_OPERATION_ARG.into(),
+            serde_json::Value::String(op_id.clone()),
+        );
     }
     match bind.effect {
         neomind_core::extension::CommandEffect::ReadOnly => {

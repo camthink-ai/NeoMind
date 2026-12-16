@@ -15,11 +15,11 @@
 #[cfg(feature = "mqtt")]
 pub mod mqtt;
 #[cfg(feature = "mqtt")]
-pub use mqtt::{create_mqtt_adapter, MqttAdapter, MqttAdapterConfig};
+pub use mqtt::{MqttAdapter, MqttAdapterConfig, create_mqtt_adapter};
 
 // Webhook adapter (always available)
 pub mod webhook;
-pub use webhook::{create_webhook_adapter, WebhookAdapter, WebhookAdapterConfig, WebhookPayload};
+pub use webhook::{WebhookAdapter, WebhookAdapterConfig, WebhookPayload, create_webhook_adapter};
 
 use crate::adapter::{AdapterResult, DeviceAdapter};
 use neomind_core::EventBus;

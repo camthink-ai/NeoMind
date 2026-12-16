@@ -12,7 +12,7 @@
 //! policy by executing here when unregistered.
 
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -682,11 +682,12 @@ mod tests {
 
         assert!(def.name.ends_with(":test_command"));
         assert!(def.name.starts_with("test.extension."));
-        assert!(def
-            .namespace
-            .as_ref()
-            .unwrap()
-            .starts_with("test.extension."));
+        assert!(
+            def.namespace
+                .as_ref()
+                .unwrap()
+                .starts_with("test.extension.")
+        );
         assert_eq!(def.version, "2.0.0");
     }
 
@@ -695,14 +696,18 @@ mod tests {
         let mut tools = ExtensionTool::from_extension(create_mock_extension()).await;
         tools[0].command.parameters[0].name = "image_base64".into();
         let schema = tools[0].parameters();
-        assert!(schema["properties"]["image_base64"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("/api/images/"));
-        assert!(schema["required"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("image_base64")));
+        assert!(
+            schema["properties"]["image_base64"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("/api/images/")
+        );
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("image_base64"))
+        );
     }
 
     #[tokio::test]
@@ -843,9 +848,11 @@ mod tests {
         std::fs::create_dir_all(&temp).unwrap();
         let args = json!({ "image": "/api/images/nope/image/0.png" });
         let error = ExtensionTool::normalize_image_args(&args, &temp).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Cannot read internal image reference"));
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot read internal image reference")
+        );
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -865,24 +872,32 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn extension_direct_tools_env_gate() {
         let prev = std::env::var_os("NEOMIND_EXTENSION_DIRECT_TOOLS");
-        std::env::remove_var("NEOMIND_EXTENSION_DIRECT_TOOLS");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_EXTENSION_DIRECT_TOOLS") };
         assert!(
             !extension_direct_tools_for_llm(),
             "unset defaults to CLI-only (direct tools off)"
         );
-        std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "0");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "0") };
         assert!(!extension_direct_tools_for_llm());
-        std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "false");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "false") };
         assert!(!extension_direct_tools_for_llm());
-        std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "1");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "1") };
         assert!(extension_direct_tools_for_llm());
-        std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "true");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", "true") };
         assert!(extension_direct_tools_for_llm());
         match prev {
-            Some(v) => std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", v),
-            None => std::env::remove_var("NEOMIND_EXTENSION_DIRECT_TOOLS"),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var("NEOMIND_EXTENSION_DIRECT_TOOLS", v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var("NEOMIND_EXTENSION_DIRECT_TOOLS") },
         }
     }
 }

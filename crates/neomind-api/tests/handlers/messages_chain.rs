@@ -4,13 +4,13 @@
 //! These drive the real engine to produce that alert and then walk it back
 //! through the endpoint the alert page calls.
 
-use axum::extract::{Path, State};
 use axum::Json;
-use neomind_api::handlers::messages::{
-    create_message_handler, get_message_chain_handler, mark_message_false_positive_handler,
-    CreateMessageRequest,
-};
+use axum::extract::{Path, State};
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::messages::{
+    CreateMessageRequest, create_message_handler, get_message_chain_handler,
+    mark_message_false_positive_handler,
+};
 use neomind_rules::models::{CompiledRule, NotifySeverity, RuleAction, RuleTrigger};
 
 async fn create_test_server_state() -> ServerState {

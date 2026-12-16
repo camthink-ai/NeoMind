@@ -127,11 +127,7 @@ fn host_from_authority(authorityish: &str) -> Option<String> {
     } else {
         hostport.to_string()
     };
-    if host.is_empty() {
-        None
-    } else {
-        Some(host)
-    }
+    if host.is_empty() { None } else { Some(host) }
 }
 
 /// True when a bare authority already includes an explicit numeric port
@@ -310,8 +306,10 @@ mod tests {
         fn set(key: &'static str, value: Option<&str>) -> Self {
             let prev = std::env::var(key).ok();
             match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                Some(v) => unsafe { std::env::set_var(key, v) },
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                None => unsafe { std::env::remove_var(key) },
             }
             Self { key, prev }
         }
@@ -320,8 +318,10 @@ mod tests {
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             match &self.prev {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                Some(v) => unsafe { std::env::set_var(self.key, v) },
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                None => unsafe { std::env::remove_var(self.key) },
             }
         }
     }
@@ -500,9 +500,11 @@ mod tests {
             public_host_origin("localhost:9444", 9375).as_deref(),
             Some("http://localhost:9444")
         );
-        assert!(!public_host_origin("localhost:9444", 9375)
-            .unwrap()
-            .contains(":9444:9375"));
+        assert!(
+            !public_host_origin("localhost:9444", 9375)
+                .unwrap()
+                .contains(":9444:9375")
+        );
     }
 
     #[test]

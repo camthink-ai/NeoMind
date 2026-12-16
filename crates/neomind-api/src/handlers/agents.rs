@@ -1,10 +1,10 @@
 //! AI Agents handlers for user-defined automation agents.
 
 use axum::{
-    extract::{Path, Query, State},
     Json,
+    extract::{Path, Query, State},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 use neomind_agent::llm_backends::get_instance_manager;
@@ -92,8 +92,8 @@ pub struct ExplainLastResponse {
 }
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -549,10 +549,10 @@ fn input_summary_from_evidence(evidence: &serde_json::Value) -> Option<Execution
                 .or_else(|| item.get("key"))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
+                && sources.len() < 12
+                && !sources.iter().any(|existing| existing == src)
             {
-                if sources.len() < 12 && !sources.iter().any(|existing| existing == src) {
-                    sources.push(src.to_string());
-                }
+                sources.push(src.to_string());
             }
             let detail = item.get("detail");
             let kind = detail
@@ -1288,10 +1288,10 @@ fn latest_durable_execution_row(
                 .as_ref()
                 .and_then(|r| r.stats.last_execution_id.clone())
         });
-    if let Some(exec_id) = last_exec_id {
-        if let Ok(Some(row)) = store.get_execution(&exec_id) {
-            return Some(row);
-        }
+    if let Some(exec_id) = last_exec_id
+        && let Ok(Some(row)) = store.get_execution(&exec_id)
+    {
+        return Some(row);
     }
     // Only scan `list_formal_executions` when runtime stats prove the agent has
     // actually executed before (e.g. migrated pre-1.4.0 agents where `last_execution_id`
@@ -1318,27 +1318,27 @@ fn format_durable_row_explanation(
 ) -> String {
     let status_label = execution_row_status_str(&row.status);
     let mut lines = vec![format!("Status: {status_label} ({})", row.id)];
-    if let Some(items) = row.evidence.get("items").and_then(|v| v.as_array()) {
-        if !items.is_empty() {
-            let sources: Vec<String> = items
-                .iter()
-                .filter_map(|item| {
-                    let key = item
-                        .get("key")
-                        .or_else(|| item.get("source_id"))?
-                        .as_str()?;
-                    let q = match item.get("quality") {
-                        Some(q) if q.as_str() == Some("fresh") => "fresh",
-                        Some(q) if q.as_str() == Some("stale") => "stale",
-                        Some(q) if q.as_str() == Some("missing") => "missing",
-                        _ => "error",
-                    };
-                    Some(format!("{key} ({q})"))
-                })
-                .collect();
-            if !sources.is_empty() {
-                lines.push(format!("Inputs: {}", sources.join(", ")));
-            }
+    if let Some(items) = row.evidence.get("items").and_then(|v| v.as_array())
+        && !items.is_empty()
+    {
+        let sources: Vec<String> = items
+            .iter()
+            .filter_map(|item| {
+                let key = item
+                    .get("key")
+                    .or_else(|| item.get("source_id"))?
+                    .as_str()?;
+                let q = match item.get("quality") {
+                    Some(q) if q.as_str() == Some("fresh") => "fresh",
+                    Some(q) if q.as_str() == Some("stale") => "stale",
+                    Some(q) if q.as_str() == Some("missing") => "missing",
+                    _ => "error",
+                };
+                Some(format!("{key} ({q})"))
+            })
+            .collect();
+        if !sources.is_empty() {
+            lines.push(format!("Inputs: {}", sources.join(", ")));
         }
     }
     if let Some(missing) = row.evidence.get("missing_keys").and_then(|v| v.as_array()) {
@@ -1422,15 +1422,13 @@ fn latest_structured_output_for_agent(
     {
         return Some(sr);
     }
-    if let Some(store) = &rt.durable.store {
-        if let Some(row) = latest_durable_execution_row(rt, store, agent_id) {
-            if let Some(sr) = row
-                .structured_result
-                .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
-            {
-                return Some(sr);
-            }
-        }
+    if let Some(store) = &rt.durable.store
+        && let Some(row) = latest_durable_execution_row(rt, store, agent_id)
+        && let Some(sr) = row
+            .structured_result
+            .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+    {
+        return Some(sr);
     }
     None
 }
@@ -1638,20 +1636,20 @@ async fn evaluate_readiness_and_warnings(
         }
     }
 
-    if !matches!(spec.tool_policy, neomind_ai_agent::ToolPolicy::Disabled) {
-        if let Ok(manager) = neomind_agent::get_instance_manager() {
-            let instance_opt = match spec.llm_backend_id.as_deref() {
-                Some(id) if id != "default" => manager.get_instance(id),
-                _ => manager.get_active_instance(),
-            };
-            if let Some(inst) = instance_opt {
-                if !inst.capabilities.supports_tools {
-                    warnings.push(format!(
+    if !matches!(spec.tool_policy, neomind_ai_agent::ToolPolicy::Disabled)
+        && let Ok(manager) = neomind_agent::get_instance_manager()
+    {
+        let instance_opt = match spec.llm_backend_id.as_deref() {
+            Some(id) if id != "default" => manager.get_instance(id),
+            _ => manager.get_active_instance(),
+        };
+        if let Some(inst) = instance_opt
+            && !inst.capabilities.supports_tools
+        {
+            warnings.push(format!(
                         "Resolved LLM backend '{}' ({}) does not support tool calling; tools will be skipped at runtime (use --no-tools or select a tool-capable backend via --llm-backend).",
                         inst.id, inst.model
                     ));
-                }
-            }
         }
     }
 
@@ -1959,10 +1957,10 @@ pub async fn explain_last_agent(
             .get(&id)
             .map(|(s, _)| s.notify.on_complete)
             .unwrap_or(false);
-        if let Some(store) = &rt.durable.store {
-            if let Some(row) = latest_durable_execution_row(&rt, store, &id) {
-                explanation = format_durable_row_explanation(&row, on_complete);
-            }
+        if let Some(store) = &rt.durable.store
+            && let Some(row) = latest_durable_execution_row(&rt, store, &id)
+        {
+            explanation = format_durable_row_explanation(&row, on_complete);
         }
     }
     ok(ExplainLastResponse {
@@ -1985,30 +1983,30 @@ pub async fn latest_execution_agent(
 
     // Prefer durable row so pre- and post-restart schemas match `AgentExecutionDetail`
     // while retaining raw fields (`started_at`, `finished_at`, `evidence`) for CLI callers.
-    if let Some(store) = &rt.durable.store {
-        if let Some(row) = latest_durable_execution_row(&rt, store, &id) {
-            let mut val = serde_json::to_value(&row).unwrap_or(json!({}));
-            let detail = detail_dto_from_execution_row(row, agent_trigger.as_ref());
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("timestamp".into(), json!(detail.timestamp));
-                obj.insert("trigger_type".into(), json!(detail.trigger_type));
-                obj.insert("status".into(), json!(detail.status));
-                obj.insert("duration_ms".into(), json!(detail.duration_ms));
-                if let Some(summary) = detail.input_summary {
-                    obj.insert("input_summary".into(), json!(summary));
-                }
-                if let Some(sr) = detail.skip_reason {
-                    obj.insert("skip_reason".into(), json!(sr));
-                }
-                if let Some(dp) = detail.decision_process {
-                    obj.insert("decision_process".into(), json!(dp));
-                }
-                if let Some(res) = detail.result {
-                    obj.insert("result".into(), json!(res));
-                }
+    if let Some(store) = &rt.durable.store
+        && let Some(row) = latest_durable_execution_row(&rt, store, &id)
+    {
+        let mut val = serde_json::to_value(&row).unwrap_or(json!({}));
+        let detail = detail_dto_from_execution_row(row, agent_trigger.as_ref());
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("timestamp".into(), json!(detail.timestamp));
+            obj.insert("trigger_type".into(), json!(detail.trigger_type));
+            obj.insert("status".into(), json!(detail.status));
+            obj.insert("duration_ms".into(), json!(detail.duration_ms));
+            if let Some(summary) = detail.input_summary {
+                obj.insert("input_summary".into(), json!(summary));
             }
-            return ok(val);
+            if let Some(sr) = detail.skip_reason {
+                obj.insert("skip_reason".into(), json!(sr));
+            }
+            if let Some(dp) = detail.decision_process {
+                obj.insert("decision_process".into(), json!(dp));
+            }
+            if let Some(res) = detail.result {
+                obj.insert("result".into(), json!(res));
+            }
         }
+        return ok(val);
     }
     if let Some(exec) = rt.latest_formal(&id) {
         let mut val = serde_json::to_value(&exec).unwrap_or(json!({}));
@@ -2027,13 +2025,13 @@ pub async fn latest_execution_agent(
                 json!(format_datetime(exec.finished_at / 1000)),
             );
             obj.insert("duration_ms".into(), json!(duration_ms));
-            if let Some(ev) = ev_opt {
-                if let Some(summary) = input_summary_from_evidence(&ev) {
-                    if let Some(ref sr) = summary.skip_reason {
-                        obj.insert("skip_reason".into(), json!(sr));
-                    }
-                    obj.insert("input_summary".into(), json!(summary));
+            if let Some(ev) = ev_opt
+                && let Some(summary) = input_summary_from_evidence(&ev)
+            {
+                if let Some(ref sr) = summary.skip_reason {
+                    obj.insert("skip_reason".into(), json!(sr));
                 }
+                obj.insert("input_summary".into(), json!(summary));
             }
         }
         return ok(val);
@@ -2111,14 +2109,14 @@ pub async fn execute_agent(
     Json(request): Json<ExecuteAgentRequest>,
 ) -> HandlerResult<Value> {
     const MAX_INPUT_SIZE: usize = 100_000; // 100KB
-    if let Some(ref input) = request.input {
-        if input.len() > MAX_INPUT_SIZE {
-            return Err(ErrorResponse::bad_request(format!(
-                "Input too large: {} bytes (max {})",
-                input.len(),
-                MAX_INPUT_SIZE
-            )));
-        }
+    if let Some(ref input) = request.input
+        && input.len() > MAX_INPUT_SIZE
+    {
+        return Err(ErrorResponse::bad_request(format!(
+            "Input too large: {} bytes (max {})",
+            input.len(),
+            MAX_INPUT_SIZE
+        )));
     }
     if let Some(ref data) = request.data {
         let serialized_len = serde_json::to_vec(data).map(|v| v.len()).unwrap_or(0);
@@ -2468,14 +2466,14 @@ pub async fn invoke_agent(
 ) -> HandlerResult<Value> {
     // Validate input & structured data payload sizes to prevent resource exhaustion
     const MAX_INPUT_SIZE: usize = 100_000; // 100KB
-    if let Some(ref input) = request.input {
-        if input.len() > MAX_INPUT_SIZE {
-            return Err(ErrorResponse::bad_request(format!(
-                "Input too large: {} bytes (max {})",
-                input.len(),
-                MAX_INPUT_SIZE
-            )));
-        }
+    if let Some(ref input) = request.input
+        && input.len() > MAX_INPUT_SIZE
+    {
+        return Err(ErrorResponse::bad_request(format!(
+            "Input too large: {} bytes (max {})",
+            input.len(),
+            MAX_INPUT_SIZE
+        )));
     }
     if let Some(ref data) = request.data {
         let serialized_len = serde_json::to_vec(data).map(|v| v.len()).unwrap_or(0);
@@ -2532,10 +2530,8 @@ pub async fn invoke_agent(
 
     match result {
         Ok(Ok(Ok(resp))) => {
-            if dry_run {
-                if let Some(ref spec) = spec_opt {
-                    return ok(enrich_dry_run_response(&state, spec, &resp).await);
-                }
+            if dry_run && let Some(ref spec) = spec_opt {
+                return ok(enrich_dry_run_response(&state, spec, &resp).await);
             }
             ok(serde_json::to_value(resp).unwrap_or_else(|_| {
                 json!({
@@ -2652,59 +2648,59 @@ pub async fn get_execution(
     State(state): State<ServerState>,
     Path((id, execution_id)): Path<(String, String)>,
 ) -> HandlerResult<Value> {
-    if let Ok(record_store) = AgentRecordStore::from_arc(state.agents.agent_store.db()) {
-        if let Ok(Some(row)) = record_store.get_execution(&execution_id) {
-            if row.agent_id != id {
-                return Err(ErrorResponse::not_found(format!(
-                    "Execution {execution_id} not found for agent {id}"
-                )));
-            }
-            let agent_trigger = record_store
-                .get_spec(&row.agent_id)
-                .ok()
-                .flatten()
-                .map(|s| s.trigger);
-            let structured = row.structured_result.clone();
-            let deliveries = row.deliveries.clone();
-            let tool_calls = row.tool_calls.clone();
-            let alert_verdict = row.alert_verdict.clone();
-            let config_version = row.config_version;
-            let dry_run = row.dry_run;
-            let stale_config = row.stale_config;
-            let brief_text = row.brief_text.clone();
-            let list = dto_from_execution_row(row.clone(), agent_trigger.as_ref());
-            let detail = detail_dto_from_execution_row(row, agent_trigger.as_ref());
-            // AgentExecutionDetail extends list fields; keep conclusion, structured_result,
-            // deliveries, tool_calls, and alert_verdict at the top level for CLI and modal consumers.
-            let mut payload = json!({
-                "id": detail.id,
-                "agent_id": detail.agent_id,
-                "timestamp": detail.timestamp,
-                "trigger_type": detail.trigger_type,
-                "status": detail.status,
-                "duration_ms": detail.duration_ms,
-                "config_version": config_version,
-                "dry_run": dry_run,
-                "stale_config": stale_config,
-                "conclusion": list.conclusion,
-                "structured_result": structured,
-                "alert_verdict": alert_verdict,
-                "deliveries": deliveries,
-                "tool_calls": tool_calls,
-                "confidence": list.confidence,
-                "error": detail.error,
-                "input_summary": detail.input_summary,
-                "decision_process": detail.decision_process,
-                "result": detail.result,
-            });
-            if let (Some(bt), Some(obj)) = (brief_text, payload.as_object_mut()) {
-                obj.insert("brief_text".into(), json!(bt));
-            }
-            if let (Some(sr), Some(obj)) = (list.skip_reason, payload.as_object_mut()) {
-                obj.insert("skip_reason".into(), json!(sr));
-            }
-            return ok(payload);
+    if let Ok(record_store) = AgentRecordStore::from_arc(state.agents.agent_store.db())
+        && let Ok(Some(row)) = record_store.get_execution(&execution_id)
+    {
+        if row.agent_id != id {
+            return Err(ErrorResponse::not_found(format!(
+                "Execution {execution_id} not found for agent {id}"
+            )));
         }
+        let agent_trigger = record_store
+            .get_spec(&row.agent_id)
+            .ok()
+            .flatten()
+            .map(|s| s.trigger);
+        let structured = row.structured_result.clone();
+        let deliveries = row.deliveries.clone();
+        let tool_calls = row.tool_calls.clone();
+        let alert_verdict = row.alert_verdict.clone();
+        let config_version = row.config_version;
+        let dry_run = row.dry_run;
+        let stale_config = row.stale_config;
+        let brief_text = row.brief_text.clone();
+        let list = dto_from_execution_row(row.clone(), agent_trigger.as_ref());
+        let detail = detail_dto_from_execution_row(row, agent_trigger.as_ref());
+        // AgentExecutionDetail extends list fields; keep conclusion, structured_result,
+        // deliveries, tool_calls, and alert_verdict at the top level for CLI and modal consumers.
+        let mut payload = json!({
+            "id": detail.id,
+            "agent_id": detail.agent_id,
+            "timestamp": detail.timestamp,
+            "trigger_type": detail.trigger_type,
+            "status": detail.status,
+            "duration_ms": detail.duration_ms,
+            "config_version": config_version,
+            "dry_run": dry_run,
+            "stale_config": stale_config,
+            "conclusion": list.conclusion,
+            "structured_result": structured,
+            "alert_verdict": alert_verdict,
+            "deliveries": deliveries,
+            "tool_calls": tool_calls,
+            "confidence": list.confidence,
+            "error": detail.error,
+            "input_summary": detail.input_summary,
+            "decision_process": detail.decision_process,
+            "result": detail.result,
+        });
+        if let (Some(bt), Some(obj)) = (brief_text, payload.as_object_mut()) {
+            obj.insert("brief_text".into(), json!(bt));
+        }
+        if let (Some(sr), Some(obj)) = (list.skip_reason, payload.as_object_mut()) {
+            obj.insert("skip_reason".into(), json!(sr));
+        }
+        return ok(payload);
     }
 
     let store = &state.agents.agent_store;
@@ -3084,12 +3080,12 @@ fn validate_user_message(content: &str, message_type: Option<&str>) -> Result<()
             "Message content is too long ({content_chars} chars; max {MAX_CONTENT_CHARS})"
         ));
     }
-    if let Some(tag) = message_type {
-        if tag.chars().count() > MAX_TYPE_CHARS || tag.chars().any(char::is_control) {
-            return Err(format!(
-                "message_type must be at most {MAX_TYPE_CHARS} characters and contain no control characters"
-            ));
-        }
+    if let Some(tag) = message_type
+        && (tag.chars().count() > MAX_TYPE_CHARS || tag.chars().any(char::is_control))
+    {
+        return Err(format!(
+            "message_type must be at most {MAX_TYPE_CHARS} characters and contain no control characters"
+        ));
     }
     Ok(())
 }
@@ -3178,10 +3174,12 @@ pub async fn get_user_messages(
         .await
         .map_err(|e| store_error_to_response("Failed to get messages", e))?;
 
-    ok(json!(messages
-        .into_iter()
-        .map(UserMessageDto::from)
-        .collect::<Vec<_>>()))
+    ok(json!(
+        messages
+            .into_iter()
+            .map(UserMessageDto::from)
+            .collect::<Vec<_>>()
+    ))
 }
 
 /// Delete a specific user message.
@@ -3604,15 +3602,17 @@ pub async fn list_agent_tools(State(state): State<ServerState>) -> HandlerResult
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neomind_ai_agent::model::{daily_brief_draft, ToolPolicy};
+    use neomind_ai_agent::model::{ToolPolicy, daily_brief_draft};
 
     #[test]
     fn user_message_bounds_content_and_tag() {
-        assert!(validate_user_message(
-            "Check pump-3 pressure before opening the valve",
-            Some("hint")
-        )
-        .is_ok());
+        assert!(
+            validate_user_message(
+                "Check pump-3 pressure before opening the valve",
+                Some("hint")
+            )
+            .is_ok()
+        );
         assert!(validate_user_message("无标签也可以", None).is_ok());
         assert!(validate_user_message(&"a".repeat(4_000), None).is_ok());
 

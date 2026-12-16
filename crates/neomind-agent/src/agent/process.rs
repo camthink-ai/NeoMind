@@ -55,10 +55,10 @@ async fn collect_stream_to_response(
         }
     }
 
-    if let Some(err) = stream_error {
-        if content.is_empty() {
-            return Err(NeoMindError::Llm(err));
-        }
+    if let Some(err) = stream_error
+        && content.is_empty()
+    {
+        return Err(NeoMindError::Llm(err));
     }
 
     // Prefer the persisted assistant message from the current turn (populated by
@@ -198,6 +198,26 @@ impl Agent {
             "Agent::process_multimodal_stream_events starting"
         );
 
+        // Drain completed background shell tasks into memory BEFORE
+        // `stream_multimodal` calls `accept_user_message` so history keeps
+        // `[assistant+tools -> tool -> user(image)]` ordering.
+        let completed_bg = self
+            .tools
+            .get("shell")
+            .and_then(|t| {
+                t.try_as_any()
+                    .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                    .map(|s| s.drain_completed_background_tasks())
+            })
+            .unwrap_or_default();
+        if !completed_bg.is_empty() {
+            let max_context = self.llm_interface.max_context_length().await;
+            let mut state = self.internal_state.write().await;
+            let _ = build_and_record_background_results(&mut state, &completed_bg, 1, max_context);
+        }
+
+        // Tool schemas (`shell` + `task`) are static.
+
         // Check if LLM is configured (required for multimodal)
         if !self.llm_interface.is_ready().await {
             // Fall back to simple response without LLM
@@ -279,9 +299,25 @@ impl Agent {
         authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
         content_nodes: Option<(Vec<serde_json::Value>, u32)>,
     ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
-        // Atomic accept: Turn + auth + content nodes under one lock; local context.
+        let completed_bg = self
+            .tools
+            .get("shell")
+            .and_then(|t| {
+                t.try_as_any()
+                    .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                    .map(|s| s.drain_completed_background_tasks())
+            })
+            .unwrap_or_default();
+        let max_context = self.llm_interface.max_context_length().await;
+
+        // Drain completed background results into memory BEFORE accepting the
+        // new user turn so memory maintains [assistant+tools -> tool -> user].
+        // Those completed items belong chronologically to the prior turn (before
+        // this new user message), so do NOT inject them as live prefix events
+        // on the new user turn's stream.
         let accepted = {
             let mut state = self.internal_state.write().await;
+            let _ = build_and_record_background_results(&mut state, &completed_bg, 1, max_context);
             state.accept_user_message(
                 AgentMessage::user(user_message),
                 authorize_new_operation,
@@ -294,6 +330,8 @@ impl Agent {
         self.tools
             .set_memory_session_id(self.session_id.clone())
             .await;
+
+        // Tool schemas (`shell` + `task`) are static.
 
         // Check if LLM is configured
         if !self.llm_interface.is_ready().await {
@@ -336,6 +374,84 @@ impl Agent {
         }
     }
 
+    /// Continue a session headlessly after one or more background shell tasks finish,
+    /// without appending a synthetic user turn or advancing `task_state.turn_count`.
+    pub async fn continue_background_tasks_stream_events(
+        &self,
+        completed: Vec<crate::toolkit::shell::CompletedTaskNotification>,
+        conversation_summary: Option<String>,
+        summary_up_to_index: Option<u64>,
+        safeguards: StreamSafeguards,
+    ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
+        let call_site_turn = self.internal_state.read().await.task_state.turn_count;
+        let prefers_chinese = {
+            let state = self.internal_state.read().await;
+            let recent: Vec<&str> = state
+                .memory
+                .iter()
+                .rev()
+                .filter(|m| m.role == "user")
+                .map(|m| m.content.as_ref())
+                .collect();
+            crate::agent::streaming::resolve_session_prefers_chinese("", &recent)
+        };
+
+        self.tools
+            .set_memory_session_id(self.session_id.clone())
+            .await;
+
+        if !self.llm_interface.is_ready().await {
+            return Err(NeoMindError::Llm("LLM backend not configured".to_string()));
+        }
+
+        let max_context = self.llm_interface.max_context_length().await;
+
+        let (prev_mem_len, synthetic_events) = {
+            let mut state = self.internal_state.write().await;
+            let prev_len = state.memory.len();
+            let recorded =
+                build_and_record_background_results(&mut state, &completed, 1, max_context);
+            (prev_len, recorded.events)
+        };
+
+        // Keep user_message stdout-free so intent/tier/language heuristics stay clean.
+        let prompt = if prefers_chinese {
+            "后台任务已完成（结果见上方工具消息），请简洁汇总结果或继续下一步。"
+        } else {
+            "Background task(s) finished (see tool results above). Summarize the results concisely or continue with the next step."
+        };
+
+        let inner_stream = match process_stream_events_with_safeguards(
+            self.llm_interface.clone(),
+            self.internal_state.clone(),
+            self.tools.clone(),
+            prompt,
+            safeguards,
+            conversation_summary,
+            summary_up_to_index,
+            call_site_turn,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                // Roll back the pre-recorded background tool messages so an
+                // upper-layer requeue never duplicates them in session memory.
+                self.internal_state
+                    .write()
+                    .await
+                    .memory
+                    .truncate(prev_mem_len);
+                return Err(e);
+            }
+        };
+
+        Ok(wrap_stream_with_prefix_events(
+            synthetic_events,
+            inner_stream,
+        ))
+    }
+
     /// Resume an unfinished ReAct turn immediately after mid-turn context
     /// compaction without appending a synthetic user `"continue"` message to
     /// `state.memory` or incrementing `task_state.turn`.
@@ -366,5 +482,140 @@ impl Agent {
             call_site_turn,
         )
         .await
+    }
+}
+
+fn wrap_stream_with_prefix_events(
+    prefix: Vec<AgentEvent>,
+    mut inner: Pin<Box<dyn Stream<Item = AgentEvent> + Send>>,
+) -> Pin<Box<dyn Stream<Item = AgentEvent> + Send>> {
+    if prefix.is_empty() {
+        return inner;
+    }
+    use futures::StreamExt;
+    Box::pin(async_stream::stream! {
+        for ev in prefix {
+            yield ev;
+        }
+        while let Some(ev) = inner.next().await {
+            yield ev;
+        }
+    })
+}
+
+pub(crate) struct RecordedBackgroundResults {
+    pub(crate) events: Vec<AgentEvent>,
+    pub(crate) task_ids: Vec<String>,
+    pub(crate) tool_results: Vec<(String, String)>,
+    pub(crate) any_failed: bool,
+}
+
+/// Record finished background shell task notifications into `AgentInternalState`
+/// memory (`assistant_with_tools` + matching `tool_result` messages) so both
+/// subsequent LLM requests and reloaded history keep the full outputs, and
+/// return the matching `ToolCallStart`/`ToolCallEnd` UI events plus task IDs.
+pub(crate) fn build_and_record_background_results(
+    state: &mut AgentInternalState,
+    completed: &[crate::toolkit::shell::CompletedTaskNotification],
+    round_num: usize,
+    max_context: usize,
+) -> RecordedBackgroundResults {
+    if completed.is_empty() {
+        return RecordedBackgroundResults {
+            events: Vec::new(),
+            task_ids: Vec::new(),
+            tool_results: Vec::new(),
+            any_failed: false,
+        };
+    }
+    let mut synthetic_events = Vec::with_capacity(completed.len() * 2);
+    let mut task_ids = Vec::with_capacity(completed.len());
+    let mut tool_calls = Vec::with_capacity(completed.len());
+    let mut tool_results = Vec::with_capacity(completed.len());
+    let mut round_tool_results = Vec::with_capacity(completed.len());
+    let mut any_failed = false;
+
+    for n in completed {
+        if n.exit_code != Some(0) && n.status != "stopped" {
+            any_failed = true;
+        }
+        task_ids.push(n.id.clone());
+        let call_id = format!("bg_{}_{}", n.id, n.started_at_ms);
+        let arguments = serde_json::json!({
+            "action": "status",
+            "task_id": n.id,
+        });
+        let (stdout, stderr, spill_path) = crate::toolkit::shell::spill_truncated_output(
+            &n.stdout,
+            &n.stderr,
+            crate::toolkit::shell::ShellConfig::default().max_output_chars,
+        );
+        let mut result_val = serde_json::json!({
+            "task_id": n.id,
+            "command": n.command,
+            "status": n.status,
+            "exit_code": n.exit_code,
+            "elapsed_ms": n.elapsed_ms,
+            "stdout": stdout,
+            "stderr": stderr,
+            "dropped_bytes": n.dropped_bytes,
+            "background_result": true,
+            "timed_out": n.status == "timed_out",
+        });
+        if let Some(path) = spill_path {
+            result_val["full_output_path"] = serde_json::Value::String(path.display().to_string());
+        }
+        if n.status == "stopped" {
+            result_val["note"] = serde_json::Value::String("Stopped manually by user".to_string());
+        }
+        let raw_result_str = result_val.to_string();
+
+        synthetic_events.push(AgentEvent::ToolCallStart {
+            tool: "task".to_string(),
+            arguments: arguments.clone(),
+            round: Some(round_num),
+            call_id: Some(call_id.clone()),
+            started_at_ms: None,
+        });
+        synthetic_events.push(AgentEvent::ToolCallEnd {
+            tool: "task".to_string(),
+            result: raw_result_str,
+            success: n.exit_code == Some(0) || n.status == "stopped",
+            round: Some(round_num),
+            call_id: Some(call_id.clone()),
+            duration_ms: Some(n.elapsed_ms),
+        });
+
+        let _ = state.large_data_cache.slim_tool_result_for_context(
+            &mut result_val,
+            "task",
+            max_context,
+        );
+        let sanitized = neomind_llm_loop::result_sanitizer::sanitize_tool_result_for_prompt(
+            &result_val.to_string(),
+        );
+        let stored_val: serde_json::Value = serde_json::from_str(&sanitized).unwrap_or(result_val);
+
+        tool_calls.push(crate::agent::types::ToolCall {
+            name: "task".to_string(),
+            id: call_id,
+            arguments,
+            result: Some(stored_val),
+            round: Some(round_num),
+        });
+        round_tool_results.push(("task".to_string(), sanitized.clone()));
+        tool_results.push(sanitized);
+    }
+
+    state.push_message(AgentMessage::assistant_with_tools("", tool_calls));
+    for sanitized in tool_results {
+        state.push_message(AgentMessage::tool_result("task", sanitized));
+    }
+
+    RecordedBackgroundResults {
+        events: synthetic_events,
+        task_ids,
+        tool_results: round_tool_results,
+        any_failed,
     }
 }

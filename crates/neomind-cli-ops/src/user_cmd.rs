@@ -101,10 +101,10 @@ fn find_user_canonical(path: &str, username: &str) -> anyhow::Result<Option<(Str
     let target = username.to_lowercase();
     let mut hits: Vec<(String, User)> = Vec::new();
     for (name, _role) in list_users_in_db(path)? {
-        if name.to_lowercase() == target {
-            if let Some(u) = read_user_from_db(path, &name)? {
-                hits.push((name, u));
-            }
+        if name.to_lowercase() == target
+            && let Some(u) = read_user_from_db(path, &name)?
+        {
+            hits.push((name, u));
         }
     }
     match hits.len() {

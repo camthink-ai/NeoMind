@@ -37,15 +37,16 @@ pub use neomind_core::llm::compaction::{CompactionConfig, MessagePriority};
 pub use cache::ToolResultCache;
 pub(crate) use context::obs_mask_abs_cap_for_model;
 pub use context::{
-    align_end_to_tool_group_boundary, covered_protected_user_token_cap,
-    estimate_post_summary_context_usage, partition_agent_groups, protected_user_indices,
-    PostSummaryContextUsage, RECENT_PROTECTED_USER_MSGS,
+    PostSummaryContextUsage, RECENT_PROTECTED_USER_MSGS, align_end_to_tool_group_boundary,
+    covered_protected_user_token_cap, estimate_post_summary_context_usage, partition_agent_groups,
+    protected_user_indices,
 };
 pub use intent::{
     extract_receipt_device_id, extract_send_destinations, extract_user_device_targets,
 };
 pub use result_format::format_tool_results;
-pub use stream_core::{process_stream_events_with_safeguards, StreamSafeguards};
+pub(crate) use stream_core::resolve_session_prefers_chinese;
+pub use stream_core::{StreamSafeguards, process_stream_events_with_safeguards};
 pub use stream_multimodal::process_multimodal_stream_events_with_safeguards;
 pub use thinking::cleanup_thinking_content;
 #[cfg(test)]
@@ -155,7 +156,7 @@ pub(crate) use resolve::{resolve_cached_arguments, try_cached_file_read};
 
 #[cfg(test)]
 mod stall_tests {
-    use super::{next_chunk_or_timeout, next_chunk_or_timeout_or_interrupt, StreamWait};
+    use super::{StreamWait, next_chunk_or_timeout, next_chunk_or_timeout_or_interrupt};
     use std::time::Duration;
 
     /// A cancel arriving while the stream is stalled/pending must wake the

@@ -247,15 +247,14 @@ impl ChunkedImageReassembler {
     }
 
     fn record_completed(&mut self, key: SessionKey, now: Instant) {
-        if self.completed.len() >= MAX_COMPLETED_ENTRIES {
-            if let Some(oldest) = self
+        if self.completed.len() >= MAX_COMPLETED_ENTRIES
+            && let Some(oldest) = self
                 .completed
                 .iter()
                 .min_by_key(|(_, ts)| **ts)
                 .map(|(k, _)| k.clone())
-            {
-                self.completed.remove(&oldest);
-            }
+        {
+            self.completed.remove(&oldest);
         }
         self.completed.insert(key, now);
     }
@@ -660,7 +659,7 @@ impl ChunkedImageReassembler {
             None => {
                 return ChunkIngestOutcome::Rejected {
                     reason: "session vanished unexpectedly".to_string(),
-                }
+                };
             }
         };
 

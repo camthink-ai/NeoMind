@@ -388,14 +388,13 @@ impl SemanticToolMapper {
                 }
 
                 // Also check device type in resource data
-                if let Some(device_data) = result.resource.as_device() {
-                    if device_data.device_type.to_lowercase() == type_part_lower
+                if let Some(device_data) = result.resource.as_device()
+                    && (device_data.device_type.to_lowercase() == type_part_lower
                         || type_translations
                             .iter()
-                            .any(|t| t.to_lowercase() == device_data.device_type.to_lowercase())
-                    {
-                        type_matches = true;
-                    }
+                            .any(|t| t.to_lowercase() == device_data.device_type.to_lowercase()))
+                {
+                    type_matches = true;
                 }
 
                 if type_matches || device_type_part.len() <= 2 {
@@ -436,13 +435,10 @@ impl SemanticToolMapper {
                     let looks_technical = name
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':');
-                    if !looks_technical {
-                        if let Some(mapping) = self.resolve_device(&name).await {
-                            params["device_id"] = Value::String(mapping.device_id.clone());
-                            params["_device_name"] = Value::String(name);
-                            params["_match_type"] =
-                                Value::String(format!("{:?}", mapping.match_type));
-                        }
+                    if !looks_technical && let Some(mapping) = self.resolve_device(&name).await {
+                        params["device_id"] = Value::String(mapping.device_id.clone());
+                        params["_device_name"] = Value::String(name);
+                        params["_match_type"] = Value::String(format!("{:?}", mapping.match_type));
                     }
                 }
 
@@ -663,9 +659,11 @@ mod tests {
     #[test]
     fn test_translate_term() {
         let translations = SemanticToolMapper::translate_term("客厅灯");
-        assert!(translations
-            .iter()
-            .any(|t| t.contains("living") || t.contains("light")));
+        assert!(
+            translations
+                .iter()
+                .any(|t| t.contains("living") || t.contains("light"))
+        );
 
         let translations = SemanticToolMapper::translate_term("bedroom");
         assert!(translations.iter().any(|t| t.contains("卧室")));
@@ -736,17 +734,21 @@ mod tests {
         let combinations = SemanticToolMapper::decompose_compound_reference("走廊灯");
         assert!(!combinations.is_empty());
         // Should contain ("走廊", "灯") or similar
-        assert!(combinations
-            .iter()
-            .any(|(l, d)| l.contains("走廊") || d.contains("灯")));
+        assert!(
+            combinations
+                .iter()
+                .any(|(l, d)| l.contains("走廊") || d.contains("灯"))
+        );
 
         // Test English compound phrase decomposition
         let combinations = SemanticToolMapper::decompose_compound_reference("living room light");
         assert!(!combinations.is_empty());
         // Should contain location and device type
-        assert!(combinations
-            .iter()
-            .any(|(l, d)| l.contains("living") || d.contains("light")));
+        assert!(
+            combinations
+                .iter()
+                .any(|(l, d)| l.contains("living") || d.contains("light"))
+        );
     }
 
     #[test]

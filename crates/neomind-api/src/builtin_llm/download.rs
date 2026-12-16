@@ -271,7 +271,7 @@ pub async fn download_with_resume(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{routing::get, Router};
+    use axum::{Router, routing::get};
 
     fn hex(sha: &[u8]) -> String {
         sha.iter().map(|b| format!("{:02x}", b)).collect()

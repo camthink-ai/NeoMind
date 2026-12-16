@@ -8,7 +8,7 @@
 //!
 //! Pure logic only: no printing, no stdin, no assumption about privileges.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
@@ -137,16 +137,15 @@ pub fn validate_semver_version(raw: &str) -> std::result::Result<String, String>
         return Err(format!("invalid semver version: {raw:?}"));
     }
 
-    if let Some(pre) = prerelease {
-        if pre.is_empty()
+    if let Some(pre) = prerelease
+        && (pre.is_empty()
             || pre.starts_with('.')
             || pre.ends_with('.')
             || !pre
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-        {
-            return Err(format!("invalid semver prerelease: {raw:?}"));
-        }
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+    {
+        return Err(format!("invalid semver prerelease: {raw:?}"));
     }
 
     Ok(stripped.to_string())
@@ -355,10 +354,10 @@ pub async fn fetch_release_checksums(
         .with_context(|| format!("failed to fetch release checksums: {url}"))?
         .error_for_status()
         .with_context(|| format!("release checksums unavailable: {url}"))?;
-    if let Some(len) = resp.content_length() {
-        if len as usize > MAX_CHECKSUMS_SIZE {
-            return Err(anyhow!("checksums.txt exceeds size limit ({len} bytes)"));
-        }
+    if let Some(len) = resp.content_length()
+        && len as usize > MAX_CHECKSUMS_SIZE
+    {
+        return Err(anyhow!("checksums.txt exceeds size limit ({len} bytes)"));
     }
     let bytes = resp
         .bytes()
@@ -394,10 +393,10 @@ pub async fn fetch_release_checksums_optional(
     let resp = resp
         .error_for_status()
         .with_context(|| format!("release checksums request failed: {url}"))?;
-    if let Some(len) = resp.content_length() {
-        if len as usize > MAX_CHECKSUMS_SIZE {
-            return Err(anyhow!("checksums.txt exceeds size limit ({len} bytes)"));
-        }
+    if let Some(len) = resp.content_length()
+        && len as usize > MAX_CHECKSUMS_SIZE
+    {
+        return Err(anyhow!("checksums.txt exceeds size limit ({len} bytes)"));
     }
     let bytes = resp
         .bytes()
@@ -492,10 +491,10 @@ fn web_dir_with(
     exe_path: Option<&Path>,
     default_dir: &Path,
 ) -> PathBuf {
-    if let Some(v) = env_val {
-        if !v.is_empty() {
-            return PathBuf::from(v);
-        }
+    if let Some(v) = env_val
+        && !v.is_empty()
+    {
+        return PathBuf::from(v);
     }
     if default_dir.is_dir() {
         return default_dir.to_path_buf();
@@ -573,13 +572,13 @@ pub async fn download_to_file(
         .with_context(|| format!("download failed: {url}"))?;
 
     let declared_total = resp.content_length();
-    if let Some(len) = declared_total {
-        if len > MAX_RELEASE_DOWNLOAD_SIZE {
-            return Err(anyhow!(
-                "release asset too large ({len} bytes > {} cap)",
-                MAX_RELEASE_DOWNLOAD_SIZE
-            ));
-        }
+    if let Some(len) = declared_total
+        && len > MAX_RELEASE_DOWNLOAD_SIZE
+    {
+        return Err(anyhow!(
+            "release asset too large ({len} bytes > {} cap)",
+            MAX_RELEASE_DOWNLOAD_SIZE
+        ));
     }
 
     if let Some(parent) = dest.parent() {
@@ -755,13 +754,13 @@ pub fn extract_tar_gz(tarball: &Path, dest_dir: &Path) -> Result<()> {
             ));
         }
 
-        if let Ok(meta) = std::fs::symlink_metadata(&out_path) {
-            if meta.file_type().is_symlink() {
-                return Err(anyhow!(
-                    "refusing to overwrite symlink during tar extraction: {}",
-                    out_path.display()
-                ));
-            }
+        if let Ok(meta) = std::fs::symlink_metadata(&out_path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(anyhow!(
+                "refusing to overwrite symlink during tar extraction: {}",
+                out_path.display()
+            ));
         }
 
         let mode = entry.header().mode().unwrap_or(0o644);
@@ -1152,10 +1151,10 @@ pub fn apply_web_dir_at(sudo: Option<&str>, web_tarball: &Path, web: &Path) -> R
     // No-op after a successful mv; cleans up when it failed.
     let _ = std::fs::remove_dir_all(&extract_dir);
     into_stage?;
-    if sudo.is_some() || is_current_uid_zero() {
-        if let Some(owner) = detect_web_dir_owner() {
-            run_shell(sudo, &["chown", "-R", owner, &stage])?;
-        }
+    if (sudo.is_some() || is_current_uid_zero())
+        && let Some(owner) = detect_web_dir_owner()
+    {
+        run_shell(sudo, &["chown", "-R", owner, &stage])?;
     }
     run_shell(sudo, &["rm", "-rf", &old])?;
     let had_existing = web_norm.exists();
@@ -1364,8 +1363,8 @@ mod tests {
 
     #[test]
     fn extract_tar_gz_accepts_regular_and_rejects_symlinks_and_traversal() {
-        use flate2::write::GzEncoder;
         use flate2::Compression;
+        use flate2::write::GzEncoder;
 
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1657,8 +1656,8 @@ mod tests {
 
     #[test]
     fn apply_web_dir_at_swaps_without_requiring_neomind_user() {
-        use flate2::write::GzEncoder;
         use flate2::Compression;
+        use flate2::write::GzEncoder;
 
         let tmp = tempfile::tempdir().unwrap();
         let web_dir = tmp.path().join("web");

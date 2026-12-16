@@ -1,5 +1,5 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 use serde_json::json;
 
@@ -48,17 +48,17 @@ pub async fn list_backends(client: &ApiClient) -> Result<CliResponse> {
                 {
                     tags.push("streaming".to_string());
                 }
-                if let Some(ctx) = caps.get("max_context").and_then(|v| v.as_u64()) {
-                    if ctx > 0 {
-                        tags.push(format!("ctx:{:.0}k", ctx as f64 / 1024.0));
-                        backend["max_context"] = json!(ctx);
-                    }
+                if let Some(ctx) = caps.get("max_context").and_then(|v| v.as_u64())
+                    && ctx > 0
+                {
+                    tags.push(format!("ctx:{:.0}k", ctx as f64 / 1024.0));
+                    backend["max_context"] = json!(ctx);
                 }
             }
-            if let Some(healthy) = backend.get("healthy").and_then(|v| v.as_bool()) {
-                if !healthy {
-                    tags.push("unhealthy".to_string());
-                }
+            if let Some(healthy) = backend.get("healthy").and_then(|v| v.as_bool())
+                && !healthy
+            {
+                tags.push("unhealthy".to_string());
             }
 
             backend["_tags"] = json!(tags);

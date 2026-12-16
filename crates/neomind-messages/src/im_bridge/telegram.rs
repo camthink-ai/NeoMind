@@ -12,8 +12,8 @@
 use super::*;
 use crate::im_bridge::session_store::ImSessionStore;
 use async_trait::async_trait;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Telegram 双向 bridge。
@@ -438,12 +438,11 @@ impl ImBridge for TelegramBridge {
                                 offset = uid + 1;
                             }
                         }
-                        if offset != prev_offset {
-                            if let Some(store) = &self.store {
-                                if let Err(e) = store.set_telegram_offset(offset) {
-                                    tracing::warn!(error = %e, offset, "failed to persist telegram offset");
-                                }
-                            }
+                        if offset != prev_offset
+                            && let Some(store) = &self.store
+                            && let Err(e) = store.set_telegram_offset(offset)
+                        {
+                            tracing::warn!(error = %e, offset, "failed to persist telegram offset");
                         }
                         if publish_failed {
                             tracing::warn!(
@@ -467,10 +466,10 @@ impl ImBridge for TelegramBridge {
                 }
             };
 
-            if let Some(delay) = backoff {
-                if Self::sleep_or_stop(&mut shutdown_rx, delay).await {
-                    break;
-                }
+            if let Some(delay) = backoff
+                && Self::sleep_or_stop(&mut shutdown_rx, delay).await
+            {
+                break;
             }
         }
         Ok(())
@@ -515,7 +514,7 @@ impl ImBridge for TelegramBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{extract::State, routing::post, Json, Router};
+    use axum::{Json, Router, extract::State, routing::post};
     use neomind_core::event::NeoMindEvent;
     use neomind_core::eventbus::EventBus;
     use std::net::SocketAddr;
@@ -806,10 +805,9 @@ mod tests {
         while events.len() < 2 && std::time::Instant::now() < deadline {
             if let Ok(Some((ev, _))) =
                 tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+                && matches!(ev, NeoMindEvent::ImMessageReceived { .. })
             {
-                if matches!(ev, NeoMindEvent::ImMessageReceived { .. }) {
-                    events.push(ev);
-                }
+                events.push(ev);
             }
         }
 
@@ -1039,7 +1037,7 @@ mod tests {
         use crate::im_bridge::router::{ImRouter, InboundMessage};
         use crate::im_bridge::session_store::ImSessionStore;
         use crate::im_bridge::{AgentRunner, ImPlatform};
-        use axum::{routing::post, Router};
+        use axum::{Router, routing::post};
         use neomind_core::event::NeoMindEvent;
         use neomind_core::eventbus::EventBus;
 

@@ -1,8 +1,8 @@
 //! External MQTT broker management handlers.
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use neomind_devices::adapters::{create_adapter, mqtt::MqttAdapterConfig};
 use neomind_storage::{ExternalBroker, SecurityLevel};
 
 use crate::config;
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::ErrorResponse;
 use crate::server::types::ServerState;
 
@@ -166,14 +166,14 @@ fn resolve_broker_credentials(broker: &ExternalBroker) -> (Option<String>, Optio
 
     if is_localhost && broker.port == embedded_config.port {
         // Inject system credential for embedded broker
-        if let Ok(store) = open_settings_store() {
-            if let Ok(Some(system_pass)) = store.get_system_mqtt_credential() {
-                tracing::debug!(
-                    broker_id = %broker.id,
-                    "Injecting system credential for localhost external broker"
-                );
-                return (Some("__neomind_internal__".to_string()), Some(system_pass));
-            }
+        if let Ok(store) = open_settings_store()
+            && let Ok(Some(system_pass)) = store.get_system_mqtt_credential()
+        {
+            tracing::debug!(
+                broker_id = %broker.id,
+                "Injecting system credential for localhost external broker"
+            );
+            return (Some("__neomind_internal__".to_string()), Some(system_pass));
         }
     }
 
@@ -413,12 +413,12 @@ pub async fn list_brokers_handler(
     let dtos: Vec<ExternalBrokerDto> = brokers
         .into_iter()
         .map(|mut b| {
-            if let Some(&is_live) = live_status.get(&b.id) {
-                if b.connected != is_live {
-                    b.connected = is_live;
-                    if is_live {
-                        b.last_error = None;
-                    }
+            if let Some(&is_live) = live_status.get(&b.id)
+                && b.connected != is_live
+            {
+                b.connected = is_live;
+                if is_live {
+                    b.last_error = None;
                 }
             }
             ExternalBrokerDto::from(b)
@@ -506,10 +506,10 @@ pub async fn create_broker_handler(
     broker.device_id_field = req.device_id_field.clone();
     // Use custom subscribe_topics if provided and non-empty, otherwise keep default.
     // An empty array is ignored so it isn't treated as an intentional "clear all".
-    if let Some(topics) = &req.subscribe_topics {
-        if !topics.is_empty() {
-            broker.subscribe_topics = topics.clone();
-        }
+    if let Some(topics) = &req.subscribe_topics
+        && !topics.is_empty()
+    {
+        broker.subscribe_topics = topics.clone();
     }
 
     // Run security validation
@@ -655,21 +655,24 @@ pub async fn update_broker_handler(
     broker.tls = req.tls;
     broker.username = req.username;
     // Only update password if provided (non-empty) and not the masked placeholder
-    if let Some(pwd) = req.password {
-        if !pwd.is_empty() && pwd != "*****" {
-            broker.password = Some(pwd);
-        }
+    if let Some(pwd) = req.password
+        && !pwd.is_empty()
+        && pwd != "*****"
+    {
+        broker.password = Some(pwd);
     }
     // Update certificates - only overwrite if explicitly provided (not empty placeholder)
-    if let Some(cert) = req.ca_cert {
-        if !cert.is_empty() && cert != "*****" {
-            broker.ca_cert = Some(cert);
-        }
+    if let Some(cert) = req.ca_cert
+        && !cert.is_empty()
+        && cert != "*****"
+    {
+        broker.ca_cert = Some(cert);
     }
-    if let Some(cert) = req.client_cert {
-        if !cert.is_empty() && cert != "*****" {
-            broker.client_cert = Some(cert);
-        }
+    if let Some(cert) = req.client_cert
+        && !cert.is_empty()
+        && cert != "*****"
+    {
+        broker.client_cert = Some(cert);
     }
     // Only update client_key if provided and not the masked placeholder
     if let Some(key) = req.client_key {
@@ -685,10 +688,10 @@ pub async fn update_broker_handler(
     broker.client_id = req.client_id;
     // Update subscribe_topics only if provided and non-empty. An empty array is
     // ignored so it doesn't wipe out the existing topics by accident.
-    if let Some(topics) = req.subscribe_topics {
-        if !topics.is_empty() {
-            broker.subscribe_topics = topics;
-        }
+    if let Some(topics) = req.subscribe_topics
+        && !topics.is_empty()
+    {
+        broker.subscribe_topics = topics;
     }
     broker.device_id_field = req.device_id_field.clone();
     broker.touch();

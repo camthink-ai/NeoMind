@@ -69,11 +69,12 @@ pub(crate) unsafe extern "C" fn runner_native_capability_invoke(
             ));
         }
 
-        let input_bytes = std::slice::from_raw_parts(input_ptr, input_len);
+        // SAFETY: Caller guarantees `input_ptr` is valid for `input_len` bytes during this FFI call.
+        let input_bytes = unsafe { std::slice::from_raw_parts(input_ptr, input_len) };
         let input = match serde_json::from_slice::<serde_json::Value>(input_bytes) {
             Ok(value) => value,
             Err(error) => {
-                return error_json(format!("invalid native capability bridge json: {}", error))
+                return error_json(format!("invalid native capability bridge json: {}", error));
             }
         };
 
@@ -119,7 +120,10 @@ pub(crate) unsafe extern "C" fn runner_native_capability_invoke(
 pub(crate) unsafe extern "C" fn runner_native_capability_free(ptr: *mut c_char) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if !ptr.is_null() {
-            let _ = std::ffi::CString::from_raw(ptr);
+            // SAFETY: Caller passes a pointer previously returned by `CString::into_raw` on this side.
+            unsafe {
+                let _ = std::ffi::CString::from_raw(ptr);
+            }
         }
     }));
 }

@@ -1,10 +1,10 @@
 //! Tests for automations handlers — transform test-endpoint isolation.
 
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use neomind_api::automation::types::{TransformAutomation, TransformScope};
-use neomind_api::handlers::automations::*;
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::automations::*;
 use serde_json::json;
 
 async fn create_test_server_state() -> ServerState {
@@ -382,7 +382,7 @@ mod tests {
     #[tokio::test]
     async fn mqtt_subscription_and_memory_handlers_return_clean_envelopes() {
         use neomind_api::handlers::memory::{
-            get_memory_file, update_memory_file, UpdateMemoryRequest,
+            UpdateMemoryRequest, get_memory_file, update_memory_file,
         };
         use neomind_api::handlers::mqtt::models::{MqttSubscribeRequest, MqttUnsubscribeRequest};
         use neomind_api::handlers::mqtt::{subscribe_handler, unsubscribe_handler};

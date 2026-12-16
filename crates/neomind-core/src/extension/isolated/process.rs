@@ -18,12 +18,12 @@
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use tokio::sync::broadcast;
 use tokio::sync::Mutex;
+use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
 
 use super::in_flight::InFlightRequests;
@@ -120,11 +120,7 @@ fn load_manifest_allowed_capabilities(extension_dir: &std::path::Path) -> Option
         .filter(|s| !s.is_empty())
         .collect();
 
-    if set.is_empty() {
-        None
-    } else {
-        Some(set)
-    }
+    if set.is_empty() { None } else { Some(set) }
 }
 
 /// Check whether `capability_name` is permitted by an optional manifest allowlist.
@@ -3781,9 +3777,10 @@ mod tests {
 
         let mut cmd = Command::new("true");
         apply_manifest_env_hints(&mut cmd, &tmp, &tmp);
-        assert!(cmd
-            .get_envs()
-            .any(|(k, _)| k == std::ffi::OsStr::new("RKNN_LIB_PATH")));
+        assert!(
+            cmd.get_envs()
+                .any(|(k, _)| k == std::ffi::OsStr::new("RKNN_LIB_PATH"))
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -3861,9 +3858,11 @@ mod tests {
             reason: "Broken pipe".to_string(),
             stage: IpcFailureStage::ReadLength,
         };
-        assert!(event
-            .description()
-            .contains("IPC failure during ReadLength"));
+        assert!(
+            event
+                .description()
+                .contains("IPC failure during ReadLength")
+        );
         assert!(event.description().contains("Broken pipe"));
     }
 

@@ -13,7 +13,7 @@
 //! - anti-drift unit tests cross-checking live clap `Args::command()` definitions.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Expected top-level JSON container kind for a command's primary JSON flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -798,13 +798,11 @@ pub const CORE_DOMAIN_CONTRACTS: &[DomainCommandContract] = &[
         action: "install",
         side_effect: DomainCommandSideEffect::Mutating,
         primary_json: None,
-        key_params: &[
-            DomainParamSummary {
-                name: "<file>",
-                required: true,
-                summary: "Path to scaffolded widget directory or .zip (positional)",
-            },
-        ],
+        key_params: &[DomainParamSummary {
+            name: "<file>",
+            required: true,
+            summary: "Path to scaffolded widget directory or .zip (positional)",
+        }],
         shell_example: DomainShellExample {
             command: "neomind widget install ./battery-gauge",
             params_json: None,
@@ -1380,12 +1378,14 @@ mod tests {
         let add = find_domain_command_contract("dashboard", "add-components").unwrap();
         assert!(add.validate_primary_json(&json!([])).is_err());
         assert!(add.validate_primary_json(&json!({})).is_err());
-        assert!(add
-            .validate_primary_json(&json!(["not-an-object"]))
-            .is_err());
-        assert!(add
-            .validate_primary_json(&json!([{"id":"c1","type":"value-card"}]))
-            .is_ok());
+        assert!(
+            add.validate_primary_json(&json!(["not-an-object"]))
+                .is_err()
+        );
+        assert!(
+            add.validate_primary_json(&json!([{"id":"c1","type":"value-card"}]))
+                .is_ok()
+        );
 
         let rem = find_domain_command_contract("dashboard", "remove-components").unwrap();
         assert!(rem.validate_primary_json(&json!([])).is_err());
@@ -1395,8 +1395,9 @@ mod tests {
         let upd = find_domain_command_contract("dashboard", "update-component").unwrap();
         assert!(upd.validate_primary_json(&json!({})).is_err());
         assert!(upd.validate_primary_json(&json!(["c1"])).is_err());
-        assert!(upd
-            .validate_primary_json(&json!({"position":{"w":2,"h":2}}))
-            .is_ok());
+        assert!(
+            upd.validate_primary_json(&json!({"position":{"w":2,"h":2}}))
+                .is_ok()
+        );
     }
 }

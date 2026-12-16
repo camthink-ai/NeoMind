@@ -300,15 +300,16 @@ impl TaskState {
         targets: Vec<String>,
         turn: u64,
     ) -> PendingBulkDelete {
-        if let Some(existing) = self.pending_bulk_delete.as_mut() {
-            if existing.turn == turn && existing.domain == domain {
-                for t in targets {
-                    if !t.is_empty() && !existing.targets.contains(&t) {
-                        existing.targets.push(t);
-                    }
+        if let Some(existing) = self.pending_bulk_delete.as_mut()
+            && existing.turn == turn
+            && existing.domain == domain
+        {
+            for t in targets {
+                if !t.is_empty() && !existing.targets.contains(&t) {
+                    existing.targets.push(t);
                 }
-                return existing.clone();
             }
+            return existing.clone();
         }
         let action_id = format!("bulk-del-{}-{}", domain, Self::now_ms());
         let pending = PendingBulkDelete {

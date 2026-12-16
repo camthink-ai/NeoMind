@@ -34,13 +34,12 @@ pub(super) fn scan_device_image_urls_in_text(text: &str, out: &mut Vec<String>) 
             })
             .unwrap_or(tail.len());
         let cand = &tail[..end];
-        if let Some(valid) = crate::agent::session_album::durable_image_path(cand) {
-            if valid
+        if let Some(valid) = crate::agent::session_album::durable_image_path(cand)
+            && valid
                 .strip_prefix("/api/images/")
                 .is_some_and(|rest| rest.split('/').count() == 3)
-            {
-                out.push(valid.to_string());
-            }
+        {
+            out.push(valid.to_string());
         }
         idx = start + end.max(1);
     }
@@ -79,30 +78,31 @@ pub(super) fn collect_device_image_urls_from_json(v: &serde_json::Value, out: &m
                 ) {
                     continue;
                 }
-                if k == "stdout" {
-                    if let Some(s) = val.as_str() {
-                        if let Ok(inner) = serde_json::from_str::<serde_json::Value>(s) {
-                            collect_device_image_urls_from_json(&inner, out);
-                            continue;
-                        }
-                        if s.contains("\n--- ; ---\n") || s.contains("\n--- && ---\n") {
-                            for seg in s
-                                .split("\n--- ; ---\n")
-                                .flat_map(|p| p.split("\n--- && ---\n"))
-                            {
-                                let seg_t = seg.trim();
-                                if let Ok(inner) = serde_json::from_str::<serde_json::Value>(seg_t)
-                                {
-                                    collect_device_image_urls_from_json(&inner, out);
-                                } else if !crate::agent::session_album::looks_like_failed_json_fragment(seg_t) {
-                                    scan_device_image_urls_in_text(seg_t, out);
-                                }
+                if k == "stdout"
+                    && let Some(s) = val.as_str()
+                {
+                    if let Ok(inner) = serde_json::from_str::<serde_json::Value>(s) {
+                        collect_device_image_urls_from_json(&inner, out);
+                        continue;
+                    }
+                    if s.contains("\n--- ; ---\n") || s.contains("\n--- && ---\n") {
+                        for seg in s
+                            .split("\n--- ; ---\n")
+                            .flat_map(|p| p.split("\n--- && ---\n"))
+                        {
+                            let seg_t = seg.trim();
+                            if let Ok(inner) = serde_json::from_str::<serde_json::Value>(seg_t) {
+                                collect_device_image_urls_from_json(&inner, out);
+                            } else if !crate::agent::session_album::looks_like_failed_json_fragment(
+                                seg_t,
+                            ) {
+                                scan_device_image_urls_in_text(seg_t, out);
                             }
-                            continue;
                         }
-                        if crate::agent::session_album::looks_like_failed_json_fragment(s) {
-                            continue;
-                        }
+                        continue;
+                    }
+                    if crate::agent::session_album::looks_like_failed_json_fragment(s) {
+                        continue;
                     }
                 }
                 collect_device_image_urls_from_json(val, out);
@@ -333,17 +333,58 @@ impl ThrashGuard {
 /// message to refuse with, or None to proceed.
 pub(crate) const LOOP_BREAK_AFTER_FAILURES: u32 = 2;
 
+/// Shared circuit-breaker key when a model hallucinates non-existent tool
+/// names (e.g. calling rule IDs `gh26-north-dry`, `gh26-south-dry` as tools).
+pub(crate) const UNKNOWN_TOOL_FAILURE_KEY: &str = "__unknown_tool__";
+
+/// Higher threshold for distinct payload-churn retries within a single wedge
+/// family (e.g. `dashboard add-components` or `transform create|update`) so
+/// iterative fixes have breathing room while genuine thrashing still halts.
+pub(crate) const FAMILY_LOOP_BREAK_AFTER_FAILURES: u32 = 4;
+
+/// Unknown-tool hallucination circuit breaker (pure, tested): after `failures >= limit`
+/// unregistered tool calls in one turn (even with changing hallucinated names),
+/// refuse immediately with the list of real registered tools.
+pub(crate) fn unknown_tool_loop_break_message(
+    failures: u32,
+    limit: u32,
+    requested_tool: &str,
+    registered_tools: &[String],
+) -> Option<String> {
+    if failures < limit {
+        return None;
+    }
+    let mut names: Vec<&str> = registered_tools.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    let tools_list = if names.is_empty() {
+        "shell, file_read, file_write, file_edit, skill, memory, vision, image_edit, web_search, web_fetch, task".to_string()
+    } else {
+        names.join(", ")
+    };
+    Some(format!(
+        "LOOP BREAK: `{requested_tool}` is NOT a real tool — {failures} unregistered tool call(s) have already failed this turn. STOP inventing tool names from rule/device/entity IDs! Use ONLY registered tools: [{tools_list}]. For NeoMind platform actions (rules, devices, dashboards, channels, agents, settings), call `shell` with a `neomind ...` CLI command."
+    ))
+}
+
 /// Loop guards use [`crate::toolkit::tool::effective_success`] — the shell
 /// tool reports success=true with the exit code inside `data`, so guards
 /// reading `ToolOutput.success` alone counted failing shell commands as
 /// successes (see the helper's docs for the live incidents).
-pub(crate) fn loop_break_message(failures: u32, last_err: &str) -> Option<String> {
-    if failures < LOOP_BREAK_AFTER_FAILURES {
+pub(crate) fn loop_break_message_with_limit(
+    failures: u32,
+    limit: u32,
+    last_err: &str,
+) -> Option<String> {
+    if failures < limit {
         return None;
     }
     Some(format!(
-        "LOOP BREAK: this exact call has already FAILED {failures}× this turn — running it unchanged again cannot succeed. Last error: {last_err}. Change the approach NOW: fix the arguments, or switch to the right tool. Tool map: CLI-backed platform domains (dashboards, widgets, devices, rules, agents) → `shell` tool with `neomind ...` (e.g. `neomind dashboard add-components <ID> --components '<json>'`); file work → file_read/file_write/file_edit; image work → vision/image_edit; agent memory → memory. web_fetch is for EXTERNAL URLs only — the platform has no public HTTP API at external domains."
+        "LOOP BREAK: this exact call has already FAILED {failures}× this turn — running it unchanged again cannot succeed. Last error: {last_err}. Change the approach NOW: fix the arguments, or switch to the right tool. Tool map: CLI-backed platform domains (dashboards, widgets, devices, rules, agents) → `shell` tool with `neomind ...` (e.g. `neomind dashboard add-components <ID> --components '<json>'`); file work → file_read/file_write/file_edit; image work → vision/image_edit; agent memory → memory; background tasks → task. web_fetch is for EXTERNAL URLs only — the platform has no public HTTP API at external domains."
     ))
+}
+
+pub(crate) fn loop_break_message(failures: u32, last_err: &str) -> Option<String> {
+    loop_break_message_with_limit(failures, LOOP_BREAK_AFTER_FAILURES, last_err)
 }
 
 fn has_substantial_latin(text: &str) -> bool {
@@ -353,10 +394,22 @@ fn has_substantial_latin(text: &str) -> bool {
         >= 2
 }
 
+/// Whether a tool invocation is an explicit background-task control call
+/// (`task` tool or legacy `shell` with non-empty `task_id`), which may
+/// legitimately repeat across rounds (`wait` / `status`) without triggering `_duplicate`.
+pub(super) fn is_background_task_action(real_name: &str, args: &serde_json::Value) -> bool {
+    real_name == "task"
+        || (real_name == "shell"
+            && args
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty()))
+}
+
 /// Resolve whether this turn prefers Chinese responses from the current message
 /// first, falling back on short ambiguous inputs (`"继续"`, `"Why?"`) to the most
 /// recent history turn with an explicit language signal.
-pub(super) fn resolve_session_prefers_chinese(
+pub(crate) fn resolve_session_prefers_chinese(
     current: &str,
     recent_user_messages_rev: &[&str],
 ) -> bool {
@@ -375,4 +428,58 @@ pub(super) fn resolve_session_prefers_chinese(
         }
     }
     false
+}
+
+/// Steering hint when the model rewrites the same file 2+ rounds in a row
+/// without running or verifying it in between.
+pub(super) fn file_rewrite_loop_hint(path: &str, streak: usize) -> Option<String> {
+    if streak < 2 {
+        return None;
+    }
+    Some(format!(
+        "\n\nLOOP HINT: You have rewritten \"{path}\" {streak} times in a row without running or verifying it. STOP rewriting the entire file — run it via `shell` now to observe actual output/stderr, or use `file_edit` for a small targeted change."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_rewrite_loop_hint_triggers_on_second_consecutive_rewrite() {
+        assert!(file_rewrite_loop_hint("port22_listener.py", 1).is_none());
+        let hint = file_rewrite_loop_hint("port22_listener.py", 2)
+            .expect("second consecutive rewrite must emit steering hint");
+        assert!(hint.contains("LOOP HINT"), "{hint}");
+        assert!(hint.contains("shell"), "{hint}");
+        assert!(hint.contains("file_edit"), "{hint}");
+    }
+
+    #[test]
+    fn unknown_tool_loop_break_blocks_third_attempt_across_distinct_bogus_names() {
+        let registered = vec![
+            "shell".to_string(),
+            "file_read".to_string(),
+            "skill".to_string(),
+        ];
+        assert!(
+            unknown_tool_loop_break_message(
+                1,
+                LOOP_BREAK_AFTER_FAILURES,
+                "gh26-north-dry",
+                &registered
+            )
+            .is_none()
+        );
+        let msg = unknown_tool_loop_break_message(
+            2,
+            LOOP_BREAK_AFTER_FAILURES,
+            "gh26-south-dry",
+            &registered,
+        )
+        .expect("3rd attempt (failures == 2) must trigger LOOP BREAK across distinct hallucinated names");
+        assert!(msg.contains("LOOP BREAK"), "{msg}");
+        assert!(msg.contains("gh26-south-dry"), "{msg}");
+        assert!(msg.contains("file_read, shell, skill"), "{msg}");
+    }
 }

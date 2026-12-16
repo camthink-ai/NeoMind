@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 
 use neomind_core::brand::APP_VERSION;
 use neomind_core::event::NeoMindEvent;
@@ -173,12 +173,11 @@ impl UpgradeState {
 
     /// Release check, cached for [`CHECK_CACHE_TTL`]; `force` bypasses.
     pub async fn check(&self, force: bool) -> CheckInfo {
-        if !force {
-            if let Some(entry) = self.check_cache.lock().await.as_ref() {
-                if entry.fetched_at.elapsed() < CHECK_CACHE_TTL {
-                    return entry.info.clone();
-                }
-            }
+        if !force
+            && let Some(entry) = self.check_cache.lock().await.as_ref()
+            && entry.fetched_at.elapsed() < CHECK_CACHE_TTL
+        {
+            return entry.info.clone();
         }
 
         let deployment = env::detect();

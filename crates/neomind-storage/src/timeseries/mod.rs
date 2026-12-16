@@ -11,8 +11,8 @@
 
 use parking_lot::Mutex;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -749,10 +749,10 @@ impl TimeSeriesStore {
         // Check if we already have a store for this path
         {
             let singleton = TIMESERIES_STORE_SINGLETON.lock();
-            if let Some(store) = singleton.as_ref() {
-                if store.path == path_str {
-                    return Ok(store.clone());
-                }
+            if let Some(store) = singleton.as_ref()
+                && store.path == path_str
+            {
+                return Ok(store.clone());
             }
         }
 
@@ -1017,9 +1017,9 @@ mod shards;
 mod write;
 
 pub(crate) use aggregation::*;
-use catalog::{ensure_series_catalog_ready, mark_catalog_ready_new_db, SERIES_CATALOG_TABLE};
 #[cfg(test)]
 use catalog::{CATALOG_READY_KEY, TIMESERIES_META_TABLE};
+use catalog::{SERIES_CATALOG_TABLE, ensure_series_catalog_ready, mark_catalog_ready_new_db};
 pub use compression::*;
 pub(crate) use encoding::{decode_datapoint, encode_datapoint};
 pub(crate) use retention::*;

@@ -8,7 +8,7 @@
 
 use neomind_core::llm::backend::ToolChoice;
 
-use super::guard::{should_foreshadow_continue, should_label_narration, GuardKind, GuardOutcome};
+use super::guard::{GuardKind, GuardOutcome, should_foreshadow_continue, should_label_narration};
 
 /// Bounded turn budget snapshot passed to [`decide`].
 #[derive(Debug, Clone)]
@@ -19,6 +19,7 @@ pub(crate) struct TurnBudget {
     pub truncation_retries: usize,
     pub max_truncation_retries: usize,
     pub foreshadow_continues: usize,
+    pub post_failure_foreshadow_continues: usize,
     pub max_foreshadow_continues: usize,
     pub consecutive_foreshadow_stalls: usize,
     pub forced_continue_max: usize,
@@ -45,6 +46,7 @@ pub(crate) struct TaskStateView {
     pub has_successful_mutations: bool,
     pub any_failed_tool_call: bool,
     pub failed_tool_calls: usize,
+    pub has_unverified_post_run_edit: bool,
 }
 
 /// Behavioral and backend policy configuration for the current turn.
@@ -140,9 +142,12 @@ pub(crate) fn decide_truncation_recovery(
         && !budget.wall_clock_exhausted
         && (yielded_up_to == 0 || trimmed_chars < 200);
     if can_retry {
-        Some(NextAction::RecoverTruncated {
-            directive: "Your previous output was truncated before completing. Emit one complete, concise tool call or a concise direct answer.",
-        })
+        let directive = if policy.prefers_chinese {
+            "上一轮输出因长度限制被截断。请直接发出一个完整、简洁的工具调用，或给出简明直接的中文回复。"
+        } else {
+            "Your previous output was truncated before completing. Emit one complete, concise tool call or a concise direct answer."
+        };
+        Some(NextAction::RecoverTruncated { directive })
     } else {
         None
     }
@@ -194,10 +199,13 @@ pub(crate) fn decide_no_tool(
     let shared_continue_budget_left = budget.shared_continue_budget_left();
 
     // Foreshadow-continue / TaskState unfinished-op recovery
-    let unfinished_signal = policy.task_state_primary_signal
+    let unverified_edit_signal =
+        task.has_unverified_post_run_edit && !obs.round_is_nudge && !obs.is_degenerate_output;
+    let unfinished_signal = (policy.task_state_primary_signal
         && task.has_active_unfinished_op
         && !obs.round_is_nudge
-        && !obs.is_degenerate_output;
+        && !obs.is_degenerate_output)
+        || unverified_edit_signal;
     let needs_action_retry = obs.is_narration_reply || unfinished_signal;
 
     let has_tool_failure =
@@ -207,7 +215,7 @@ pub(crate) fn decide_no_tool(
         && task.failed_tool_calls >= 2
         && obs.reply_chars >= 200;
     let post_failure_retry_exhausted =
-        !unfinished_signal && has_tool_failure && budget.foreshadow_continues >= 1;
+        !unfinished_signal && has_tool_failure && budget.post_failure_foreshadow_continues >= 1;
     let stall_gate = if policy.task_state_primary_signal {
         true
     } else {
@@ -258,7 +266,9 @@ pub(crate) fn decide_no_tool(
     }
 
     if foreshadow_continue_allowed {
-        let reason = if obs.is_narration_reply {
+        let reason = if unverified_edit_signal && !obs.is_narration_reply {
+            "unverified_post_run_edit"
+        } else if obs.is_narration_reply {
             "foreshadow_without_tool"
         } else {
             "active_task_unfinished_op"
@@ -269,16 +279,26 @@ pub(crate) fn decide_no_tool(
         } else {
             raw_response_lang_hint
         };
-        let directive =
+        let directive = if reason == "unverified_post_run_edit" {
+            if policy.prefers_chinese || crate::agent::text_prefers_chinese(lang_hint) {
+                "你刚刚修改了先前运行/校验过的文件，但尚未在修改后重新运行验证。请立即调用工具运行验证，或基于已验证的结果给出最终答复。".to_string()
+            } else {
+                "You modified a file after running/checking it earlier in this turn, and have not re-run verification since the edit. Run the verification command now, or summarize verified results if no re-run is needed.".to_string()
+            }
+        } else {
             crate::agent::narration_nudge_prompt_for_mode(lang_hint, policy.native_tools)
-                .to_string();
+                .to_string()
+        };
         let deescalate_after_failure = has_tool_failure && !unfinished_signal;
         let tool_choice = if !policy.no_execution_requested
             && !policy.greeting_input
             && !policy.guards_disabled
             && !deescalate_after_failure
-            && (!task.has_successful_mutations || task.has_active_unfinished_op)
-        {
+            && (if reason == "unverified_post_run_edit" {
+                obs.reply_chars < 200
+            } else {
+                !task.has_successful_mutations || task.has_active_unfinished_op
+            }) {
             Some(ToolChoice::Required)
         } else {
             None
@@ -367,6 +387,7 @@ mod tests {
             truncation_retries: 0,
             max_truncation_retries: 1,
             foreshadow_continues: 0,
+            post_failure_foreshadow_continues: 0,
             max_foreshadow_continues: 2,
             consecutive_foreshadow_stalls: 0,
             forced_continue_max: 2,
@@ -634,9 +655,10 @@ mod tests {
             }
         ));
 
-        // 3) Second foreshadow after any tool failure (`foreshadow_continues >= 1`): stop.
+        // 3) Second foreshadow after any tool failure (`post_failure_foreshadow_continues >= 1`): stop.
         let mut budget_used_one = default_budget();
         budget_used_one.foreshadow_continues = 1;
+        budget_used_one.post_failure_foreshadow_continues = 1;
         let d_second = decide_no_tool(
             &obs_short,
             &budget_used_one,
@@ -651,6 +673,28 @@ mod tests {
                 && *o == GuardOutcome::Skipped
                 && *r == "post_failure_budget_exhausted"
         }));
+
+        // 4) A pre-failure foreshadow (`foreshadow_continues = 1`, `post_failure_foreshadow_continues = 0`)
+        //    must NOT starve the first post-failure recovery continue.
+        let mut pre_failure_spent = default_budget();
+        pre_failure_spent.foreshadow_continues = 1;
+        pre_failure_spent.post_failure_foreshadow_continues = 0;
+        let d_post_fail_allowed = decide_no_tool(
+            &obs_short,
+            &pre_failure_spent,
+            &task_one_fail,
+            &pol,
+            "运行脚本",
+            "",
+        );
+        assert!(matches!(
+            d_post_fail_allowed.action,
+            NextAction::ForceToolRound {
+                kind: GuardKind::ForeshadowContinue,
+                tool_choice: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -668,6 +712,7 @@ mod tests {
             has_successful_mutations: true,
             any_failed_tool_call: true,
             failed_tool_calls: 4,
+            has_unverified_post_run_edit: false,
         };
 
         // 1) Long aborted loop (`is_repetitive_loop = true`) must trigger ForeshadowContinue
@@ -696,10 +741,11 @@ mod tests {
             d_loop.action
         );
 
-        // 2) Once foreshadow_continues is already spent after tool failures, an aborted
+        // 2) Once post_failure_foreshadow_continues is spent after tool failures, an aborted
         //    loop must still finalize via PostMutationSummary rather than suppressing NarrationLabel.
         let mut spent_budget = default_budget();
         spent_budget.foreshadow_continues = 1;
+        spent_budget.post_failure_foreshadow_continues = 1;
         let d_summary = decide_no_tool(
             &loop_obs,
             &spent_budget,
@@ -828,5 +874,57 @@ mod tests {
                 .any(|(k, _, _)| *k == GuardKind::NarrationLabel),
             "non-narration reply with no continue attempted must not emit NarrationLabel"
         );
+    }
+
+    #[test]
+    fn unverified_post_run_edit_forces_verification_round_structurally() {
+        let mut short_obs = no_tool_obs();
+        short_obs.is_narration_reply = false;
+        short_obs.reply_chars = 32;
+        let task = TaskStateView {
+            has_successful_mutations: true,
+            has_unverified_post_run_edit: true,
+            ..Default::default()
+        };
+        let pol = default_policy();
+
+        // Short reply after editing previously-run file -> ForceToolRound with Required.
+        let d_short = decide_no_tool(&short_obs, &default_budget(), &task, &pol, "修改后重跑", "");
+        assert!(matches!(
+            d_short.action,
+            NextAction::ForceToolRound {
+                kind: GuardKind::ForeshadowContinue,
+                tool_choice: Some(ToolChoice::Required),
+                reason: "unverified_post_run_edit",
+                ..
+            }
+        ));
+
+        // Long substantive reply (>= 200 chars) -> ForceToolRound with tool_choice: None.
+        let mut long_obs = short_obs.clone();
+        long_obs.reply_chars = 240;
+        let d_long = decide_no_tool(&long_obs, &default_budget(), &task, &pol, "修改后重跑", "");
+        assert!(matches!(
+            d_long.action,
+            NextAction::ForceToolRound {
+                kind: GuardKind::ForeshadowContinue,
+                tool_choice: None,
+                reason: "unverified_post_run_edit",
+                ..
+            }
+        ));
+
+        // Plan-only / no_execution_requested -> never forces a tool round.
+        let mut no_exec_pol = default_policy();
+        no_exec_pol.no_execution_requested = true;
+        let d_plan = decide_no_tool(
+            &short_obs,
+            &default_budget(),
+            &task,
+            &no_exec_pol,
+            "只给方案",
+            "",
+        );
+        assert_eq!(d_plan.action, NextAction::Complete);
     }
 }

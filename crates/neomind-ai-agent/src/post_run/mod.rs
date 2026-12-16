@@ -1,7 +1,7 @@
 //! Post-run pipeline: CAS status updates and memory writer stubs.
 
 mod state_machine;
-pub use state_machine::{apply_operator_status, CasOutcome};
+pub use state_machine::{CasOutcome, apply_operator_status};
 
 use crate::model::{AgentRuntimeRecord, AgentStatus};
 use crate::store::InMemoryAgentStore;

@@ -16,28 +16,28 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use futures::Stream;
 use neomind_api::automation::discovery::auto_onboard::AutoOnboardManager;
-use neomind_api::handlers::devices::auto_onboard::{
-    approve_draft_device, confirm_association_draft, ApproveDraftDeviceRequest,
-    ConfirmAssociationRequest,
-};
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::devices::auto_onboard::{
+    ApproveDraftDeviceRequest, ConfirmAssociationRequest, approve_draft_device,
+    confirm_association_draft,
+};
+use neomind_core::NeoMindEvent;
 use neomind_core::llm::backend::{
     BackendCapabilities, BackendId, FinishReason, LlmError, LlmInput, LlmOutput, LlmRuntime,
     TokenUsage,
 };
-use neomind_core::NeoMindEvent;
+use neomind_devices::ConnectionStatus;
 use neomind_devices::adapter::{AdapterResult, DeviceAdapter, DeviceEvent};
 use neomind_devices::adapters::mqtt::{
-    pending_association_candidate_id, MqttAdapter, MqttAdapterConfig,
     MQTT_ASSOCIATION_EXCEPTION_KEY, MQTT_ASSOCIATION_KIND_KEY, MQTT_CLAIMED_IDENTITY_KEY,
-    MQTT_IDENTITY_FIELD_KEY, MQTT_IDENTITY_SOURCE_KEY, MQTT_PENDING_CANDIDATE_ID_KEY,
+    MQTT_IDENTITY_FIELD_KEY, MQTT_IDENTITY_SOURCE_KEY, MQTT_PENDING_CANDIDATE_ID_KEY, MqttAdapter,
+    MqttAdapterConfig, pending_association_candidate_id,
 };
 use neomind_devices::registry::{ConnectionConfig, DeviceConfig, DeviceTypeTemplate};
-use neomind_devices::ConnectionStatus;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

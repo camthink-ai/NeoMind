@@ -7,8 +7,8 @@ use crate::automation::error::{AutomationError, Result};
 
 use serde_json::Value;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use neomind_core::event::MetricValue;
 
@@ -280,25 +280,25 @@ impl JsTransformExecutor {
         // Offload synchronous Boa JS evaluation onto Tokio's blocking pool
         // gated by `BOA_SEMAPHORE` when running on a multi-threaded Tokio
         // runtime, so CPU-bound/hostile JS cannot starve async worker threads.
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-                let code = code.to_string();
-                let input = input.clone();
-                let output_prefix = output_prefix.to_string();
-                let device_id = device_id.to_string();
-                let ext = extension_registry.cloned();
-                return tokio::task::block_in_place(|| {
-                    handle.block_on(Self::execute_async(
-                        code,
-                        input,
-                        output_prefix,
-                        device_id,
-                        timestamp,
-                        ext,
-                        mode,
-                    ))
-                });
-            }
+        if let Ok(handle) = tokio::runtime::Handle::try_current()
+            && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        {
+            let code = code.to_string();
+            let input = input.clone();
+            let output_prefix = output_prefix.to_string();
+            let device_id = device_id.to_string();
+            let ext = extension_registry.cloned();
+            return tokio::task::block_in_place(|| {
+                handle.block_on(Self::execute_async(
+                    code,
+                    input,
+                    output_prefix,
+                    device_id,
+                    timestamp,
+                    ext,
+                    mode,
+                ))
+            });
         }
 
         Self::execute_sync(
@@ -361,8 +361,8 @@ impl JsTransformExecutor {
         on_blocking_thread: bool,
     ) -> Result<JsTransformOutput> {
         use boa_engine::{
-            context::Context, js_string, object::FunctionObjectBuilder, JsNativeError, JsValue,
-            Source,
+            JsNativeError, JsValue, Source, context::Context, js_string,
+            object::FunctionObjectBuilder,
         };
 
         // Create Boa context
@@ -433,10 +433,11 @@ impl JsTransformExecutor {
         let image_b64_string = resolve_image_data(input);
         let mut image_b64 = image_b64_string.as_str();
         // Strip data URI prefix (e.g., "data:image/jpeg;base64,") if present
-        if let Some(comma_pos) = image_b64.find(',') {
-            if image_b64.starts_with("data:") && comma_pos < 50 {
-                image_b64 = &image_b64[comma_pos + 1..];
-            }
+        if let Some(comma_pos) = image_b64.find(',')
+            && image_b64.starts_with("data:")
+            && comma_pos < 50
+        {
+            image_b64 = &image_b64[comma_pos + 1..];
         }
 
         let image_json = serde_json::to_string(image_b64).unwrap_or_else(|_| "\"\"".to_string());
@@ -604,8 +605,12 @@ impl JsTransformExecutor {
                         for (ext_id, cmd_str, params_val) in pending_calls {
                             tracing::info!(
                                 "Pre-executing extension call for Transform: {}::{} with params keys: {:?}",
-                                ext_id, cmd_str,
-                                params_val.as_object().map(|o| o.keys().collect::<Vec<_>>()).unwrap_or_default()
+                                ext_id,
+                                cmd_str,
+                                params_val
+                                    .as_object()
+                                    .map(|o| o.keys().collect::<Vec<_>>())
+                                    .unwrap_or_default()
                             );
 
                             match tokio::time::timeout(
@@ -1001,7 +1006,7 @@ impl Default for JsTransformExecutor {
 
 #[cfg(test)]
 mod unicode_safety_tests {
-    use super::{js_string_literal, parse_extensions_invoke_args, InvokeParams};
+    use super::{InvokeParams, js_string_literal, parse_extensions_invoke_args};
     use serde_json::json;
 
     #[test]

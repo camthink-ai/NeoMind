@@ -6,10 +6,10 @@
 //! to reduce network overhead in high-frequency scenarios.
 
 use axum::{
+    Json,
     extract::{Query, State, WebSocketUpgrade},
     http::StatusCode,
-    response::{sse::Event, Sse},
-    Json,
+    response::{Sse, sse::Event},
 };
 use chrono;
 use futures::stream::Stream;
@@ -17,12 +17,12 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
 
-use crate::handlers::common::{ok, HandlerResult};
 use crate::handlers::ServerState;
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
+use neomind_core::NeoMindEvent;
 use neomind_core::event::EventMetadata;
 use neomind_core::eventbus::{EventBus, EventBusReceiver, FilteredReceiver};
-use neomind_core::NeoMindEvent;
 
 /// Batch configuration for WebSocket event streaming.
 /// Reduces network overhead by sending multiple events in a single message.
@@ -456,12 +456,12 @@ pub async fn publish_event_handler(
     }
 
     // Validate payload size (max 1 MB)
-    if let Ok(size) = serde_json::to_string(&req.data).map(|s| s.len()) {
-        if size > 1024 * 1024 {
-            return Err(ErrorResponse::bad_request(
-                "Event payload too large (max 1 MB)",
-            ));
-        }
+    if let Ok(size) = serde_json::to_string(&req.data).map(|s| s.len())
+        && size > 1024 * 1024
+    {
+        return Err(ErrorResponse::bad_request(
+            "Event payload too large (max 1 MB)",
+        ));
     }
 
     let event_bus = state
@@ -760,8 +760,8 @@ pub async fn event_websocket_handler(
                     };
                     match msg {
                         Ok(Message::Text(text)) => {
-                            if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
-                                if data["type"] == "Auth" {
+                            if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text)
+                                && data["type"] == "Auth" {
                                     // Try JWT token
                                     if let Some(token) = data["token"].as_str() {
                                         match auth_user_state.validate_token(token) {
@@ -820,7 +820,6 @@ pub async fn event_websocket_handler(
                                         }
                                     }
                                 }
-                            }
 
                             // If not authenticated after first message, close connection
                             tracing::warn!("No valid auth message received, closing WebSocket connection");
@@ -908,12 +907,11 @@ pub async fn event_websocket_handler(
                     match msg_result {
                         Some(Ok(Message::Text(text))) => {
                             // Check for pong response
-                            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
-                                if value.get("type") == Some(&serde_json::json!("pong")) {
+                            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+                                && value.get("type") == Some(&serde_json::json!("pong")) {
                                     last_pong = tokio::time::Instant::now();
                                     tracing::debug!("Received pong from events WebSocket client");
                                 }
-                            }
                         }
                         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
                             tracing::debug!("Events WebSocket client disconnected");

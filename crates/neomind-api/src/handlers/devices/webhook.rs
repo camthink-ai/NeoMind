@@ -15,14 +15,14 @@
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, Path, Query, State},
-    http::{header, HeaderMap},
+    http::{HeaderMap, header},
 };
 use std::net::SocketAddr;
 use tracing::{info, warn};
 
 use crate::handlers::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -196,10 +196,10 @@ fn parse_body(
     // Multipart/form-data — common for camera devices that ship a JSON metadata
     // blob alongside a JPEG frame. We need the RAW header value (preserving the
     // `; boundary=...` parameter) since `bare_ct` strips parameters.
-    if let Some(raw) = raw_ct.as_deref() {
-        if let Some(boundary) = extract_multipart_boundary(raw) {
-            return parse_multipart_body(&body, &boundary, device_id_override);
-        }
+    if let Some(raw) = raw_ct.as_deref()
+        && let Some(boundary) = extract_multipart_boundary(raw)
+    {
+        return parse_multipart_body(&body, &boundary, device_id_override);
     }
 
     let ct = bare_ct.as_deref();
@@ -361,7 +361,7 @@ fn parse_form_body(body: &[u8]) -> Option<serde_json::Value> {
 }
 
 fn encode_image_data_url(mime: &str, body: &[u8]) -> String {
-    use base64::{engine::general_purpose, Engine};
+    use base64::{Engine, engine::general_purpose};
     let normalized = if mime == "image/jpg" {
         "image/jpeg"
     } else {
@@ -717,19 +717,17 @@ fn parse_multipart_body(
         }
 
         // Other JSON parts: try to merge as object, otherwise store by name.
-        if is_json {
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&part.data) {
-                enforce_max_string_size(&v, MAX_VALUE_STRING_SIZE)?;
-                if let Some(obj) = v.as_object() {
-                    for (k, val) in obj {
-                        data_obj.entry(k.clone()).or_insert(val.clone());
-                    }
-                    continue;
+        if is_json && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&part.data) {
+            enforce_max_string_size(&v, MAX_VALUE_STRING_SIZE)?;
+            if let Some(obj) = v.as_object() {
+                for (k, val) in obj {
+                    data_obj.entry(k.clone()).or_insert(val.clone());
                 }
-                let key = part.name.clone().unwrap_or_else(|| "value".to_string());
-                data_obj.insert(key, v);
                 continue;
             }
+            let key = part.name.clone().unwrap_or_else(|| "value".to_string());
+            data_obj.insert(key, v);
+            continue;
         }
 
         // Text / octet-stream: enforce string size cap, then store as UTF-8 string under part name.
@@ -949,13 +947,13 @@ pub async fn webhook_generic_handler(
 
     // The generic endpoint needs device_id from the body, so for image uploads
     // (which have no JSON envelope) we cannot identify the device.
-    if let Some(ref c) = ct {
-        if IMAGE_MIME_TYPES.contains(&c.as_str()) {
-            return Err(ErrorResponse::bad_request(
-                "Image uploads must use the path-based endpoint \
+    if let Some(ref c) = ct
+        && IMAGE_MIME_TYPES.contains(&c.as_str())
+    {
+        return Err(ErrorResponse::bad_request(
+            "Image uploads must use the path-based endpoint \
                  `POST /api/devices/:id/webhook` so the device can be identified.",
-            ));
-        }
+        ));
     }
 
     let mut payload = parse_body(body, ct.clone(), raw_ct.clone(), len, None)?;

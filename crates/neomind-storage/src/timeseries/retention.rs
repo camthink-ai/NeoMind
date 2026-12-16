@@ -170,7 +170,7 @@ impl TimeSeriesStore {
                                     Err(e) => {
                                         return Err(Error::Storage(format!(
                                             "Failed to open table: {e}"
-                                        )))
+                                        )));
                                     }
                                 };
                                 // Refuse dropping if points exist without catalog entries
@@ -273,19 +273,18 @@ impl TimeSeriesStore {
                     &mut retention_hours_cache,
                 )
                 .await
+                && let Some(cutoff) = Self::cutoff_for_hours(now, hours)
             {
-                if let Some(cutoff) = Self::cutoff_for_hours(now, hours) {
-                    let removed = self
-                        .delete_range(source_id, metric, i64::MIN, cutoff)
-                        .await?;
-                    if removed > 0 {
-                        let removed_u64 = removed as u64;
-                        total_removed += removed_u64;
-                        in_place_removed += removed_u64;
-                        metrics_cleaned.insert(metric_key.clone());
-                        if !self.has_any_point(source_id, metric).await {
-                            self.metrics_info.remove(&metric_key);
-                        }
+                let removed = self
+                    .delete_range(source_id, metric, i64::MIN, cutoff)
+                    .await?;
+                if removed > 0 {
+                    let removed_u64 = removed as u64;
+                    total_removed += removed_u64;
+                    in_place_removed += removed_u64;
+                    metrics_cleaned.insert(metric_key.clone());
+                    if !self.has_any_point(source_id, metric).await {
+                        self.metrics_info.remove(&metric_key);
                     }
                 }
             }
@@ -299,15 +298,15 @@ impl TimeSeriesStore {
         }
 
         const AUTO_COMPACT_MIN_REMOVED: u64 = 10_000;
-        if in_place_removed >= AUTO_COMPACT_MIN_REMOVED {
-            if let Err(e) = self.compact().await {
-                tracing::warn!(
-                    category = "storage",
-                    points_removed = in_place_removed,
-                    error = %e,
-                    "Post-retention telemetry compaction failed"
-                );
-            }
+        if in_place_removed >= AUTO_COMPACT_MIN_REMOVED
+            && let Err(e) = self.compact().await
+        {
+            tracing::warn!(
+                category = "storage",
+                points_removed = in_place_removed,
+                error = %e,
+                "Post-retention telemetry compaction failed"
+            );
         }
 
         Ok(RetentionPolicyCleanupResult {

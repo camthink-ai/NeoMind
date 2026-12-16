@@ -1,7 +1,7 @@
 //! Hold tip round-3: model verdict drives zero-tool alerts (not overload-only).
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use neomind_ai_agent::harness::build_harness;

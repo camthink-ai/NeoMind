@@ -130,8 +130,7 @@ impl std::fmt::Display for ImageIoError {
 impl std::error::Error for ImageIoError {}
 
 /// Recovery contract for platform-owned images; no host or shell download needed.
-pub(crate) const INTERNAL_IMAGE_INPUT_HINT: &str =
-    "Pass the /api/images/... reference returned by device get unchanged as the image argument; no domain, curl download, or manually copied base64 is needed. Do not retry the same missing or denied local path.";
+pub(crate) const INTERNAL_IMAGE_INPUT_HINT: &str = "Pass the /api/images/... reference returned by device get unchanged as the image argument; no domain, curl download, or manually copied base64 is needed. Do not retry the same missing or denied local path.";
 
 /// Maximum image size in bytes (10 MB). Must match vision.rs constant.
 const MAX_IMAGE_SIZE: usize = 10 * 1024 * 1024;
@@ -242,43 +241,43 @@ pub async fn resolve_image(
         } else {
             input.get(6..) // skip "image/"
         };
-        if let Some(rest) = rest {
-            if let Some((mime_suffix, b64)) = rest.split_once(";base64,") {
-                if b64.is_empty() {
-                    return Err(ImageIoError::InvalidArguments(
-                        "Data URL contains empty base64 data".into(),
-                    ));
-                }
-                if b64.len() > MAX_BASE64_LEN {
-                    return Err(ImageIoError::InvalidArguments(format!(
-                        "Data URL base64 data too large ({} chars, max {} chars)",
-                        b64.len(),
-                        MAX_BASE64_LEN
-                    )));
-                }
-                let subtype = mime_suffix.to_lowercase();
-                if !ALLOWED_DATA_MIME_SUBTYPES.contains(&subtype.as_str()) {
-                    return Err(ImageIoError::InvalidArguments(format!(
-                        "Unsupported image type '{}' in data URL. Allowed: {}",
-                        subtype,
-                        ALLOWED_DATA_MIME_SUBTYPES.join(", ")
-                    )));
-                }
-                let mime = format!("image/{}", subtype);
-                // Decode base64 to raw bytes
-                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
-                    .map_err(|e| {
-                        ImageIoError::InvalidArguments(format!("Invalid base64 in data URL: {}", e))
-                    })?;
-                if bytes.len() > max_size {
-                    return Err(ImageIoError::InvalidArguments(format!(
-                        "Decoded image too large ({} bytes, max {} bytes)",
-                        bytes.len(),
-                        max_size
-                    )));
-                }
-                return Ok((bytes, mime));
+        if let Some(rest) = rest
+            && let Some((mime_suffix, b64)) = rest.split_once(";base64,")
+        {
+            if b64.is_empty() {
+                return Err(ImageIoError::InvalidArguments(
+                    "Data URL contains empty base64 data".into(),
+                ));
             }
+            if b64.len() > MAX_BASE64_LEN {
+                return Err(ImageIoError::InvalidArguments(format!(
+                    "Data URL base64 data too large ({} chars, max {} chars)",
+                    b64.len(),
+                    MAX_BASE64_LEN
+                )));
+            }
+            let subtype = mime_suffix.to_lowercase();
+            if !ALLOWED_DATA_MIME_SUBTYPES.contains(&subtype.as_str()) {
+                return Err(ImageIoError::InvalidArguments(format!(
+                    "Unsupported image type '{}' in data URL. Allowed: {}",
+                    subtype,
+                    ALLOWED_DATA_MIME_SUBTYPES.join(", ")
+                )));
+            }
+            let mime = format!("image/{}", subtype);
+            // Decode base64 to raw bytes
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+                .map_err(|e| {
+                    ImageIoError::InvalidArguments(format!("Invalid base64 in data URL: {}", e))
+                })?;
+            if bytes.len() > max_size {
+                return Err(ImageIoError::InvalidArguments(format!(
+                    "Decoded image too large ({} bytes, max {} bytes)",
+                    bytes.len(),
+                    max_size
+                )));
+            }
+            return Ok((bytes, mime));
         }
     }
 
@@ -298,7 +297,7 @@ pub async fn resolve_image(
         // save_image_binary). Avoids read_local_image (canonicalize + system-
         // path/extension/magic gate meant for arbitrary local paths); the
         // helper centralizes path construction + traversal guard + MIME.
-        use neomind_devices::image_storage::{read_internal_image_url, ImageStorageError};
+        use neomind_devices::image_storage::{ImageStorageError, read_internal_image_url};
 
         let data_dir = neomind_core::paths::data_dir()
             .to_string_lossy()
@@ -500,14 +499,13 @@ pub fn read_local_image(path_str: &str, max_size: usize) -> Result<Vec<u8>, Imag
     }
 
     // Block hidden files (dotfiles) in home directories
-    if let Some(name) = canonical.file_name().and_then(|n| n.to_str()) {
-        if name.starts_with('.')
-            && (canonical_lower.starts_with("/home") || canonical_lower.starts_with("/users"))
-        {
-            return Err(ImageIoError::PermissionDenied(
-                "Access to hidden file is not allowed".to_string(),
-            ));
-        }
+    if let Some(name) = canonical.file_name().and_then(|n| n.to_str())
+        && name.starts_with('.')
+        && (canonical_lower.starts_with("/home") || canonical_lower.starts_with("/users"))
+    {
+        return Err(ImageIoError::PermissionDenied(
+            "Access to hidden file is not allowed".to_string(),
+        ));
     }
 
     // Validate extension looks like an image
@@ -578,7 +576,7 @@ pub async fn fetch_http_image(
             _ => {
                 return Err(ImageIoError::PermissionDenied(
                     "Only http:// and https:// URLs are allowed".into(),
-                ))
+                ));
             }
         }
 
@@ -659,17 +657,15 @@ pub async fn fetch_http_image(
     }
 
     // Check Content-Length before downloading body
-    if let Some(content_length) = response.headers().get("content-length") {
-        if let Ok(len_str) = content_length.to_str() {
-            if let Ok(len) = len_str.parse::<usize>() {
-                if len > max_size {
-                    return Err(ImageIoError::Execution(format!(
-                        "Image too large (Content-Length: {} bytes, max: {} bytes)",
-                        len, max_size
-                    )));
-                }
-            }
-        }
+    if let Some(content_length) = response.headers().get("content-length")
+        && let Ok(len_str) = content_length.to_str()
+        && let Ok(len) = len_str.parse::<usize>()
+        && len > max_size
+    {
+        return Err(ImageIoError::Execution(format!(
+            "Image too large (Content-Length: {} bytes, max: {} bytes)",
+            len, max_size
+        )));
     }
 
     // Validate Content-Type looks like an image
@@ -1122,7 +1118,8 @@ mod tests {
                 .expect("Failed to set up test image directory");
 
             // Set NEOMIND_DATA_DIR for this test
-            std::env::set_var("NEOMIND_DATA_DIR", test_data_dir.to_str().unwrap());
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_DATA_DIR", test_data_dir.to_str().unwrap()) };
 
             let client = make_client();
 
@@ -1150,7 +1147,8 @@ mod tests {
             assert_eq!(&jpg_bytes[..2], &[0xFF, 0xD8]);
 
             // Clean up env var before removing temp dir so concurrent tests do not recreate files inside it.
-            std::env::remove_var("NEOMIND_DATA_DIR");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
             let _ = crate::testing_helpers::cleanup_test_image_dir(&test_data_dir);
         }
 
@@ -1167,7 +1165,8 @@ mod tests {
             std::fs::create_dir_all(&test_data_dir).expect("Failed to create temp dir");
 
             // Set NEOMIND_DATA_DIR for this test
-            std::env::set_var("NEOMIND_DATA_DIR", test_data_dir.to_str().unwrap());
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_DATA_DIR", test_data_dir.to_str().unwrap()) };
 
             let client = make_client();
 
@@ -1178,7 +1177,8 @@ mod tests {
             assert!(result.is_err(), "Should fail for non-existent file");
 
             // Clean up env var before removing temp dir so concurrent tests do not recreate files inside it.
-            std::env::remove_var("NEOMIND_DATA_DIR");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
             let _ = std::fs::remove_dir_all(&test_data_dir);
         }
 
@@ -1191,7 +1191,8 @@ mod tests {
                 uuid::Uuid::new_v4()
             ));
             std::fs::create_dir_all(&test_data_dir).expect("Failed to create temp dir");
-            std::env::set_var("NEOMIND_DATA_DIR", test_data_dir.to_str().unwrap());
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_DATA_DIR", test_data_dir.to_str().unwrap()) };
 
             let client = make_client();
 
@@ -1209,7 +1210,8 @@ mod tests {
                 );
             }
 
-            std::env::remove_var("NEOMIND_DATA_DIR");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
             let _ = std::fs::remove_dir_all(&test_data_dir);
         }
 

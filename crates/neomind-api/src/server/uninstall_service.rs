@@ -75,20 +75,18 @@ impl ExtensionUninstallService {
         }
 
         // 2. Delete from database
-        if let Ok(store) = ExtensionStore::open(crate::server::paths::extension_store_path()) {
-            if store.delete(ext_id)? {
-                report.database_removed = true;
-                info!("Removed database record for: {}", ext_id);
-            }
+        if let Ok(store) = ExtensionStore::open(crate::server::paths::extension_store_path())
+            && store.delete(ext_id)?
+        {
+            report.database_removed = true;
+            info!("Removed database record for: {}", ext_id);
         }
 
         // 3. Clean up .nep cache (optional)
-        if cleanup_nep_cache {
-            if let Some(nep_file) = self.find_nep_cache_file(ext_id).await? {
-                fs::remove_file(&nep_file).await?;
-                report.nep_cache_removed = true;
-                info!("Removed .nep cache file: {}", nep_file.display());
-            }
+        if cleanup_nep_cache && let Some(nep_file) = self.find_nep_cache_file(ext_id).await? {
+            fs::remove_file(&nep_file).await?;
+            report.nep_cache_removed = true;
+            info!("Removed .nep cache file: {}", nep_file.display());
         }
 
         Ok(report)
@@ -117,10 +115,10 @@ impl ExtensionUninstallService {
             }
 
             // Read manifest to check if it matches
-            if let Ok(package) = ExtensionPackage::load(&path).await {
-                if package.manifest.id == ext_id {
-                    return Ok(Some(path));
-                }
+            if let Ok(package) = ExtensionPackage::load(&path).await
+                && package.manifest.id == ext_id
+            {
+                return Ok(Some(path));
             }
         }
 
@@ -148,10 +146,10 @@ impl ExtensionUninstallService {
             let mut exts = std::collections::HashSet::new();
 
             while let Some(entry) = entries.next_entry().await? {
-                if entry.path().is_dir() {
-                    if let Some(name) = entry.file_name().to_str() {
-                        exts.insert(name.to_string());
-                    }
+                if entry.path().is_dir()
+                    && let Some(name) = entry.file_name().to_str()
+                {
+                    exts.insert(name.to_string());
                 }
             }
             exts

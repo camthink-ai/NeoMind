@@ -4,8 +4,8 @@ use axum::extract::State;
 use serde_json::json;
 
 use crate::handlers::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 
 /// Get telemetry performance statistics.

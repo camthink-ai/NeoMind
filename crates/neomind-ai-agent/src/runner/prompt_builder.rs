@@ -183,28 +183,28 @@ fn format_caller_section(caller: &CallerInput) -> String {
         return String::new();
     }
     let mut parts = Vec::new();
-    if let Some(ref source) = caller.source {
-        if !source.is_empty() {
-            parts.push(format!("来源/Source: {source}"));
-        }
+    if let Some(ref source) = caller.source
+        && !source.is_empty()
+    {
+        parts.push(format!("来源/Source: {source}"));
     }
-    if let Some(ref content) = caller.content {
-        if !content.trim().is_empty() {
-            parts.push(format!("内容/Content: {content}"));
-        }
+    if let Some(ref content) = caller.content
+        && !content.trim().is_empty()
+    {
+        parts.push(format!("内容/Content: {content}"));
     }
-    if let Some(ref data) = caller.data {
-        if !data.is_null() {
-            let mut ignored_imgs = Vec::new();
-            let mut seen = HashSet::new();
-            let clean = sanitize_json_value(data, "caller", false, &mut ignored_imgs, &mut seen);
-            let data_str = serde_json::to_string_pretty(&clean).unwrap_or_default();
-            if !data_str.is_empty() && data_str != "null" && data_str != "{}" {
-                parts.push(format!(
-                    "附加数据/Data:\n{}",
-                    truncate_chars(&data_str, MAX_EVIDENCE_ITEM_CHARS)
-                ));
-            }
+    if let Some(ref data) = caller.data
+        && !data.is_null()
+    {
+        let mut ignored_imgs = Vec::new();
+        let mut seen = HashSet::new();
+        let clean = sanitize_json_value(data, "caller", false, &mut ignored_imgs, &mut seen);
+        let data_str = serde_json::to_string_pretty(&clean).unwrap_or_default();
+        if !data_str.is_empty() && data_str != "null" && data_str != "{}" {
+            parts.push(format!(
+                "附加数据/Data:\n{}",
+                truncate_chars(&data_str, MAX_EVIDENCE_ITEM_CHARS)
+            ));
         }
     }
     if parts.is_empty() {
@@ -322,10 +322,10 @@ fn format_item(
 fn unwrap_datapoint_envelopes(value: &Value) -> Value {
     match value {
         Value::Object(obj) => {
-            if is_datapoint_envelope(obj) {
-                if let Some(inner) = obj.get("value") {
-                    return inner.clone();
-                }
+            if is_datapoint_envelope(obj)
+                && let Some(inner) = obj.get("value")
+            {
+                return inner.clone();
             }
             let mut out = serde_json::Map::with_capacity(obj.len());
             for (k, v) in obj {
@@ -446,32 +446,31 @@ fn sanitize_string_field(
     if trimmed.len() > 256
         && ((trimmed.starts_with('{') && trimmed.ends_with('}'))
             || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
     {
-        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-            let clean = sanitize_json_value(&parsed, label, in_image_field, images, seen_images);
-            return truncate_chars(&clean.to_string(), MAX_FIELD_STRING_CHARS);
-        }
+        let clean = sanitize_json_value(&parsed, label, in_image_field, images, seen_images);
+        return truncate_chars(&clean.to_string(), MAX_FIELD_STRING_CHARS);
     }
 
     // 4. Raw base64 image payload (without data:image/ prefix)
-    if trimmed.len() >= 128 {
-        if let Some(mime) = detect_raw_base64_image_mime(trimmed) {
-            let clean_b64: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-            if looks_like_base64(&clean_b64) {
-                let kb = (clean_b64.len() / 1024).max(1);
-                let attached = push_image(
-                    images,
-                    seen_images,
-                    clean_b64,
-                    Some(mime.to_string()),
-                    Some(label.to_string()),
-                );
-                return if attached {
-                    format!("[image attached: {mime}, ~{kb}KB]")
-                } else {
-                    format!("[image omitted: {mime}, ~{kb}KB]")
-                };
-            }
+    if trimmed.len() >= 128
+        && let Some(mime) = detect_raw_base64_image_mime(trimmed)
+    {
+        let clean_b64: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+        if looks_like_base64(&clean_b64) {
+            let kb = (clean_b64.len() / 1024).max(1);
+            let attached = push_image(
+                images,
+                seen_images,
+                clean_b64,
+                Some(mime.to_string()),
+                Some(label.to_string()),
+            );
+            return if attached {
+                format!("[image attached: {mime}, ~{kb}KB]")
+            } else {
+                format!("[image omitted: {mime}, ~{kb}KB]")
+            };
         }
     }
 

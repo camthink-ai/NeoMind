@@ -1,5 +1,5 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 use serde_json::json;
 
@@ -36,10 +36,8 @@ async fn resolve_agent_id(client: &ApiClient, id_or_name: &str) -> Result<String
                     .and_then(|n| n.as_str())
                     .map(|s| s.to_lowercase() == want)
                     .unwrap_or(false);
-                if name_matches {
-                    if let Some(id) = agent.get("id").and_then(|i| i.as_str()) {
-                        return Ok(id.to_string());
-                    }
+                if name_matches && let Some(id) = agent.get("id").and_then(|i| i.as_str()) {
+                    return Ok(id.to_string());
                 }
             }
         }
@@ -107,17 +105,19 @@ pub async fn list_agents(client: &ApiClient) -> Result<CliResponse> {
             );
             obj.insert(
                 "name".into(),
-                json!(a
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("(unnamed)")),
+                json!(
+                    a.get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("(unnamed)")
+                ),
             );
             obj.insert(
                 "status".into(),
-                json!(a
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown")),
+                json!(
+                    a.get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                ),
             );
             insert_non_null(
                 &mut obj,
@@ -295,13 +295,14 @@ pub fn parse_notify_arg(raw: &str) -> Result<serde_json::Value, CliResponse> {
             "on_failure",
             "pending_confirmation",
         ] {
-            if let Some(v) = obj.get(key) {
-                if !v.is_boolean() && !v.is_null() {
-                    return Err(CliResponse::error(
-                        format!("--notify.{key} must be a boolean when present."),
-                        "INVALID_NOTIFY_V2_FIELD",
-                    ));
-                }
+            if let Some(v) = obj.get(key)
+                && !v.is_boolean()
+                && !v.is_null()
+            {
+                return Err(CliResponse::error(
+                    format!("--notify.{key} must be a boolean when present."),
+                    "INVALID_NOTIFY_V2_FIELD",
+                ));
             }
         }
         return Ok(parsed);
@@ -616,17 +617,16 @@ pub fn dry_run_outcome_message(data: &serde_json::Value, agent_id: &str) -> Stri
     if let Some(tools) = data
         .pointer("/execution/tool_calls")
         .and_then(|v| v.as_array())
+        && !tools.is_empty()
     {
-        if !tools.is_empty() {
-            let failed = tools
-                .iter()
-                .filter(|t| t.get("success").and_then(|s| s.as_bool()) == Some(false))
-                .count();
-            if failed > 0 {
-                parts.push(format!("tool_calls={} ({failed} failed)", tools.len()));
-            } else {
-                parts.push(format!("tool_calls={}", tools.len()));
-            }
+        let failed = tools
+            .iter()
+            .filter(|t| t.get("success").and_then(|s| s.as_bool()) == Some(false))
+            .count();
+        if failed > 0 {
+            parts.push(format!("tool_calls={} ({failed} failed)", tools.len()));
+        } else {
+            parts.push(format!("tool_calls={}", tools.len()));
         }
     }
 
@@ -638,10 +638,10 @@ pub fn dry_run_outcome_message(data: &serde_json::Value, agent_id: &str) -> Stri
         parts.push(format!("alert={verdict}"));
     }
 
-    if let Some(np) = data.get("notify_preview") {
-        if let Some(reason) = np.get("reason").and_then(|v| v.as_str()) {
-            parts.push(format!("notify=\"{reason}\""));
-        }
+    if let Some(np) = data.get("notify_preview")
+        && let Some(reason) = np.get("reason").and_then(|v| v.as_str())
+    {
+        parts.push(format!("notify=\"{reason}\""));
     }
 
     let summary = data
@@ -715,7 +715,7 @@ pub async fn create_agent(
                                 "--schedule-config '{config}' is not a plain number of SECONDS — pass e.g. --schedule-config 300 for a 5-minute interval"
                             ),
                             "INVALID_SCHEDULE_CONFIG",
-                        ))
+                        ));
                     }
                 },
                 None => 300,
@@ -1104,23 +1104,23 @@ fn parse_output_schema_arg(schema_json: &str) -> Result<(Vec<serde_json::Value>,
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
-                if write_targets.is_empty() {
-                    if let Some(dev_id) = f.get("target_device").and_then(|v| v.as_str()) {
-                        let target = if dev_id.trim() == "trigger_device" {
-                            json!({ "kind": "trigger_device" })
-                        } else {
-                            json!({ "kind": "device", "device_id": dev_id.trim() })
-                        };
-                        let mut wt = serde_json::Map::new();
-                        wt.insert("target".into(), target);
-                        if let Some(m) = f.get("target_metric").and_then(|v| v.as_str()) {
-                            wt.insert("metric".into(), json!(m));
-                        }
-                        if let Some(u) = f.get("unit").and_then(|v| v.as_str()) {
-                            wt.insert("unit".into(), json!(u));
-                        }
-                        write_targets.push(serde_json::Value::Object(wt));
+                if write_targets.is_empty()
+                    && let Some(dev_id) = f.get("target_device").and_then(|v| v.as_str())
+                {
+                    let target = if dev_id.trim() == "trigger_device" {
+                        json!({ "kind": "trigger_device" })
+                    } else {
+                        json!({ "kind": "device", "device_id": dev_id.trim() })
+                    };
+                    let mut wt = serde_json::Map::new();
+                    wt.insert("target".into(), target);
+                    if let Some(m) = f.get("target_metric").and_then(|v| v.as_str()) {
+                        wt.insert("metric".into(), json!(m));
                     }
+                    if let Some(u) = f.get("unit").and_then(|v| v.as_str()) {
+                        wt.insert("unit".into(), json!(u));
+                    }
+                    write_targets.push(serde_json::Value::Object(wt));
                 }
                 let mut obj = serde_json::Map::new();
                 obj.insert("name".into(), json!(name));
@@ -1467,7 +1467,7 @@ pub async fn update_agent(
                                     config
                                 ),
                                 "INVALID_SCHEDULE_CONFIG",
-                            ))
+                            ));
                         }
                     }
                 }
@@ -1623,7 +1623,9 @@ pub async fn update_agent(
                 .collect();
             if items.is_empty() {
                 return Ok(CliResponse::error_with_suggestion(
-                    format!("Invalid --metrics shorthand '{trimmed}': expected `device_id:metric_name`"),
+                    format!(
+                        "Invalid --metrics shorthand '{trimmed}': expected `device_id:metric_name`"
+                    ),
                     "INVALID_JSON",
                     "Pass e.g. --metrics 'sensor-01:temperature' or JSON array '[{\"device_id\":\"sensor-01\",\"metric_name\":\"temperature\"}]'",
                 ));
@@ -1669,20 +1671,20 @@ pub async fn update_agent(
     if let Some(v) = body.get("user_prompt") {
         patch["user_prompt"] = v.clone();
     }
-    if let Some(sys) = body.get("system_prompt").and_then(|v| v.as_str()) {
-        if !sys.trim().is_empty() {
-            if let Some(up) = patch.get("user_prompt").and_then(|v| v.as_str()) {
-                patch["user_prompt"] = json!(format!("{sys}\n\n{up}"));
-            } else if let Some(prev_up) = existing_agent_snapshot
-                .as_ref()
-                .and_then(|a| a.get("user_prompt"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                patch["user_prompt"] = json!(format!("{sys}\n\n{prev_up}"));
-            } else {
-                patch["user_prompt"] = json!(sys);
-            }
+    if let Some(sys) = body.get("system_prompt").and_then(|v| v.as_str())
+        && !sys.trim().is_empty()
+    {
+        if let Some(up) = patch.get("user_prompt").and_then(|v| v.as_str()) {
+            patch["user_prompt"] = json!(format!("{sys}\n\n{up}"));
+        } else if let Some(prev_up) = existing_agent_snapshot
+            .as_ref()
+            .and_then(|a| a.get("user_prompt"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            patch["user_prompt"] = json!(format!("{sys}\n\n{prev_up}"));
+        } else {
+            patch["user_prompt"] = json!(sys);
         }
     }
     if let Some(v) = body.get("llm_backend_id") {
@@ -1891,15 +1893,14 @@ pub async fn update_agent(
         });
         out_obj["publish"] = json!(publish);
         patch["output"] = out_obj;
-    } else if let Some(em) = body.get("execution_mode").and_then(|v| v.as_str()) {
-        if let Some(mut existing_out) = existing_agent_snapshot
+    } else if let Some(em) = body.get("execution_mode").and_then(|v| v.as_str())
+        && let Some(mut existing_out) = existing_agent_snapshot
             .as_ref()
             .and_then(|a| a.get("output"))
             .cloned()
-        {
-            existing_out["publish"] = json!(em == "structured");
-            patch["output"] = existing_out;
-        }
+    {
+        existing_out["publish"] = json!(em == "structured");
+        patch["output"] = existing_out;
     }
 
     let data = client.put(&format!("/agents/{}", id), &patch).await?;
@@ -2033,10 +2034,10 @@ pub fn normalize_agent_draft(mut draft: serde_json::Value) -> serde_json::Value 
         }
     }
     // Lift shorthand "schedule_type" into "trigger" when "trigger" is absent
-    if !obj.contains_key("trigger") {
-        if let Some(st) = obj.remove("schedule_type") {
-            obj.insert("trigger".into(), st);
-        }
+    if !obj.contains_key("trigger")
+        && let Some(st) = obj.remove("schedule_type")
+    {
+        obj.insert("trigger".into(), st);
     }
     // Normalize string trigger shorthand (e.g. "manual", "event", "interval", or descriptive text)
     if let Some(t_str) = obj
@@ -2073,17 +2074,16 @@ pub fn normalize_agent_draft(mut draft: serde_json::Value) -> serde_json::Value 
         if let Some(binding_dev) = obj
             .remove("binding")
             .and_then(|v| v.as_str().map(str::to_string))
+            && !binding_dev.trim().is_empty()
         {
-            if !binding_dev.trim().is_empty() {
-                reqs.push(json!({
-                    "key": "device",
-                    "source": { "kind": "whole_device", "device_id": binding_dev.trim() },
-                    "timeout_secs": 10,
-                    "result_type": "structured_json",
-                    "freshness": { "kind": "any" },
-                    "on_missing": "skip"
-                }));
-            }
+            reqs.push(json!({
+                "key": "device",
+                "source": { "kind": "whole_device", "device_id": binding_dev.trim() },
+                "timeout_secs": 10,
+                "result_type": "structured_json",
+                "freshness": { "kind": "any" },
+                "on_missing": "skip"
+            }));
         }
         obj.insert("input".into(), json!({ "requirements": reqs }));
     }
@@ -2230,10 +2230,9 @@ pub fn invoke_outcome_message(data: &serde_json::Value, agent_id: &str) -> Strin
     if let Some(sr) = data
         .pointer("/execution/structured_result")
         .or_else(|| data.get("structured_result"))
+        && !sr.is_null()
     {
-        if !sr.is_null() {
-            return format!("Agent invoked — structured_result={sr}");
-        }
+        return format!("Agent invoked — structured_result={sr}");
     }
     if let Some(c) = data
         .pointer("/execution/conclusion")

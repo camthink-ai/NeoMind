@@ -5,8 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use super::hooks::{default_hooks, ToolCallHook};
-use super::{build_evidence_prompt_with_media, AgentRunner, RunOutcome};
+use super::hooks::{ToolCallHook, default_hooks};
+use super::{AgentRunner, RunOutcome, build_evidence_prompt_with_media};
 use crate::error::{AgentError, Result};
 use crate::model::{AgentSpec, EvidenceReport, ToolPolicy};
 use crate::ports::{LlmPort, LlmRequest, ToolExecContext, ToolInvocation, ToolRegistryPort};

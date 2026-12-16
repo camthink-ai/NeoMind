@@ -5,18 +5,18 @@
 //! User skills are persisted to `data/skills/{id}.md`.
 
 use axum::{
+    Json,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
 };
 use serde::{Deserialize, Serialize};
 
 use neomind_agent::skills::parser::parse_skill;
 use neomind_agent::skills::types::SkillOrigin;
 use neomind_agent::skills::{
-    match_skills_detailed, validate_user_skill, Skill, SkillCategory, SkillLintIssue,
-    SkillMatchExplanation, SkillRegistry, TokenBudgetConfig,
+    Skill, SkillCategory, SkillLintIssue, SkillMatchExplanation, SkillRegistry, TokenBudgetConfig,
+    match_skills_detailed, validate_user_skill,
 };
 
 use super::ServerState;
@@ -301,10 +301,10 @@ pub async fn list_skills_handler(
         .collect();
 
     // Filter by origin if specified
-    if let Some(ref origin) = params.origin {
-        if !origin.is_empty() {
-            all.retain(|s| s.origin == *origin);
-        }
+    if let Some(ref origin) = params.origin
+        && !origin.is_empty()
+    {
+        all.retain(|s| s.origin == *origin);
     }
 
     let total = all.len();
@@ -479,14 +479,16 @@ pub async fn update_skill_handler(
     // forever and mask future builtin content shipped with NeoMind upgrades.
     // (Also enforced at the shared registry layer; kept here for the 403.)
     let previous = guard.get(&id).cloned();
-    if let Some(skill) = guard.get(&id) {
-        if skill.metadata.origin == SkillOrigin::Builtin {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": format!("Skill '{}' is builtin and read-only", id) })),
-            )
-                .into_response();
-        }
+    if let Some(skill) = guard.get(&id)
+        && skill.metadata.origin == SkillOrigin::Builtin
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(
+                serde_json::json!({ "error": format!("Skill '{}' is builtin and read-only", id) }),
+            ),
+        )
+            .into_response();
     }
 
     match guard.update_user_skill(&id, &req.content) {
@@ -545,14 +547,16 @@ pub async fn delete_skill_handler(
     let mut guard = registry.write().await;
 
     // Builtin skills are read-only (see update handler).
-    if let Some(skill) = guard.get(&id) {
-        if skill.metadata.origin == SkillOrigin::Builtin {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": format!("Skill '{}' is builtin and read-only", id) })),
-            )
-                .into_response();
-        }
+    if let Some(skill) = guard.get(&id)
+        && skill.metadata.origin == SkillOrigin::Builtin
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(
+                serde_json::json!({ "error": format!("Skill '{}' is builtin and read-only", id) }),
+            ),
+        )
+            .into_response();
     }
 
     match guard.delete_skill(&id) {
@@ -732,10 +736,12 @@ mod tests {
         );
         assert!(!secret.valid);
         assert!(secret.parse_error.is_none());
-        assert!(secret
-            .issues
-            .iter()
-            .any(|i| i.code == "SECRET_LEAK" && i.severity == "error"));
+        assert!(
+            secret
+                .issues
+                .iter()
+                .any(|i| i.code == "SECRET_LEAK" && i.severity == "error")
+        );
 
         let clean = evaluate_skill_content(
             "---\nid: ok-skill\nname: Ok Skill\ndescription: Healthy skill guide\ntriggers:\n  keywords: [device]\n---\nRun `neomind device list` to inspect registered devices.",

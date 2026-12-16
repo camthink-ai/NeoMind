@@ -199,12 +199,17 @@ pub fn should_foreshadow_continue(
 /// End-note after a foreshadow continue already spent its budget and the
 /// reply is STILL foreshadow-only. Prefer an honest "no result" over asking
 /// the user to type 继续.
-pub fn foreshadow_no_result_note(language_hint: &str) -> String {
-    if crate::agent::text_prefers_chinese(language_hint) {
+pub fn foreshadow_no_result_note_for_lang(prefers_chinese: bool) -> String {
+    if prefers_chinese {
         "本次未取得结果。".to_string()
     } else {
         "No result obtained this turn.".to_string()
     }
+}
+
+#[cfg(test)]
+pub fn foreshadow_no_result_note(language_hint: &str) -> String {
+    foreshadow_no_result_note_for_lang(crate::agent::text_prefers_chinese(language_hint))
 }
 
 /// Eval-only ablation switch: `NEOMIND_GUARD_MODE=off` (case-insensitive)
@@ -276,13 +281,22 @@ impl SkillExplorationBudget {
 
 /// The model has already failed to use these guides productively. Do not
 /// ask the same model to invent a final account of the evidence.
+pub(crate) fn guide_exploration_reply_for_lang(prefers_chinese: bool) -> &'static str {
+    if prefers_chinese {
+        "这次操作还没有完成。反复查阅同一份指南没有获得新的进展，我也还没能通过其他工具完成请求。现有结果不足以确认成功。"
+    } else {
+        "This task is not complete. Re-reading the same guides made no further progress, and the remaining execution did not verify success."
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn guide_exploration_reply(request: &str) -> &'static str {
     use crate::agent::semantic_mapper::{Language, SemanticToolMapper};
-    match SemanticToolMapper::detect_language(request) {
-        Language::Chinese | Language::Mixed =>
-            "这次操作还没有完成。反复查阅同一份指南没有获得新的进展，我也还没能通过其他工具完成请求。现有结果不足以确认成功。",
-        _ => "This task is not complete. Re-reading the same guides made no further progress, and the remaining execution did not verify success.",
-    }
+    guide_exploration_reply_for_lang(matches!(
+        SemanticToolMapper::detect_language(request),
+        Language::Chinese | Language::Mixed
+    ))
 }
 
 /// This brief contains only the observed execution state, never an unrelated

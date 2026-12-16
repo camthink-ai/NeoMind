@@ -598,18 +598,18 @@ impl Tool for ImageEditTool {
                 .map_err(|e| ToolError::Execution(format!("operation failed: {:?}", e)))?;
             let pixels_changed =
                 before.and_then(|(buf, ch)| count_changed_pixels(&buf, img.as_bytes(), ch));
-            if let Some(0) = pixels_changed {
-                if is_positional_draw_op(op) {
-                    // For draw ops, 0 changed pixels almost always means the edit
-                    // landed outside the canvas or was fully occluded.
-                    warnings.push(format!(
+            if let Some(0) = pixels_changed
+                && is_positional_draw_op(op)
+            {
+                // For draw ops, 0 changed pixels almost always means the edit
+                // landed outside the canvas or was fully occluded.
+                warnings.push(format!(
                         "operations[{}] ({}): changed 0 pixels — verify coordinates land inside the {}x{} canvas",
                         idx,
                         operation_type_name(op),
                         img.width(),
                         img.height()
                     ));
-                }
             }
             operations_detail.push(serde_json::json!({
                 "index": idx,
@@ -748,12 +748,12 @@ fn unwrap_images_dir_output_filename<'a>(images_dir: &std::path::Path, raw: &'a 
     .into_iter()
     .flatten()
     {
-        if let Ok(rel) = trimmed_path.strip_prefix(&candidate_dir) {
-            if let Some(rel_str) = rel.to_str() {
-                if !rel_str.is_empty() && !rel_str.contains('/') {
-                    return &trimmed[trimmed.len() - rel_str.len()..];
-                }
-            }
+        if let Ok(rel) = trimmed_path.strip_prefix(&candidate_dir)
+            && let Some(rel_str) = rel.to_str()
+            && !rel_str.is_empty()
+            && !rel_str.contains('/')
+        {
+            return &trimmed[trimmed.len() - rel_str.len()..];
         }
     }
     raw
@@ -963,13 +963,13 @@ fn validate_operations(args: &Value) -> Result<()> {
         // model gets nothing to act on (observed: an `rgba(...)` background
         // produced four flailing retries after it).
         for field in ["color", "fill", "background"] {
-            if let Some(Value::String(raw)) = obj.get(field) {
-                if parse_color(raw).is_none() {
-                    return Err(ToolError::InvalidArguments(format!(
-                        "operations[{}] (type \"{}\") field \"{}\": invalid color '{}'. Use #RRGGBB, #RRGGBBAA, rgb(r,g,b), rgba(r,g,b,a), or a named color (red, green, blue, yellow, white, black, ...).",
-                        i, op_type, field, raw
-                    )));
-                }
+            if let Some(Value::String(raw)) = obj.get(field)
+                && parse_color(raw).is_none()
+            {
+                return Err(ToolError::InvalidArguments(format!(
+                    "operations[{}] (type \"{}\") field \"{}\": invalid color '{}'. Use #RRGGBB, #RRGGBBAA, rgb(r,g,b), rgba(r,g,b,a), or a named color (red, green, blue, yellow, white, black, ...).",
+                    i, op_type, field, raw
+                )));
             }
         }
     }
@@ -1726,10 +1726,10 @@ static FONT_BYTES_CACHE: std::sync::Mutex<FontBytesCache> = std::sync::Mutex::ne
 /// Read a font file through [`FONT_BYTES_CACHE`] — hit: Arc clone, miss:
 /// disk read + insert. Lock failures degrade to an uncached read.
 fn read_font_bytes(path: &'static str) -> Option<Arc<Vec<u8>>> {
-    if let Ok(cache) = FONT_BYTES_CACHE.lock() {
-        if let Some(hit) = cache.get(path) {
-            return Some(hit);
-        }
+    if let Ok(cache) = FONT_BYTES_CACHE.lock()
+        && let Some(hit) = cache.get(path)
+    {
+        return Some(hit);
     }
     let bytes = Arc::new(std::fs::read(path).ok()?);
     if let Ok(mut cache) = FONT_BYTES_CACHE.lock() {
@@ -1743,19 +1743,19 @@ fn select_font_for(text: &str) -> Option<(FontSelection, usize, usize)> {
     // Fast path: the cached winner for this script class still fully covers
     // the text (re-checked — coverage is per-text, and a mixed follow-up
     // string can outrun a Latin winner).
-    if let Ok(winners) = FONT_WINNERS.lock() {
-        if let Some(cand) = &winners[class] {
-            let (covered, total) = coverage(&cand.font, text);
-            if covered == total {
-                return Some((
-                    FontSelection {
-                        font: ab_glyph::FontArc::clone(&cand.font),
-                        source: cand.source,
-                    },
-                    covered,
-                    total,
-                ));
-            }
+    if let Ok(winners) = FONT_WINNERS.lock()
+        && let Some(cand) = &winners[class]
+    {
+        let (covered, total) = coverage(&cand.font, text);
+        if covered == total {
+            return Some((
+                FontSelection {
+                    font: ab_glyph::FontArc::clone(&cand.font),
+                    source: cand.source,
+                },
+                covered,
+                total,
+            ));
         }
     }
 
@@ -1791,19 +1791,19 @@ fn select_font_for(text: &str) -> Option<(FontSelection, usize, usize)> {
     let (addr, covered, total) = best?;
 
     // Prefer an already-cached face that ties (memory budget beats re-read).
-    if let Ok(winners) = FONT_WINNERS.lock() {
-        if let Some(existing) = &winners[class] {
-            let (ecov, etot) = coverage(&existing.font, text);
-            if ecov >= covered {
-                return Some((
-                    FontSelection {
-                        font: ab_glyph::FontArc::clone(&existing.font),
-                        source: existing.source,
-                    },
-                    ecov,
-                    etot,
-                ));
-            }
+    if let Ok(winners) = FONT_WINNERS.lock()
+        && let Some(existing) = &winners[class]
+    {
+        let (ecov, etot) = coverage(&existing.font, text);
+        if ecov >= covered {
+            return Some((
+                FontSelection {
+                    font: ab_glyph::FontArc::clone(&existing.font),
+                    source: existing.source,
+                },
+                ecov,
+                etot,
+            ));
         }
     }
 
@@ -2032,10 +2032,10 @@ fn apply_draw_circle(
         for px in min_x..=max_x {
             let dx = px as f32 - cx as f32;
             let dist_sq = dx * dx + dy_sq;
-            if let Some(fill_color) = fill {
-                if dist_sq <= fill_sq {
-                    blend_pixel(&mut rgba, px, py, fill_color);
-                }
+            if let Some(fill_color) = fill
+                && dist_sq <= fill_sq
+            {
+                blend_pixel(&mut rgba, px, py, fill_color);
             }
             if dist_sq <= r_out_sq && dist_sq >= r_in_sq {
                 blend_pixel(&mut rgba, px, py, color);
@@ -2737,31 +2737,41 @@ mod tests {
         assert!(desc.contains("rotate: angle"));
         assert!(desc.contains("draw_text: text"));
         // Runtime validation enforces per-type requirements while keeping draw_text x/y optional.
-        assert!(validate_operations(&serde_json::json!({
-            "image": "$cached:user_image",
-            "operations": [{"type": "crop", "x": 0, "y": 0}]
-        }))
-        .is_err());
-        assert!(validate_operations(&serde_json::json!({
-            "image": "$cached:user_image",
-            "operations": [{"type": "resize"}]
-        }))
-        .is_err());
-        assert!(validate_operations(&serde_json::json!({
-            "image": "$cached:user_image",
-            "operations": [{"type": "rotate"}]
-        }))
-        .is_err());
-        assert!(validate_operations(&serde_json::json!({
-            "image": "$cached:user_image",
-            "operations": [{"type": "draw_text"}]
-        }))
-        .is_err());
-        assert!(validate_operations(&serde_json::json!({
-            "image": "$cached:user_image",
-            "operations": [{"type": "draw_text", "text": "ok"}]
-        }))
-        .is_ok());
+        assert!(
+            validate_operations(&serde_json::json!({
+                "image": "$cached:user_image",
+                "operations": [{"type": "crop", "x": 0, "y": 0}]
+            }))
+            .is_err()
+        );
+        assert!(
+            validate_operations(&serde_json::json!({
+                "image": "$cached:user_image",
+                "operations": [{"type": "resize"}]
+            }))
+            .is_err()
+        );
+        assert!(
+            validate_operations(&serde_json::json!({
+                "image": "$cached:user_image",
+                "operations": [{"type": "rotate"}]
+            }))
+            .is_err()
+        );
+        assert!(
+            validate_operations(&serde_json::json!({
+                "image": "$cached:user_image",
+                "operations": [{"type": "draw_text"}]
+            }))
+            .is_err()
+        );
+        assert!(
+            validate_operations(&serde_json::json!({
+                "image": "$cached:user_image",
+                "operations": [{"type": "draw_text", "text": "ok"}]
+            }))
+            .is_ok()
+        );
     }
 
     #[tokio::test]

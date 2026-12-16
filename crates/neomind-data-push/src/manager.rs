@@ -5,7 +5,7 @@ use crate::store::DataPushStore;
 use crate::targets::create_destination;
 use crate::template::TemplateRenderer;
 use crate::types::*;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use neomind_core::EventBus;
 use neomind_devices::TimeSeriesStorage;
 use serde_json::json;
@@ -89,14 +89,14 @@ impl PushManager {
     pub async fn start_enabled_targets(&self) -> Result<()> {
         let targets = self.store.list_targets()?;
         for target in targets {
-            if target.enabled {
-                if let Err(e) = self.scheduler.start(target.clone()).await {
-                    tracing::warn!(
-                        target_id = %target.id,
-                        error = %e,
-                        "Failed to start persisted target"
-                    );
-                }
+            if target.enabled
+                && let Err(e) = self.scheduler.start(target.clone()).await
+            {
+                tracing::warn!(
+                    target_id = %target.id,
+                    error = %e,
+                    "Failed to start persisted target"
+                );
             }
         }
         Ok(())
@@ -112,7 +112,7 @@ impl PushManager {
                 return Err(anyhow!(
                     "Unknown target type: {} (valid: webhook | mqtt)",
                     other
-                ))
+                ));
             }
         };
 
@@ -176,7 +176,7 @@ impl PushManager {
                     return Err(anyhow!(
                         "Unknown target type: {} (valid: webhook | mqtt)",
                         other
-                    ))
+                    ));
                 }
             };
         }
@@ -370,10 +370,10 @@ fn validate_target_settings(
     retry_config: &RetryConfig,
     batch_config: &BatchConfig,
 ) -> Result<()> {
-    if let PushSchedule::Interval { interval_secs } = schedule {
-        if *interval_secs < 1 {
-            return Err(anyhow!("Invalid schedule: interval_secs must be >= 1"));
-        }
+    if let PushSchedule::Interval { interval_secs } = schedule
+        && *interval_secs < 1
+    {
+        return Err(anyhow!("Invalid schedule: interval_secs must be >= 1"));
     }
 
     if retry_config.max_retries > 20 {
@@ -403,18 +403,18 @@ fn validate_target_settings(
         ));
     }
 
-    if matches!(target_type, PushTargetType::Webhook) {
-        if let Some(timeout_val) = config.get("timeout_secs") {
-            let Some(secs) = timeout_val.as_u64() else {
-                return Err(anyhow!(
-                    "Invalid webhook config: timeout_secs must be an integer between 1 and 300"
-                ));
-            };
-            if !(1..=300).contains(&secs) {
-                return Err(anyhow!(
-                    "Invalid webhook config: timeout_secs must be between 1 and 300"
-                ));
-            }
+    if matches!(target_type, PushTargetType::Webhook)
+        && let Some(timeout_val) = config.get("timeout_secs")
+    {
+        let Some(secs) = timeout_val.as_u64() else {
+            return Err(anyhow!(
+                "Invalid webhook config: timeout_secs must be an integer between 1 and 300"
+            ));
+        };
+        if !(1..=300).contains(&secs) {
+            return Err(anyhow!(
+                "Invalid webhook config: timeout_secs must be between 1 and 300"
+            ));
         }
     }
 
@@ -776,8 +776,8 @@ mod tests {
 
         // Valid creation succeeds, then update_target rejects invalid values
         let created = mgr.create_target(base_create_req()).await.unwrap();
-        assert!(mgr
-            .update_target(
+        assert!(
+            mgr.update_target(
                 &created.id,
                 UpdateTargetRequest {
                     schedule: Some(PushSchedule::Interval { interval_secs: 0 }),
@@ -785,9 +785,10 @@ mod tests {
                 },
             )
             .await
-            .is_err());
-        assert!(mgr
-            .update_target(
+            .is_err()
+        );
+        assert!(
+            mgr.update_target(
                 &created.id,
                 UpdateTargetRequest {
                     config: Some(json!({"url": "https://hooks.example.com/in", "timeout_secs": 0})),
@@ -795,9 +796,10 @@ mod tests {
                 },
             )
             .await
-            .is_err());
-        assert!(mgr
-            .update_target(
+            .is_err()
+        );
+        assert!(
+            mgr.update_target(
                 &created.id,
                 UpdateTargetRequest {
                     batch_config: Some(BatchConfig {
@@ -809,7 +811,8 @@ mod tests {
                 },
             )
             .await
-            .is_err());
+            .is_err()
+        );
     }
 
     #[tokio::test]

@@ -53,10 +53,10 @@ pub(super) fn short_op_id(id: &str) -> &str {
 pub(super) fn extract_cli_stdout_json(
     result_data: &serde_json::Value,
 ) -> Option<serde_json::Value> {
-    if let Some(stdout) = result_data.get("stdout").and_then(|v| v.as_str()) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
-            return Some(v);
-        }
+    if let Some(stdout) = result_data.get("stdout").and_then(|v| v.as_str())
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(stdout.trim())
+    {
+        return Some(v);
     }
     None
 }
@@ -294,12 +294,11 @@ pub fn extract_operation_target(arguments: &serde_json::Value) -> Option<String>
     if let Some(cmd) = arguments.get("command").and_then(|v| v.as_str()) {
         let parts: Vec<&str> = cmd.split_whitespace().collect();
         for i in 0..parts.len() {
-            if matches!(parts[i], "--device" | "--name" | "--channel" | "--id") {
-                if let Some(v) = shell_flag_value(&parts, i) {
-                    if !v.is_empty() {
-                        return Some(v);
-                    }
-                }
+            if matches!(parts[i], "--device" | "--name" | "--channel" | "--id")
+                && let Some(v) = shell_flag_value(&parts, i)
+                && !v.is_empty()
+            {
+                return Some(v);
             }
         }
         let argv = crate::toolkit::shell::tokenize_neomind_command(cmd.trim())
@@ -452,11 +451,11 @@ pub fn extract_result_needles(body: &str) -> Vec<String> {
                 }
             }
         }
-        if let Some(stdout) = v.get("stdout").and_then(|x| x.as_str()) {
-            if let Some(line) = stdout.lines().find(|l| !l.trim().is_empty()) {
-                let brief: String = line.chars().take(60).collect();
-                needles.push(format!("stdout_line={brief}"));
-            }
+        if let Some(stdout) = v.get("stdout").and_then(|x| x.as_str())
+            && let Some(line) = stdout.lines().find(|l| !l.trim().is_empty())
+        {
+            let brief: String = line.chars().take(60).collect();
+            needles.push(format!("stdout_line={brief}"));
         }
     } else {
         // Non-JSON: keep a single status-like token if present.
@@ -480,10 +479,10 @@ pub fn build_structured_summary(
     error: Option<&str>,
 ) -> String {
     let mut parts = vec![format!("{tool_name}:{status_label}")];
-    if let Some(t) = target {
-        if !t.is_empty() {
-            parts.push(format!("target={t}"));
-        }
+    if let Some(t) = target
+        && !t.is_empty()
+    {
+        parts.push(format!("target={t}"));
     }
     if let Some(e) = error {
         let brief: String = e.chars().take(80).collect();

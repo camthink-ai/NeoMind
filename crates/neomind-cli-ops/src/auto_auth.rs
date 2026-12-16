@@ -11,8 +11,8 @@
 //! key configuration needed.
 
 use aes_gcm::{
-    aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit},
 };
 use base64::Engine;
 use redb::{Database, ReadableTable, TableDefinition};
@@ -43,10 +43,10 @@ struct ApiKeyInfo {
 /// Returns `None` only if the platform has no config dir (extremely rare).
 pub fn resolve_cli_config_dir() -> Option<std::path::PathBuf> {
     // 1. Explicit override
-    if let Ok(dir) = std::env::var("NEOMIND_CONFIG_DIR") {
-        if !dir.is_empty() {
-            return Some(std::path::PathBuf::from(dir));
-        }
+    if let Ok(dir) = std::env::var("NEOMIND_CONFIG_DIR")
+        && !dir.is_empty()
+    {
+        return Some(std::path::PathBuf::from(dir));
     }
     // 2. Platform default
     dirs::config_dir().map(|d| d.join("neomind"))
@@ -125,10 +125,10 @@ pub fn write_credential(key: &str) -> anyhow::Result<()> {
 
 /// Remove the credential file (logout).
 pub fn remove_credential() -> anyhow::Result<()> {
-    if let Some(path) = cli_credential_path() {
-        if path.exists() {
-            std::fs::remove_file(&path)?;
-        }
+    if let Some(path) = cli_credential_path()
+        && path.exists()
+    {
+        std::fs::remove_file(&path)?;
     }
     Ok(())
 }
@@ -258,23 +258,22 @@ pub fn read_default_api_key_from(data_dir: &str) -> Option<String> {
         };
 
         // Check metadata for active + wildcard permissions
-        if let Some(ref ht) = hash_table {
-            if let Ok(Some(info_bytes)) = ht.get(hash_key.value()) {
-                if let Ok(info) = bincode::deserialize::<ApiKeyInfo>(info_bytes.value()) {
-                    if info.active && info.permissions.contains(&"*".to_string()) {
-                        debug!("Auto-auth: using API key '{}' ({})", info.name, info.id);
-                        return Some(plaintext);
-                    } else {
-                        debug!(
-                            "Auto-auth: skipping key '{}' ({}) (active={}, has_wildcard={})",
-                            info.name,
-                            info.id,
-                            info.active,
-                            info.permissions.contains(&"*".to_string())
-                        );
-                        continue;
-                    }
-                }
+        if let Some(ref ht) = hash_table
+            && let Ok(Some(info_bytes)) = ht.get(hash_key.value())
+            && let Ok(info) = bincode::deserialize::<ApiKeyInfo>(info_bytes.value())
+        {
+            if info.active && info.permissions.contains(&"*".to_string()) {
+                debug!("Auto-auth: using API key '{}' ({})", info.name, info.id);
+                return Some(plaintext);
+            } else {
+                debug!(
+                    "Auto-auth: skipping key '{}' ({}) (active={}, has_wildcard={})",
+                    info.name,
+                    info.id,
+                    info.active,
+                    info.permissions.contains(&"*".to_string())
+                );
+                continue;
             }
         }
 
@@ -330,23 +329,27 @@ mod tests {
     fn test_resolve_data_dir_env_override() {
         let _lock = DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // NEOMIND_DATA_DIR takes priority over platform default and legacy "data".
-        std::env::set_var("NEOMIND_DATA_DIR", "/tmp/neomind-resolve-test-unique");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_DATA_DIR", "/tmp/neomind-resolve-test-unique") };
         assert_eq!(resolve_data_dir(), "/tmp/neomind-resolve-test-unique");
-        std::env::remove_var("NEOMIND_DATA_DIR");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
     }
     #[serial_test::serial]
     #[test]
     fn test_resolve_data_dir_empty_env_falls_back() {
         let _lock = DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // An empty NEOMIND_DATA_DIR should be ignored (fall through to other sources).
-        std::env::set_var("NEOMIND_DATA_DIR", "");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_DATA_DIR", "") };
         let resolved = resolve_data_dir();
         // Must not be the empty string — should be either "data" or a platform default.
         assert!(
             !resolved.is_empty(),
             "empty env must not yield empty data dir"
         );
-        std::env::remove_var("NEOMIND_DATA_DIR");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
     }
     #[serial_test::serial]
     #[test]
@@ -358,9 +361,11 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        std::env::set_var("NEOMIND_CONFIG_DIR", tmp.to_str().unwrap());
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_CONFIG_DIR", tmp.to_str().unwrap()) };
         assert_eq!(resolve_cli_config_dir(), Some(tmp.clone()));
-        std::env::remove_var("NEOMIND_CONFIG_DIR");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_CONFIG_DIR") };
     }
 
     #[test]

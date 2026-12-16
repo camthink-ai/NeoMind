@@ -21,8 +21,8 @@
 //! GET    /api/messages/channels/types/:type/schema - Channel schema
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,8 +51,8 @@ use neomind_messages::SlackChannelFactory;
 use neomind_messages::FeishuChannelFactory;
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 
 // Import json macro for handler responses
@@ -555,15 +555,15 @@ pub async fn update_channel_handler(
     // Sync authoritative recipients from the registry for email channels when
     // the update payload does not specify `recipients`, so partial SMTP edits
     // never keep or revert to stale `existing_config["recipients"]`.
-    if channel_type == "email" && req.config.get("recipients").is_none() {
-        if let Some(ref registry_recipients) = recipients {
-            if let Some(obj) = config.as_object_mut() {
-                obj.insert(
-                    "recipients".to_string(),
-                    serde_json::json!(registry_recipients),
-                );
-            }
-        }
+    if channel_type == "email"
+        && req.config.get("recipients").is_none()
+        && let Some(ref registry_recipients) = recipients
+        && let Some(obj) = config.as_object_mut()
+    {
+        obj.insert(
+            "recipients".to_string(),
+            serde_json::json!(registry_recipients),
+        );
     }
 
     // Create new channel with updated config

@@ -80,15 +80,15 @@ fn is_valid_catalog_entry(m: &CatalogModel) -> bool {
         );
         return false;
     }
-    if let Some(mm) = m.mmproj.as_ref() {
-        if !is_safe_path_segment(&mm.file_name) {
-            tracing::warn!(
-                id = %m.id,
-                mmproj_file_name = %mm.file_name,
-                "catalog: entry has unsafe mmproj.file_name path segment — skipping"
-            );
-            return false;
-        }
+    if let Some(mm) = m.mmproj.as_ref()
+        && !is_safe_path_segment(&mm.file_name)
+    {
+        tracing::warn!(
+            id = %m.id,
+            mmproj_file_name = %mm.file_name,
+            "catalog: entry has unsafe mmproj.file_name path segment — skipping"
+        );
+        return false;
     }
     if let Some(files) = m.files.as_ref() {
         for f in files {
@@ -109,16 +109,16 @@ fn is_valid_catalog_entry(m: &CatalogModel) -> bool {
                     );
                     return false;
                 }
-                if let Some(u) = f.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    if !super::runtime_manager::url_allowed(u) {
-                        tracing::warn!(
-                            id = %m.id,
-                            package_file_name = %f.file_name,
-                            url = %u,
-                            "catalog: rknn3 entry url must be https (or loopback http) — skipping"
-                        );
-                        return false;
-                    }
+                if let Some(u) = f.url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    && !super::runtime_manager::url_allowed(u)
+                {
+                    tracing::warn!(
+                        id = %m.id,
+                        package_file_name = %f.file_name,
+                        url = %u,
+                        "catalog: rknn3 entry url must be https (or loopback http) — skipping"
+                    );
+                    return false;
                 }
             }
         }
@@ -325,10 +325,10 @@ pub async fn fetch_catalog() -> Option<Vec<CatalogModel>> {
     // (callers keep the builtin fallback), never an empty list.
     {
         let guard = cache().read().ok()?;
-        if let Some((at, models)) = guard.as_ref() {
-            if at.elapsed() < CATALOG_TTL {
-                return models.clone();
-            }
+        if let Some((at, models)) = guard.as_ref()
+            && at.elapsed() < CATALOG_TTL
+        {
+            return models.clone();
         }
     }
 

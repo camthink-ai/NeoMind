@@ -854,10 +854,11 @@ async fn e2e_write_edit_chain() {
     .unwrap();
     assert!(final_manifest.contains("1.1.0"));
     assert!(!final_manifest.contains("1.0.0"));
-    assert!(env
-        .data_dir
-        .join("frontend-components/my-widget/bundle.js")
-        .exists());
+    assert!(
+        env.data_dir
+            .join("frontend-components/my-widget/bundle.js")
+            .exists()
+    );
 }
 
 // ============================================================================

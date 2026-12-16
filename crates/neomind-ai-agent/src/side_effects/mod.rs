@@ -452,7 +452,7 @@ impl SideEffectPort for FakeSideEffectPort {
 mod tests {
     use super::*;
     use crate::model::{
-        daily_brief_draft, AgentExecutionRecord, AgentSpec, EvidenceItem, ExecutionStatus,
+        AgentExecutionRecord, AgentSpec, EvidenceItem, ExecutionStatus, daily_brief_draft,
     };
     use crate::ports::FixedClock;
 
@@ -567,10 +567,12 @@ mod tests {
             "Agent Cold Room Patrol completed (partial)"
         );
         assert_eq!(settled.deliveries.len(), 2);
-        assert!(settled
-            .deliveries
-            .iter()
-            .all(|d| matches!(d.state, DeliveryState::Accepted)));
+        assert!(
+            settled
+                .deliveries
+                .iter()
+                .all(|d| matches!(d.state, DeliveryState::Accepted))
+        );
     }
 
     #[tokio::test]
@@ -596,13 +598,17 @@ mod tests {
         let settled = boundary.settle(&spec, exec, false).await.unwrap();
         let calls = fake_notify.calls();
         assert_eq!(calls.len(), 2);
-        assert!(calls
-            .iter()
-            .all(|c| c.subject == "Agent Cold Room Patrol alert"));
-        assert!(settled
-            .deliveries
-            .iter()
-            .all(|d| d.action_fingerprint == "on_alert:exec_dedup"));
+        assert!(
+            calls
+                .iter()
+                .all(|c| c.subject == "Agent Cold Room Patrol alert")
+        );
+        assert!(
+            settled
+                .deliveries
+                .iter()
+                .all(|d| d.action_fingerprint == "on_alert:exec_dedup")
+        );
 
         // Different brief_text & conclusion: both policies send distinct messages.
         fake_notify.reset();

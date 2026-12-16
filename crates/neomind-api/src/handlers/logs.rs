@@ -14,7 +14,7 @@
 use std::io::Write;
 
 use axum::extract::{Extension, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use chrono::{Local, NaiveDate};
 
@@ -176,13 +176,12 @@ pub async fn download_logs_handler(
         // Date-based filtering on the `neomind.log.YYYY-MM-DD` suffix. The
         // bare `neomind.log` (today's active file, no date suffix) always
         // passes the filter.
-        if let Some(cutoff) = cutoff_date {
-            if let Some(file_date) = parse_log_file_date(name) {
-                if file_date < cutoff {
-                    filtered_by_date += 1;
-                    continue;
-                }
-            }
+        if let Some(cutoff) = cutoff_date
+            && let Some(file_date) = parse_log_file_date(name)
+            && file_date < cutoff
+        {
+            filtered_by_date += 1;
+            continue;
         }
 
         let mtime = entry

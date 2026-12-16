@@ -1,11 +1,11 @@
 //! Agent handler integration tests.
 
-use axum::extract::{Path, Query, State};
 use axum::Json;
+use axum::extract::{Path, Query, State};
 use neomind_ai_agent::model::{AgentSpecPatch, InputContract, TriggerSpec};
-use neomind_api::handlers::agents::{create_agent, get_agent, list_agents, update_agent};
-use neomind_api::handlers::data::{list_all_data_sources_handler, ListDataSourcesQuery};
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::agents::{create_agent, get_agent, list_agents, update_agent};
+use neomind_api::handlers::data::{ListDataSourcesQuery, list_all_data_sources_handler};
 use serde_json::json;
 
 async fn create_test_server_state() -> ServerState {

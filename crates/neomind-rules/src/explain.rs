@@ -864,12 +864,14 @@ mod tests {
             "no-store path must not borrow A's evidence for B: {:?}",
             exp_b.last_execution
         );
-        assert!(engine
-            .explain_rule(&id_a)
-            .await
-            .unwrap()
-            .last_execution
-            .is_some());
+        assert!(
+            engine
+                .explain_rule(&id_a)
+                .await
+                .unwrap()
+                .last_execution
+                .is_some()
+        );
     }
 
     #[tokio::test]

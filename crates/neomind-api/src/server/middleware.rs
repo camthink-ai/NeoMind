@@ -5,12 +5,12 @@ use axum::{
     response::IntoResponse,
 };
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::types::ServerState;
-use crate::rate_limit::{extract_client_id, RateLimitConfig, RateLimiter};
+use crate::rate_limit::{RateLimitConfig, RateLimiter, extract_client_id};
 
 /// Dedicated per-IP rate limiter for WebSocket upgrade handshakes.
 /// Generous enough for normal multi-tab UI reconnects (120 handshakes / 60s
@@ -114,18 +114,16 @@ pub async fn rate_limit_middleware(
     let is_raw_ip_key = connect_info
         .as_ref()
         .is_some_and(|ci| client_id == format!("ip:{}", ci.0.ip()));
-    if !is_raw_ip_key {
-        if let Err(e) = state.rate_limiter.check_rate_limit(&client_id) {
-            if e.should_log() {
-                tracing::warn!(
-                    category = "rate_limit",
-                    client = %client_id,
-                    wait_seconds = e.wait_seconds,
-                    "Rate limit exceeded"
-                );
-            }
-            return e.into_response();
+    if !is_raw_ip_key && let Err(e) = state.rate_limiter.check_rate_limit(&client_id) {
+        if e.should_log() {
+            tracing::warn!(
+                category = "rate_limit",
+                client = %client_id,
+                wait_seconds = e.wait_seconds,
+                "Rate limit exceeded"
+            );
         }
+        return e.into_response();
     }
 
     next.run(request).await

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::ServerState;
-use crate::models::{common::ApiResponse, ErrorResponse};
+use crate::models::{ErrorResponse, common::ApiResponse};
 
 /// Exported configuration bundle.
 #[derive(utoipa::ToSchema, Debug, Clone, Serialize, Deserialize)]

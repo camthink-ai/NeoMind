@@ -273,10 +273,10 @@ impl MessageChannel for SlackChannel {
             return Err(Error::SendFailed(format!("Slack reported error: {err}")));
         }
 
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            if json.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                return Ok(());
-            }
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed)
+            && json.get("ok").and_then(|v| v.as_bool()) == Some(true)
+        {
+            return Ok(());
         }
 
         let snippet = super::format::truncate_chars(trimmed, 200);
@@ -434,7 +434,7 @@ mod tests {
 
     #[tokio::test]
     async fn slack_send_handles_ok_and_error_bodies() {
-        use axum::{http::StatusCode, routing::post, Router};
+        use axum::{Router, http::StatusCode, routing::post};
 
         let app = Router::new()
             .route("/ok", post(|| async { (StatusCode::OK, "ok") }))
@@ -473,16 +473,20 @@ mod tests {
     #[test]
     fn slack_rejects_metadata_and_redacts_debug() {
         let factory = SlackChannelFactory;
-        assert!(factory
-            .create(&serde_json::json!({
-                "webhook_url": "http://169.254.169.254/latest/meta-data/"
-            }))
-            .is_err());
-        assert!(factory
-            .create(&serde_json::json!({
-                "webhook_url": "https://evil.example.com/steal"
-            }))
-            .is_err());
+        assert!(
+            factory
+                .create(&serde_json::json!({
+                    "webhook_url": "http://169.254.169.254/latest/meta-data/"
+                }))
+                .is_err()
+        );
+        assert!(
+            factory
+                .create(&serde_json::json!({
+                    "webhook_url": "https://evil.example.com/steal"
+                }))
+                .is_err()
+        );
 
         let ch = SlackChannel::new(
             "ops".to_string(),

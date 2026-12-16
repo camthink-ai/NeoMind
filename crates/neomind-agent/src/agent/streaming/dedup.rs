@@ -31,15 +31,15 @@ pub(crate) fn deduplicate_tool_results(results: &[(String, String)]) -> Vec<(Str
 pub(crate) fn make_result_dedup_key(name: &str, result: &str) -> String {
     // Try to extract entity IDs from the result JSON
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(result) {
-        if name == "shell" {
-            if let Some(command) = json.get("command").and_then(|v| v.as_str()) {
-                // A shell is one tool for many independent operations. Entity
-                // names alone cannot distinguish a get, a history, or a list.
-                return format!(
-                    "shell|command|{}",
-                    serde_json::json!([command, json.get("working_dir")])
-                );
-            }
+        if name == "shell"
+            && let Some(command) = json.get("command").and_then(|v| v.as_str())
+        {
+            // A shell is one tool for many independent operations. Entity
+            // names alone cannot distinguish a get, a history, or a list.
+            return format!(
+                "shell|command|{}",
+                serde_json::json!([command, json.get("working_dir")])
+            );
         }
         let mut key_parts = vec![name.to_string()];
 
@@ -51,12 +51,12 @@ pub(crate) fn make_result_dedup_key(name: &str, result: &str) -> String {
         }
 
         // For device query results, also check nested data
-        if let Some(data) = json.get("data") {
-            if let Some(obj) = data.as_object() {
-                for field in &["device_id", "device_name"] {
-                    if let Some(val) = obj.get(*field).and_then(|v| v.as_str()) {
-                        key_parts.push(val.to_string());
-                    }
+        if let Some(data) = json.get("data")
+            && let Some(obj) = data.as_object()
+        {
+            for field in &["device_id", "device_name"] {
+                if let Some(val) = obj.get(*field).and_then(|v| v.as_str()) {
+                    key_parts.push(val.to_string());
                 }
             }
         }
@@ -514,9 +514,11 @@ mod web_search_tracker_tests {
         tracker.record_outcome(false);
         assert!(!tracker.tripped);
 
-        assert!(tracker
-            .check_and_reserve("completely different two", false)
-            .is_ok());
+        assert!(
+            tracker
+                .check_and_reserve("completely different two", false)
+                .is_ok()
+        );
         tracker.record_outcome(false);
         assert!(tracker.tripped);
 
@@ -527,13 +529,17 @@ mod web_search_tracker_tests {
     #[test]
     fn tracker_blocks_similar_reformulations_after_two_prior_calls() {
         let mut tracker = WebSearchTurnTracker::new();
-        assert!(tracker
-            .check_and_reserve("today top AI news 2026", false)
-            .is_ok());
+        assert!(
+            tracker
+                .check_and_reserve("today top AI news 2026", false)
+                .is_ok()
+        );
         tracker.record_outcome(true);
-        assert!(tracker
-            .check_and_reserve("latest semiconductor earnings", false)
-            .is_ok());
+        assert!(
+            tracker
+                .check_and_reserve("latest semiconductor earnings", false)
+                .is_ok()
+        );
         tracker.record_outcome(true);
 
         let err = tracker

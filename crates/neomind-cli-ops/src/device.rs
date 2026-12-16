@@ -1,5 +1,5 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 use base64::Engine;
 use serde_json::json;
@@ -151,12 +151,11 @@ pub async fn list_devices(
                 .iter()
                 .find(|(t, _)| t == type_name)
                 .map(|(_, id)| id.as_str())
+                && let Some(metrics) = example_results.get(example_id)
             {
-                if let Some(metrics) = example_results.get(example_id) {
-                    let (field_names, command_names) = build_example(metrics);
-                    type_entry["metric_fields"] = field_names;
-                    type_entry["command_fields"] = command_names;
-                }
+                let (field_names, command_names) = build_example(metrics);
+                type_entry["metric_fields"] = field_names;
+                type_entry["command_fields"] = command_names;
             }
 
             // Device list for this type
@@ -324,19 +323,18 @@ fn sanitize_device_current(data: &serde_json::Value, device_id: &str) -> serde_j
         .and_then(|v| v.as_object_mut())
     {
         for (name, info) in m.iter_mut() {
-            if let Some(obj) = info.as_object_mut() {
-                if let Some(val) = obj.get_mut("value") {
-                    *val = sanitize_metric_value(val);
-                    // Materialize both `data:image/...;base64,...` and bare base64
-                    // image blobs (BMP/PNG/JPEG/GIF/WebP) as `/api/images/...` files
-                    // so the agent gets a compact URL instead of 160KB of base64.
-                    if let Some(s) = val.as_str() {
-                        if let Some(url) = materialize_data_url(s, device_id, name)
-                            .or_else(|| materialize_bare_base64_image(s, device_id, name))
-                        {
-                            *val = json!(url);
-                        }
-                    }
+            if let Some(obj) = info.as_object_mut()
+                && let Some(val) = obj.get_mut("value")
+            {
+                *val = sanitize_metric_value(val);
+                // Materialize both `data:image/...;base64,...` and bare base64
+                // image blobs (BMP/PNG/JPEG/GIF/WebP) as `/api/images/...` files
+                // so the agent gets a compact URL instead of 160KB of base64.
+                if let Some(s) = val.as_str()
+                    && let Some(url) = materialize_data_url(s, device_id, name)
+                        .or_else(|| materialize_bare_base64_image(s, device_id, name))
+                {
+                    *val = json!(url);
                 }
             }
         }
@@ -814,18 +812,18 @@ fn filter_metrics(data: &mut serde_json::Value, fields: &[String]) {
         }
         None => return,
     };
-    if !missing.is_empty() {
-        if let Some(d) = root.as_object_mut() {
-            let note = if matched_any {
-                format!("metric(s) not found: {}", missing.join(", "))
-            } else {
-                format!(
-                    "metric(s) not found: {}; showing all current metrics",
-                    missing.join(", ")
-                )
-            };
-            d.insert("_note".into(), serde_json::json!(note));
-        }
+    if !missing.is_empty()
+        && let Some(d) = root.as_object_mut()
+    {
+        let note = if matched_any {
+            format!("metric(s) not found: {}", missing.join(", "))
+        } else {
+            format!(
+                "metric(s) not found: {}; showing all current metrics",
+                missing.join(", ")
+            )
+        };
+        d.insert("_note".into(), serde_json::json!(note));
     }
 }
 
@@ -843,15 +841,15 @@ pub fn build_connection_config(
         None => json!({}),
     };
     if let Some(obj) = cfg.as_object_mut() {
-        if !obj.contains_key("telemetry_topic") {
-            if let Some(v) = obj.remove("topic").or_else(|| obj.remove("telemetryTopic")) {
-                obj.insert("telemetry_topic".to_string(), v);
-            }
+        if !obj.contains_key("telemetry_topic")
+            && let Some(v) = obj.remove("topic").or_else(|| obj.remove("telemetryTopic"))
+        {
+            obj.insert("telemetry_topic".to_string(), v);
         }
-        if !obj.contains_key("command_topic") {
-            if let Some(v) = obj.remove("commandTopic") {
-                obj.insert("command_topic".to_string(), v);
-            }
+        if !obj.contains_key("command_topic")
+            && let Some(v) = obj.remove("commandTopic")
+        {
+            obj.insert("command_topic".to_string(), v);
         }
         if let Some(t) = topic.map(str::trim).filter(|s| !s.is_empty()) {
             obj.insert("telemetry_topic".to_string(), json!(t));
@@ -999,35 +997,51 @@ pub async fn create_device_with_sample(
             .and_then(|v| v.as_str())
             .or(device_id)
             .map(str::to_string);
-        if let Some(did) = created_id {
-            if let Ok(wh) = client.get(&format!("/devices/{}/webhook-url", did)).await {
-                if let Some(url) = wh
-                    .get("webhook_url")
-                    .or_else(|| wh.get("url"))
-                    .and_then(|v| v.as_str())
-                {
-                    if let Some(obj) = data.as_object_mut() {
-                        let sample_payload_str = trimmed_sample
-                            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-                            .map(|val| {
-                                if val.as_object().is_some_and(|m| m.contains_key("data")) {
-                                    val.to_string()
-                                } else {
-                                    json!({ "data": val }).to_string()
-                                }
-                            })
-                            .unwrap_or_else(|| r#"{"data":{}}"#.to_string());
-                        obj.insert("webhook_url".to_string(), json!(url));
-                        obj.insert(
-                            "curl_example".to_string(),
-                            json!(format!(
-                                "curl -X POST '{}' -H 'Content-Type: application/json' -d '{}'",
-                                url, sample_payload_str
-                            )),
-                        );
-                    }
-                    msg = format!("Device created (webhook ingest URL: {})", url);
+        if let Some(did) = created_id
+            && let Ok(wh) = client.get(&format!("/devices/{}/webhook-url", did)).await
+            && let Some(url) = wh
+                .get("webhook_url")
+                .or_else(|| wh.get("url"))
+                .and_then(|v| v.as_str())
+        {
+            if let Some(obj) = data.as_object_mut() {
+                let sample_payload_str = trimmed_sample
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                    .map(|val| {
+                        if val.as_object().is_some_and(|m| m.contains_key("data")) {
+                            val.to_string()
+                        } else {
+                            json!({ "data": val }).to_string()
+                        }
+                    })
+                    .unwrap_or_else(|| r#"{"data":{}}"#.to_string());
+                obj.insert("webhook_url".to_string(), json!(url));
+                obj.insert("metrics_ingested".to_string(), json!(0));
+                obj.insert(
+                    "curl_example".to_string(),
+                    json!(format!(
+                        "curl -X POST '{}' -H 'Content-Type: application/json' -d '{}'",
+                        url, sample_payload_str
+                    )),
+                );
+                if let Some(raw_sample) = trimmed_sample {
+                    let wm_cmd = format!(
+                        "neomind device write-metric {} --data '{}'",
+                        did, raw_sample
+                    );
+                    obj.insert("write_metric_example".to_string(), json!(&wm_cmd));
+                    msg = format!(
+                        "Device created (schema only, 0 metrics ingested yet). Push actual telemetry via `{}` or POST to {}",
+                        wm_cmd, url
+                    );
+                } else {
+                    msg = format!(
+                        "Device created (0 metrics ingested yet; webhook ingest URL: {}). Push telemetry via `neomind device write-metric {} --data '<JSON>'` or POST to webhook_url.",
+                        url, did
+                    );
                 }
+            } else {
+                msg = format!("Device created (webhook ingest URL: {})", url);
             }
         }
     }
@@ -1683,15 +1697,15 @@ fn normalize_commands_array(val: serde_json::Value) -> Vec<serde_json::Value> {
                     }
                     obj.insert("name".to_string(), id);
                 }
-                if !obj.contains_key("parameters") {
-                    if let Some(p) = obj.remove("params") {
-                        obj.insert("parameters".to_string(), p);
-                    }
+                if !obj.contains_key("parameters")
+                    && let Some(p) = obj.remove("params")
+                {
+                    obj.insert("parameters".to_string(), p);
                 }
-                if !obj.contains_key("display_name") {
-                    if let Some(n) = obj.get("name").cloned() {
-                        obj.insert("display_name".to_string(), n);
-                    }
+                if !obj.contains_key("display_name")
+                    && let Some(n) = obj.get("name").cloned()
+                {
+                    obj.insert("display_name".to_string(), n);
                 }
             }
             item
@@ -1898,10 +1912,10 @@ pub async fn update_device_type(
             "builtin_version",
             "ct_prov",
         ] {
-            if let Some(v) = cur.get(key) {
-                if !v.is_null() {
-                    obj.insert(key.to_string(), v.clone());
-                }
+            if let Some(v) = cur.get(key)
+                && !v.is_null()
+            {
+                obj.insert(key.to_string(), v.clone());
             }
         }
     }
@@ -2098,11 +2112,7 @@ pub fn extract_batch_metric_entries(
         let is_webhook_envelope = top
             .keys()
             .all(|k| matches!(k.as_str(), "data" | "timestamp" | "quality"));
-        if is_webhook_envelope {
-            inner
-        } else {
-            top
-        }
+        if is_webhook_envelope { inner } else { top }
     } else {
         top
     };
@@ -2260,11 +2270,13 @@ mod tests {
             cmd.get("payload_template").is_none(),
             "payload_template omitted: {cmd}"
         );
-        assert!(cmd["parameters"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["name"] == "text" && p["required"] == true));
+        assert!(
+            cmd["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "text" && p["required"] == true)
+        );
     }
 
     /// No validated params_example → omit shell_example (do not invent one).
@@ -2446,9 +2458,11 @@ mod tests {
         assert_eq!(out["data"]["data"]["values.image"]["page_count"], 1);
         // Multi-metric query → no per-metric point total (pagination total
         // spans all metrics and cannot be attributed).
-        assert!(out["data"]["data"]["values.image"]
-            .get("telemetry_point_total")
-            .is_none());
+        assert!(
+            out["data"]["data"]["values.image"]
+                .get("telemetry_point_total")
+                .is_none()
+        );
 
         // Numeric metric untouched.
         assert!(out["data"]["data"]["values.temperature"].is_array());
@@ -3051,7 +3065,8 @@ mod tests {
             }).to_string();
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(), body
+                body.len(),
+                body
             );
             socket.write_all(resp.as_bytes()).await.unwrap();
         });
@@ -3113,7 +3128,8 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var_os("NEOMIND_DATA_DIR");
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("NEOMIND_DATA_DIR", tmp.path());
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_DATA_DIR", tmp.path()) };
 
         // Construct a >512-byte bare base64 BMP (EK410 frame_preview_b64 shape)
         let mut bmp_bytes = vec![0u8; 600];
@@ -3159,8 +3175,10 @@ mod tests {
         );
 
         match prev {
-            Some(v) => std::env::set_var("NEOMIND_DATA_DIR", v),
-            None => std::env::remove_var("NEOMIND_DATA_DIR"),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var("NEOMIND_DATA_DIR", v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var("NEOMIND_DATA_DIR") },
         }
     }
 
@@ -3264,7 +3282,8 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var_os("NEOMIND_DATA_DIR");
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("NEOMIND_DATA_DIR", tmp.path());
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_DATA_DIR", tmp.path()) };
 
         let data_url = "data:image/png;base64,iVBORw0KGgo=";
 
@@ -3308,8 +3327,10 @@ mod tests {
         );
 
         match prev {
-            Some(v) => std::env::set_var("NEOMIND_DATA_DIR", v),
-            None => std::env::remove_var("NEOMIND_DATA_DIR"),
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            Some(v) => unsafe { std::env::set_var("NEOMIND_DATA_DIR", v) },
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            None => unsafe { std::env::remove_var("NEOMIND_DATA_DIR") },
         }
     }
 
@@ -3520,10 +3541,12 @@ mod tests {
         assert_eq!(m.len(), 2);
         assert!(m.contains_key("values.battery"));
         assert!(m.contains_key("values.image"));
-        assert!(payload["_note"]
-            .as_str()
-            .unwrap()
-            .contains("values.missing"));
+        assert!(
+            payload["_note"]
+                .as_str()
+                .unwrap()
+                .contains("values.missing")
+        );
 
         let mut all_missing = json!({
             "metrics": { "values.battery": { "value": 76 } }

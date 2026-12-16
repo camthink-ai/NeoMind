@@ -5,6 +5,6 @@
 pub mod connection_state;
 
 pub use connection_state::{
-    create_connection_metadata, ConnectionMetadata, ConnectionState, ConnectionStateRef,
-    HeartbeatState,
+    ConnectionMetadata, ConnectionState, ConnectionStateRef, HeartbeatState,
+    create_connection_metadata,
 };

@@ -444,12 +444,12 @@ mod tests {
         // remember_capability). Publish a load snapshot so classify can
         // prepare+authorize a real PreparedInvoke.
         use neomind_core::extension::{
-            begin_instance_generation, invalidate_instance_capability, CommandEffect,
-            ExtensionCommand, ExtensionCommandSnapshot, MetricDataType, ParameterDefinition,
+            CommandEffect, ExtensionCommand, ExtensionCommandSnapshot, MetricDataType,
+            ParameterDefinition, begin_instance_generation, invalidate_instance_capability,
         };
         let id = "cached-weather-ext";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let get = ExtensionCommand {
             name: "get_weather".into(),
             display_name: "Get Weather".into(),
@@ -470,7 +470,7 @@ mod tests {
             execution: None,
             ..Default::default()
         };
-        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![get], gen)
+        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![get], generation)
             .publish_capabilities()
             .unwrap();
         assert_eq!(
@@ -486,12 +486,12 @@ mod tests {
     #[test]
     fn extension_invoke_respects_published_snapshot_without_prepare() {
         use neomind_core::extension::{
-            begin_instance_generation, invalidate_instance_capability, CommandEffect,
-            ExtensionCommand, ExtensionCommandSnapshot, MetricDataType, ParameterDefinition,
+            CommandEffect, ExtensionCommand, ExtensionCommandSnapshot, MetricDataType,
+            ParameterDefinition, begin_instance_generation, invalidate_instance_capability,
         };
         let id = "snapshot-weather-ext";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let get = ExtensionCommand {
             name: "get_weather".into(),
             display_name: "Get Weather".into(),
@@ -519,7 +519,7 @@ mod tests {
             execution: None,
             ..Default::default()
         };
-        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![get, set], gen)
+        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![get, set], generation)
             .publish_capabilities()
             .unwrap();
 

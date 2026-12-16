@@ -5,10 +5,10 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use super::ToolOutput;
 use super::error::{Result, ToolError};
 use super::object_schema;
 use super::tool::{Tool, ToolCategory};
-use super::ToolOutput;
 use crate::skills;
 use crate::skills::matcher::description_intent_phrases;
 
@@ -529,8 +529,10 @@ impl Tool for SkillTool {
                 let registry_guard = self.registry.read().await;
                 let mut all: Vec<&skills::Skill> = registry_guard.list();
                 all.sort_by(|a, b| {
-                    let a_rank = usize::from(a.metadata.origin != crate::skills::types::SkillOrigin::User);
-                    let b_rank = usize::from(b.metadata.origin != crate::skills::types::SkillOrigin::User);
+                    let a_rank =
+                        usize::from(a.metadata.origin != crate::skills::types::SkillOrigin::User);
+                    let b_rank =
+                        usize::from(b.metadata.origin != crate::skills::types::SkillOrigin::User);
                     a_rank
                         .cmp(&b_rank)
                         .then_with(|| a.metadata.id.cmp(&b.metadata.id))
@@ -572,8 +574,11 @@ impl Tool for SkillTool {
                 // resolution). BM25 (IDF-weighted) rides on top of the flat
                 // signals so rare-term hits rank correctly in production.
                 let all: Vec<&skills::Skill> = registry_guard.list();
-                let corpus: Vec<String> =
-                    all.iter().copied().map(skills::matcher::searchable_text).collect();
+                let corpus: Vec<String> = all
+                    .iter()
+                    .copied()
+                    .map(skills::matcher::searchable_text)
+                    .collect();
                 let index = skills::bm25::Bm25Index::build(corpus);
                 let query_tokens = skills::bm25::tokenize(query);
 
@@ -685,9 +690,11 @@ impl Tool for SkillTool {
                 let section = match args.get("section") {
                     None | Some(Value::Null) => None,
                     Some(Value::String(section)) => Some(section.as_str()),
-                    Some(_) => return Err(ToolError::InvalidArguments(
-                        "section must be a returned reference title (string)".into()
-                    )),
+                    Some(_) => {
+                        return Err(ToolError::InvalidArguments(
+                            "section must be a returned reference title (string)".into(),
+                        ));
+                    }
                 };
                 let registry_guard = self.registry.read().await;
                 // Resolution is DETERMINISTIC and declared, never scored:
@@ -711,7 +718,8 @@ impl Tool for SkillTool {
                         section = ?section,
                         "skill_load"
                     );
-                    let mut result = skill.load_guide(section)
+                    let mut result = skill
+                        .load_guide(section)
                         .map_err(ToolError::InvalidArguments)?;
                     // Per-section dedupe only: exact `(canonical_id, section)` repeats
                     // return a lightweight ack. First load of a *different* section
@@ -753,8 +761,11 @@ impl Tool for SkillTool {
                 } else {
                     // Suggestion candidates only — scored, stably sorted, bounded.
                     let all: Vec<&skills::Skill> = registry_guard.list();
-                    let corpus: Vec<String> =
-                        all.iter().copied().map(skills::matcher::searchable_text).collect();
+                    let corpus: Vec<String> = all
+                        .iter()
+                        .copied()
+                        .map(skills::matcher::searchable_text)
+                        .collect();
                     let index = skills::bm25::Bm25Index::build(corpus);
                     let query_tokens = skills::bm25::tokenize(id);
                     let mut candidates: Vec<(&skills::Skill, f32)> = all
@@ -769,7 +780,11 @@ impl Tool for SkillTool {
                             .then_with(|| a.0.metadata.id.cmp(&b.0.metadata.id))
                     });
 
-                    let status = if candidates.is_empty() { "not_found" } else { "needs_selection" };
+                    let status = if candidates.is_empty() {
+                        "not_found"
+                    } else {
+                        "needs_selection"
+                    };
                     tracing::info!(
                         target: "neomind::skills",
                         requested = %id,
@@ -851,8 +866,9 @@ impl Tool for SkillTool {
                                 id, e
                             )));
                         }
-                        let skill = registry_guard.get(&id)
-                            .ok_or_else(|| ToolError::Execution("Skill created but not found in registry".into()))?;
+                        let skill = registry_guard.get(&id).ok_or_else(|| {
+                            ToolError::Execution("Skill created but not found in registry".into())
+                        })?;
                         let warnings = crate::skills::validate::lint_user_skill(skill);
                         let mut resp = serde_json::json!({
                             "id": skill.metadata.id,
@@ -915,13 +931,13 @@ impl Tool for SkillTool {
                 // protection at the shared layer; this also covers the older
                 // tool-level check).
                 let previous = registry_guard.get(id).cloned();
-                if let Some(skill) = &previous {
-                    if skill.metadata.origin == crate::skills::types::SkillOrigin::Builtin {
-                        return Ok(ToolOutput::error(format!(
-                            "Skill '{}' is builtin and read-only — copy it to a user skill instead",
-                            id
-                        )));
-                    }
+                if let Some(skill) = &previous
+                    && skill.metadata.origin == crate::skills::types::SkillOrigin::Builtin
+                {
+                    return Ok(ToolOutput::error(format!(
+                        "Skill '{}' is builtin and read-only — copy it to a user skill instead",
+                        id
+                    )));
                 }
                 match registry_guard.update_user_skill(id, content) {
                     Ok(()) => {
@@ -935,8 +951,9 @@ impl Tool for SkillTool {
                                 id, e
                             )));
                         }
-                        let skill = registry_guard.get(id)
-                            .ok_or_else(|| ToolError::Execution("Skill updated but not found in registry".into()))?;
+                        let skill = registry_guard.get(id).ok_or_else(|| {
+                            ToolError::Execution("Skill updated but not found in registry".into())
+                        })?;
                         let warnings = crate::skills::validate::lint_user_skill(skill);
                         let _ = TURN_LOADED_SKILLS.try_with(|tracker| tracker.invalidate_skill(id));
                         let mut resp = serde_json::json!({
@@ -971,13 +988,13 @@ impl Tool for SkillTool {
                 }
 
                 let mut registry_guard = self.registry.write().await;
-                if let Some(skill) = registry_guard.get(id) {
-                    if skill.metadata.origin == crate::skills::types::SkillOrigin::Builtin {
-                        return Ok(ToolOutput::error(format!(
-                            "Skill '{}' is builtin and read-only — copy it to a user skill instead",
-                            id
-                        )));
-                    }
+                if let Some(skill) = registry_guard.get(id)
+                    && skill.metadata.origin == crate::skills::types::SkillOrigin::Builtin
+                {
+                    return Ok(ToolOutput::error(format!(
+                        "Skill '{}' is builtin and read-only — copy it to a user skill instead",
+                        id
+                    )));
                 }
                 match registry_guard.delete_skill(id) {
                     Ok(skill) => {
@@ -994,7 +1011,10 @@ impl Tool for SkillTool {
                             "message": format!("Skill '{}' ('{}') deleted successfully", id, skill.metadata.name),
                         })))
                     }
-                    Err(e) => Ok(ToolOutput::error(format!("Failed to delete skill. Error: {}", e))),
+                    Err(e) => Ok(ToolOutput::error(format!(
+                        "Failed to delete skill. Error: {}",
+                        e
+                    ))),
                 }
             }
             _ => Err(ToolError::InvalidArguments(format!(
@@ -1226,20 +1246,24 @@ mod tests {
                 );
             }
         }
-        assert!(tool
-            .execute(serde_json::json!({"action":"load","id":"dashboard","section":"nonexistent"}))
+        assert!(
+            tool.execute(
+                serde_json::json!({"action":"load","id":"dashboard","section":"nonexistent"})
+            )
             .await
-            .is_err());
+            .is_err()
+        );
     }
 
     #[tokio::test]
     async fn invalid_section_type_is_not_silently_loaded_as_overview() {
         let tool = builtin_tool();
         for id in ["dashboard-management", "dashboard"] {
-            assert!(tool
-                .execute(serde_json::json!({"action":"load","id":id,"section":["Commands"]}))
-                .await
-                .is_err());
+            assert!(
+                tool.execute(serde_json::json!({"action":"load","id":id,"section":["Commands"]}))
+                    .await
+                    .is_err()
+            );
         }
     }
 
@@ -1611,10 +1635,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.success, "{out:?}");
-        assert!(out
-            .error
-            .unwrap_or_default()
-            .contains("existing user skill"));
+        assert!(
+            out.error
+                .unwrap_or_default()
+                .contains("existing user skill")
+        );
         let g = wtool.registry.read().await;
         assert!(g.get("user-guide-a").unwrap().body.contains("first body"));
         drop(g);
@@ -1658,11 +1683,12 @@ mod tests {
             reloaded.get("rule-management").unwrap().metadata.origin
                 == crate::skills::types::SkillOrigin::Builtin
         );
-        assert!(!dir
-            .path()
-            .join("skills")
-            .join("rule-management.md")
-            .exists());
+        assert!(
+            !dir.path()
+                .join("skills")
+                .join("rule-management.md")
+                .exists()
+        );
     }
 
     /// Startup identity validation: a user file whose frontmatter id
@@ -1784,9 +1810,11 @@ mod tests {
         .unwrap();
         assert!(sec.success);
         assert_eq!(sec.data["section"], first_section);
-        assert!(sec.data["guide"]
-            .as_str()
-            .is_some_and(|g| g.starts_with("## ")));
+        assert!(
+            sec.data["guide"]
+                .as_str()
+                .is_some_and(|g| g.starts_with("## "))
+        );
         assert!(sec.data.get("already_present").is_none());
 
         // 4) Repeating that exact `(id, section)` returns lightweight `already_present`.
@@ -1812,9 +1840,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(next_turn.data["guide"]
-            .as_str()
-            .is_some_and(|g| g.len() > 50));
+        assert!(
+            next_turn.data["guide"]
+                .as_str()
+                .is_some_and(|g| g.len() > 50)
+        );
     }
 
     /// After overview, every *first* load of a distinct section still returns
@@ -1951,10 +1981,12 @@ mod tests {
         .await
         .unwrap();
         assert!(reloaded.data.get("already_present").is_none());
-        assert!(reloaded.data["guide"]
-            .as_str()
-            .unwrap()
-            .contains("second body"));
+        assert!(
+            reloaded.data["guide"]
+                .as_str()
+                .unwrap()
+                .contains("second body")
+        );
     }
 
     #[tokio::test]
@@ -1994,8 +2026,7 @@ mod tests {
         assert_eq!(skills[0]["origin"], "user");
 
         // Update reflects new content / metadata cleanly in list & load.
-        let updated_content =
-            "---\nid: user-guide-a\nname: Guide A Updated\nsummary: Updated custom guide.\n---\n\n# A\nsecond body.";
+        let updated_content = "---\nid: user-guide-a\nname: Guide A Updated\nsummary: Updated custom guide.\n---\n\n# A\nsecond body.";
         let updated = tool
             .execute(serde_json::json!({
                 "action": "update",

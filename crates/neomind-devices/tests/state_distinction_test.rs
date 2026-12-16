@@ -8,13 +8,13 @@
 use std::sync::Arc;
 
 use neomind_core::EventBus;
+use neomind_devices::MetricValue;
 use neomind_devices::adapter::ConnectionStatus;
 use neomind_devices::registry::{
     ConnectionConfig, DeviceConfig, DeviceRegistry, DeviceTypeTemplate,
 };
 use neomind_devices::service::{DeviceService, DeviceStatus};
 use neomind_devices::telemetry::{DataPoint, TimeSeriesStorage};
-use neomind_devices::MetricValue;
 
 fn config(id: &str, last_seen: i64, offline_timeout_secs: Option<u64>) -> DeviceConfig {
     DeviceConfig {

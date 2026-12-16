@@ -1,14 +1,14 @@
 //! `config` handlers — split from the former extensions.rs monolith.
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use serde::{Deserialize, Serialize};
 
 use serde_json::json;
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::ServerState;
 use neomind_core::extension::{MetricDataType, ParameterDefinition};
@@ -127,18 +127,18 @@ fn is_secret_config_key(key: &str, parameters: Option<&[ParameterDefinition]>) -
     {
         return true;
     }
-    if let Some(params) = parameters {
-        if let Some(param) = params.iter().find(|p| p.name == key) {
-            let desc_lower = param.description.to_ascii_lowercase();
-            let display_lower = param.display_name.to_ascii_lowercase();
-            if desc_lower.contains("secret")
-                || display_lower.contains("secret")
-                || display_lower.contains("password")
-                || display_lower.contains("api key")
-                || display_lower.contains("token")
-            {
-                return true;
-            }
+    if let Some(params) = parameters
+        && let Some(param) = params.iter().find(|p| p.name == key)
+    {
+        let desc_lower = param.description.to_ascii_lowercase();
+        let display_lower = param.display_name.to_ascii_lowercase();
+        if desc_lower.contains("secret")
+            || display_lower.contains("secret")
+            || display_lower.contains("password")
+            || display_lower.contains("api key")
+            || display_lower.contains("token")
+        {
+            return true;
         }
     }
     false
@@ -585,13 +585,13 @@ fn validate_config(
                     }
                 }
                 MetricDataType::Enum { options } => {
-                    if let Some(s) = v.as_str() {
-                        if !options.contains(&s.to_string()) {
-                            return Err(format!(
-                                "Parameter '{}' must be one of: {:?}",
-                                param.name, options
-                            ));
-                        }
+                    if let Some(s) = v.as_str()
+                        && !options.contains(&s.to_string())
+                    {
+                        return Err(format!(
+                            "Parameter '{}' must be one of: {:?}",
+                            param.name, options
+                        ));
                     }
                 }
                 MetricDataType::Binary => {
@@ -607,21 +607,21 @@ fn validate_config(
 
             // Validate min/max for numeric types
             if let Some(n) = v.as_f64() {
-                if let Some(min) = param.min {
-                    if n < min {
-                        return Err(format!(
-                            "Parameter '{}' must be at least {}",
-                            param.name, min
-                        ));
-                    }
+                if let Some(min) = param.min
+                    && n < min
+                {
+                    return Err(format!(
+                        "Parameter '{}' must be at least {}",
+                        param.name, min
+                    ));
                 }
-                if let Some(max) = param.max {
-                    if n > max {
-                        return Err(format!(
-                            "Parameter '{}' must be at most {}",
-                            param.name, max
-                        ));
-                    }
+                if let Some(max) = param.max
+                    && n > max
+                {
+                    return Err(format!(
+                        "Parameter '{}' must be at most {}",
+                        param.name, max
+                    ));
                 }
             }
         }

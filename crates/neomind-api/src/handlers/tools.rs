@@ -1,11 +1,11 @@
 //! Tools API handlers for listing available AI agent tools.
 
 use axum::extract::{Path, State};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 

@@ -6,7 +6,10 @@ use futures::Stream;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use super::loop_guards::loop_break_message;
+use super::loop_guards::{
+    FAMILY_LOOP_BREAK_AFTER_FAILURES, LOOP_BREAK_AFTER_FAILURES, UNKNOWN_TOOL_FAILURE_KEY,
+    loop_break_message, loop_break_message_with_limit, unknown_tool_loop_break_message,
+};
 use super::state::*;
 use super::turn_prep::extract_tool_graph_observation;
 use super::*;
@@ -15,6 +18,16 @@ pub(super) struct ToolBatchExecuted {
     pub(super) tool_calls_to_execute: Vec<ToolCall>,
     pub(super) tool_results_executed: Vec<(usize, String, ToolExecutionResult)>,
     pub(super) pre_observed_indices: std::collections::HashSet<usize>,
+    pub(super) pre_invalidated_indices: std::collections::HashSet<usize>,
+}
+
+pub(super) fn should_defer_after_file_mutation(
+    idx: usize,
+    real_name: &str,
+    first_file_mut_idx: Option<usize>,
+) -> bool {
+    first_file_mut_idx
+        .is_some_and(|m| idx > m && matches!(real_name, "shell" | "task" | "file_read"))
 }
 
 pub(super) enum ToolBatchOutcome {
@@ -308,23 +321,39 @@ pub(super) fn run_tool_batch<'a>(
                     serde_json::Value,
                     Option<crate::toolkit::tool::ToolOutput>,
                 );
-                // Split same-batch prerequisite reads before Gate-3-dependent writes when a batch
-                // contains both (e.g. `device get X --commands` alongside `device control X ...`)
-                // so Wave 2 evaluates Gate 3 against Wave 1's fresh blackboard facts.
+                // Split same-batch prerequisite reads before Gate-3-dependent writes AND split
+                // trailing verification/shell/task/file_read calls behind an earlier
+                // file_write/file_edit so Wave 2 runs against the updated disk state and
+                // cleared PreferKnown/failed-shell strikes.
+                let first_file_mut_idx = tool_inputs.iter().find_map(|item| {
+                    matches!(
+                        crate::tools::resolve_tool_name(&item.1).as_str(),
+                        "file_write" | "file_edit"
+                    )
+                    .then_some(item.0)
+                });
+                let tg_enabled = crate::tool_graph::is_enabled();
                 let waves: Vec<Vec<ToolWaveItem>> =
-                    if crate::tool_graph::is_enabled() && tool_inputs.len() > 1 {
+                    if tool_inputs.len() > 1 {
                         let mut wave1 = Vec::new();
                         let mut wave2 = Vec::new();
                         for item in tool_inputs {
-                            if crate::tool_graph::check_precondition_gate(
-                                &item.1,
-                                &item.2,
-                                &rt.tool_graph_bb,
-                                rt.intent_tier,
-                                &rt.user_message,
-                            )
-                            .is_some()
-                            {
+                            let real_name = crate::tools::resolve_tool_name(&item.1);
+                            let defer_after_edit = should_defer_after_file_mutation(
+                                item.0,
+                                &real_name,
+                                first_file_mut_idx,
+                            );
+                            let defer_by_tg = tg_enabled
+                                && crate::tool_graph::check_precondition_gate(
+                                    &item.1,
+                                    &item.2,
+                                    &rt.tool_graph_bb,
+                                    rt.intent_tier,
+                                    &rt.user_message,
+                                )
+                                .is_some();
+                            if defer_after_edit || defer_by_tg {
                                 wave2.push(item);
                             } else {
                                 wave1.push(item);
@@ -344,6 +373,8 @@ pub(super) fn run_tool_batch<'a>(
                 let mut tool_results_executed = Vec::new();
                 let mut pre_observed_indices: std::collections::HashSet<usize> =
                     std::collections::HashSet::new();
+                let mut pre_invalidated_indices: std::collections::HashSet<usize> =
+                    std::collections::HashSet::new();
 
                 let unverified_edits_snapshot = rt.consecutive_unverified_image_edits;
                 let last_edited_snapshot = rt.last_turn_edited_url.clone();
@@ -359,11 +390,14 @@ pub(super) fn run_tool_batch<'a>(
                 let session_prefers_chinese_for_waves = rt.session_prefers_chinese;
                 let intent_tier_for_waves = rt.intent_tier;
                 let guide_recovery_for_waves = rt.guide_recovery_this_round;
+                let current_round = rt.tool_iteration_count + 1;
                 for (wave_idx, wave_inputs) in waves.into_iter().enumerate() {
                     let tools_for_waves = tools_for_waves.clone();
+                    let (live_tx, mut live_rx) =
+                        tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
 
                     let tg_bb_for_tools = std::sync::Arc::new(rt.tool_graph_bb.clone());
-                    let tool_futures = futures::stream::iter(wave_inputs.into_iter().map(|(i, name, arguments, cached_read)| {
+                    let wave_futs: Vec<_> = wave_inputs.into_iter().map(|(i, name, arguments, cached_read)| {
                     let tools_clone = tools_for_waves.clone();
                     let cache_clone = cache.clone();
                     let reuse_map = reuse_map.clone();
@@ -381,65 +415,88 @@ pub(super) fn run_tool_batch<'a>(
                     let tg_user_msg = tg_user_msg_for_tools.clone();
                     let last_edited_for_cap = last_edited_snapshot.clone();
                     let orig_source_for_cap = orig_source_snapshot.clone();
+                    let live_tx_item = live_tx.clone();
 
                     async move {
-                        // `$cached:` read-back: served from the cache in
-                        // full — no registry execution, no reuse bookkeeping.
-                        if let Some(output) = cached_read {
-                            return (
+                        let call_id = format!("tc-{}-{}", current_round, i);
+                        let started_at_ms =
+                            chrono::Utc::now().timestamp_millis().max(0) as u64;
+                        let started_inst = std::time::Instant::now();
+                        {
+                            let mut display_args = arguments.clone();
+                            crate::agent::task_continuity::strip_host_prepared_from_arguments(
+                                &mut display_args,
+                            );
+                            crate::agent::task_continuity::strip_new_operation_flag(
+                                &mut display_args,
+                            );
+                            let _ = live_tx_item.send(AgentEvent::tool_call_start_with_id(
+                                &name,
+                                display_args,
+                                current_round,
+                                call_id.clone(),
+                                started_at_ms,
+                            ));
+                        }
+                        let finish = |arguments, result, operation_id| {
+                            (
                                 i,
                                 name.clone(),
                                 ToolExecutionResult {
                                     _name: name.clone(),
                                     arguments,
-                                    result: Ok(output),
-                                    operation_id: None,
+                                    result,
+                                    operation_id,
+                                    call_id: call_id.clone(),
+                                    duration_ms: started_inst.elapsed().as_millis() as u64,
+                                    start_emitted: true,
                                 },
-                            );
+                            )
+                        };
+                        let with_call_meta = |mut res: ToolExecutionResult| {
+                            res.call_id = call_id.clone();
+                            res.duration_ms = started_inst.elapsed().as_millis() as u64;
+                            res.start_emitted = true;
+                            (i, name.clone(), res)
+                        };
+
+                        // `$cached:` read-back: served from the cache in
+                        // full — no registry execution, no reuse bookkeeping.
+                        if let Some(output) = cached_read {
+                            return finish(arguments, Ok(output), None);
                         }
                         // Enforce the request-scoped exclusion even for a model
                         // that emits an unadvertised tool in plain JSON.
                         if guide_recovery_for_waves
                             && crate::tools::resolve_tool_name(&name) == "skill"
                         {
-                            return (
-                                i,
-                                name.clone(),
-                                ToolExecutionResult {
-                                    _name: name.clone(),
-                                    arguments: arguments.clone(),
-                                    result: Err(crate::toolkit::ToolError::Execution(
-                                        "The skill tool is unavailable for this recovery request. Use another available capability or answer honestly.".to_string()
-                                    )),
-                                    operation_id: None,
-                                },
+                            return finish(
+                                arguments,
+                                Err(crate::toolkit::ToolError::Execution(
+                                    "The skill tool is unavailable for this recovery request. Use another available capability or answer honestly.".to_string()
+                                )),
+                                None,
                             );
                         }
                         // Shared shell deny-list gate (blocks catastrophic commands).
                         if let Some(blocked) = shell_policy_block(&name, &arguments) {
-                            return (i, name.clone(), blocked);
+                            return with_call_meta(blocked);
                         }
                         // Gate 3: Tool Graph precondition & host-safety gate.
-                        if crate::tool_graph::is_enabled() {
-                            if let Some(msg) = crate::tool_graph::check_precondition_gate(
+                        if crate::tool_graph::is_enabled()
+                            && let Some(msg) = crate::tool_graph::check_precondition_gate(
                                 &name,
                                 &arguments,
                                 &tg_bb,
                                 intent_tier_for_waves,
                                 &tg_user_msg,
                             ) {
-                                return (
-                                    i,
-                                    name.clone(),
-                                    ToolExecutionResult {
-                                        _name: name.clone(),
-                                        arguments: arguments.clone(),
-                                        result: Err(crate::toolkit::error::ToolError::Execution(msg)),
-                                        operation_id: None,
-                                    },
+                                return finish(
+                                    arguments,
+                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                    None,
                                 );
                             }
-                        }
                         // Pre-execution display_url source check: block target self-preview
                         // when recent user messages name a different source device.
                         if let Some(blocked) = super::super::tool_exec::display_url_source_block(
@@ -447,7 +504,7 @@ pub(super) fn run_tool_batch<'a>(
                             &arguments,
                             &recent_user_messages,
                         ) {
-                            return (i, name.clone(), blocked);
+                            return with_call_meta(blocked);
                         }
                         // Pre-execution bulk-delete confirmation guardrail:
                         // 1) Behavior-based batch block (zero keywords needed when >= 2 targets)
@@ -468,25 +525,22 @@ pub(super) fn run_tool_batch<'a>(
                                             .last()
                                             .map(String::as_str)
                                             .unwrap_or("");
-                                        return (
-                                            i,
-                                            name.clone(),
+                                        return with_call_meta(
                                             super::super::tool_exec::bulk_delete_block_result(
                                                 &name, &arguments, latest, &domain, targets,
                                             ),
                                         );
                                     }
-                                    if !confirmed_bulk_domains.contains(&domain) {
-                                        if let Some(blocked) =
+                                    if !confirmed_bulk_domains.contains(&domain)
+                                        && let Some(blocked) =
                                             super::super::tool_exec::bulk_delete_confirmation_block(
                                                 &name,
                                                 &arguments,
                                                 &recent_user_messages,
                                             )
                                         {
-                                            return (i, name.clone(), blocked);
+                                            return with_call_meta(blocked);
                                         }
-                                    }
                                 }
                             }
                         }
@@ -504,24 +558,33 @@ pub(super) fn run_tool_batch<'a>(
                         //     failure circuit breaker without preempting PreferKnown.
                         // =========================================================
                         let real_name = crate::tools::resolve_tool_name(&name);
+                        let is_unregistered_tool = tools_clone.get(&real_name).is_none()
+                            && neomind_core::extension::parse_extension_tool_name(&real_name)
+                                .is_none();
                         let canonical_sig =
                             super::super::intent::canonical_tool_call_fingerprint(&name, &arguments);
-                        // Failure breaker may collapse transform --code churn
-                        // (see failure_circuit_fingerprint); PreferKnown /
-                        // reuse / progress tracking keep full canonical_sig.
+                        // Failure breaker distinguishes exact identical retries
+                        // (limit = 2) from payload-churn retries within a wedge
+                        // family (`failure_sig != canonical_sig`, limit = 4),
+                        // and breaks unknown-tool hallucinations across ANY bogus
+                        // names via shared `UNKNOWN_TOOL_FAILURE_KEY` (limit = 2).
                         let failure_sig =
                             super::super::intent::failure_circuit_fingerprint(&name, &arguments);
+                        let family_failure_key: Option<String> = if is_unregistered_tool {
+                            Some(UNKNOWN_TOOL_FAILURE_KEY.to_string())
+                        } else {
+                            (failure_sig != canonical_sig).then(|| format!("family:{failure_sig}"))
+                        };
 
                         // Layer 1a: identical-call reuse for deterministic tools.
                         // Checked before the write gate so a same-turn
                         // image_edit/vision re-call keeps the `_reused` marker
                         // instead of short-circuiting on PreferKnown.
                         let reusable = REUSABLE_TOOLS.contains(&real_name.as_str());
-                        if reusable {
-                            if let Some(prev) =
+                        if reusable
+                            && let Some(prev) =
                                 reuse_map.lock().unwrap().get(&canonical_sig).cloned()
-                            {
-                                if let Ok(mut v) =
+                                && let Ok(mut v) =
                                     serde_json::from_str::<serde_json::Value>(&prev)
                                 {
                                     if let Some(obj) = v.as_object_mut() {
@@ -536,21 +599,12 @@ pub(super) fn run_tool_batch<'a>(
                                         tool = %name,
                                         "Reusing identical tool call from earlier this turn"
                                     );
-                                    return (
-                                        i,
-                                        name.clone(),
-                                        ToolExecutionResult {
-                                            _name: name.clone(),
-                                            arguments: arguments.clone(),
-                                            result: Ok(
-                                                crate::toolkit::tool::ToolOutput::success(v),
-                                            ),
-                                            operation_id: None,
-                                        },
+                                    return finish(
+                                        arguments,
+                                        Ok(crate::toolkit::tool::ToolOutput::success(v)),
+                                        None,
                                     );
                                 }
-                            }
-                        }
 
                         if real_name == "image_edit" && unverified_edits_snapshot >= 3 {
                             let latest_ref = last_edited_for_cap
@@ -566,15 +620,10 @@ pub(super) fn run_tool_batch<'a>(
                             if let Some(orig) = orig_source_for_cap.as_deref() {
                                 msg.push_str(&format!(" Clean original image: {orig}."));
                             }
-                            return (
-                                i,
-                                name.clone(),
-                                ToolExecutionResult {
-                                    _name: name.clone(),
-                                    arguments: arguments.clone(),
-                                    result: Err(crate::toolkit::error::ToolError::Execution(msg)),
-                                    operation_id: None,
-                                },
+                            return finish(
+                                arguments,
+                                Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                None,
                             );
                         }
 
@@ -587,8 +636,9 @@ pub(super) fn run_tool_batch<'a>(
                             &mut arguments,
                         );
                         let mut tracked_operation_id: Option<String> = None;
-                        if let Some(fp) =
-                            super::super::intent::mutating_write_fingerprint(&name, &arguments)
+                        if let Some(fp) = (!is_unregistered_tool)
+                            .then(|| super::super::intent::mutating_write_fingerprint(&name, &arguments))
+                            .flatten()
                         {
                             use crate::agent::task_continuity::{
                                 MutatingGateOutcome, WriteDispatch,
@@ -607,34 +657,45 @@ pub(super) fn run_tool_batch<'a>(
                                         state.task_state.dispatch_mutating_write(&fp),
                                         WriteDispatch::Execute { .. }
                                     );
-                            if !ledger_authoritative_non_exec {
-                                if let Some((failures, last_err)) =
-                                    failed_map.lock().unwrap().get(&failure_sig).cloned()
-                                {
-                                    if let Some(msg) = loop_break_message(failures, &last_err) {
-                                        drop(state);
-                                        tracing::warn!(
-                                            tool = %name,
-                                            failures,
-                                            "Loop break: identical canonical call already failed {}× this turn — refusing to re-execute",
-                                            failures
-                                        );
-                                        return (
-                                            i,
-                                            name.clone(),
-                                            ToolExecutionResult {
-                                                _name: name.clone(),
-                                                arguments: arguments.clone(),
-                                                result: Err(
-                                                    crate::toolkit::error::ToolError::Execution(
-                                                        msg,
-                                                    ),
-                                                ),
-                                                operation_id: None,
-                                            },
-                                        );
-                                    }
-                                }
+                            let loop_break_hit = {
+                                let m = failed_map.lock().unwrap();
+                                m.get(&canonical_sig)
+                                    .and_then(|(failures, last_err)| {
+                                        loop_break_message_with_limit(
+                                            *failures,
+                                            LOOP_BREAK_AFTER_FAILURES,
+                                            last_err,
+                                        )
+                                        .map(|msg| (*failures, msg))
+                                    })
+                                    .or_else(|| {
+                                        family_failure_key.as_ref().and_then(|fam_key| {
+                                            m.get(fam_key).and_then(|(failures, last_err)| {
+                                                loop_break_message_with_limit(
+                                                    *failures,
+                                                    FAMILY_LOOP_BREAK_AFTER_FAILURES,
+                                                    last_err,
+                                                )
+                                                .map(|msg| (*failures, msg))
+                                            })
+                                        })
+                                    })
+                            };
+                            if !ledger_authoritative_non_exec
+                                && let Some((failures, msg)) = loop_break_hit
+                            {
+                                drop(state);
+                                tracing::warn!(
+                                    tool = %name,
+                                    failures,
+                                    "Loop break: repeated failing call reached failure-circuit threshold ({}×) this turn — refusing to re-execute",
+                                    failures
+                                );
+                                return finish(
+                                    arguments,
+                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                    None,
+                                );
                             }
                             match state.evaluate_mutating_gate_durable(
                                 &name,
@@ -653,19 +714,12 @@ pub(super) fn run_tool_batch<'a>(
                                         fingerprint = %fp,
                                         "Concurrent lease: operation already Running — wait"
                                     );
-                                    return (
-                                        i,
-                                        name.clone(),
-                                        ToolExecutionResult {
-                                            _name: name.clone(),
-                                            arguments: arguments.clone(),
-                                            result: Ok(
-                                                crate::agent::task_continuity::in_progress_tool_output(
-                                                    &operation_id,
-                                                ),
-                                            ),
-                                            operation_id: Some(operation_id),
-                                        },
+                                    return finish(
+                                        arguments,
+                                        Ok(crate::agent::task_continuity::in_progress_tool_output(
+                                            &operation_id,
+                                        )),
+                                        Some(operation_id),
                                     );
                                 }
                                 MutatingGateOutcome::ResumeKnown {
@@ -686,11 +740,36 @@ pub(super) fn run_tool_batch<'a>(
                                         let loop_msg = {
                                             let mut m = failed_map.lock().unwrap();
                                             let entry = m
-                                                .entry(failure_sig.clone())
+                                                .entry(canonical_sig.clone())
                                                 .or_insert((0, String::new()));
                                             entry.0 += 1;
-                                            entry.1 = err_text;
-                                            loop_break_message(entry.0, &entry.1)
+                                            entry.1 = err_text.clone();
+                                            let exact_failures = entry.0;
+                                            let fam_failures =
+                                                if let Some(ref fam_key) = family_failure_key {
+                                                    let fe = m
+                                                        .entry(fam_key.clone())
+                                                        .or_insert((0, String::new()));
+                                                    fe.0 += 1;
+                                                    fe.1 = err_text.clone();
+                                                    Some(fe.0)
+                                                } else {
+                                                    None
+                                                };
+                                            loop_break_message_with_limit(
+                                                exact_failures,
+                                                LOOP_BREAK_AFTER_FAILURES + 1,
+                                                &err_text,
+                                            )
+                                            .or_else(|| {
+                                                fam_failures.and_then(|ff| {
+                                                    loop_break_message_with_limit(
+                                                        ff,
+                                                        FAMILY_LOOP_BREAK_AFTER_FAILURES,
+                                                        &err_text,
+                                                    )
+                                                })
+                                            })
                                         };
                                         if let Some(msg) = loop_msg {
                                             drop(state);
@@ -698,32 +777,16 @@ pub(super) fn run_tool_batch<'a>(
                                                 tool = %name,
                                                 "Loop break: repeated PreferKnown failed resume — stopping retry loop"
                                             );
-                                            return (
-                                                i,
-                                                name.clone(),
-                                                ToolExecutionResult {
-                                                    _name: name.clone(),
-                                                    arguments: arguments.clone(),
-                                                    result: Err(
-                                                        crate::toolkit::error::ToolError::Execution(
-                                                            msg,
-                                                        ),
-                                                    ),
-                                                    operation_id: Some(operation_id),
-                                                },
+                                            return finish(
+                                                arguments,
+                                                Err(crate::toolkit::error::ToolError::Execution(
+                                                    msg,
+                                                )),
+                                                Some(operation_id),
                                             );
                                         }
                                     }
-                                    return (
-                                        i,
-                                        name.clone(),
-                                        ToolExecutionResult {
-                                            _name: name.clone(),
-                                            arguments: arguments.clone(),
-                                            result: Ok(output),
-                                            operation_id: Some(operation_id),
-                                        },
-                                    );
+                                    return finish(arguments, Ok(output), Some(operation_id));
                                 }
                                 MutatingGateOutcome::Block { message, confirm: _ } => {
                                     tracing::info!(
@@ -731,50 +794,77 @@ pub(super) fn run_tool_batch<'a>(
                                         fingerprint = %fp,
                                         "Write gate blocked mutating tool"
                                     );
-                                    return (
-                                        i,
-                                        name.clone(),
-                                        ToolExecutionResult {
-                                            _name: name.clone(),
-                                            arguments: arguments.clone(),
-                                            result: Err(
-                                                crate::toolkit::error::ToolError::Execution(
-                                                    message,
-                                                ),
-                                            ),
-                                            operation_id: None,
-                                        },
+                                    return finish(
+                                        arguments,
+                                        Err(crate::toolkit::error::ToolError::Execution(message)),
+                                        None,
                                     );
                                 }
                             }
                         } else {
-                            // Read-only call: apply consecutive real-failure
-                            // circuit breaker on the failure-circuit fingerprint.
-                            if let Some((failures, last_err)) =
-                                failed_map.lock().unwrap().get(&failure_sig).cloned()
-                            {
-                                if let Some(msg) = loop_break_message(failures, &last_err) {
-                                    tracing::warn!(
-                                        tool = %name,
-                                        failures,
-                                        "Loop break: identical canonical call already failed {}× this turn — refusing to re-execute",
-                                        failures
-                                    );
-                                    return (
-                                        i,
-                                        name.clone(),
-                                        ToolExecutionResult {
-                                            _name: name.clone(),
-                                            arguments: arguments.clone(),
-                                            result: Err(
-                                                crate::toolkit::error::ToolError::Execution(
-                                                    msg,
-                                                ),
-                                            ),
-                                            operation_id: None,
-                                        },
-                                    );
-                                }
+                            // Read-only or unregistered tool: apply consecutive
+                            // real-failure circuit breaker (exact identical = 2,
+                            // family = 4, unknown-tool family = 2).
+                            let family_limit = if is_unregistered_tool {
+                                LOOP_BREAK_AFTER_FAILURES
+                            } else {
+                                FAMILY_LOOP_BREAK_AFTER_FAILURES
+                            };
+                            let registered_tools = if is_unregistered_tool {
+                                tools_clone.list()
+                            } else {
+                                Vec::new()
+                            };
+                            let ro_break_hit = {
+                                let m = failed_map.lock().unwrap();
+                                m.get(&canonical_sig)
+                                    .and_then(|(failures, last_err)| {
+                                        if is_unregistered_tool {
+                                            unknown_tool_loop_break_message(
+                                                *failures,
+                                                LOOP_BREAK_AFTER_FAILURES,
+                                                &name,
+                                                &registered_tools,
+                                            )
+                                        } else {
+                                            loop_break_message(*failures, last_err)
+                                        }
+                                        .map(|msg| (*failures, msg))
+                                    })
+                                    .or_else(|| {
+                                        family_failure_key.as_ref().and_then(|fam_key| {
+                                            m.get(fam_key).and_then(|(failures, last_err)| {
+                                                if is_unregistered_tool {
+                                                    unknown_tool_loop_break_message(
+                                                        *failures,
+                                                        family_limit,
+                                                        &name,
+                                                        &registered_tools,
+                                                    )
+                                                } else {
+                                                    loop_break_message_with_limit(
+                                                        *failures,
+                                                        family_limit,
+                                                        last_err,
+                                                    )
+                                                }
+                                                .map(|msg| (*failures, msg))
+                                            })
+                                        })
+                                    })
+                            };
+                            if let Some((failures, msg)) = ro_break_hit {
+                                tracing::warn!(
+                                    tool = %name,
+                                    failures,
+                                    "Loop break: repeated failing call reached failure-circuit threshold ({}×) this turn — refusing to re-execute",
+                                    failures
+                                );
+                                return finish(
+                                    arguments,
+                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                    None,
+                                );
                             }
                         }
                         if real_name == "web_search" {
@@ -792,17 +882,10 @@ pub(super) fn run_tool_batch<'a>(
                                     query = %ws_query,
                                     "web_search circuit breaker refused execution"
                                 );
-                                return (
-                                    i,
-                                    name.clone(),
-                                    ToolExecutionResult {
-                                        _name: name.clone(),
-                                        arguments: arguments.clone(),
-                                        result: Err(crate::toolkit::error::ToolError::Execution(
-                                            msg,
-                                        )),
-                                        operation_id: None,
-                                    },
+                                return finish(
+                                    arguments,
+                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                    None,
                                 );
                             }
                         }
@@ -810,13 +893,30 @@ pub(super) fn run_tool_batch<'a>(
                         crate::agent::task_continuity::strip_new_operation_flag(
                             &mut exec_args,
                         );
-                        let exec_fut = crate::toolkit::skill_tool::with_turn_loaded_skills(
-                            turn_loaded_skills,
-                            execute_tool_with_retry(
-                                &tools_clone,
-                                &cache_clone,
-                                &name,
-                                exec_args,
+                        let live_sink: crate::toolkit::shell::LiveOutputCallback = {
+                            let tx_sink = live_tx_item.clone();
+                            let tool_name = name.clone();
+                            let cid = call_id.clone();
+                            std::sync::Arc::new(move |stream: &str, chunk: &str| {
+                                let _ = tx_sink.send(AgentEvent::tool_output_delta(
+                                    cid.clone(),
+                                    tool_name.clone(),
+                                    stream,
+                                    chunk,
+                                    Some(current_round),
+                                ));
+                            })
+                        };
+                        let exec_fut = crate::toolkit::shell::with_live_output_sink(
+                            live_sink,
+                            crate::toolkit::skill_tool::with_turn_loaded_skills(
+                                turn_loaded_skills,
+                                execute_tool_with_retry(
+                                    &tools_clone,
+                                    &cache_clone,
+                                    &name,
+                                    exec_args,
+                                ),
                             ),
                         );
                         let result = if let Some(ref mut rx) = tool_interrupt_rx {
@@ -876,7 +976,10 @@ pub(super) fn run_tool_batch<'a>(
                                         // strikes (whereas an identical file_write no-op must not).
                                         m.clear();
                                     } else if !is_identical_noop {
-                                        m.remove(&failure_sig);
+                                        m.remove(&canonical_sig);
+                                        if let Some(ref fam_key) = family_failure_key {
+                                            m.remove(fam_key);
+                                        }
                                     }
                                     None
                                 }
@@ -898,37 +1001,34 @@ pub(super) fn run_tool_batch<'a>(
                             if let Some(err) = failed_now {
                                 let mut m = failed_map.lock().unwrap();
                                 let entry = m
-                                    .entry(failure_sig.clone())
+                                    .entry(canonical_sig.clone())
                                     .or_insert((0, String::new()));
                                 entry.0 += 1;
-                                entry.1 = err;
+                                entry.1 = err.clone();
+                                if let Some(ref fam_key) = family_failure_key {
+                                    let fe = m
+                                        .entry(fam_key.clone())
+                                        .or_insert((0, String::new()));
+                                    fe.0 += 1;
+                                    fe.1 = err;
+                                }
                             }
                         }
-                        if reusable {
-                            if let Ok(out) = &result {
-                                if crate::toolkit::tool::effective_success(&real_name, out) {
-                                    if let Ok(data_str) = serde_json::to_string(&out.data) {
+                        if reusable
+                            && let Ok(out) = &result
+                                && crate::toolkit::tool::effective_success(&real_name, out)
+                                    && let Ok(data_str) = serde_json::to_string(&out.data) {
                                         reuse_map
                                             .lock()
                                             .unwrap()
                                             .insert(canonical_sig, data_str);
                                     }
-                                }
-                            }
-                        }
-                        (
-                            i,
-                            name.clone(),
-                            ToolExecutionResult {
-                                _name: name.clone(),
-                                arguments: arguments.clone(),
-                                result,
-                                operation_id: tracked_operation_id,
-                            },
-                        )
+                        finish(arguments, result, tracked_operation_id)
                     }
-                })).buffer_unordered(MAX_TOOL_CONCURRENCY);
+                }).collect();
 
+                drop(live_tx);
+                let tool_futures = futures::stream::iter(wave_futs).buffer_unordered(MAX_TOOL_CONCURRENCY);
                 // [keep-alive] Tool execution can legitimately run for minutes
                 // (extension build/install, async agent exec waits). The stream
                 // is otherwise silent during this phase — the chunk-loop
@@ -943,6 +1043,7 @@ pub(super) fn run_tool_batch<'a>(
                 // so the first heartbeat lands one interval in, not instantly.
                 tool_heartbeat.tick().await;
                 let mut batch_interrupt_rx = rt.safeguards.interrupt_signal.clone();
+                let mut live_channel_open = true;
                 let mut wave_results: Vec<_> = loop {
                     tokio::select! {
                         biased;
@@ -982,24 +1083,71 @@ pub(super) fn run_tool_batch<'a>(
                             yield PhaseItem::Done(ToolBatchOutcome::ReturnEarly);
                             return;
                         }
+                        ev = live_rx.recv(), if live_channel_open => {
+                            match ev {
+                                Some(live_ev) => {
+                                    yield PhaseItem::Event(live_ev);
+                                }
+                                None => {
+                                    live_channel_open = false;
+                                }
+                            }
+                        }
                         _ = tool_heartbeat.tick() => {
                             yield PhaseItem::Event(AgentEvent::heartbeat());
                         }
                         done = &mut collect_fut => break done,
                     }
                 };
+                while let Ok(live_ev) = live_rx.try_recv() {
+                    yield PhaseItem::Event(live_ev);
+                }
                 if total_waves > 1 && wave_idx == 0 {
                     wave_results.sort_by_key(|(i, _, _)| *i);
+                    let mut wave1_mutated_workspace = false;
+                    let tg_enabled = crate::tool_graph::is_enabled();
                     for (idx, name, execution) in &wave_results {
                         let real_name = crate::tools::resolve_tool_name(name);
-                        let mut obs_args = execution.arguments.clone();
-                        crate::agent::task_continuity::strip_host_prepared_from_arguments(
-                            &mut obs_args,
-                        );
-                        let (tg_ok, tg_stdout) =
-                            extract_tool_graph_observation(&real_name, &execution.result);
-                        rt.tool_graph_bb.observe_tool_result(name, &obs_args, tg_ok, &tg_stdout);
-                        pre_observed_indices.insert(*idx);
+                        if tg_enabled {
+                            let mut obs_args = execution.arguments.clone();
+                            crate::agent::task_continuity::strip_host_prepared_from_arguments(
+                                &mut obs_args,
+                            );
+                            let (tg_ok, tg_stdout) =
+                                extract_tool_graph_observation(&real_name, &execution.result);
+                            rt.tool_graph_bb.observe_tool_result(name, &obs_args, tg_ok, &tg_stdout);
+                            pre_observed_indices.insert(*idx);
+                        }
+                        if matches!(real_name.as_str(), "file_write" | "file_edit")
+                            && matches!(
+                                &execution.result,
+                                Ok(out)
+                                    if crate::toolkit::tool::effective_success(&real_name, out)
+                                        && out.data.get("identical").and_then(|v| v.as_bool()) != Some(true)
+                            )
+                        {
+                            pre_invalidated_indices.insert(*idx);
+                            wave1_mutated_workspace = true;
+                        }
+                    }
+                    if wave1_mutated_workspace {
+                        {
+                            let mut state = rt.internal_state.write().await;
+                            state.task_state.invalidate_failed_shell_operations();
+                            state
+                                .task_state
+                                .invalidate_succeeded_workspace_shell_operations();
+                        }
+                        rt.failed_tool_signatures
+                            .lock()
+                            .unwrap()
+                            .retain(|k, _| !super::tool_commit::is_workspace_shell_failure_key(k));
+                        if let Some(shell) = rt.tools.get("shell").and_then(|t| {
+                            t.try_as_any()
+                                .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                        }) {
+                            shell.mark_workspace_modified();
+                        }
                     }
                 }
                 tool_results_executed.extend(wave_results);
@@ -1035,6 +1183,7 @@ pub(super) fn run_tool_batch<'a>(
             tool_calls_to_execute,
             tool_results_executed,
             pre_observed_indices,
+            pre_invalidated_indices,
         }));
     })
 }

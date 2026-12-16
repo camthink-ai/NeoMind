@@ -201,14 +201,13 @@ impl DeviceService {
                     .collect()
             })
             .unwrap_or_default();
-        if let Some(prev) = previous_adapter_id.as_deref() {
-            if Some(prev) != input.adapter_id.as_deref()
-                && !pending_unsub.iter().any(|id| id == prev)
-            {
-                let adapters = self.adapters.read().await;
-                if adapters.contains_key(prev) {
-                    pending_unsub.push(prev.to_string());
-                }
+        if let Some(prev) = previous_adapter_id.as_deref()
+            && Some(prev) != input.adapter_id.as_deref()
+            && !pending_unsub.iter().any(|id| id == prev)
+        {
+            let adapters = self.adapters.read().await;
+            if adapters.contains_key(prev) {
+                pending_unsub.push(prev.to_string());
             }
         }
         if pending_unsub.is_empty() {
@@ -310,20 +309,23 @@ impl DeviceService {
         }
 
         for (adapter_id, adapter) in &old_to_clear {
-            if let Err(e) = adapter.unsubscribe_device(&input.device_id).await {
-                tracing::warn!(
-                    device_id = %input.device_id,
-                    adapter = %adapter_id,
-                    error = %e,
-                    "Failed to unsubscribe device from previous adapter during association bind"
-                );
-                cleanup_errors.push(format!("{adapter_id}: {e}"));
-                if !pending_unsub.iter().any(|id| id == adapter_id) {
-                    pending_unsub.push(adapter_id.clone());
+            match adapter.unsubscribe_device(&input.device_id).await {
+                Err(e) => {
+                    tracing::warn!(
+                        device_id = %input.device_id,
+                        adapter = %adapter_id,
+                        error = %e,
+                        "Failed to unsubscribe device from previous adapter during association bind"
+                    );
+                    cleanup_errors.push(format!("{adapter_id}: {e}"));
+                    if !pending_unsub.iter().any(|id| id == adapter_id) {
+                        pending_unsub.push(adapter_id.clone());
+                    }
                 }
-            } else {
-                cleared_adapter_ids.push(adapter_id.clone());
-                pending_unsub.retain(|id| id != adapter_id);
+                _ => {
+                    cleared_adapter_ids.push(adapter_id.clone());
+                    pending_unsub.retain(|id| id != adapter_id);
+                }
             }
         }
 
@@ -359,20 +361,23 @@ impl DeviceService {
             // broker topic move), drop old topic maps before rebuild.
             let already_cleared = cleared_adapter_ids.iter().any(|id| id == adapter_id);
             if !already_cleared {
-                if let Err(e) = adapter.unsubscribe_device(&input.device_id).await {
-                    tracing::warn!(
-                        device_id = %input.device_id,
-                        adapter = %adapter_id,
-                        error = %e,
-                        "Failed to clear prior subscription before association re-subscribe"
-                    );
-                    cleanup_errors.push(format!("{adapter_id}: {e}"));
-                    if !pending_unsub.iter().any(|id| id == adapter_id) {
-                        pending_unsub.push(adapter_id.clone());
+                match adapter.unsubscribe_device(&input.device_id).await {
+                    Err(e) => {
+                        tracing::warn!(
+                            device_id = %input.device_id,
+                            adapter = %adapter_id,
+                            error = %e,
+                            "Failed to clear prior subscription before association re-subscribe"
+                        );
+                        cleanup_errors.push(format!("{adapter_id}: {e}"));
+                        if !pending_unsub.iter().any(|id| id == adapter_id) {
+                            pending_unsub.push(adapter_id.clone());
+                        }
                     }
-                } else {
-                    cleared_adapter_ids.push(adapter_id.clone());
-                    pending_unsub.retain(|id| id != adapter_id);
+                    _ => {
+                        cleared_adapter_ids.push(adapter_id.clone());
+                        pending_unsub.retain(|id| id != adapter_id);
+                    }
                 }
             }
             match adapter.subscribe_device(&input.device_id).await {

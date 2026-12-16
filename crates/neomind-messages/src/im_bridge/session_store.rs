@@ -729,11 +729,13 @@ mod tests {
 
         // revoke 后再 consume 仍返回 false（不存在）。
         store.revoke_invite(&token).unwrap();
-        assert!(!store
-            .list_invites()
-            .unwrap()
-            .into_iter()
-            .any(|(t, _)| t == token.as_str()));
+        assert!(
+            !store
+                .list_invites()
+                .unwrap()
+                .into_iter()
+                .any(|(t, _)| t == token.as_str())
+        );
         assert!(!store.consume_invite(&token, "chat-3").unwrap());
     }
 
@@ -786,11 +788,13 @@ mod tests {
 
         // Consuming an expired invite returns false and removes it.
         assert!(!store.consume_invite("expired-1", "chat-1").unwrap());
-        assert!(!store
-            .list_invites()
-            .unwrap()
-            .iter()
-            .any(|(t, _)| t == "expired-1"));
+        assert!(
+            !store
+                .list_invites()
+                .unwrap()
+                .iter()
+                .any(|(t, _)| t == "expired-1")
+        );
 
         // Pruning removes remaining expired unused invites while keeping fresh ones.
         let pruned = store
@@ -871,11 +875,13 @@ mod tests {
 
         // delete 一条。
         store.delete_bridge("telegram").unwrap();
-        assert!(store
-            .list_bridges()
-            .unwrap()
-            .iter()
-            .all(|(p, _)| p != "telegram"));
+        assert!(
+            store
+                .list_bridges()
+                .unwrap()
+                .iter()
+                .all(|(p, _)| p != "telegram")
+        );
         assert_eq!(store.list_bridges().unwrap().len(), 1);
 
         // delete 不存在的 key 幂等（与 allow_remove 一致）。
@@ -938,14 +944,18 @@ mod tests {
 
         // Cross-platform consume must fail and leave the invite unconsumed.
         assert!(!store.consume_invite_for("feishu", &tg_tok, "fs-1").unwrap());
-        assert!(store
-            .consume_invite_for("telegram", &tg_tok, "tg-1")
-            .unwrap());
+        assert!(
+            store
+                .consume_invite_for("telegram", &tg_tok, "tg-1")
+                .unwrap()
+        );
 
         // Legacy invite (platform: None) is accepted on any platform.
-        assert!(store
-            .consume_invite_for("feishu", &legacy_tok, "fs-2")
-            .unwrap());
+        assert!(
+            store
+                .consume_invite_for("feishu", &legacy_tok, "fs-2")
+                .unwrap()
+        );
 
         // list_invites_for filters out other platforms' invites while retaining legacy ones.
         let fs_tok = store.create_invite_for("feishu").unwrap();

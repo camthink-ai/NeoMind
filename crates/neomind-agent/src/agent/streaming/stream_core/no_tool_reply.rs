@@ -1,7 +1,6 @@
 use super::super::dedup::deduplicate_tool_results;
 use super::super::result_format::format_tool_results;
 use super::super::thinking::cleanup_thinking_content;
-use super::super::{next_chunk_or_timeout_or_interrupt, StreamWait};
 use crate::agent::tool_parser::{is_degenerate_final_output, remove_tool_calls_from_response};
 use crate::agent::types::{AgentEvent, AgentMessage};
 use futures::Stream;
@@ -53,18 +52,23 @@ pub(super) fn run_no_tool_reply<'a>(
                     truncation_retries: rt.truncation_retries,
                     max_truncation_retries: 1,
                     foreshadow_continues: rt.foreshadow_continues,
+                    post_failure_foreshadow_continues: rt.post_failure_foreshadow_continues,
                     max_foreshadow_continues: FORESHADOW_CONTINUE_MAX,
                     consecutive_foreshadow_stalls: rt.consecutive_foreshadow_stalls,
                     forced_continue_max: FORCED_CONTINUE_MAX,
                 };
                 let cmds_for_redirect: Vec<&str> =
                     rt.recently_executed_commands.iter().map(|s| s.as_str()).collect();
+                let has_platform_mutation = rt
+                    .successful_mutations
+                    .iter()
+                    .any(|m| !super::super::intent::is_local_file_mutation_record(m));
                 let not_found_pause = crate::tool_graph::is_enabled()
                     && rt.tool_graph_bb.has_not_found()
-                    && rt.successful_mutations.is_empty();
+                    && !has_platform_mutation;
                 let ambiguous_pause = crate::tool_graph::is_enabled()
                     && rt.tool_graph_bb.ambiguous_write_turn
-                    && rt.successful_mutations.is_empty();
+                    && !has_platform_mutation;
                 let finalize_pause_allowed = ambiguous_pause || not_found_pause;
                 let native_tools = rt.llm_interface.supports_native_tools().await;
                 let policy_cfg = super::super::turn_policy::GuardPolicy {
@@ -133,6 +137,14 @@ pub(super) fn run_no_tool_reply<'a>(
                         &rt.successful_mutations,
                         &rt.all_round_tool_results,
                     );
+                let has_unverified_post_run_edit = rt.unverified_edited_file.is_some()
+                    && rt.unverified_edit_nudges == 0
+                    && !rt.no_execution_requested
+                    && !rt.greeting_input
+                    && !is_clarifying_q
+                    && !finalize_pause_allowed
+                    && !rt.last_round_had_failed_tool_call
+                    && !rt.round_is_nudge;
                 let task_view = super::super::turn_policy::TaskStateView {
                     has_active_unfinished_op: !rt.no_execution_requested
                         && !rt.greeting_input
@@ -142,6 +154,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     has_successful_mutations: !rt.successful_mutations.is_empty(),
                     any_failed_tool_call: rt.has_unrecovered_tool_failure,
                     failed_tool_calls: rt.recent_failed_tool_calls,
+                    has_unverified_post_run_edit,
                 };
                 let no_tool_obs = super::super::turn_policy::NoToolObservation {
                     is_narration_reply,
@@ -178,10 +191,19 @@ pub(super) fn run_no_tool_reply<'a>(
                     super::super::turn_policy::NextAction::ForceToolRound {
                         kind: _,
                         tool_choice,
-                        directive,
-                        reason: _,
+                        mut directive,
+                        reason,
                     } => {
+                        if reason == "unverified_post_run_edit" {
+                            rt.unverified_edit_nudges += 1;
+                            if let Some(ref edited_path) = rt.unverified_edited_file {
+                                directive = format!("[Unverified edit: {edited_path}] {directive}");
+                            }
+                        }
                         rt.foreshadow_continues += 1;
+                        if rt.has_unrecovered_tool_failure || rt.recent_failed_tool_calls > 0 {
+                            rt.post_failure_foreshadow_continues += 1;
+                        }
                         rt.consecutive_foreshadow_stalls += 1;
                         rt.narration_nudge_pending = Some(directive);
                         tracing::info!(
@@ -222,7 +244,7 @@ pub(super) fn run_no_tool_reply<'a>(
                 let label_allowed = label_allowed_from_policy;
                 let mut recovered_foreshadow_via_summary = false;
                 if post_mutation_summary_requested {
-                    let summary_base = if crate::agent::text_prefers_chinese(&rt.user_message) {
+                    let summary_base = if rt.session_prefers_chinese {
                         "工具调用阶段已结束。请严格基于上方已执行的工具结果，直接用中文简明总结已经完成的操作、关键返回数据，以及尚未验证或未完成的部分。不要承诺后续工具调用，也不要输出 JSON 或工具调用。"
                     } else {
                         "Tool execution has ended. Based strictly on the tool results already in the conversation above, concisely summarize what succeeded, the key returned data, and anything still unverified. Do NOT promise further tool calls or output JSON."
@@ -252,8 +274,7 @@ pub(super) fn run_no_tool_reply<'a>(
                         rt.safeguards.interrupt_signal.as_ref(),
                     )
                     .await
-                    {
-                        if !cleaned.trim().is_empty()
+                        && !cleaned.trim().is_empty()
                             && !is_degenerate_final_output(&cleaned)
                             && !crate::agent::is_narration_without_action(&cleaned)
                         {
@@ -271,7 +292,6 @@ pub(super) fn run_no_tool_reply<'a>(
                             rt.stream_loop_aborted = false;
                             rt.incomplete_tool_json = false;
                         }
-                    }
                 }
                 if label_allowed && !recovered_foreshadow_via_summary {
                     tracing::warn!(
@@ -279,7 +299,9 @@ pub(super) fn run_no_tool_reply<'a>(
                         foreshadow_continues = rt.foreshadow_continues,
                         "Turn ending on foreshadow without a result — appending no-result note"
                     );
-                    let note = super::super::guard::foreshadow_no_result_note(&rt.user_message);
+                    let note = super::super::guard::foreshadow_no_result_note_for_lang(
+                        rt.session_prefers_chinese,
+                    );
                     yield PhaseItem::Event(AgentEvent::system_note(note.clone()));
                     rt.turn_system_notes.push(note);
                 }
@@ -318,19 +340,28 @@ pub(super) fn run_no_tool_reply<'a>(
                     };
 
                     let deduped_results = deduplicate_tool_results(&rt.all_round_tool_results);
-                    let summary_prompt = if deduped_results.is_empty() {
-                        "The previous tool call was interrupted mid-execution. \
-                         Summarize what you were trying to do and ask the user \
-                         if they want you to continue. \
-                         Do NOT output any tool calls — give a direct text response. \
-                         Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
-                    } else {
-                        "Based on the tool execution results gathered so far, \
-                         provide a concise summary of what was accomplished. \
-                         If the task is incomplete, explain what still needs to be done \
-                         and ask the user if they want to continue. \
-                         Do NOT output any tool calls — give a direct text response. \
-                         Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
+                    let summary_prompt = match (rt.session_prefers_chinese, deduped_results.is_empty()) {
+                        (true, true) => {
+                            "上一轮输出因长度上限被中断。请用中文简洁说明你刚才准备执行的内容或当前进展，并询问用户是否继续。不要输出工具调用或内部状态标签。"
+                        }
+                        (true, false) => {
+                            "请严格基于上方已执行的工具结果，用中文简洁总结已完成的操作与关键结果；若任务尚未完成，说明剩余步骤并询问用户是否继续。不要输出工具调用或内部状态标签。"
+                        }
+                        (false, true) => {
+                            "The previous tool call was interrupted mid-execution. \
+                             Summarize what you were trying to do and ask the user \
+                             if they want you to continue. \
+                             Do NOT output any tool calls — give a direct text response. \
+                             Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
+                        }
+                        (false, false) => {
+                            "Based on the tool execution results gathered so far, \
+                             provide a concise summary of what was accomplished. \
+                             If the task is incomplete, explain what still needs to be done \
+                             and ask the user if they want to continue. \
+                             Do NOT output any tool calls — give a direct text response. \
+                             Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
+                        }
                     };
 
                     let summary_result = rt.llm_interface.chat_stream_summary_for_task(
@@ -342,61 +373,28 @@ pub(super) fn run_no_tool_reply<'a>(
 
                     match summary_result {
                         Ok(sum_stream) => {
-                            let mut summary_content = String::new();
-                            let mut emitted_transient_reset = false;
-                            let mut pending_ws = String::new();
-                            let mut loop_check_bytes = 0usize;
-                            let mut summary_loop_aborted = false;
                             let needs_transient_reset = !raw_response.is_empty()
                                 || rt.stream_loop_aborted
                                 || rt.yielded_up_to > 0;
-                            let mut pin = Box::pin(sum_stream);
-                            loop {
-                                let chunk = match next_chunk_or_timeout_or_interrupt(
-                                    &mut pin,
-                                    rt.safeguards.max_stream_duration,
-                                    rt.safeguards.interrupt_signal.as_ref(),
-                                )
-                                .await
-                                {
-                                    StreamWait::Chunk(Some(c)) => c,
-                                    StreamWait::Chunk(None) => break,
-                                    StreamWait::Interrupted => {
-                                        tracing::info!("Incomplete JSON summary interrupted by cancel signal");
-                                        break;
-                                    }
-                                };
-                                match chunk {
-                                    Ok((text, is_thinking)) => {
-                                        if !is_thinking {
-                                            summary_content.push_str(&text);
-                                            if !emitted_transient_reset {
-                                                pending_ws.push_str(&text);
-                                                if !pending_ws.trim().is_empty() {
-                                                    if needs_transient_reset {
-                                                        yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
-                                                    }
-                                                    emitted_transient_reset = true;
-                                                    yield PhaseItem::Event(AgentEvent::content(std::mem::take(&mut pending_ws)));
-                                                }
-                                            } else {
-                                                yield PhaseItem::Event(AgentEvent::content(text));
-                                            }
-                                            if summary_content.len() >= 256
-                                                && summary_content.len().saturating_sub(loop_check_bytes) >= 96
-                                            {
-                                                loop_check_bytes = summary_content.len();
-                                                if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&summary_content) {
-                                                    tracing::warn!("Mid-stream repetitive loop detected in incomplete_tool_json summary — aborting early");
-                                                    summary_loop_aborted = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::error!("Incomplete JSON summary stream error: {}", e);
-                                        break;
+                            let mut summary_content = String::new();
+                            let mut emitted_transient_reset = false;
+                            let mut summary_loop_aborted = false;
+                            let mut stream = super::final_reply::stream_filtered_summary(
+                                Box::pin(sum_stream),
+                                rt.safeguards.max_stream_duration,
+                                rt.safeguards.interrupt_signal.clone(),
+                                true,
+                                true,
+                                needs_transient_reset,
+                                "incomplete_tool_json summary",
+                            );
+                            while let Some(item) = futures::StreamExt::next(&mut stream).await {
+                                match item {
+                                    PhaseItem::Event(ev) => yield PhaseItem::Event(ev),
+                                    PhaseItem::Done(out) => {
+                                        summary_content = out.raw_content;
+                                        emitted_transient_reset = out.emitted_any;
+                                        summary_loop_aborted = out.loop_aborted;
                                     }
                                 }
                             }
@@ -496,13 +494,22 @@ pub(super) fn run_no_tool_reply<'a>(
 
                     // Build a compact history for the tool-free summary retry
                     // (keep last few messages so the prompt stays small).
-                    let retry_base = if !rt.all_round_tool_results.is_empty() {
-                        "Based on the tool execution results already in the conversation above, \
-                         provide a direct and concise final answer to the user's request. \
-                         Do NOT output any tool calls or JSON arrays — respond in plain text only."
-                    } else {
-                        "Please respond to the user's message directly and concisely in plain text. \
-                         Do NOT output any tool calls or JSON arrays."
+                    let retry_base = match (rt.session_prefers_chinese, !rt.all_round_tool_results.is_empty()) {
+                        (true, true) => {
+                            "请严格基于上方已执行的工具结果，直接用中文给出简明最终回答。不要输出工具调用或 JSON 数组。"
+                        }
+                        (true, false) => {
+                            "请直接用简明中文回复用户消息，不要输出工具调用或 JSON 数组。"
+                        }
+                        (false, true) => {
+                            "Based on the tool execution results already in the conversation above, \
+                             provide a direct and concise final answer to the user's request. \
+                             Do NOT output any tool calls or JSON arrays — respond in plain text only."
+                        }
+                        (false, false) => {
+                            "Please respond to the user's message directly and concisely in plain text. \
+                             Do NOT output any tool calls or JSON arrays."
+                        }
                     };
                     let retry_fact_block = rt.internal_state
                         .read()

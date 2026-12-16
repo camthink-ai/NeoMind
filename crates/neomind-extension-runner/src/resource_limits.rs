@@ -129,7 +129,7 @@ fn setup_unix_limits(config: &ResourceLimitsConfig) -> Result<(), ResourceLimitE
         // RLIMIT_AS and RLIMIT_DATA both return EINVAL. Skip entirely to avoid noise.
         #[cfg(not(target_os = "macos"))]
         {
-            use libc::{getrlimit, rlimit, setrlimit, RLIMIT_AS, RLIMIT_DATA};
+            use libc::{RLIMIT_AS, RLIMIT_DATA, getrlimit, rlimit, setrlimit};
 
             let soft = soft_mb * 1024 * 1024;
             let desired_hard = hard_mb * 1024 * 1024;
@@ -193,7 +193,7 @@ fn setup_unix_limits(config: &ResourceLimitsConfig) -> Result<(), ResourceLimitE
 
     // 2. Set process priority (nice level)
     if let Some(nice) = config.nice_level {
-        use libc::{setpriority, PRIO_PROCESS};
+        use libc::{PRIO_PROCESS, setpriority};
 
         info!("Setting nice level to {}", nice);
 
@@ -221,7 +221,7 @@ fn setup_unix_limits(config: &ResourceLimitsConfig) -> Result<(), ResourceLimitE
 fn set_cpu_affinity_unix(cores: &[usize]) -> Result<(), ResourceLimitError> {
     #[cfg(target_os = "linux")]
     {
-        use libc::{cpu_set_t, sched_setaffinity, CPU_SET, CPU_ZERO};
+        use libc::{CPU_SET, CPU_ZERO, cpu_set_t, sched_setaffinity};
 
         let mut cpuset: cpu_set_t = unsafe { std::mem::zeroed() };
         unsafe {

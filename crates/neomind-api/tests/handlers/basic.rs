@@ -1,8 +1,8 @@
 //! Tests for basic handlers.
 
 use axum::extract::State;
-use neomind_api::handlers::basic::*;
 use neomind_api::handlers::ServerState;
+use neomind_api::handlers::basic::*;
 
 async fn create_test_server_state() -> ServerState {
     crate::common::create_test_server_state().await
@@ -56,16 +56,20 @@ mod tests {
             status.dependencies.database && status.dependencies.llm
         );
         if !status.dependencies.llm {
-            assert!(status
-                .notes
-                .iter()
-                .any(|n| n.contains("no active LLM backend")));
+            assert!(
+                status
+                    .notes
+                    .iter()
+                    .any(|n| n.contains("no active LLM backend"))
+            );
         }
         assert!(!status.dependencies.mqtt);
-        assert!(status
-            .notes
-            .iter()
-            .any(|n| n.contains("embedded broker not present")));
+        assert!(
+            status
+                .notes
+                .iter()
+                .any(|n| n.contains("embedded broker not present"))
+        );
     }
 
     #[tokio::test]

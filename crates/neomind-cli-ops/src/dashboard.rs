@@ -1,5 +1,5 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 use serde_json::json;
 
@@ -250,15 +250,15 @@ fn normalize_data_source(ds: &mut serde_json::Value) {
         obj.entry("field".to_string()).or_insert_with(|| json!(m));
     }
     // Agent / Extension aliases
-    if !obj.contains_key("agentId") {
-        if let Some(aid) = obj.remove("agent_id") {
-            obj.insert("agentId".to_string(), aid);
-        }
+    if !obj.contains_key("agentId")
+        && let Some(aid) = obj.remove("agent_id")
+    {
+        obj.insert("agentId".to_string(), aid);
     }
-    if !obj.contains_key("extensionId") {
-        if let Some(eid) = obj.remove("extension_id") {
-            obj.insert("extensionId".to_string(), eid);
-        }
+    if !obj.contains_key("extensionId")
+        && let Some(eid) = obj.remove("extension_id")
+    {
+        obj.insert("extensionId".to_string(), eid);
     }
 }
 
@@ -267,18 +267,17 @@ fn normalize_component_obj(comp: &mut serde_json::Value) {
     let Some(obj) = comp.as_object_mut() else {
         return;
     };
-    if !obj.contains_key("type") {
-        if let Some(ct) = obj
+    if !obj.contains_key("type")
+        && let Some(ct) = obj
             .remove("component_type")
             .or_else(|| obj.remove("componentType"))
-        {
-            obj.insert("type".to_string(), ct);
-        }
+    {
+        obj.insert("type".to_string(), ct);
     }
-    if !obj.contains_key("data_source") {
-        if let Some(ds) = obj.remove("dataSource") {
-            obj.insert("data_source".to_string(), ds);
-        }
+    if !obj.contains_key("data_source")
+        && let Some(ds) = obj.remove("dataSource")
+    {
+        obj.insert("data_source".to_string(), ds);
     }
     if let Some(ds) = obj.get_mut("data_source") {
         normalize_data_source(ds);
@@ -363,12 +362,11 @@ pub fn normalize_components_array(val: serde_json::Value) -> serde_json::Value {
     for item in &mut arr {
         if let serde_json::Value::String(s) = item {
             let trimmed = s.trim();
-            if trimmed.starts_with('{') {
-                if let Ok(parsed @ serde_json::Value::Object(_)) =
+            if trimmed.starts_with('{')
+                && let Ok(parsed @ serde_json::Value::Object(_)) =
                     serde_json::from_str::<serde_json::Value>(trimmed)
-                {
-                    *item = parsed;
-                }
+            {
+                *item = parsed;
             }
         }
     }
@@ -396,10 +394,10 @@ pub fn parse_component_set_patch(raw: &str) -> Result<serde_json::Value> {
     if trimmed.starts_with('{') {
         return crate::json_arg::parse_json_arg(trimmed);
     }
-    if let Ok(v) = crate::json_arg::parse_json_arg(trimmed) {
-        if v.is_object() {
-            return Ok(v);
-        }
+    if let Ok(v) = crate::json_arg::parse_json_arg(trimmed)
+        && v.is_object()
+    {
+        return Ok(v);
     }
     if let Some((k, v)) = trimmed.split_once('=') {
         let key = k.trim();
@@ -738,7 +736,11 @@ pub async fn add_components(
     let mut msg = format!(
         "Components added (total: {}): {} — types verified, next free row: y={} (no re-fetch needed)",
         comps.len(),
-        if ids.is_empty() { "?".to_string() } else { ids.join(", ") },
+        if ids.is_empty() {
+            "?".to_string()
+        } else {
+            ids.join(", ")
+        },
         next_free_y
     );
     if !unbound.is_empty() {
@@ -801,10 +803,10 @@ pub async fn share_dashboard(
     let mut body = json!({
         "permissions": {"allow_interactive": public},
     });
-    if let Some(exp) = expires {
-        if let Some(hours) = parse_expires_in_hours(exp)? {
-            body["expires_in_hours"] = json!(hours);
-        }
+    if let Some(exp) = expires
+        && let Some(hours) = parse_expires_in_hours(exp)?
+    {
+        body["expires_in_hours"] = json!(hours);
     }
 
     let enc_id = encode_path_segment(id);
@@ -827,12 +829,11 @@ fn absolutize_share_urls(mut data: serde_json::Value, origin: &str) -> serde_jso
     };
     let origin = origin.trim_end_matches('/');
     for key in ["share_url", "snapshot_url"] {
-        if let Some(v) = obj.get_mut(key) {
-            if let Some(s) = v.as_str() {
-                if s.starts_with('/') {
-                    *v = json!(format!("{}{}", origin, s));
-                }
-            }
+        if let Some(v) = obj.get_mut(key)
+            && let Some(s) = v.as_str()
+            && s.starts_with('/')
+        {
+            *v = json!(format!("{}{}", origin, s));
         }
     }
     data
@@ -917,18 +918,16 @@ fn sanitize_slug(raw: &str) -> String {
 
 async fn resolve_device_reachable_origin(client: &ApiClient) -> String {
     let origin = client.origin_url();
-    if crate::api_client::is_loopback_base_url(&origin) {
-        if let Ok(info) = client.get("/system/network-info").await {
-            if let Some(lan_url) = info
-                .get("server_url")
-                .or_else(|| info.pointer("/data/server_url"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().trim_end_matches('/'))
-                .filter(|s| !s.is_empty() && !crate::api_client::is_loopback_base_url(s))
-            {
-                return lan_url.to_string();
-            }
-        }
+    if crate::api_client::is_loopback_base_url(&origin)
+        && let Ok(info) = client.get("/system/network-info").await
+        && let Some(lan_url) = info
+            .get("server_url")
+            .or_else(|| info.pointer("/data/server_url"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().trim_end_matches('/'))
+            .filter(|s| !s.is_empty() && !crate::api_client::is_loopback_base_url(s))
+    {
+        return lan_url.to_string();
     }
     origin
 }

@@ -319,11 +319,10 @@ impl MessageStore {
                 .open_table(MESSAGES_TABLE)
                 .map_err(|e| Error::Storage(format!("Failed to open messages table: {}", e)))?;
 
-            let result = messages_table
+            messages_table
                 .remove(id)
                 .map_err(|e| Error::Storage(format!("Failed to remove message: {}", e)))?
-                .is_some();
-            result
+                .is_some()
         };
 
         if existed {

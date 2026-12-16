@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use neomind_ai_agent::model::{AgentSpec, AgentStatus, TriggerSpec};
 use neomind_ai_agent::SubmitSource;
+use neomind_ai_agent::model::{AgentSpec, AgentStatus, TriggerSpec};
 use neomind_storage::agents::{EventFilter, WindowOutcome, WindowState};
 
 use crate::ai_agent_runtime::HostedAiAgentRuntime;
@@ -87,10 +87,10 @@ impl AgentEventBridge {
             let cooldown = effective_event_cooldown(&spec, source_type, source_id);
             {
                 let mut last = self.last_fired.lock().expect("last_fired");
-                if let Some(prev) = last.get(&spec.id) {
-                    if now - prev < cooldown {
-                        continue;
-                    }
+                if let Some(prev) = last.get(&spec.id)
+                    && now - prev < cooldown
+                {
+                    continue;
                 }
                 last.insert(spec.id.clone(), now);
             }
@@ -181,10 +181,10 @@ fn parse_event_filter(filter: &serde_json::Value) -> EventFilter {
     if filter.is_null() {
         return EventFilter::default();
     }
-    if let Some(s) = filter.as_str() {
-        if let Ok(parsed) = serde_json::from_str::<EventFilter>(s) {
-            return parsed;
-        }
+    if let Some(s) = filter.as_str()
+        && let Ok(parsed) = serde_json::from_str::<EventFilter>(s)
+    {
+        return parsed;
     }
     serde_json::from_value(filter.clone()).unwrap_or_default()
 }

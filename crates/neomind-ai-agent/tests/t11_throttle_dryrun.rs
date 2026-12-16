@@ -2,7 +2,7 @@
 
 use neomind_ai_agent::harness::build_harness;
 use neomind_ai_agent::model::ToolPolicy;
-use neomind_ai_agent::model::{daily_brief_draft, PacingPolicy};
+use neomind_ai_agent::model::{PacingPolicy, daily_brief_draft};
 use neomind_ai_agent::ports::SourceReadResult;
 use neomind_ai_agent::ports::{CapabilityClass, OperationCapability, ToolInvocation};
 use neomind_ai_agent::runner::hooks::{SafetyPolicyHook, ToolCallHook};

@@ -10,14 +10,22 @@
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use neomind_agent::memory::MemoryScheduler;
 use neomind_agent::SessionManager;
+use neomind_agent::memory::MemoryScheduler;
 use neomind_storage::{AgentStore, MarkdownMemoryStore, MemoryConfig};
 
 use crate::ai_agent_runtime::HostedAiAgentRuntime;
 
 /// Late-bound clean-slate runtime (filled after AgentStore opens).
 pub type CleanSlateHolder = Arc<RwLock<Option<Arc<HostedAiAgentRuntime>>>>;
+
+/// Real-time per-session push frame fanned out to matching WebSocket clients
+/// (background task snapshots/updates and headless idle auto-continuation streams).
+#[derive(Clone, Debug)]
+pub struct SessionPushEvent {
+    pub session_id: String,
+    pub json: String,
+}
 
 /// AI Agent state.
 ///
@@ -41,6 +49,13 @@ pub struct AgentState {
 
     /// Memory scheduler for background extraction/compression (lazy-initialized).
     pub memory_scheduler: Arc<RwLock<Option<MemoryScheduler>>>,
+
+    /// Broadcast hub for session-scoped async push frames (`bg_task_update`,
+    /// `auto_continue_start`, and headless continuation stream events).
+    pub session_push_tx: tokio::sync::broadcast::Sender<SessionPushEvent>,
+
+    /// Per-session debounce set coalescing idle auto-wake triggers within 250ms.
+    pub bg_wake_pending: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl AgentState {
@@ -51,6 +66,7 @@ impl AgentState {
         system_memory_store: Arc<MarkdownMemoryStore>,
         clean_slate: CleanSlateHolder,
     ) -> Self {
+        let (session_push_tx, _) = tokio::sync::broadcast::channel(4096);
         Self {
             session_manager,
             agent_store,
@@ -58,6 +74,8 @@ impl AgentState {
             system_memory_store,
             memory_session_handle: Arc::new(RwLock::new(None)),
             memory_scheduler: Arc::new(RwLock::new(None)),
+            session_push_tx,
+            bg_wake_pending: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         }
     }
 
@@ -105,6 +123,7 @@ impl AgentState {
     /// Create a minimal agent state (for testing).
     #[cfg(test)]
     pub fn minimal() -> Self {
+        let (session_push_tx, _) = tokio::sync::broadcast::channel(4096);
         Self {
             session_manager: Arc::new(SessionManager::memory()),
             agent_store: AgentStore::memory().unwrap(),
@@ -115,6 +134,8 @@ impl AgentState {
             )),
             memory_session_handle: Arc::new(RwLock::new(None)),
             memory_scheduler: Arc::new(RwLock::new(None)),
+            session_push_tx,
+            bg_wake_pending: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         }
     }
 }

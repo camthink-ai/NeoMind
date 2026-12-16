@@ -15,15 +15,15 @@ use neomind_ai_agent::error::{AgentError, Result as AgentResult};
 use neomind_ai_agent::input::InputPipeline;
 use neomind_ai_agent::model::{
     AgentExecutionRecord, AgentSpec, AgentSpecDraft, AgentSpecPatch, AgentStatus, CallerInput,
-    DeviceTargetRef, EffectivePlan, ExecutionStatus, InputSourceRef, RunResponse, EXECUTION_ID_KEY,
+    DeviceTargetRef, EXECUTION_ID_KEY, EffectivePlan, ExecutionStatus, InputSourceRef, RunResponse,
 };
-use neomind_ai_agent::persist::{persist_spec, DurableAgentStore};
+use neomind_ai_agent::persist::{DurableAgentStore, persist_spec};
 use neomind_ai_agent::ports::{ClockPort, NotifyPort, SourceReadPort, SystemClock};
 use neomind_ai_agent::runner::{MemoryContext, SinglePassRunner};
 use neomind_ai_agent::service::{AgentApplicationService, RunOptions};
-use neomind_ai_agent::side_effects::{deps_fresh, Notifier, SideEffectBoundary};
-use neomind_core::eventbus::EventBus;
+use neomind_ai_agent::side_effects::{Notifier, SideEffectBoundary, deps_fresh};
 use neomind_core::NeoMindEvent;
+use neomind_core::eventbus::EventBus;
 use neomind_storage::agent_store::AgentRecordStore;
 use neomind_storage::agents::ExecutionRecord as JournalExecutionRecord;
 use neomind_storage::{AgentStore, MarkdownMemoryStore};
@@ -31,7 +31,7 @@ use neomind_storage::{AgentStore, MarkdownMemoryStore};
 use crate::agent_ports::{
     HostAgentDeps, HostLlmPort, HostNotifyPort, HostSideEffectPort, HostSourceReadPort,
 };
-use crate::automation::metric_publish::{json_to_core_metric_value, VirtualMetricPublisher};
+use crate::automation::metric_publish::{VirtualMetricPublisher, json_to_core_metric_value};
 
 /// Hosted clean-slate agent runtime (service + coordinator + durable store).
 pub struct HostedAiAgentRuntime {
@@ -330,27 +330,27 @@ impl HostedAiAgentRuntime {
         let memory_context = self.load_memory_context(id);
 
         let mut emitted_started = false;
-        if let Some(bus) = &self.event_bus {
-            if let Ok(spec) = self.durable.mem.get_spec(id) {
-                let runnable = self
-                    .durable
-                    .mem
-                    .get_runtime(id)
-                    .map(|rt| !matches!(rt.status, AgentStatus::Paused | AgentStatus::Stopped))
-                    .unwrap_or(false)
-                    && !self.coordinator.state.is_in_flight(id);
-                if runnable {
-                    let _ = bus
-                        .publish(NeoMindEvent::AgentExecutionStarted {
-                            agent_id: id.to_string(),
-                            agent_name: spec.name,
-                            execution_id: execution_id.clone(),
-                            trigger_type: source.as_str().to_string(),
-                            timestamp: started_ms / 1000,
-                        })
-                        .await;
-                    emitted_started = true;
-                }
+        if let Some(bus) = &self.event_bus
+            && let Ok(spec) = self.durable.mem.get_spec(id)
+        {
+            let runnable = self
+                .durable
+                .mem
+                .get_runtime(id)
+                .map(|rt| !matches!(rt.status, AgentStatus::Paused | AgentStatus::Stopped))
+                .unwrap_or(false)
+                && !self.coordinator.state.is_in_flight(id);
+            if runnable {
+                let _ = bus
+                    .publish(NeoMindEvent::AgentExecutionStarted {
+                        agent_id: id.to_string(),
+                        agent_name: spec.name,
+                        execution_id: execution_id.clone(),
+                        trigger_type: source.as_str().to_string(),
+                        timestamp: started_ms / 1000,
+                    })
+                    .await;
+                emitted_started = true;
             }
         }
 
@@ -382,25 +382,26 @@ impl HostedAiAgentRuntime {
                 // after `emitted_started`, still broadcast a non-error completion so UI
                 // `executingAgents` / `realtimeStatus` / `agentThinking` settle immediately
                 // and refetch the authoritative `'Paused'` status without flashing `'Error'`.
-                if emitted_started && !matches!(e, AgentError::Busy) {
-                    if let Some(bus) = &self.event_bus {
-                        let now_ms = self.clock.now_ms();
-                        let is_cancelled = matches!(e, AgentError::Cancelled);
-                        let _ = bus
-                            .publish(NeoMindEvent::AgentExecutionCompleted {
-                                agent_id: id.to_string(),
-                                execution_id,
-                                success: is_cancelled,
-                                duration_ms: now_ms.saturating_sub(started_ms).max(0) as u64,
-                                error: if is_cancelled {
-                                    None
-                                } else {
-                                    Some(e.to_string())
-                                },
-                                timestamp: now_ms / 1000,
-                            })
-                            .await;
-                    }
+                if emitted_started
+                    && !matches!(e, AgentError::Busy)
+                    && let Some(bus) = &self.event_bus
+                {
+                    let now_ms = self.clock.now_ms();
+                    let is_cancelled = matches!(e, AgentError::Cancelled);
+                    let _ = bus
+                        .publish(NeoMindEvent::AgentExecutionCompleted {
+                            agent_id: id.to_string(),
+                            execution_id,
+                            success: is_cancelled,
+                            duration_ms: now_ms.saturating_sub(started_ms).max(0) as u64,
+                            error: if is_cancelled {
+                                None
+                            } else {
+                                Some(e.to_string())
+                            },
+                            timestamp: now_ms / 1000,
+                        })
+                        .await;
                 }
                 Err(e)
             }
@@ -454,52 +455,48 @@ impl HostedAiAgentRuntime {
         ctx.prior_turns =
             self.load_recent_conversation_turns(id, MAX_HISTORY_TURNS, MAX_HISTORY_CHARS);
 
-        if let Some(store) = &self.durable.store {
-            if let Ok(Some(memory)) = store.get_memory(id) {
-                let start = memory
-                    .journal
-                    .records
-                    .len()
-                    .saturating_sub(MAX_JOURNAL_ENTRIES);
-                for rec in &memory.journal.records[start..] {
-                    let ts = chrono::DateTime::from_timestamp(rec.timestamp, 0)
-                        .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
-                        .unwrap_or_else(|| rec.timestamp.to_string());
-                    let status = if rec.success { "OK" } else { "FAIL" };
-                    let outcome = truncate_chars(rec.outcome.trim(), MAX_ENTRY_CHARS);
-                    if outcome.is_empty() {
-                        continue;
-                    }
-                    let line = if rec.action_taken.trim().is_empty() {
-                        format!("[{ts}] [{status}] {outcome}")
-                    } else {
-                        let action = truncate_chars(rec.action_taken.trim(), 80);
-                        format!("[{ts}] [{status}] {outcome} (action: {action})")
-                    };
-                    ctx.journal_entries.push(line);
+        if let Some(store) = &self.durable.store
+            && let Ok(Some(memory)) = store.get_memory(id)
+        {
+            let start = memory
+                .journal
+                .records
+                .len()
+                .saturating_sub(MAX_JOURNAL_ENTRIES);
+            for rec in &memory.journal.records[start..] {
+                let ts = chrono::DateTime::from_timestamp(rec.timestamp, 0)
+                    .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                    .unwrap_or_else(|| rec.timestamp.to_string());
+                let status = if rec.success { "OK" } else { "FAIL" };
+                let outcome = truncate_chars(rec.outcome.trim(), MAX_ENTRY_CHARS);
+                if outcome.is_empty() {
+                    continue;
                 }
+                let line = if rec.action_taken.trim().is_empty() {
+                    format!("[{ts}] [{status}] {outcome}")
+                } else {
+                    let action = truncate_chars(rec.action_taken.trim(), 80);
+                    format!("[{ts}] [{status}] {outcome} (action: {action})")
+                };
+                ctx.journal_entries.push(line);
+            }
 
-                if let Some(mem_store) = &self.memory_store {
-                    for f in &memory.knowledge_files {
-                        if remaining_budget == 0 {
-                            break;
+            if let Some(mem_store) = &self.memory_store {
+                for f in &memory.knowledge_files {
+                    if remaining_budget == 0 {
+                        break;
+                    }
+                    seen_files.insert(f.name.clone());
+                    if let Ok(raw) = mem_store.read_agent_custom_file(id, &f.name) {
+                        let trimmed = raw.trim();
+                        if trimmed.is_empty() {
+                            continue;
                         }
-                        seen_files.insert(f.name.clone());
-                        if let Ok(raw) = mem_store.read_agent_custom_file(id, &f.name) {
-                            let trimmed = raw.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            let cap = remaining_budget.min(MAX_FILE_CHARS);
-                            let content = truncate_chars(trimmed, cap);
-                            remaining_budget =
-                                remaining_budget.saturating_sub(content.chars().count());
-                            ctx.knowledge_files.push((
-                                f.name.clone(),
-                                f.description.clone(),
-                                content,
-                            ));
-                        }
+                        let cap = remaining_budget.min(MAX_FILE_CHARS);
+                        let content = truncate_chars(trimmed, cap);
+                        remaining_budget = remaining_budget.saturating_sub(content.chars().count());
+                        ctx.knowledge_files
+                            .push((f.name.clone(), f.description.clone(), content));
                     }
                 }
             }
@@ -507,28 +504,26 @@ impl HostedAiAgentRuntime {
 
         // Also surface any markdown files placed directly in the agent's memory
         // directory (e.g. written by tools or API) even if not yet indexed in redb.
-        if remaining_budget > 0 {
-            if let Some(mem_store) = &self.memory_store {
-                if let Ok(files) = mem_store.list_agent_custom_files(id) {
-                    for (name, _) in files {
-                        if remaining_budget == 0 {
-                            break;
-                        }
-                        if seen_files.contains(&name) {
-                            continue;
-                        }
-                        if let Ok(raw) = mem_store.read_agent_custom_file(id, &name) {
-                            let trimmed = raw.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            let cap = remaining_budget.min(MAX_FILE_CHARS);
-                            let content = truncate_chars(trimmed, cap);
-                            remaining_budget =
-                                remaining_budget.saturating_sub(content.chars().count());
-                            ctx.knowledge_files.push((name, String::new(), content));
-                        }
+        if remaining_budget > 0
+            && let Some(mem_store) = &self.memory_store
+            && let Ok(files) = mem_store.list_agent_custom_files(id)
+        {
+            for (name, _) in files {
+                if remaining_budget == 0 {
+                    break;
+                }
+                if seen_files.contains(&name) {
+                    continue;
+                }
+                if let Ok(raw) = mem_store.read_agent_custom_file(id, &name) {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        continue;
                     }
+                    let cap = remaining_budget.min(MAX_FILE_CHARS);
+                    let content = truncate_chars(trimmed, cap);
+                    remaining_budget = remaining_budget.saturating_sub(content.chars().count());
+                    ctx.knowledge_files.push((name, String::new(), content));
                 }
             }
         }
@@ -552,21 +547,20 @@ impl HostedAiAgentRuntime {
         let mem_hist = self.durable.mem.formal_history(id);
         let mem_ids: std::collections::HashSet<&str> =
             mem_hist.iter().map(|e| e.id.as_str()).collect();
-        if mem_hist.len() < max_turns {
-            if let Some(store) = &self.durable.store {
-                if let Ok(mut rows) = store.list_formal_executions(id) {
-                    rows.sort_by_key(|r| r.finished_at);
-                    let needed = max_turns.saturating_sub(mem_hist.len());
-                    let prior: Vec<_> = rows
-                        .into_iter()
-                        .filter(|r| !mem_ids.contains(r.id.as_str()))
-                        .collect();
-                    let start = prior.len().saturating_sub(needed);
-                    for row in &prior[start..] {
-                        if let Some(turn) = turn_from_storage_row(row) {
-                            raw_turns.push(turn);
-                        }
-                    }
+        if mem_hist.len() < max_turns
+            && let Some(store) = &self.durable.store
+            && let Ok(mut rows) = store.list_formal_executions(id)
+        {
+            rows.sort_by_key(|r| r.finished_at);
+            let needed = max_turns.saturating_sub(mem_hist.len());
+            let prior: Vec<_> = rows
+                .into_iter()
+                .filter(|r| !mem_ids.contains(r.id.as_str()))
+                .collect();
+            let start = prior.len().saturating_sub(needed);
+            for row in &prior[start..] {
+                if let Some(turn) = turn_from_storage_row(row) {
+                    raw_turns.push(turn);
                 }
             }
         }
@@ -610,37 +604,36 @@ impl HostedAiAgentRuntime {
     }
 
     async fn mirror_after_run(&self, id: &str, resp: &RunResponse) -> AgentResult<()> {
-        if let Some(exec) = &resp.execution {
-            if !exec.dry_run {
-                self.durable.mirror_execution(exec)?;
-                if let Ok(rt) = self.durable.mem.get_runtime(id) {
-                    self.durable.mirror_runtime(&rt)?;
-                }
-                self.append_journal(exec);
-                if let Ok(spec) = self.durable.mem.get_spec(id) {
-                    self.publish_structured_outputs(&spec, exec).await;
-                }
-                if let Some(bus) = &self.event_bus {
-                    let duration_ms =
-                        exec.finished_at.saturating_sub(exec.started_at).max(0) as u64;
-                    let is_skipped = matches!(exec.status, ExecutionStatus::Skipped);
-                    let success = matches!(
-                        exec.status,
-                        ExecutionStatus::Completed
-                            | ExecutionStatus::Partial
-                            | ExecutionStatus::Skipped
-                    );
-                    let _ = bus
-                        .publish(NeoMindEvent::AgentExecutionCompleted {
-                            agent_id: exec.agent_id.clone(),
-                            execution_id: exec.id.clone(),
-                            success,
-                            duration_ms,
-                            error: if is_skipped { None } else { exec.error.clone() },
-                            timestamp: exec.finished_at / 1000,
-                        })
-                        .await;
-                }
+        if let Some(exec) = &resp.execution
+            && !exec.dry_run
+        {
+            self.durable.mirror_execution(exec)?;
+            if let Ok(rt) = self.durable.mem.get_runtime(id) {
+                self.durable.mirror_runtime(&rt)?;
+            }
+            self.append_journal(exec);
+            if let Ok(spec) = self.durable.mem.get_spec(id) {
+                self.publish_structured_outputs(&spec, exec).await;
+            }
+            if let Some(bus) = &self.event_bus {
+                let duration_ms = exec.finished_at.saturating_sub(exec.started_at).max(0) as u64;
+                let is_skipped = matches!(exec.status, ExecutionStatus::Skipped);
+                let success = matches!(
+                    exec.status,
+                    ExecutionStatus::Completed
+                        | ExecutionStatus::Partial
+                        | ExecutionStatus::Skipped
+                );
+                let _ = bus
+                    .publish(NeoMindEvent::AgentExecutionCompleted {
+                        agent_id: exec.agent_id.clone(),
+                        execution_id: exec.id.clone(),
+                        success,
+                        duration_ms,
+                        error: if is_skipped { None } else { exec.error.clone() },
+                        timestamp: exec.finished_at / 1000,
+                    })
+                    .await;
             }
         }
         Ok(())
@@ -800,16 +793,16 @@ impl HostedAiAgentRuntime {
                     );
                     continue;
                 };
-                if let Some(ds) = &self.device_service {
-                    if ds.get_device(&device_id).is_none() {
-                        tracing::warn!(
-                            agent_id = %spec.id,
-                            field = %field.name,
-                            device_id = %device_id,
-                            "Skipping device metric write_target: unknown device"
-                        );
-                        continue;
-                    }
+                if let Some(ds) = &self.device_service
+                    && ds.get_device(&device_id).is_none()
+                {
+                    tracing::warn!(
+                        agent_id = %spec.id,
+                        field = %field.name,
+                        device_id = %device_id,
+                        "Skipping device metric write_target: unknown device"
+                    );
+                    continue;
                 }
                 let metric_name = wt
                     .metric
@@ -963,26 +956,25 @@ fn turn_from_exec_record(
         .structured_result
         .as_ref()
         .is_some_and(|sr| !sr.as_object().is_some_and(|m| m.is_empty()));
-    if let Some(sr) = &exec.structured_result {
-        if has_structured {
-            asst_parts.push(format!("Output: {}", truncate_chars(&sr.to_string(), 240)));
-        }
+    if let Some(sr) = &exec.structured_result
+        && has_structured
+    {
+        asst_parts.push(format!("Output: {}", truncate_chars(&sr.to_string(), 240)));
     }
     // Prefer verifiable structured Output over free-form prose to minimize
     // multi-turn hallucination drift; fall back to conclusion when unstructured.
-    if !has_structured {
-        if let Some(c) = exec
+    if !has_structured
+        && let Some(c) = exec
             .conclusion
             .as_deref()
             .or(exec.brief_text.as_deref())
             .or(exec.error.as_deref())
-        {
-            let trimmed = c.trim();
-            if !trimmed.is_empty() {
-                let clean =
-                    neomind_agent::narration_guard::sanitize_repetitive_loop_for_history(trimmed);
-                asst_parts.push(format!("Result: {}", truncate_chars(&clean, 260)));
-            }
+    {
+        let trimmed = c.trim();
+        if !trimmed.is_empty() {
+            let clean =
+                neomind_agent::narration_guard::sanitize_repetitive_loop_for_history(trimmed);
+            asst_parts.push(format!("Result: {}", truncate_chars(&clean, 260)));
         }
     }
     if asst_parts.is_empty() {
@@ -1075,24 +1067,23 @@ fn turn_from_storage_row(
         .structured_result
         .as_ref()
         .is_some_and(|sr| !sr.as_object().is_some_and(|m| m.is_empty()));
-    if let Some(sr) = &row.structured_result {
-        if has_structured {
-            asst_parts.push(format!("Output: {}", truncate_chars(&sr.to_string(), 240)));
-        }
+    if let Some(sr) = &row.structured_result
+        && has_structured
+    {
+        asst_parts.push(format!("Output: {}", truncate_chars(&sr.to_string(), 240)));
     }
-    if !has_structured {
-        if let Some(c) = row
+    if !has_structured
+        && let Some(c) = row
             .conclusion
             .as_deref()
             .or(row.brief_text.as_deref())
             .or(row.error.as_deref())
-        {
-            let trimmed = c.trim();
-            if !trimmed.is_empty() {
-                let clean =
-                    neomind_agent::narration_guard::sanitize_repetitive_loop_for_history(trimmed);
-                asst_parts.push(format!("Result: {}", truncate_chars(&clean, 260)));
-            }
+    {
+        let trimmed = c.trim();
+        if !trimmed.is_empty() {
+            let clean =
+                neomind_agent::narration_guard::sanitize_repetitive_loop_for_history(trimmed);
+            asst_parts.push(format!("Result: {}", truncate_chars(&clean, 260)));
         }
     }
     if asst_parts.is_empty() {
@@ -1123,11 +1114,11 @@ mod tests {
     };
     use neomind_ai_agent::ports::FixedClock;
     use neomind_ai_agent::runner::single_pass::LOCAL_BRIEF_BACKEND;
+    use neomind_core::EventBus;
     use neomind_core::extension::system::{ExtensionCommand, ExtensionMetadata, MetricDefinition};
     use neomind_core::extension::{
         CommandEffect, CommandExecutionKind, CommandReplaySafety, Extension, ExtensionRegistry,
     };
-    use neomind_core::EventBus;
     use neomind_devices::telemetry::DataPoint;
     use neomind_devices::{DeviceRegistry, DeviceService, MetricValue, TimeSeriesStorage};
     use neomind_messages::channels::MessageChannel;
@@ -2217,9 +2208,11 @@ mod tests {
         assert!(ctx.journal_entries[0].contains("[OK]"));
         assert_eq!(ctx.knowledge_files.len(), 1);
         assert_eq!(ctx.knowledge_files[0].0, "sop");
-        assert!(ctx.knowledge_files[0]
-            .2
-            .contains("Escalate when temp > 30C."));
+        assert!(
+            ctx.knowledge_files[0]
+                .2
+                .contains("Escalate when temp > 30C.")
+        );
 
         // Second run injects memory context run-locally without mutating stored spec.
         let _ = runtime.invoke(&spec.id).await.unwrap();
@@ -2412,12 +2405,12 @@ mod tests {
                 is_virtual,
                 ..
             } = ev
+                && device_id == "device:cam-1"
+                && metric == "person_count"
             {
-                if device_id == "device:cam-1" && metric == "person_count" {
-                    assert_eq!(is_virtual, Some(true));
-                    saw_cam1_virtual = true;
-                    break;
-                }
+                assert_eq!(is_virtual, Some(true));
+                saw_cam1_virtual = true;
+                break;
             }
         }
         assert!(saw_cam1_virtual);
@@ -2710,12 +2703,16 @@ mod tests {
 
         let cmds1 = adapter.recorded();
         assert_eq!(cmds1.len(), 2, "expected 2 device commands, got {cmds1:?}");
-        assert!(cmds1
-            .iter()
-            .any(|(d, c, _)| d == "hvac-01" && c == "set_cooling"));
-        assert!(cmds1
-            .iter()
-            .any(|(d, c, _)| d == "vent-01" && c == "set_exhaust"));
+        assert!(
+            cmds1
+                .iter()
+                .any(|(d, c, _)| d == "hvac-01" && c == "set_cooling")
+        );
+        assert!(
+            cmds1
+                .iter()
+                .any(|(d, c, _)| d == "vent-01" && c == "set_exhaust")
+        );
 
         // Immediate readback without manual telemetry.flush()
         let hvac_m1 = dev_service.get_current_metrics("hvac-01").await.unwrap();
@@ -2798,8 +2795,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn waybill_ocr_12_fields_writeback_preserves_spaces_and_matches_data_push_without_self_trigger(
-    ) {
+    async fn waybill_ocr_12_fields_writeback_preserves_spaces_and_matches_data_push_without_self_trigger()
+     {
         let (mut base_deps, _, telemetry) = test_deps().await;
         let bus = Arc::new(EventBus::new());
         let mut rx = bus.subscribe();
@@ -2984,20 +2981,20 @@ mod tests {
                 is_virtual,
                 ..
             } = ev
+                && device_id == "device:20006C"
+                && metric.starts_with("virtual.ocr.")
             {
-                if device_id == "device:20006C" && metric.starts_with("virtual.ocr.") {
-                    assert_eq!(
-                        is_virtual,
-                        Some(true),
-                        "feedback guard requires is_virtual=Some(true)"
-                    );
-                    let canonical = format!("{device_id}:{metric}");
-                    assert!(
-                        push_filter.matches(&canonical),
-                        "{canonical} must match data-push filter"
-                    );
-                    virtual_events_seen.insert(metric);
-                }
+                assert_eq!(
+                    is_virtual,
+                    Some(true),
+                    "feedback guard requires is_virtual=Some(true)"
+                );
+                let canonical = format!("{device_id}:{metric}");
+                assert!(
+                    push_filter.matches(&canonical),
+                    "{canonical} must match data-push filter"
+                );
+                virtual_events_seen.insert(metric);
             }
         }
         assert_eq!(virtual_events_seen.len(), 12);

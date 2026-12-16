@@ -103,13 +103,14 @@ fn parse_frontmatter(yaml: &str) -> Result<SkillMetadata, ParseError> {
             let no_comment = strip_yaml_inline_comment(raw_item).trim();
             if current_section == "tool_target" {
                 let item = strip_matching_outer_quotes(no_comment);
-                if let Some((key, value)) = parse_kv(&item) {
-                    if key == "tool" && !value.is_empty() {
-                        tool_targets.push(ToolTarget {
-                            tool: value,
-                            actions: Vec::new(),
-                        });
-                    }
+                if let Some((key, value)) = parse_kv(&item)
+                    && key == "tool"
+                    && !value.is_empty()
+                {
+                    tool_targets.push(ToolTarget {
+                        tool: value,
+                        actions: Vec::new(),
+                    });
                 }
                 continue;
             }
@@ -318,10 +319,10 @@ fn strip_matching_outer_quotes(s: &str) -> String {
             if valid {
                 return out.trim().to_string();
             }
-        } else if let Some(inner) = t.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
-            if !inner.contains('\'') || inner.contains("''") {
-                return inner.replace("''", "'").trim().to_string();
-            }
+        } else if let Some(inner) = t.strip_prefix('\'').and_then(|r| r.strip_suffix('\''))
+            && (!inner.contains('\'') || inner.contains("''"))
+        {
+            return inner.replace("''", "'").trim().to_string();
         }
     }
     t.to_string()
@@ -351,11 +352,7 @@ fn parse_list_value(value: &str) -> Vec<String> {
             .collect()
     } else if !value.is_empty() {
         let v = strip_matching_outer_quotes(value);
-        if v.is_empty() {
-            Vec::new()
-        } else {
-            vec![v]
-        }
+        if v.is_empty() { Vec::new() } else { vec![v] }
     } else {
         Vec::new()
     }

@@ -57,9 +57,9 @@ pub use models::{
 pub use preview::to_dsl_preview;
 pub use unified_provider::UnifiedValueProvider;
 pub use validator::{
-    AlertChannelInfo, CommandInfo, DeviceInfo, MetricDataType, MetricInfo, ParameterInfo,
-    RuleValidator, ValidationContext, DEVICE_ONLINE_METRIC, DEVICE_TRANSPORT_CONNECTED_METRIC,
-    EXTENSION_ONLINE_METRIC, VIRTUAL_METRICS,
+    AlertChannelInfo, CommandInfo, DEVICE_ONLINE_METRIC, DEVICE_TRANSPORT_CONNECTED_METRIC,
+    DeviceInfo, EXTENSION_ONLINE_METRIC, MetricDataType, MetricInfo, ParameterInfo, RuleValidator,
+    VIRTUAL_METRICS, ValidationContext,
 };
 
 /// Version information

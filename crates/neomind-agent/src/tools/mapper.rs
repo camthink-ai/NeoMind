@@ -50,6 +50,7 @@ impl ToolNameMapper {
         self.register_simplified("extension", "shell");
         self.register_simplified("skill", "skill");
         self.register_simplified("shell", "shell");
+        self.register_simplified("task", "task");
         // Legacy dedicated tool names (removed from registration 2026-11-17).
         // Kept as exact self-mappings so stored operations from old sessions
         // still resolve to their own capability class instead of fuzzy-
@@ -308,22 +309,23 @@ pub fn build_cli_command(original_tool_name: &str, arguments: &Value) -> Option<
     let mut cmd = format!("neomind {} {}", original_tool_name, action);
 
     // Special case: device control takes device_id and command as positional args
-    if original_tool_name == "device" && action == "control" {
-        if let Some(id) = obj.get("device_id").and_then(|v| v.as_str()) {
-            cmd.push_str(&format!(" {}", id));
-            if let Some(command) = obj.get("command").and_then(|v| v.as_str()) {
-                cmd.push_str(&format!(" {}", command));
-            }
-            // Add remaining params as flags
-            let skip_keys = ["action", "device_id", "command"];
-            for (k, v) in obj {
-                if skip_keys.contains(&k.as_str()) {
-                    continue;
-                }
-                append_flag(&mut cmd, k, v);
-            }
-            return Some(serde_json::json!({"command": cmd}));
+    if original_tool_name == "device"
+        && action == "control"
+        && let Some(id) = obj.get("device_id").and_then(|v| v.as_str())
+    {
+        cmd.push_str(&format!(" {}", id));
+        if let Some(command) = obj.get("command").and_then(|v| v.as_str()) {
+            cmd.push_str(&format!(" {}", command));
         }
+        // Add remaining params as flags
+        let skip_keys = ["action", "device_id", "command"];
+        for (k, v) in obj {
+            if skip_keys.contains(&k.as_str()) {
+                continue;
+            }
+            append_flag(&mut cmd, k, v);
+        }
+        return Some(serde_json::json!({"command": cmd}));
     }
 
     // Generic flag assembly for remaining params (skip action — it's already positional)
@@ -707,6 +709,7 @@ mod tests {
         assert_eq!(resolved, "device");
         // Direct simplified name routes to shell
         assert_eq!(resolve_tool_name("device"), "shell");
+        assert_eq!(resolve_tool_name("task"), "task");
     }
 
     #[test]

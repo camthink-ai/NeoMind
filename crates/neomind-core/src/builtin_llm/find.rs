@@ -85,12 +85,15 @@ mod tests {
             std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let old = std::env::var("PATH").ok();
-        std::env::set_var("PATH", dir);
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("PATH", dir) };
         let found = find_llama_server();
         if let Some(o) = old {
-            std::env::set_var("PATH", o);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("PATH", o) };
         } else {
-            std::env::remove_var("PATH");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var("PATH") };
         }
         assert_eq!(
             found.unwrap().file_name().unwrap().to_string_lossy(),
@@ -102,12 +105,15 @@ mod tests {
     fn missing_returns_error() {
         let _lock = PATH_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let old = std::env::var("PATH").ok();
-        std::env::set_var("PATH", "/nonexistent-dir-for-builtin-find");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("PATH", "/nonexistent-dir-for-builtin-find") };
         let found = find_llama_server();
         if let Some(o) = old {
-            std::env::set_var("PATH", o);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("PATH", o) };
         } else {
-            std::env::remove_var("PATH");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var("PATH") };
         }
         assert!(found.is_err());
     }
@@ -121,12 +127,15 @@ mod tests {
         let fake = dir.join("neomind-rkllm-server");
         std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
         let old = std::env::var("PATH").ok();
-        std::env::set_var("PATH", &dir);
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("PATH", &dir) };
         let found = find_rknn3_server();
         if let Some(o) = old {
-            std::env::set_var("PATH", o);
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("PATH", o) };
         } else {
-            std::env::remove_var("PATH");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var("PATH") };
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(

@@ -27,6 +27,7 @@ mod turn_prep;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use loop_guards::resolve_session_prefers_chinese;
 pub(super) use turn_prep::{
     build_turn_context_and_sync_task_state, prepare_turn_history_and_budget,
 };

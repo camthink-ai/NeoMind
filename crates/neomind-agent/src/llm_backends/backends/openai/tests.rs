@@ -457,9 +457,9 @@ fn test_custom_endpoint_teaches_text_tool_calling() {
         .as_str()
         .expect("system content serializes as text");
     assert!(
-            sys.contains("Tool Calling Format (JSON)"),
-            "custom endpoints default to no native function calling — the system message must teach the JSON protocol"
-        );
+        sys.contains("Tool Calling Format (JSON)"),
+        "custom endpoints default to no native function calling — the system message must teach the JSON protocol"
+    );
     assert!(
         sys.starts_with("You are helpful.\n\n"),
         "teaching is appended after the original system prompt"
@@ -1075,8 +1075,8 @@ async fn length_finish_never_executes_partial_tool_call_and_drops_malformed_args
 
     // 3) Mid-body disconnect after streaming starts MUST NOT trigger a second HTTP request.
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicUsize, Ordering},
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -1290,9 +1290,11 @@ async fn openai_generate_stream_events_emits_structured_events_and_preserves_jso
         })
         .collect();
     assert!(text.contains("{\"a\":1}"), "JSON text dropped: {text}");
-    assert!(!events
-        .iter()
-        .any(|e| matches!(e, Ok(StreamEvent::ToolCall { .. }))));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::ToolCall { .. })))
+    );
     assert!(events.iter().any(|e| matches!(
         e,
         Ok(StreamEvent::Usage {
@@ -1300,9 +1302,11 @@ async fn openai_generate_stream_events_emits_structured_events_and_preserves_jso
             ..
         })
     )));
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, Ok(StreamEvent::Finish(FinishReason::Stop)))));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::Finish(FinishReason::Stop))))
+    );
 }
 
 #[test]
@@ -1339,4 +1343,43 @@ fn cloud_runtime_max_context_length_precedence() {
         .with_capabilities_override(true, false, true, 0);
     assert_eq!(zero_caps_rt.max_context_length(), 991_808);
     assert_eq!(zero_caps_rt.capabilities().max_context, Some(991_808));
+}
+
+#[test]
+fn build_anthropic_request_merges_consecutive_same_role_messages() {
+    let rt =
+        CloudRuntime::new(CloudConfig::anthropic("sk-test").with_model("claude-3-7-sonnet-latest"))
+            .expect("anthropic runtime builds");
+    let input = LlmInput {
+        model: None,
+        messages: vec![
+            Message::user("先启动后台任务"),
+            Message::assistant("已转入后台 t1，正在运行。"),
+            Message::assistant("In a previous turn I called the shell tool and received: ok"),
+            Message::new(
+                MessageRole::Tool,
+                Content::text("[Tool: shell returned]\n{\"exit_code\":0}"),
+            ),
+            Message::user("后台任务已完成，请汇总。"),
+        ],
+        tools: None,
+        tool_choice: None,
+        params: GenerationParams::default(),
+        stream: false,
+    };
+    let (req, _) = rt.build_anthropic_request(&input, false);
+    assert_eq!(
+        req.messages.len(),
+        3,
+        "expected user, merged assistant, merged user"
+    );
+    assert_eq!(req.messages[0].role, "user");
+    assert_eq!(req.messages[1].role, "assistant");
+    let merged_assistant = req.messages[1].content.as_str().unwrap();
+    assert!(merged_assistant.contains("已转入后台 t1"));
+    assert!(merged_assistant.contains("In a previous turn I called"));
+    assert_eq!(req.messages[2].role, "user");
+    let merged_user = req.messages[2].content.as_str().unwrap();
+    assert!(merged_user.contains("[Tool: shell returned]"));
+    assert!(merged_user.contains("后台任务已完成"));
 }

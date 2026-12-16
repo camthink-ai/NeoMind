@@ -238,15 +238,15 @@ impl VirtualMetricPublisher {
                     "Failed to store derived metric to time series storage"
                 );
             }
-            if let Some(alias) = alias_ns {
-                if let Err(e) = self.time_series.write(alias, metric, point).await {
-                    tracing::debug!(
-                        device_id = %alias,
-                        metric = %metric,
-                        error = %e,
-                        "Failed to store derived metric to alias namespace (non-critical)"
-                    );
-                }
+            if let Some(alias) = alias_ns
+                && let Err(e) = self.time_series.write(alias, metric, point).await
+            {
+                tracing::debug!(
+                    device_id = %alias,
+                    metric = %metric,
+                    error = %e,
+                    "Failed to store derived metric to alias namespace (non-critical)"
+                );
             }
         }
 

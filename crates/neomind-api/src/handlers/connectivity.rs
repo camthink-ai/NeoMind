@@ -86,23 +86,21 @@ static CONNECTIVITY_PROBE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 /// Probe host LAN, Wi-Fi, Bluetooth, and Cellular hardware availability/state with a 15s TTL cache.
 pub fn get_cached_hardware_connectivity() -> HardwareConnectivity {
     let cache = CONNECTIVITY_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
-        if let Some((cached_at, snapshot)) = guard.as_ref() {
-            if cached_at.elapsed() < CONNECTIVITY_CACHE_TTL {
-                return snapshot.clone();
-            }
-        }
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_at, snapshot)) = guard.as_ref()
+        && cached_at.elapsed() < CONNECTIVITY_CACHE_TTL
+    {
+        return snapshot.clone();
     }
 
     // Serialize cold/expired probes across concurrent requests to avoid spawning duplicate OS subprocesses.
     let probe_lock = CONNECTIVITY_PROBE_LOCK.get_or_init(|| Mutex::new(()));
     let _probe_guard = probe_lock.lock().ok();
-    if let Ok(guard) = cache.lock() {
-        if let Some((cached_at, snapshot)) = guard.as_ref() {
-            if cached_at.elapsed() < CONNECTIVITY_CACHE_TTL {
-                return snapshot.clone();
-            }
-        }
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_at, snapshot)) = guard.as_ref()
+        && cached_at.elapsed() < CONNECTIVITY_CACHE_TTL
+    {
+        return snapshot.clone();
     }
 
     let snapshot = probe_hardware_connectivity();
@@ -446,15 +444,14 @@ fn probe_macos_wifi_summary(dev: &str) -> (bool, Option<String>) {
     if let Ok(out) = std::process::Command::new("networksetup")
         .args(["-getairportnetwork", dev])
         .output()
+        && out.status.success()
     {
-        if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            if let Some(pos) = stdout.find(": ") {
-                if let Some(clean) = sanitize_ssid(&stdout[pos + 2..]) {
-                    ssid = Some(clean);
-                    link_active = true;
-                }
-            }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if let Some(pos) = stdout.find(": ")
+            && let Some(clean) = sanitize_ssid(&stdout[pos + 2..])
+        {
+            ssid = Some(clean);
+            link_active = true;
         }
     }
 
@@ -469,15 +466,13 @@ fn probe_macos_wifi_summary(dev: &str) -> (bool, Option<String>) {
                 && trimmed.to_ascii_uppercase().contains("TRUE")
             {
                 link_active = true;
-            } else if ssid.is_none() {
-                if let Some((k, v)) = trimmed.split_once(':') {
-                    if k.trim().eq_ignore_ascii_case("SSID") {
-                        if let Some(clean) = sanitize_ssid(v) {
-                            ssid = Some(clean);
-                            link_active = true;
-                        }
-                    }
-                }
+            } else if ssid.is_none()
+                && let Some((k, v)) = trimmed.split_once(':')
+                && k.trim().eq_ignore_ascii_case("SSID")
+                && let Some(clean) = sanitize_ssid(v)
+            {
+                ssid = Some(clean);
+                link_active = true;
             }
         }
     }

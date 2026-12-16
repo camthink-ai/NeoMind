@@ -550,20 +550,20 @@ impl super::ChannelFactory for EmailChannelFactory {
             .map_err(|e| Error::InvalidConfiguration(format!("Invalid from_address: {}", e)))?;
 
         let mut recipients = Vec::new();
-        if let Some(recips) = config.get("recipients") {
-            if let Some(arr) = recips.as_array() {
-                for addr in arr {
-                    if let Some(str_addr) = addr.as_str() {
-                        let trimmed = str_addr.trim();
-                        if !trimmed.is_empty() {
-                            trimmed.parse::<lettre::message::Mailbox>().map_err(|e| {
-                                Error::InvalidConfiguration(format!(
-                                    "Invalid recipient address '{}': {}",
-                                    trimmed, e
-                                ))
-                            })?;
-                            recipients.push(trimmed.to_string());
-                        }
+        if let Some(recips) = config.get("recipients")
+            && let Some(arr) = recips.as_array()
+        {
+            for addr in arr {
+                if let Some(str_addr) = addr.as_str() {
+                    let trimmed = str_addr.trim();
+                    if !trimmed.is_empty() {
+                        trimmed.parse::<lettre::message::Mailbox>().map_err(|e| {
+                            Error::InvalidConfiguration(format!(
+                                "Invalid recipient address '{}': {}",
+                                trimmed, e
+                            ))
+                        })?;
+                        recipients.push(trimmed.to_string());
                     }
                 }
             }

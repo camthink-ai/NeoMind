@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use neomind_core::{Message, MessageRole};
 
 use crate::agent::history_select::{
-    is_tool_result_message, select_messages_for_history_budget, HistorySelectReason,
+    HistorySelectReason, is_tool_result_message, select_messages_for_history_budget,
 };
 
 /// One message in a desensitized archive.
@@ -321,10 +321,7 @@ mod tests {
         vec![
             Message::user("把天气写到 EK410 屏幕"),
             Message::assistant("In a previous turn I called the shell tool with list extensions."),
-            Message::user(format!(
-                "[Tool: shell returned]\n{}",
-                "x".repeat(7925)
-            )),
+            Message::user(format!("[Tool: shell returned]\n{}", "x".repeat(7925))),
             Message::assistant("In a previous turn I called the shell tool with list devices."),
             Message::user(format!(
                 "[Tool: shell returned]\n{}\ndevice_id: EK410-01\nstatus=ok\napi_key=sk-SHOULDNEVERLEAK000000000000",
@@ -332,7 +329,9 @@ mod tests {
             )),
             Message::user("继续"),
             Message::assistant("checking"),
-            Message::user("[Tool: shell returned]\nweather ok Authorization: Bearer SECRETTOKEN123456"),
+            Message::user(
+                "[Tool: shell returned]\nweather ok Authorization: Bearer SECRETTOKEN123456",
+            ),
             Message::assistant("will render"),
         ]
     }

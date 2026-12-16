@@ -368,21 +368,27 @@ impl ImRouter {
                         .consume_invite_for(m.platform.as_str(), tok, &m.chat_id)
                     {
                         Ok(true) => {
-                            if let Err(e) =
-                                self.allow_add_entry(m.platform.as_str(), &m.chat_id).await
-                            {
-                                tracing::error!(
-                                    error = %e,
-                                    platform = %m.platform.as_str(),
-                                    chat_id = %m.chat_id,
-                                    "im allow_add_for failed during /start bind"
-                                );
-                                if let Some(b) = self.registry.get(&m.platform).await {
-                                    let _ =
-                                        b.reply(&m.chat_id, ImNotice::BindFailed.text(lang)).await;
+                            match self.allow_add_entry(m.platform.as_str(), &m.chat_id).await {
+                                Err(e) => {
+                                    tracing::error!(
+                                        error = %e,
+                                        platform = %m.platform.as_str(),
+                                        chat_id = %m.chat_id,
+                                        "im allow_add_for failed during /start bind"
+                                    );
+                                    if let Some(b) = self.registry.get(&m.platform).await {
+                                        let _ = b
+                                            .reply(&m.chat_id, ImNotice::BindFailed.text(lang))
+                                            .await;
+                                    }
                                 }
-                            } else if let Some(b) = self.registry.get(&m.platform).await {
-                                let _ = b.reply(&m.chat_id, ImNotice::BindSuccess.text(lang)).await;
+                                _ => {
+                                    if let Some(b) = self.registry.get(&m.platform).await {
+                                        let _ = b
+                                            .reply(&m.chat_id, ImNotice::BindSuccess.text(lang))
+                                            .await;
+                                    }
+                                }
                             }
                         }
                         Ok(false) => {
@@ -1576,10 +1582,12 @@ mod tests {
         )
         .await;
         assert!(res.is_ok(), "other-chat must not be starved by busy-chat");
-        assert!(bridge
-            .replies_snapshot()
-            .iter()
-            .any(|(c, t)| c == "other-chat" && t == "ok:fast"));
+        assert!(
+            bridge
+                .replies_snapshot()
+                .iter()
+                .any(|(c, t)| c == "other-chat" && t == "ok:fast")
+        );
 
         release_slow.notify_waiters();
     }

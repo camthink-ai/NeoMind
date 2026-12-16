@@ -8,7 +8,7 @@
  * - IPC communication
  * - Resource operations
  */
-use tracing::{debug, error, info, info_span, warn, Instrument, Span};
+use tracing::{Instrument, Span, debug, error, info, info_span, warn};
 
 // =============================================================================
 // Tracing Keys

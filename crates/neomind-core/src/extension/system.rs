@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 // Import from unified SDK
 pub use neomind_extension_sdk::{
+    ABI_VERSION,
     BatchCommand,
     BatchResult,
     BatchResultsVec,
@@ -63,7 +64,6 @@ pub use neomind_extension_sdk::{
     StreamClientInfo,
     StreamDataChunk,
     ValidationRule,
-    ABI_VERSION,
 };
 
 /// Type alias for dynamic extension

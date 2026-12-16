@@ -76,33 +76,34 @@ fn resolve_cached_arguments_inner(
                     // The LLM cannot reliably pass binary image data — it will copy
                     // truncated previews, output MIME types, or invent values.
                     // If we have cached image data, always prefer it over the LLM's value.
-                    if IMAGE_ARG_NAMES.contains(&k.as_str()) {
-                        if let serde_json::Value::String(ref s) = resolved_val {
-                            // Pass through valid HTTP(S) URLs and explicit file/env references
-                            let explicit_reference = v.as_str().is_some_and(|original| {
-                                let trimmed = original.trim();
-                                normalize_cached_ref(trimmed).is_some()
-                                    || trimmed.starts_with("http://")
-                                    || trimmed.starts_with("https://")
-                                    || trimmed.starts_with('/')
-                                    || trimmed.starts_with("./")
-                                    || trimmed.starts_with("$NEOMIND_IMAGES_DIR/")
-                                    || trimmed.starts_with("${NEOMIND_IMAGES_DIR}/")
-                                    || trimmed.starts_with("$NEOMIND_DATA_DIR/")
-                                    || trimmed.starts_with("${NEOMIND_DATA_DIR}/")
-                            });
-                            if !explicit_reference {
-                                if let Some((image_data, source)) = cache.get_latest_image_for_tool(tool_name) {
-                                    tracing::info!(
-                                        arg_name = %k,
-                                        original_preview = %s.chars().take(80).collect::<String>(),
-                                        source = %source,
-                                        injected_bytes = image_data.len(),
-                                        "Auto-injected cached image data (LLM cannot pass binary data)"
-                                    );
-                                    return (k.clone(), serde_json::Value::String(image_data));
-                                }
-                            }
+                    if IMAGE_ARG_NAMES.contains(&k.as_str())
+                        && let serde_json::Value::String(ref s) = resolved_val
+                    {
+                        // Pass through valid HTTP(S) URLs and explicit file/env references
+                        let explicit_reference = v.as_str().is_some_and(|original| {
+                            let trimmed = original.trim();
+                            normalize_cached_ref(trimmed).is_some()
+                                || trimmed.starts_with("http://")
+                                || trimmed.starts_with("https://")
+                                || trimmed.starts_with('/')
+                                || trimmed.starts_with("./")
+                                || trimmed.starts_with("$NEOMIND_IMAGES_DIR/")
+                                || trimmed.starts_with("${NEOMIND_IMAGES_DIR}/")
+                                || trimmed.starts_with("$NEOMIND_DATA_DIR/")
+                                || trimmed.starts_with("${NEOMIND_DATA_DIR}/")
+                        });
+                        if !explicit_reference
+                            && let Some((image_data, source)) =
+                                cache.get_latest_image_for_tool(tool_name)
+                        {
+                            tracing::info!(
+                                arg_name = %k,
+                                original_preview = %s.chars().take(80).collect::<String>(),
+                                source = %source,
+                                injected_bytes = image_data.len(),
+                                "Auto-injected cached image data (LLM cannot pass binary data)"
+                            );
+                            return (k.clone(), serde_json::Value::String(image_data));
                         }
                     }
                     (k.clone(), resolved_val)
@@ -116,16 +117,15 @@ fn resolve_cached_arguments_inner(
                 && !resolved
                     .keys()
                     .any(|k| IMAGE_ARG_NAMES.contains(&k.as_str()))
+                && let Some((image_data, source)) = cache.get_latest_image_for_tool(tool_name)
             {
-                if let Some((image_data, source)) = cache.get_latest_image_for_tool(tool_name) {
-                    tracing::info!(
-                        tool = %tool_name,
-                        source = %source,
-                        injected_bytes = image_data.len(),
-                        "Auto-injected `image` field — LLM omitted all image args but cached user image exists"
-                    );
-                    resolved.insert("image".to_string(), serde_json::Value::String(image_data));
-                }
+                tracing::info!(
+                    tool = %tool_name,
+                    source = %source,
+                    injected_bytes = image_data.len(),
+                    "Auto-injected `image` field — LLM omitted all image args but cached user image exists"
+                );
+                resolved.insert("image".to_string(), serde_json::Value::String(image_data));
             }
             serde_json::Value::Object(resolved)
         }
@@ -303,28 +303,34 @@ mod tests {
         let ref_args = serde_json::json!({"path": "$cached:shell.stdout", "char_offset": 10, "char_length": 500});
 
         // Not file_read → None (vision/shell keep their own paths).
-        assert!(try_cached_file_read(
-            &registry,
-            "vision",
-            &serde_json::json!({"image": "$cached:shell.stdout"}),
-            &cache
-        )
-        .is_none());
-        assert!(try_cached_file_read(
-            &registry,
-            "shell",
-            &serde_json::json!({"command": "cat x"}),
-            &cache
-        )
-        .is_none());
+        assert!(
+            try_cached_file_read(
+                &registry,
+                "vision",
+                &serde_json::json!({"image": "$cached:shell.stdout"}),
+                &cache
+            )
+            .is_none()
+        );
+        assert!(
+            try_cached_file_read(
+                &registry,
+                "shell",
+                &serde_json::json!({"command": "cat x"}),
+                &cache
+            )
+            .is_none()
+        );
         // file_read with a NORMAL path → None (regular file execution).
-        assert!(try_cached_file_read(
-            &registry,
-            "file_read",
-            &serde_json::json!({"path": "logs/app.log", "offset": 1}),
-            &cache
-        )
-        .is_none());
+        assert!(
+            try_cached_file_read(
+                &registry,
+                "file_read",
+                &serde_json::json!({"path": "logs/app.log", "offset": 1}),
+                &cache
+            )
+            .is_none()
+        );
         // UNREGISTERED file_read → None (registry NotFound governs).
         let empty = crate::toolkit::registry::ToolRegistry::new();
         assert!(try_cached_file_read(&empty, "file_read", &ref_args, &cache).is_none());
@@ -587,10 +593,12 @@ mod tests {
         .expect("must intercept cached query read");
         assert!(out.success);
         assert_eq!(out.data["match_count"], serde_json::json!(1));
-        assert!(out.data["matches"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("chiller-99"));
+        assert!(
+            out.data["matches"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("chiller-99")
+        );
 
         registry.disable("file_read");
         assert!(
@@ -686,10 +694,12 @@ mod tests {
         )
         .expect("file_read must resolve /cached: typo");
         assert!(read_out.success);
-        assert!(read_out.data["content"]
-            .as_str()
-            .unwrap_or("")
-            .contains("hello cached stdout"));
+        assert!(
+            read_out.data["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("hello cached stdout")
+        );
 
         // vision resolves `/cached:user_image` and keeps `$NEOMIND_IMAGES_DIR/...` un-overwritten.
         cache.store_user_image("user_image", "data:image/png;base64,AAA");

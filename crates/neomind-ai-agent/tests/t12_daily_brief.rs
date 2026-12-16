@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use neomind_ai_agent::harness::build_harness;
 use neomind_ai_agent::model::{
-    daily_brief_draft, AgentSpecPatch, EvidenceQuality, ExecutionStatus, ToolPolicy, TriggerSpec,
+    AgentSpecPatch, EvidenceQuality, ExecutionStatus, ToolPolicy, TriggerSpec, daily_brief_draft,
 };
 use neomind_ai_agent::ports::SourceReadResult;
 

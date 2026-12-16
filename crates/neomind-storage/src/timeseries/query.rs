@@ -432,13 +432,13 @@ impl TimeSeriesStore {
 
         // Check cache first
         {
-            if let Some(entry) = self.latest_cache.get(&cache_key) {
-                if entry.cached_at.elapsed() < self.cache_ttl {
-                    let mut stats = self.stats.write().await;
-                    stats.record_cache_hit();
-                    stats.record_read(start.elapsed());
-                    return Ok(Some(entry.point.clone()));
-                }
+            if let Some(entry) = self.latest_cache.get(&cache_key)
+                && entry.cached_at.elapsed() < self.cache_ttl
+            {
+                let mut stats = self.stats.write().await;
+                stats.record_cache_hit();
+                stats.record_read(start.elapsed());
+                return Ok(Some(entry.point.clone()));
             }
         }
 
@@ -554,11 +554,11 @@ impl TimeSeriesStore {
 
         for &metric in metrics {
             let cache_key = (source_id.to_string(), metric.to_string());
-            if let Some(entry) = self.latest_cache.get(&cache_key) {
-                if entry.cached_at.elapsed() < self.cache_ttl {
-                    results.insert(metric.to_string(), entry.point.clone());
-                    continue;
-                }
+            if let Some(entry) = self.latest_cache.get(&cache_key)
+                && entry.cached_at.elapsed() < self.cache_ttl
+            {
+                results.insert(metric.to_string(), entry.point.clone());
+                continue;
             }
             misses.push(metric);
         }

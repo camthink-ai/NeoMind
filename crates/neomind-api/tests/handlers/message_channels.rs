@@ -7,18 +7,18 @@
 //! change a channel, while still being able to see *which* channels exist,
 //! which is all the agent editor's notify picker needs.
 
+use axum::Json;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde_json::json;
 
 use neomind_api::auth_users::{SessionInfo, UserRole};
+use neomind_api::handlers::ServerState;
 use neomind_api::handlers::message_channels::{
+    AddRecipientRequest, CreateChannelRequest, UpdateChannelRequest, UpdateFilterRequest,
     add_recipient_handler, create_channel_handler, get_channel_handler, list_channels_handler,
     remove_recipient_handler, update_channel_filter_handler, update_channel_handler,
-    AddRecipientRequest, CreateChannelRequest, UpdateChannelRequest, UpdateFilterRequest,
 };
-use neomind_api::handlers::ServerState;
 
 async fn create_test_server_state() -> ServerState {
     crate::common::create_test_server_state().await

@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use neomind_core::tools::ToolCategory;
 
 use super::error::{Result, ToolError};
-use super::path_validator::{PathValidator, MAX_CONTENT_SIZE};
-use super::tool::{object_schema, Tool, ToolOutput};
+use super::path_validator::{MAX_CONTENT_SIZE, PathValidator};
+use super::tool::{Tool, ToolOutput, object_schema};
 
 /// File write tool — creates or overwrites files within allowed directories.
 pub struct FileWriteTool {
@@ -88,16 +88,14 @@ impl Tool for FileWriteTool {
         let resolved = self.validator.resolve_path(path_str)?;
 
         // Create parent directories if needed
-        if create_dirs {
-            if let Some(parent) = resolved.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    ToolError::Execution(format!(
-                        "Failed to create directories '{}': {}",
-                        parent.display(),
-                        e
-                    ))
-                })?;
-            }
+        if create_dirs && let Some(parent) = resolved.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                ToolError::Execution(format!(
+                    "Failed to create directories '{}': {}",
+                    parent.display(),
+                    e
+                ))
+            })?;
         }
 
         // Opt-in freshness guard (see file_read): refuse to touch a file
@@ -113,19 +111,19 @@ impl Tool for FileWriteTool {
         // verbatim without remembering they wrote it (observed live: the
         // same manifest written 3× across rounds); answering "already up to
         // date" gives them the missing signal AND skips the disk churn.
-        if let Ok(existing) = std::fs::read_to_string(&resolved) {
-            if existing == content {
-                tracing::info!(path = %resolved.display(), bytes = content.len(), "File write skipped — identical content already on disk");
-                let mut payload = serde_json::json!({
-                    "path": resolved.display().to_string(),
-                    "bytes_written": 0,
-                    "created": false,
-                    "identical": true,
-                    "message": "Identical content already on disk — no write needed. You already wrote this exact file in a previous step; move on to the NEXT step. / 该文件内容已完全相同，无需重写，请继续下一步。"
-                });
-                apply_shell_path_hint(self.validator.data_dir(), &resolved, &mut payload);
-                return Ok(ToolOutput::success(payload));
-            }
+        if let Ok(existing) = std::fs::read_to_string(&resolved)
+            && existing == content
+        {
+            tracing::info!(path = %resolved.display(), bytes = content.len(), "File write skipped — identical content already on disk");
+            let mut payload = serde_json::json!({
+                "path": resolved.display().to_string(),
+                "bytes_written": 0,
+                "created": false,
+                "identical": true,
+                "message": "Identical content already on disk — no write needed. You already wrote this exact file in a previous step; move on to the NEXT step. / 该文件内容已完全相同，无需重写，请继续下一步。"
+            });
+            apply_shell_path_hint(self.validator.data_dir(), &resolved, &mut payload);
+            return Ok(ToolOutput::success(payload));
         }
 
         // Syntax gate (shared with file_edit): invalid JSON/TOML never
@@ -221,9 +219,18 @@ pub(super) fn apply_shell_path_hint(
     };
 
     if let Some((shell_path, suffix)) = build_shell_path_hint(data_dir, &abs_resolved) {
-        payload["shell_path"] = serde_json::Value::String(shell_path);
+        payload["shell_path"] = serde_json::Value::String(shell_path.clone());
         if let Some(msg) = payload["message"].as_str() {
-            payload["message"] = serde_json::Value::String(format!("{msg}{suffix}"));
+            let resolved_raw = resolved.display().to_string();
+            let abs_raw = abs_resolved.display().to_string();
+            let updated_msg = if msg.contains(&resolved_raw) {
+                msg.replace(&resolved_raw, &shell_path)
+            } else if msg.contains(&abs_raw) {
+                msg.replace(&abs_raw, &shell_path)
+            } else {
+                msg.to_string()
+            };
+            payload["message"] = serde_json::Value::String(format!("{updated_msg}{suffix}"));
         }
         return;
     }
@@ -254,6 +261,29 @@ pub(super) fn apply_shell_path_hint(
     }
 }
 
+/// Resolve the shell environment's `NEOMIND_DATA_DIR` target the same way
+/// `ShellTool::resolve_abs_data_dir` does.
+fn resolve_shell_env_data_dir() -> PathBuf {
+    let dir = neomind_core::paths::data_dir();
+    if dir.is_absolute() {
+        dir
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&dir))
+            .unwrap_or(dir)
+    }
+}
+
+fn dirs_refer_to_same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
 /// Provide a shell-safe path hint when the resolved file path contains whitespace
 /// or shell metacharacters (e.g. macOS `Application Support`), preventing
 /// unquoted shell word-splitting or expansion on subsequent `shell` calls.
@@ -261,47 +291,57 @@ pub(super) fn build_shell_path_hint(
     data_dir: &std::path::Path,
     resolved: &std::path::Path,
 ) -> Option<(String, String)> {
+    build_shell_path_hint_for_env(data_dir, &resolve_shell_env_data_dir(), resolved)
+}
+
+pub(super) fn build_shell_path_hint_for_env(
+    data_dir: &std::path::Path,
+    shell_data_dir: &std::path::Path,
+    resolved: &std::path::Path,
+) -> Option<(String, String)> {
     let resolved_str = resolved.display().to_string();
     if !needs_shell_quoting(&resolved_str) {
         return None;
     }
 
-    let rel_buf: Option<PathBuf> = resolved
-        .strip_prefix(data_dir)
-        .ok()
-        .map(|p| p.to_path_buf())
-        .or_else(|| {
-            let canon_data = std::fs::canonicalize(data_dir).ok()?;
-            let canon_resolved = std::fs::canonicalize(resolved).ok()?;
-            canon_resolved
-                .strip_prefix(canon_data)
-                .ok()
-                .map(|p| p.to_path_buf())
-        });
+    if dirs_refer_to_same_path(data_dir, shell_data_dir) {
+        let rel_buf: Option<PathBuf> = resolved
+            .strip_prefix(data_dir)
+            .ok()
+            .map(|p| p.to_path_buf())
+            .or_else(|| {
+                let canon_data = std::fs::canonicalize(data_dir).ok()?;
+                let canon_resolved = std::fs::canonicalize(resolved).ok()?;
+                canon_resolved
+                    .strip_prefix(canon_data)
+                    .ok()
+                    .map(|p| p.to_path_buf())
+            });
 
-    if let Some(rel) = rel_buf {
-        let rel_posix: Vec<String> = rel
-            .components()
-            .filter_map(|c| match c {
-                std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-                _ => None,
-            })
-            .collect();
-        if !rel_posix.is_empty() {
-            let rel_joined = rel_posix.join("/");
-            let escaped_rel: String = rel_joined
-                .chars()
-                .flat_map(|c| match c {
-                    '"' | '$' | '`' | '\\' => vec!['\\', c],
-                    _ => vec![c],
+        if let Some(rel) = rel_buf {
+            let rel_posix: Vec<String> = rel
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                    _ => None,
                 })
                 .collect();
-            let shell_path = format!("\"$NEOMIND_DATA_DIR/{escaped_rel}\"");
-            let quoted_resolved = quote_double_shell(&resolved_str);
-            let suffix = format!(
-                " (path requires quoting — wrap in double quotes in shell commands, e.g. {shell_path} or {quoted_resolved})"
-            );
-            return Some((shell_path, suffix));
+            if !rel_posix.is_empty() {
+                let rel_joined = rel_posix.join("/");
+                let escaped_rel: String = rel_joined
+                    .chars()
+                    .flat_map(|c| match c {
+                        '"' | '$' | '`' | '\\' => vec!['\\', c],
+                        _ => vec![c],
+                    })
+                    .collect();
+                let shell_path = format!("\"$NEOMIND_DATA_DIR/{escaped_rel}\"");
+                let quoted_resolved = quote_double_shell(&resolved_str);
+                let suffix = format!(
+                    " (path requires quoting — wrap in double quotes in shell commands, e.g. {shell_path} or {quoted_resolved})"
+                );
+                return Some((shell_path, suffix));
+            }
         }
     }
 
@@ -422,10 +462,11 @@ mod tests {
     #[test]
     fn test_accepts_rs_file() {
         let tool = tool();
-        assert!(tool
-            .validator
-            .resolve_path("extensions/my-ext/src/lib.rs")
-            .is_ok());
+        assert!(
+            tool.validator
+                .resolve_path("extensions/my-ext/src/lib.rs")
+                .is_ok()
+        );
     }
 
     #[test]
@@ -451,23 +492,25 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let data_dir = root.path().join("Application Support").join("neomind-data");
         std::fs::create_dir_all(&data_dir).expect("create data_dir");
-        let tool = FileWriteTool::new(data_dir);
+        let tool = FileWriteTool::new(data_dir.clone());
 
+        // 1. Custom workspace distinct from Shell's NEOMIND_DATA_DIR must emit exact
+        //    double-quoted resolved path, NOT a mismatched "$NEOMIND_DATA_DIR/..." alias.
         let args = serde_json::json!({
             "path": "collect_system_resources.py",
             "content": "print('ok')\n"
         });
         let first = tool.execute(args.clone()).await.expect("first write");
         assert!(first.success);
-        assert_eq!(
-            first.data["shell_path"],
-            serde_json::json!("\"$NEOMIND_DATA_DIR/collect_system_resources.py\"")
-        );
+        let expected_abs = first.data["path"].as_str().unwrap();
+        let expected_quoted = format!("\"{expected_abs}\"");
+        assert_eq!(first.data["shell_path"], serde_json::json!(expected_quoted));
         let msg = first.data["message"].as_str().unwrap_or("");
         assert!(msg.contains("path requires quoting"), "{msg}");
+        assert!(msg.contains(&expected_quoted), "{msg}");
         assert!(
-            msg.contains("$NEOMIND_DATA_DIR/collect_system_resources.py"),
-            "{msg}"
+            !msg.contains("$NEOMIND_DATA_DIR/"),
+            "custom workspace must not lie about $NEOMIND_DATA_DIR: {msg}"
         );
 
         // Identical rewrite must carry the same shell_path hint.
@@ -475,10 +518,23 @@ mod tests {
         assert!(second.success);
         assert_eq!(
             second.data["shell_path"],
-            serde_json::json!("\"$NEOMIND_DATA_DIR/collect_system_resources.py\"")
+            serde_json::json!(expected_quoted)
         );
-        let msg2 = second.data["message"].as_str().unwrap_or("");
-        assert!(msg2.contains("path requires quoting"), "{msg2}");
+
+        // 2. When FileWriteTool's data_dir DOES match Shell's NEOMIND_DATA_DIR,
+        //    build_shell_path_hint_for_env continues to emit "$NEOMIND_DATA_DIR/...".
+        let resolved = data_dir.join("collect_system_resources.py");
+        let (matched_path, matched_suffix) =
+            build_shell_path_hint_for_env(&data_dir, &data_dir, &resolved)
+                .expect("matching data dir must emit shell path hint");
+        assert_eq!(
+            matched_path,
+            "\"$NEOMIND_DATA_DIR/collect_system_resources.py\""
+        );
+        assert!(
+            matched_suffix.contains("path requires quoting"),
+            "{matched_suffix}"
+        );
     }
 
     #[tokio::test]

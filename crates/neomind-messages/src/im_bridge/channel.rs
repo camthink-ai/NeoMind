@@ -311,9 +311,9 @@ impl MessageChannel for ImChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::im_bridge::AgentRunner;
     use crate::im_bridge::mock::MockBridge;
     use crate::im_bridge::session_store::{ImSessionStore, SessionKey};
-    use crate::im_bridge::AgentRunner;
     use async_trait::async_trait;
 
     /// The outbound channel never drives a session, but `ImRouter` requires a

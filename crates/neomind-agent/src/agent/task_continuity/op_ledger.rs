@@ -12,10 +12,10 @@ impl TaskState {
     /// Turn binding). A directive on *this* message may grant again after.
     pub fn note_user_turn(&mut self) -> u64 {
         self.turn_count = self.turn_count.saturating_add(1);
-        if let Some(grant) = &self.user_authorized_new_op {
-            if grant.confirming_turn < self.turn_count {
-                self.user_authorized_new_op = None;
-            }
+        if let Some(grant) = &self.user_authorized_new_op
+            && grant.confirming_turn < self.turn_count
+        {
+            self.user_authorized_new_op = None;
         }
         self.turn_count
     }
@@ -347,10 +347,10 @@ impl TaskState {
             return;
         }
         for fact in write_ledger.iter_mut() {
-            if let Some(new) = remap.get(&fact.operation_id) {
-                if &fact.fingerprint != new {
-                    fact.fingerprint = new.clone();
-                }
+            if let Some(new) = remap.get(&fact.operation_id)
+                && &fact.fingerprint != new
+            {
+                fact.fingerprint = new.clone();
             }
         }
     }
@@ -392,15 +392,15 @@ impl TaskState {
     /// True when a shell `OperationRecord` targets a `neomind` platform CLI command,
     /// checking both the stored command arguments and structured JSON fingerprint formats.
     fn is_neomind_shell_operation(op: &OperationRecord) -> bool {
-        if let Ok(args_v) = serde_json::from_str::<serde_json::Value>(&op.arguments) {
-            if let Some(cmd) = args_v.get("command").and_then(|v| v.as_str()) {
-                let trimmed = cmd.trim();
-                if trimmed == "neomind"
-                    || trimmed.starts_with("neomind ")
-                    || !crate::tool_graph::catalog::parse_all_neomind_actions(trimmed).is_empty()
-                {
-                    return true;
-                }
+        if let Ok(args_v) = serde_json::from_str::<serde_json::Value>(&op.arguments)
+            && let Some(cmd) = args_v.get("command").and_then(|v| v.as_str())
+        {
+            let trimmed = cmd.trim();
+            if trimmed == "neomind"
+                || trimmed.starts_with("neomind ")
+                || !crate::tool_graph::catalog::parse_all_neomind_actions(trimmed).is_empty()
+            {
+                return true;
             }
         }
         if let Some(body) = op
@@ -434,6 +434,20 @@ impl TaskState {
     pub fn invalidate_failed_shell_operations(&mut self) {
         for op in &mut self.operations {
             if op.status == OperationStatus::Failed
+                && op.tool_name == "shell"
+                && !Self::is_neomind_shell_operation(op)
+            {
+                op.replay_invalidated = true;
+            }
+        }
+    }
+
+    /// Mark all succeeded non-`neomind` workspace `shell` runs as replay-invalidated
+    /// after any workspace file edit or host-mutating shell command so re-running
+    /// scripts or dependency chains executes freshly instead of replaying stale stdout.
+    pub fn invalidate_succeeded_workspace_shell_operations(&mut self) {
+        for op in &mut self.operations {
+            if op.status == OperationStatus::Succeeded
                 && op.tool_name == "shell"
                 && !Self::is_neomind_shell_operation(op)
             {
@@ -483,7 +497,23 @@ impl TaskState {
                 OperationStatus::Unknown => WriteDispatch::InquireStatus {
                     operation_id: op.operation_id.clone(),
                 },
-                OperationStatus::Succeeded | OperationStatus::Cancelled => {
+                OperationStatus::Succeeded => {
+                    if op.replay_invalidated {
+                        WriteDispatch::Execute {
+                            operation_id: String::new(),
+                        }
+                    } else if let Some(result) = op.result.clone() {
+                        WriteDispatch::PreferKnown {
+                            operation_id: op.operation_id.clone(),
+                            result,
+                        }
+                    } else {
+                        WriteDispatch::BlockedSucceeded {
+                            operation_id: op.operation_id.clone(),
+                        }
+                    }
+                }
+                OperationStatus::Cancelled => {
                     if let Some(result) = op.result.clone() {
                         WriteDispatch::PreferKnown {
                             operation_id: op.operation_id.clone(),
@@ -804,6 +834,33 @@ impl TaskState {
         self.reconcile_operation_from_lookup(op_id, status, result_summary, error_summary, evidence)
     }
 
+    /// Release a still-`Running` background-handoff shell operation instead of
+    /// finalizing it as `Succeeded` before the subprocess actually completes.
+    ///
+    /// Removing the uncommitted `Running` entry prevents both false
+    /// `PreferKnown` locks (blocking retries when the background task later
+    /// exits non-zero) and `StreamLeaseGuard` converting an intentionally
+    /// detached background process into `OperationStatus::Unknown`.
+    pub fn release_background_handoff_operation(&mut self, operation_id: &str) -> bool {
+        if operation_id.is_empty() {
+            return false;
+        }
+        let Some(pos) = self.operations.iter().position(|op| {
+            op.operation_id == operation_id && op.status == OperationStatus::Running
+        }) else {
+            return false;
+        };
+        self.operations.remove(pos);
+        if self.current_operation_id == operation_id {
+            self.current_operation_id = self
+                .operations
+                .last()
+                .map(|op| op.operation_id.clone())
+                .unwrap_or_default();
+        }
+        true
+    }
+
     /// Whether a failed write may open a new Operation under its capability.
     pub fn write_failure_may_retry(&self, write_fingerprint: &str) -> bool {
         let Some(op) = self.latest_op_for_fingerprint(write_fingerprint) else {
@@ -834,4 +891,59 @@ impl TaskState {
             RetryPolicy::Never => false,
         }
     }
+}
+
+/// Token/path-boundary substring check so `calc.py` does not falsely match `recalc.py`
+/// or `a.py` match `data.py`, while `/dir/calc.py` and `"calc.py"` still match.
+pub(crate) fn contains_path_token(haystack: &str, token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(token) {
+        let idx = start + rel;
+        let before_ok = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b'\''
+                    | b'"'
+                    | b'='
+                    | b':'
+                    | b';'
+                    | b'/'
+                    | b'\\'
+                    | b'('
+                    | b')'
+                    | b'|'
+                    | b'&'
+            );
+        let after_idx = idx + token.len();
+        let after_ok = after_idx == bytes.len()
+            || matches!(
+                bytes[after_idx],
+                b' ' | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b'\''
+                    | b'"'
+                    | b';'
+                    | b':'
+                    | b','
+                    | b')'
+                    | b'|'
+                    | b'&'
+                    | b'>'
+                    | b'<'
+            );
+        if before_ok && after_ok {
+            return true;
+        }
+        let step = haystack[idx..].chars().next().map_or(1, char::len_utf8);
+        start = idx + step;
+    }
+    false
 }

@@ -16,7 +16,7 @@
 
 use neomind_agent::agent::tokenizer::estimate_tokens as agent_est;
 use neomind_core::llm::compaction::{
-    compact_messages, estimate_messages_tokens, estimate_tokens as core_est, CompactionConfig,
+    CompactionConfig, compact_messages, estimate_messages_tokens, estimate_tokens as core_est,
 };
 use neomind_core::message::{Content, Message, MessageRole};
 

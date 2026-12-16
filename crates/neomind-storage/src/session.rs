@@ -490,14 +490,13 @@ impl PendingStreamState {
             v.remove(0);
         }
         v.push(call);
+        self.touch();
     }
 
-    /// Fill the result of the FIRST still-resultless call matching
-    /// (name, round) — the SAME forward direction the client's
-    /// ToolCallStart/End pairing uses (`findIndex` scans oldest-first).
-    /// The two projections must agree: the poll adopts this snapshot into
-    /// the client's state, so opposite pairing directions drift the two
-    /// views apart when one round holds several same-name calls.
+    /// Fill the result of the matching call in `tool_calls`.
+    /// Prefers an exact `id` match when `call_id` is supplied, falling back to
+    /// the FIRST still-resultless call matching `(name, round)` — the SAME
+    /// forward direction the client's ToolCallStart/End pairing uses.
     pub fn complete_tool_call(
         &mut self,
         name: &str,
@@ -505,21 +504,47 @@ impl PendingStreamState {
         result: &serde_json::Value,
         success: bool,
     ) {
+        self.complete_tool_call_with_meta(name, round, None, None, result, success);
+    }
+
+    pub fn complete_tool_call_with_meta(
+        &mut self,
+        name: &str,
+        round: Option<u32>,
+        call_id: Option<&str>,
+        duration_ms: Option<u64>,
+        result: &serde_json::Value,
+        success: bool,
+    ) {
         if let Some(v) = self.tool_calls.as_mut() {
-            for c in v.iter_mut() {
-                let name_ok = c.get("name").and_then(|n| n.as_str()) == Some(name);
-                let resultless = c.get("result").map(|r| r.is_null()).unwrap_or(true);
-                let round_ok = match round {
-                    Some(r) => c.get("round").and_then(|x| x.as_u64()) == Some(r as u64),
-                    None => true,
-                };
-                if name_ok && resultless && round_ok {
-                    c["result"] = truncate_pending_tool_result(result);
-                    c["success"] = serde_json::Value::Bool(success);
-                    break;
+            let mut matched_idx = None;
+            if let Some(cid) = call_id.filter(|s| !s.is_empty()) {
+                matched_idx = v.iter().position(|c| {
+                    c.get("id").and_then(|x| x.as_str()) == Some(cid)
+                        && c.get("result").map(|r| r.is_null()).unwrap_or(true)
+                });
+            }
+            if matched_idx.is_none() {
+                matched_idx = v.iter().position(|c| {
+                    let name_ok = c.get("name").and_then(|n| n.as_str()) == Some(name);
+                    let resultless = c.get("result").map(|r| r.is_null()).unwrap_or(true);
+                    let round_ok = match round {
+                        Some(r) => c.get("round").and_then(|x| x.as_u64()) == Some(r as u64),
+                        None => true,
+                    };
+                    name_ok && resultless && round_ok
+                });
+            }
+            if let Some(idx) = matched_idx {
+                let c = &mut v[idx];
+                c["result"] = truncate_pending_tool_result(result);
+                c["success"] = serde_json::Value::Bool(success);
+                if let Some(ms) = duration_ms {
+                    c["durationMs"] = serde_json::json!(ms);
                 }
             }
         }
+        self.touch();
     }
 
     /// Move the current round's accumulated content into `round_contents`
@@ -531,6 +556,7 @@ impl PendingStreamState {
         // still advances the round the client must resume into.
         self.current_round = self.current_round.max(round + 1);
         self.thinking_committed_len = self.thinking.len();
+        self.touch();
         if self.content.is_empty() {
             return;
         }
@@ -552,6 +578,7 @@ impl PendingStreamState {
             keep -= 1;
         }
         self.thinking.truncate(keep);
+        self.touch();
     }
 
     /// Pending state is a display/recovery artifact — the completed turn is
@@ -570,6 +597,12 @@ impl PendingStreamState {
         }
         field.replace_range(0..boundary, "…");
         boundary
+    }
+
+    /// Refresh `updated_at` so active streams emitting tool/progress/heartbeat
+    /// events do not trigger the 10-minute `is_stale()` cutoff during long turns.
+    pub fn touch(&mut self) {
+        self.updated_at = chrono::Utc::now().timestamp();
     }
 
     /// Update the processing stage.
@@ -608,10 +641,10 @@ impl SessionStore {
         // Check if we already have a store for this path
         {
             let singleton = SESSION_STORE_SINGLETON.lock();
-            if let Some(store) = singleton.as_ref() {
-                if store.path == path_str {
-                    return Ok(store.clone());
-                }
+            if let Some(store) = singleton.as_ref()
+                && store.path == path_str
+            {
+                return Ok(store.clone());
             }
         }
 
@@ -699,15 +732,15 @@ impl SessionStore {
                 let start_key = (session_id, 0u64);
                 let end_key = (session_id, u64::MAX);
                 let range = t.range(start_key..=end_key);
-                if let Ok(mut r) = range {
-                    if r.next().is_some() {
-                        // Existing history found, don't clear it
-                        tracing::debug!(
-                            "[save_history] Refusing to clear existing history for session {}",
-                            session_id
-                        );
-                        return Ok(());
-                    }
+                if let Ok(mut r) = range
+                    && r.next().is_some()
+                {
+                    // Existing history found, don't clear it
+                    tracing::debug!(
+                        "[save_history] Refusing to clear existing history for session {}",
+                        session_id
+                    );
+                    return Ok(());
                 }
             }
         }
@@ -1395,15 +1428,15 @@ impl SessionStore {
             let Ok(rec) = serde_json::from_slice::<PersistedOperationRecord>(&v.value()) else {
                 continue;
             };
-            if let Some(sid) = session_id {
-                if rec.session_id != sid {
-                    continue;
-                }
+            if let Some(sid) = session_id
+                && rec.session_id != sid
+            {
+                continue;
             }
-            if let Some(st) = status {
-                if !rec.status.eq_ignore_ascii_case(st) {
-                    continue;
-                }
+            if let Some(st) = status
+                && !rec.status.eq_ignore_ascii_case(st)
+            {
+                continue;
             }
             out.push(rec);
         }
@@ -1741,10 +1774,12 @@ mod tests {
         assert_eq!(all[9].content, "a9");
 
         // Unknown session: nothing, not an error.
-        assert!(store
-            .load_history_prefix("no-such-session", 3)
-            .unwrap()
-            .is_empty());
+        assert!(
+            store
+                .load_history_prefix("no-such-session", 3)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// A store that never held a history has no history table yet.
@@ -2543,10 +2578,12 @@ mod tests {
         let err_calls = state_err.tool_calls.unwrap();
         assert_eq!(err_calls[0]["success"], serde_json::Value::Bool(false));
         assert_eq!(err_calls[1]["success"], serde_json::Value::Bool(false));
-        assert!(err_calls[1]["result"]
-            .as_str()
-            .unwrap_or("")
-            .contains("pending snapshot truncated at 8 KiB"));
+        assert!(
+            err_calls[1]["result"]
+                .as_str()
+                .unwrap_or("")
+                .contains("pending snapshot truncated at 8 KiB")
+        );
     }
 
     /// Multi-round semantics: IntermediateEnd moves the round's text into
@@ -2585,6 +2622,37 @@ mod tests {
         state.discard_transient_content();
         assert!(state.content.is_empty());
         assert_eq!(state.thinking, "tool-round-thought");
+    }
+
+    #[test]
+    fn test_pending_stream_touch_and_transitions_refresh_updated_at() {
+        let mut state = PendingStreamState::new("s".to_string(), "q".to_string());
+        state.updated_at = 100;
+        state.touch();
+        assert!(state.updated_at > 100);
+
+        state.updated_at = 100;
+        state.push_tool_call(serde_json::json!({"name": "shell", "id": "c1", "round": 1}));
+        assert!(state.updated_at > 100);
+
+        state.updated_at = 100;
+        state.complete_tool_call_with_meta(
+            "shell",
+            Some(1),
+            Some("c1"),
+            Some(10),
+            &serde_json::json!({"ok": true}),
+            true,
+        );
+        assert!(state.updated_at > 100);
+
+        state.updated_at = 100;
+        state.rotate_round(1);
+        assert!(state.updated_at > 100);
+
+        state.updated_at = 100;
+        state.discard_transient_content();
+        assert!(state.updated_at > 100);
     }
 
     #[test]

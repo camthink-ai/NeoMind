@@ -143,6 +143,8 @@ def parse_variant(inner):
                 enum_vals = extract_enum(doc_buf)
                 is_opt = ftype.startswith('Option<')
                 is_bool = ftype == 'bool'
+                optional_val = 'num_args = 0..=1' in attr or 'default_missing_value' in attr
+                require_eq = 'require_equals = true' in attr
                 has_long = re.search(r'\blong\b', attr) and 'long_about' not in attr
                 long_eq = re.search(r'long\s*=\s*"([^"]+)"', attr)
                 alias = re.search(r'alias\s*=\s*"([^"]+)"', attr)
@@ -153,6 +155,8 @@ def parse_variant(inner):
                     lname = long_eq.group(1) if long_eq else kebab(fname)
                     entry = {'required': required and not is_opt and not has_default,
                              'takes_value': takes_value,
+                             'optional_value': optional_val,
+                             'require_equals': require_eq,
                              'optional': is_opt or has_default,
                              'enum': enum_vals}
                     flags[lname] = entry
@@ -328,9 +332,16 @@ def check_cmd(cli, trees, words):
                 i += 1
                 continue
             val = None
+            fe = spec['flags'].get(name) or {}
             if '=' in w:
                 val = w.split('=', 1)[1]
                 i += 1
+            elif fe.get('optional_value'):
+                if not fe.get('require_equals') and i + 1 < len(words) and not words[i + 1].strip('[]').startswith('-'):
+                    val = words[i + 1]
+                    i += 2
+                else:
+                    i += 1
             elif takes_value(name):
                 val = words[i + 1] if i + 1 < len(words) else None
                 i += 2

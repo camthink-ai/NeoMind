@@ -9,11 +9,11 @@
 //! two-phase staging design). Handlers only gate on the admin role and
 //! translate `UpgradeState` results into responses.
 
-use axum::extract::{Extension, State};
 use axum::Json;
+use axum::extract::{Extension, State};
 use serde_json::json;
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::types::ServerState;
 

@@ -136,12 +136,11 @@ impl ApiClient {
     /// to one prefix (the double-prefix 404 class can no longer happen even
     /// if a handler regresses to "/api/..." paths).
     fn url_for(&self, path: &str) -> String {
-        if self.base_url.ends_with("/api") {
-            if let Some(stripped) = path.strip_prefix("/api") {
-                if stripped.is_empty() || stripped.starts_with('/') {
-                    return format!("{}{}", self.base_url, stripped);
-                }
-            }
+        if self.base_url.ends_with("/api")
+            && let Some(stripped) = path.strip_prefix("/api")
+            && (stripped.is_empty() || stripped.starts_with('/'))
+        {
+            return format!("{}{}", self.base_url, stripped);
         }
         format!("{}{}", self.base_url, path)
     }
@@ -949,12 +948,16 @@ mod tests {
     impl Drop for HintEnvGuard {
         fn drop(&mut self) {
             match &self.api_key_value {
-                Some(v) => std::env::set_var("NEOMIND_API_KEY", v),
-                None => std::env::remove_var("NEOMIND_API_KEY"),
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                Some(v) => unsafe { std::env::set_var("NEOMIND_API_KEY", v) },
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                None => unsafe { std::env::remove_var("NEOMIND_API_KEY") },
             }
             match &self.config_dir_value {
-                Some(v) => std::env::set_var("NEOMIND_CONFIG_DIR", v),
-                None => std::env::remove_var("NEOMIND_CONFIG_DIR"),
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                Some(v) => unsafe { std::env::set_var("NEOMIND_CONFIG_DIR", v) },
+                // SAFETY: Test-scoped environment override serialized within the test harness.
+                None => unsafe { std::env::remove_var("NEOMIND_CONFIG_DIR") },
             }
         }
     }
@@ -971,8 +974,10 @@ mod tests {
         // 1. Rejected NEOMIND_API_KEY env var — the strongest shadowing source.
         //    Advice must name the env var, not send the user to login (whose
         //    result the env var would override anyway).
-        std::env::set_var("NEOMIND_API_KEY", "nmk_rejected");
-        std::env::remove_var("NEOMIND_CONFIG_DIR");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_API_KEY", "nmk_rejected") };
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_CONFIG_DIR") };
         let hint = unauthorized_hint();
         assert!(
             hint.contains("NEOMIND_API_KEY"),
@@ -982,9 +987,11 @@ mod tests {
         // 2. Stored credential file exists (env unset) — must NOT suggest bare
         //    `login` (dead-ends with "already logged in"); point at whoami /
         //    login --force.
-        std::env::remove_var("NEOMIND_API_KEY");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_API_KEY") };
         let cfg = tempfile::tempdir().unwrap();
-        std::env::set_var("NEOMIND_CONFIG_DIR", cfg.path());
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_CONFIG_DIR", cfg.path()) };
         crate::auto_auth::write_credential("nmk_stale").unwrap();
         let hint = unauthorized_hint();
         assert!(
@@ -998,7 +1005,8 @@ mod tests {
         //    unsetting would fall through to the real platform config dir,
         //    which may legitimately hold a credential on a dev machine.
         let empty = tempfile::tempdir().unwrap();
-        std::env::set_var("NEOMIND_CONFIG_DIR", empty.path());
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_CONFIG_DIR", empty.path()) };
         let hint = unauthorized_hint();
         assert!(
             hint.contains("Run: neomind login"),
@@ -1246,8 +1254,8 @@ mod tests {
     #[tokio::test]
     async fn test_explicit_api_key_401_does_not_retry_or_refresh() {
         use std::sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicUsize, Ordering},
         };
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

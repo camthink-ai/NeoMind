@@ -1,7 +1,7 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 fn bytes_to_gb_rounded(bytes: u64) -> f64 {
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -185,10 +185,10 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
                             if let Some(a) = avail {
                                 obj.insert("available_gb".into(), json!(bytes_to_gb_rounded(a)));
                             }
-                            if let (Some(u), Some(t)) = (used, total) {
-                                if let Some(pct) = usage_percent_rounded(u, t) {
-                                    obj.insert("usage_percent".into(), json!(pct));
-                                }
+                            if let (Some(u), Some(t)) = (used, total)
+                                && let Some(pct) = usage_percent_rounded(u, t)
+                            {
+                                obj.insert("usage_percent".into(), json!(pct));
                             }
                         }
                         cloned

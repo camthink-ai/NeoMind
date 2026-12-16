@@ -45,12 +45,12 @@
 //!
 //! Tests pass a closure that pushes into an `Arc<Mutex<Vec<Vec<u8>>>>`.
 
-use super::pbbp2::{header_key, message_type, Frame, FrameType, Header};
-use anyhow::{anyhow, Context, Result};
+use super::pbbp2::{Frame, FrameType, Header, header_key, message_type};
+use anyhow::{Context, Result, anyhow};
 use rand::Rng;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -120,10 +120,10 @@ impl EndpointConfig {
 fn parse_service_id(url: &str) -> Option<i32> {
     let q = url.split_once('?').map(|(_, q)| q)?;
     for pair in q.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if k == "service_id" {
-                return v.parse().ok();
-            }
+        if let Some((k, v)) = pair.split_once('=')
+            && k == "service_id"
+        {
+            return v.parse().ok();
         }
     }
     None
@@ -745,21 +745,20 @@ impl FeishuWsClient {
         match htype {
             message_type::PONG => {
                 // Payload is JSON `{PingInterval, ReconnectCount, ReconnectInterval, ReconnectNonce}`.
-                if let Some(payload) = &frame.payload {
-                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
-                        if let Ok(updated) = EndpointConfig::from_parts(cfg.url.clone(), &v) {
-                            // Preserve service_id/url (pong payload doesn't carry them);
-                            // only refresh the negotiated timing fields.
-                            cfg.ping_interval = updated.ping_interval;
-                            cfg.reconnect_count = updated.reconnect_count;
-                            cfg.reconnect_interval = updated.reconnect_interval;
-                            cfg.reconnect_nonce = updated.reconnect_nonce;
-                            tracing::debug!(
-                                ping_secs = cfg.ping_interval.as_secs(),
-                                "feishu ws pong updated config"
-                            );
-                        }
-                    }
+                if let Some(payload) = &frame.payload
+                    && let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload)
+                    && let Ok(updated) = EndpointConfig::from_parts(cfg.url.clone(), &v)
+                {
+                    // Preserve service_id/url (pong payload doesn't carry them);
+                    // only refresh the negotiated timing fields.
+                    cfg.ping_interval = updated.ping_interval;
+                    cfg.reconnect_count = updated.reconnect_count;
+                    cfg.reconnect_interval = updated.reconnect_interval;
+                    cfg.reconnect_nonce = updated.reconnect_nonce;
+                    tracing::debug!(
+                        ping_secs = cfg.ping_interval.as_secs(),
+                        "feishu ws pong updated config"
+                    );
                 }
             }
             message_type::PING => {
@@ -863,7 +862,7 @@ fn header_value<'a>(frame: &'a Frame, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{routing::post, Json, Router};
+    use axum::{Json, Router, routing::post};
     use futures::{SinkExt, StreamExt};
     use std::net::SocketAddr;
     use std::sync::Mutex as StdMutex;
@@ -1070,21 +1069,21 @@ mod tests {
                 Ok(Some(Ok(m))) => m,
                 _ => break,
             };
-            if let Message::Binary(b) = msg {
-                if let Ok(f) = Frame::decode(&b) {
-                    match f.frame_type {
-                        FrameType::Control => {
-                            if header_value(&f, header_key::TYPE) == Some(message_type::PING) {
-                                pings += 1;
-                            }
+            if let Message::Binary(b) = msg
+                && let Ok(f) = Frame::decode(&b)
+            {
+                match f.frame_type {
+                    FrameType::Control => {
+                        if header_value(&f, header_key::TYPE) == Some(message_type::PING) {
+                            pings += 1;
                         }
-                        FrameType::Data => {
-                            // ack = data frame whose payload is {"code":200}
-                            if let Some(p) = &f.payload {
-                                if String::from_utf8_lossy(p).contains("\"code\":200") {
-                                    acks.push(f);
-                                }
-                            }
+                    }
+                    FrameType::Data => {
+                        // ack = data frame whose payload is {"code":200}
+                        if let Some(p) = &f.payload
+                            && String::from_utf8_lossy(p).contains("\"code\":200")
+                        {
+                            acks.push(f);
                         }
                     }
                 }

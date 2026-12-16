@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use neomind_core::{
-    config::{agent_env_vars, endpoints, models},
     Message,
+    config::{agent_env_vars, endpoints, models},
 };
 
 /// Marker for a trusted conversation summary inserted by the context builder.
@@ -57,6 +57,31 @@ pub enum AgentEvent {
         /// Round number (1-based) for multi-round tool calling
         #[serde(skip_serializing_if = "Option::is_none")]
         round: Option<usize>,
+        /// Stable per-call ID used to pair Start / OutputDelta / End events
+        #[serde(rename = "callId", default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        /// Unix epoch timestamp (ms) when the tool began executing
+        #[serde(
+            rename = "startedAtMs",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        started_at_ms: Option<u64>,
+    },
+    /// Incremental live output chunk streamed while a shell/script tool runs
+    ToolOutputDelta {
+        /// Stable per-call ID matching ToolCallStart
+        #[serde(rename = "callId")]
+        call_id: String,
+        /// Tool name
+        tool: String,
+        /// Stream name ("stdout" or "stderr")
+        stream: String,
+        /// UTF-8 text chunk
+        chunk: String,
+        /// Round number (1-based)
+        #[serde(skip_serializing_if = "Option::is_none")]
+        round: Option<usize>,
     },
     /// Tool call completed with result
     ToolCallEnd {
@@ -69,6 +94,16 @@ pub enum AgentEvent {
         /// Round number (1-based) for multi-round tool calling
         #[serde(skip_serializing_if = "Option::is_none")]
         round: Option<usize>,
+        /// Stable per-call ID matching ToolCallStart
+        #[serde(rename = "callId", default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        /// Authoritative execution duration in milliseconds
+        #[serde(
+            rename = "durationMs",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        duration_ms: Option<u64>,
     },
     /// Error occurred
     Error {
@@ -219,6 +254,8 @@ impl AgentEvent {
             tool: tool.into(),
             arguments,
             round: None,
+            call_id: None,
+            started_at_ms: None,
         }
     }
 
@@ -233,6 +270,8 @@ impl AgentEvent {
             result: result.into(),
             success,
             round: None,
+            call_id: None,
+            duration_ms: None,
         }
     }
 
@@ -242,6 +281,42 @@ impl AgentEvent {
             tool: tool.into(),
             arguments,
             round: Some(round),
+            call_id: None,
+            started_at_ms: None,
+        }
+    }
+
+    /// Create a tool call start event with round, call ID, and start timestamp.
+    pub fn tool_call_start_with_id(
+        tool: impl Into<String>,
+        arguments: Value,
+        round: usize,
+        call_id: impl Into<String>,
+        started_at_ms: u64,
+    ) -> Self {
+        Self::ToolCallStart {
+            tool: tool.into(),
+            arguments,
+            round: Some(round),
+            call_id: Some(call_id.into()),
+            started_at_ms: Some(started_at_ms),
+        }
+    }
+
+    /// Create a streaming tool output delta event.
+    pub fn tool_output_delta(
+        call_id: impl Into<String>,
+        tool: impl Into<String>,
+        stream: impl Into<String>,
+        chunk: impl Into<String>,
+        round: Option<usize>,
+    ) -> Self {
+        Self::ToolOutputDelta {
+            call_id: call_id.into(),
+            tool: tool.into(),
+            stream: stream.into(),
+            chunk: chunk.into(),
+            round,
         }
     }
 
@@ -257,6 +332,27 @@ impl AgentEvent {
             result: result.into(),
             success,
             round: Some(round),
+            call_id: None,
+            duration_ms: None,
+        }
+    }
+
+    /// Create a tool call end event with round, call ID, and authoritative duration.
+    pub fn tool_call_end_with_id(
+        tool: impl Into<String>,
+        result: impl Into<String>,
+        success: bool,
+        round: usize,
+        call_id: Option<String>,
+        duration_ms: Option<u64>,
+    ) -> Self {
+        Self::ToolCallEnd {
+            tool: tool.into(),
+            result: result.into(),
+            success,
+            round: Some(round),
+            call_id,
+            duration_ms,
         }
     }
 
@@ -855,10 +951,10 @@ impl AgentMessage {
         match self.role.as_str() {
             "user" => {
                 // Check if this message has images - create multimodal message
-                if let Some(ref images) = self.images {
-                    if !images.is_empty() {
-                        return self.to_core_multimodal();
-                    }
+                if let Some(ref images) = self.images
+                    && !images.is_empty()
+                {
+                    return self.to_core_multimodal();
                 }
                 Message::user(self.content.as_ref())
             }
@@ -867,50 +963,54 @@ impl AgentMessage {
                 let mut content = original_content.clone();
                 // When tool_calls exist and content is empty, inject a concise summary
                 // so the LLM knows what tools were called in previous turns.
-                if let Some(ref tool_calls) = self.tool_calls {
-                    if !tool_calls.is_empty() && content.is_empty() {
-                        let summaries: Vec<String> = tool_calls
-                            .iter()
-                            .map(|tc| {
-                                let args_summary = summarize_tool_args(&tc.name, &tc.arguments);
-                                let result_preview = tc
-                                    .result
-                                    .as_ref()
-                                    .map(tool_result_preview)
-                                    .unwrap_or_default();
-                                if result_preview.is_empty() {
-                                    format!("the {} tool with {}", tc.name, args_summary)
-                                } else {
-                                    format!(
-                                        "the {} tool with {} and received: {}",
-                                        tc.name, args_summary, result_preview
-                                    )
-                                }
-                            })
-                            .collect();
-                        content = format!("In a previous turn I called {}. These results are from earlier and should not be repeated.", summaries.join(", then "));
-                    }
+                if let Some(ref tool_calls) = self.tool_calls
+                    && !tool_calls.is_empty()
+                    && content.is_empty()
+                {
+                    let summaries: Vec<String> = tool_calls
+                        .iter()
+                        .map(|tc| {
+                            let args_summary = summarize_tool_args(&tc.name, &tc.arguments);
+                            let result_preview = tc
+                                .result
+                                .as_ref()
+                                .map(tool_result_preview)
+                                .unwrap_or_default();
+                            if result_preview.is_empty() {
+                                format!("the {} tool with {}", tc.name, args_summary)
+                            } else {
+                                format!(
+                                    "the {} tool with {} and received: {}",
+                                    tc.name, args_summary, result_preview
+                                )
+                            }
+                        })
+                        .collect();
+                    content = format!(
+                        "In a previous turn I called {}. These results are from earlier and should not be repeated.",
+                        summaries.join(", then ")
+                    );
                 }
                 let mut msg = Message::assistant(&content);
-                if let Some(ref tool_calls) = self.tool_calls {
-                    if !tool_calls.is_empty() {
-                        msg.tool_calls = Some(
-                            tool_calls
-                                .iter()
-                                .map(|tc| neomind_core::message::MessageToolCall {
-                                    id: tc.id.clone(),
-                                    name: tc.name.clone(),
-                                    arguments: tc.arguments.clone(),
-                                })
-                                .collect(),
-                        );
-                        msg.native_assistant_text = Some(original_content);
-                    }
+                if let Some(ref tool_calls) = self.tool_calls
+                    && !tool_calls.is_empty()
+                {
+                    msg.tool_calls = Some(
+                        tool_calls
+                            .iter()
+                            .map(|tc| neomind_core::message::MessageToolCall {
+                                id: tc.id.clone(),
+                                name: tc.name.clone(),
+                                arguments: tc.arguments.clone(),
+                            })
+                            .collect(),
+                    );
+                    msg.native_assistant_text = Some(original_content);
                 }
-                if let Some(thinking) = self.raw_thinking.as_deref().or(self.thinking.as_deref()) {
-                    if !thinking.trim().is_empty() {
-                        msg.reasoning_content = Some(thinking.to_string());
-                    }
+                if let Some(thinking) = self.raw_thinking.as_deref().or(self.thinking.as_deref())
+                    && !thinking.trim().is_empty()
+                {
+                    msg.reasoning_content = Some(thinking.to_string());
                 }
                 msg
             }
@@ -2003,45 +2103,45 @@ impl LargeDataCache {
         let data_lower = entry.data.to_lowercase();
         let parsed_json = serde_json::from_str::<serde_json::Value>(&entry.data).ok();
 
-        if let Some(ref json) = parsed_json {
-            if let Some((_, arr)) = Self::collect_primary_records(json) {
-                let cap = max_matches.unwrap_or(15).clamp(1, 40);
-                let mut hit_indices = Self::match_json_array_indices(&arr, trimmed, false);
-                if hit_indices.is_empty()
-                    && !trimmed.contains('|')
-                    && trimmed.split_whitespace().count() > 1
-                {
-                    hit_indices = Self::match_json_array_indices(&arr, trimmed, true);
+        if let Some(ref json) = parsed_json
+            && let Some((_, arr)) = Self::collect_primary_records(json)
+        {
+            let cap = max_matches.unwrap_or(15).clamp(1, 40);
+            let mut hit_indices = Self::match_json_array_indices(&arr, trimmed, false);
+            if hit_indices.is_empty()
+                && !trimmed.contains('|')
+                && trimmed.split_whitespace().count() > 1
+            {
+                hit_indices = Self::match_json_array_indices(&arr, trimmed, true);
+            }
+            let total_matches = hit_indices.len();
+            let mut matches = Vec::new();
+            let mut used_bytes = 0usize;
+            for idx in hit_indices.into_iter().take(cap) {
+                let rendered = Self::truncate_chars(&arr[idx].to_string(), 800);
+                let item_bytes = rendered.len();
+                if !matches.is_empty() && used_bytes + item_bytes > CACHED_SEARCH_MAX_BYTES {
+                    break;
                 }
-                let total_matches = hit_indices.len();
-                let mut matches = Vec::new();
-                let mut used_bytes = 0usize;
-                for idx in hit_indices.into_iter().take(cap) {
-                    let rendered = Self::truncate_chars(&arr[idx].to_string(), 800);
-                    let item_bytes = rendered.len();
-                    if !matches.is_empty() && used_bytes + item_bytes > CACHED_SEARCH_MAX_BYTES {
-                        break;
-                    }
-                    used_bytes += item_bytes;
-                    matches.push(CachedSearchMatch {
-                        kind: "json_item".to_string(),
-                        index: Some(idx),
-                        line: None,
-                        char_offset: None,
-                        content: rendered,
-                    });
-                }
-                let returned_matches = matches.len();
-                let truncated = returned_matches < total_matches;
-                return Ok(CachedSearchResult {
-                    content_type: entry.content_type.clone(),
-                    total_chars,
-                    total_matches,
-                    returned_matches,
-                    truncated,
-                    matches,
+                used_bytes += item_bytes;
+                matches.push(CachedSearchMatch {
+                    kind: "json_item".to_string(),
+                    index: Some(idx),
+                    line: None,
+                    char_offset: None,
+                    content: rendered,
                 });
             }
+            let returned_matches = matches.len();
+            let truncated = returned_matches < total_matches;
+            return Ok(CachedSearchResult {
+                content_type: entry.content_type.clone(),
+                total_chars,
+                total_matches,
+                returned_matches,
+                truncated,
+                matches,
+            });
         }
 
         if entry.data.contains('\n') {
@@ -2183,10 +2283,10 @@ impl LargeDataCache {
     /// Recursively walks the JSON tree to find base64_data regardless of nesting depth,
     /// so it works for any tool response structure (device get, query, extensions, etc.).
     fn extract_image_data(data: &str, data_dir: &std::path::Path) -> String {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
-            if let Some(found) = Self::find_base64_in_value(&json, data_dir) {
-                return found;
-            }
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(data)
+            && let Some(found) = Self::find_base64_in_value(&json, data_dir)
+        {
+            return found;
         }
         // Fallback: return raw data (works for pure base64 or a bare /api/images/ URL,
         // which the downstream vision tool's resolve_image handles directly).
@@ -2237,10 +2337,10 @@ impl LargeDataCache {
                         if let Some(b64) = Self::resolve_api_images_url(s, data_dir) {
                             return Some(b64);
                         }
-                        if let Some(b64) = s.strip_prefix("data:image/") {
-                            if let Some(after_comma) = b64.split(',').nth(1) {
-                                return Some(after_comma.to_string());
-                            }
+                        if let Some(b64) = s.strip_prefix("data:image/")
+                            && let Some(after_comma) = b64.split(',').nth(1)
+                        {
+                            return Some(after_comma.to_string());
                         }
                         // Large string likely to be raw base64 image.
                         // Require substantial size (>10KB) and valid base64 alphabet to avoid
@@ -2629,54 +2729,54 @@ impl LargeDataCache {
 
         // Pass B: catch oversized structured JSON (e.g. a 200-device array of
         // small objects with no single string exceeding `threshold`).
-        if let Ok(serialized) = serde_json::to_string(value) {
-            if serialized.len() > threshold {
-                let key = Self::make_cache_key(tool_name, &serialized);
-                let size_bytes = serialized.len();
-                let cached_ref = format!("$cached:{}", key);
-                let digest = Self::build_large_payload_digest(&serialized, DIGEST_MAX_CHARS);
-                let cached = CachedLargeResult {
-                    content_type: "application/json".to_string(),
-                    data: serialized,
-                    size_bytes,
-                    cached_at: chrono::Utc::now().timestamp(),
-                    seq: next_cache_seq(),
-                };
-                self.entries.insert(key, cached);
+        if let Ok(serialized) = serde_json::to_string(value)
+            && serialized.len() > threshold
+        {
+            let key = Self::make_cache_key(tool_name, &serialized);
+            let size_bytes = serialized.len();
+            let cached_ref = format!("$cached:{}", key);
+            let digest = Self::build_large_payload_digest(&serialized, DIGEST_MAX_CHARS);
+            let cached = CachedLargeResult {
+                content_type: "application/json".to_string(),
+                data: serialized,
+                size_bytes,
+                cached_at: chrono::Utc::now().timestamp(),
+                seq: next_cache_seq(),
+            };
+            self.entries.insert(key, cached);
 
-                let mut slim_obj = serde_json::Map::new();
-                if let Some(orig) = value.as_object() {
-                    for meta_key in [
-                        "success",
-                        "exit_code",
-                        "status",
-                        "error",
-                        "command",
-                        "total",
-                        "count",
-                        "device_id",
-                        "metric",
-                        "operation_id",
-                        "details_ref",
-                    ] {
-                        if let Some(v) = orig.get(meta_key) {
-                            if v.is_boolean()
-                                || v.is_number()
-                                || v.is_null()
-                                || v.as_str().is_some_and(|s| s.len() <= 200)
-                            {
-                                slim_obj.insert(meta_key.to_string(), v.clone());
-                            }
-                        }
+            let mut slim_obj = serde_json::Map::new();
+            if let Some(orig) = value.as_object() {
+                for meta_key in [
+                    "success",
+                    "exit_code",
+                    "status",
+                    "error",
+                    "command",
+                    "total",
+                    "count",
+                    "device_id",
+                    "metric",
+                    "operation_id",
+                    "details_ref",
+                ] {
+                    if let Some(v) = orig.get(meta_key)
+                        && (v.is_boolean()
+                            || v.is_number()
+                            || v.is_null()
+                            || v.as_str().is_some_and(|s| s.len() <= 200))
+                    {
+                        slim_obj.insert(meta_key.to_string(), v.clone());
                     }
                 }
-                slim_obj.insert(
-                    "_cached_ref".to_string(),
-                    serde_json::Value::String(cached_ref.clone()),
-                );
-                slim_obj.insert("_size_bytes".to_string(), serde_json::json!(size_bytes));
-                slim_obj.insert("_digest".to_string(), serde_json::Value::String(digest));
-                slim_obj.insert(
+            }
+            slim_obj.insert(
+                "_cached_ref".to_string(),
+                serde_json::Value::String(cached_ref.clone()),
+            );
+            slim_obj.insert("_size_bytes".to_string(), serde_json::json!(size_bytes));
+            slim_obj.insert("_digest".to_string(), serde_json::Value::String(digest));
+            slim_obj.insert(
                     "_hint".to_string(),
                     serde_json::Value::String(format!(
                         "Large JSON payload ({}) cached as {} — search via file_read(path=\"{}\", query=\"<keyword>\") or paginate via file_read(path=\"{}\", char_offset=0).",
@@ -2686,9 +2786,8 @@ impl LargeDataCache {
                         cached_ref
                     )),
                 );
-                *value = serde_json::Value::Object(slim_obj);
-                count += 1;
-            }
+            *value = serde_json::Value::Object(slim_obj);
+            count += 1;
         }
 
         if count > 0 {
@@ -2719,16 +2818,15 @@ impl LargeDataCache {
                     // Stringified-JSON nesting (e.g. shell `stdout`): descend
                     // first so buried `data:image/` leaves become `$cached` image
                     // refs before checking overall byte size against `threshold_bytes`.
-                    if s.contains("data:image/") {
-                        if let Ok(mut inner) = serde_json::from_str::<serde_json::Value>(s.as_str())
+                    if s.contains("data:image/")
+                        && let Ok(mut inner) = serde_json::from_str::<serde_json::Value>(s.as_str())
+                    {
+                        let before = *count;
+                        self.slim_value_recursive(&mut inner, path, count, threshold_bytes);
+                        if *count > before
+                            && let Ok(reserialized) = serde_json::to_string(&inner)
                         {
-                            let before = *count;
-                            self.slim_value_recursive(&mut inner, path, count, threshold_bytes);
-                            if *count > before {
-                                if let Ok(reserialized) = serde_json::to_string(&inner) {
-                                    *s = reserialized;
-                                }
-                            }
+                            *s = reserialized;
                         }
                     }
                     if s.len() > threshold_bytes {
@@ -2880,10 +2978,10 @@ impl LargeDataCache {
             }
             char_pos += line.chars().count() + 1;
         }
-        if let Some(last) = last_signal_line {
-            if signal_lines.last() != Some(&last) {
-                signal_lines.push(last);
-            }
+        if let Some(last) = last_signal_line
+            && signal_lines.last() != Some(&last)
+        {
+            signal_lines.push(last);
         }
         let total_chars = data.chars().count();
         let mut parts = vec![format!(
@@ -2986,10 +3084,10 @@ impl LargeDataCache {
             serde_json::Value::Object(map) => {
                 let mut best: Option<&[serde_json::Value]> = None;
                 for v in map.values() {
-                    if let Some(cand) = Self::find_largest_array(v, depth + 1) {
-                        if best.is_none_or(|b| cand.len() > b.len()) {
-                            best = Some(cand);
-                        }
+                    if let Some(cand) = Self::find_largest_array(v, depth + 1)
+                        && best.is_none_or(|b| cand.len() > b.len())
+                    {
+                        best = Some(cand);
                     }
                 }
                 best
@@ -4254,7 +4352,7 @@ mod tests {
     #[test]
     fn accept_rollback_restores_memory_turn_and_confirm_auth() {
         use super::super::task_continuity::{
-            write_fingerprint, AuthorizeNewOpSubmit, StructuredResult,
+            AuthorizeNewOpSubmit, StructuredResult, write_fingerprint,
         };
 
         let mut state = AgentInternalState::new("rollback".into());
@@ -4293,10 +4391,12 @@ mod tests {
         );
         assert_eq!(state.memory.len(), mem_before + 1);
         assert!(state.task_state.user_authorized_new_op.is_some());
-        assert!(state
-            .task_state
-            .pending_confirm(&submit.request_id)
-            .is_none());
+        assert!(
+            state
+                .task_state
+                .pending_confirm(&submit.request_id)
+                .is_none()
+        );
 
         assert!(state.rollback_pending_accept());
         assert_eq!(state.memory.len(), mem_before);
@@ -4317,7 +4417,7 @@ mod tests {
     #[test]
     fn accept_rollback_refuses_after_clear_history() {
         use super::super::task_continuity::{
-            write_fingerprint, AuthorizeNewOpSubmit, StructuredResult,
+            AuthorizeNewOpSubmit, StructuredResult, write_fingerprint,
         };
 
         let mut state = AgentInternalState::new("rollback-clear".into());
@@ -5089,12 +5189,16 @@ mod tests {
             .next()
             .unwrap();
         assert_ne!(ref1, ref2);
-        assert!(cache
-            .resolve_reference(&format!("$cached:{}", ref1))
-            .is_some());
-        assert!(cache
-            .resolve_reference(&format!("$cached:{}", ref2))
-            .is_some());
+        assert!(
+            cache
+                .resolve_reference(&format!("$cached:{}", ref1))
+                .is_some()
+        );
+        assert!(
+            cache
+                .resolve_reference(&format!("$cached:{}", ref2))
+                .is_some()
+        );
     }
 
     #[test]
@@ -5209,10 +5313,12 @@ mod tests {
         assert!(found.success);
         assert_eq!(found.data["match_count"], serde_json::json!(1));
         let matches = found.data["matches"].as_array().unwrap();
-        assert!(matches[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("sensor-171"));
+        assert!(
+            matches[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("sensor-171")
+        );
     }
 
     #[test]

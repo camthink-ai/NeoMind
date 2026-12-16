@@ -93,7 +93,7 @@ pub trait LlmPort: Send + Sync {
     async fn resolve_backend(&self, backend_id: Option<&str>) -> Result<LlmBackendCapabilities>;
 
     async fn complete(&self, request: LlmRequest, cancel: CancellationToken)
-        -> Result<LlmResponse>;
+    -> Result<LlmResponse>;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,4 +1,3 @@
-use super::super::{next_chunk_or_timeout_or_interrupt, StreamWait};
 use crate::agent::tool_parser::remove_tool_calls_from_response;
 use crate::agent::types::{AgentEvent, AgentMessage};
 use futures::Stream;
@@ -27,9 +26,44 @@ pub(super) fn run_round_prep<'a>(
             if rt.tool_iteration_count > 0 {
                 tracing::debug!("Starting tool iteration round {}", rt.tool_iteration_count + 1);
 
+                // Drain finished background tasks BEFORE building the next round's
+                // context window so both history persistence and this round's LLM
+                // request receive full structured tool messages. (Never mutate
+                // `tool_definitions` mid-turn so KV-prefix remains byte-identical.)
+                let completed_bg = rt
+                    .tools
+                    .get("shell")
+                    .and_then(|t| {
+                        t.try_as_any()
+                            .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                            .map(|s| s.drain_completed_background_tasks())
+                    })
+                    .unwrap_or_default();
+                let running_bg = rt
+                    .tools
+                    .get("shell")
+                    .and_then(|t| {
+                        t.try_as_any()
+                            .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                            .map(|s| s.list_running_background_tasks())
+                    })
+                    .unwrap_or_default();
+                let max_context = rt.llm_interface.max_context_length().await;
+
                 // For subsequent rounds, we need a new LLM call with tools enabled.
                 // Use the same budget-managed context builder as the initial call.
                 let mut state_guard = rt.internal_state.write().await;
+                let recorded = crate::agent::process::build_and_record_background_results(
+                    &mut state_guard,
+                    &completed_bg,
+                    rt.tool_iteration_count + 1,
+                    max_context,
+                );
+                let (bg_events, bg_task_ids) = (recorded.events, recorded.task_ids);
+                rt.all_round_tool_results.extend(recorded.tool_results);
+                if recorded.any_failed {
+                    rt.has_unrecovered_tool_failure = true;
+                }
                 let mut pending_budget_note: Option<String> = None;
 
                 let history_for_llm: Vec<neomind_core::Message> = {
@@ -76,6 +110,9 @@ pub(super) fn run_round_prep<'a>(
                 // Build context for subsequent rounds - tell LLM what happened before
                 let recently_executed: Vec<&str> = rt.recently_executed_tools.iter().map(|s| s.as_str()).collect();
                 drop(state_guard);
+                for ev in bg_events {
+                    yield PhaseItem::Event(ev);
+                }
                 if let Some(note) = pending_budget_note {
                     yield PhaseItem::Event(AgentEvent::system_note(note));
                 }
@@ -83,7 +120,7 @@ pub(super) fn run_round_prep<'a>(
                 rt.round_is_nudge = rt.narration_nudge_pending.is_some();
                 rt.round_forces_tool_array_guard = rt.round_is_nudge;
                 let mut is_generic_tool_followup = false;
-                let context_msg = if rt.guide_recovery_this_round {
+                let mut context_msg = if rt.guide_recovery_this_round {
                     super::super::guard::guide_recovery_directive().to_string()
                 } else if let Some(trunc_retry) = rt.truncation_retry_pending.take() {
                     trunc_retry
@@ -181,6 +218,26 @@ pub(super) fn run_round_prep<'a>(
                         )
                     }
                 };
+
+                if !bg_task_ids.is_empty() {
+                    let ids_joined = bg_task_ids.join(", ");
+                    if rt.session_prefers_chinese {
+                        context_msg.push_str(&format!(
+                            "\n\n[后台任务 {} 已完成，完整输出已写入上方工具消息中。]",
+                            ids_joined
+                        ));
+                    } else {
+                        context_msg.push_str(&format!(
+                            "\n\n[Background task(s) {} finished — full results are recorded in the tool messages above.]",
+                            ids_joined
+                        ));
+                    }
+                }
+                if let Some(running_note) =
+                    format_running_bg_tasks_note(&running_bg, rt.session_prefers_chinese)
+                {
+                    context_msg.push_str(&running_note);
+                }
 
                 tracing::debug!("Multi-round context: {}", context_msg);
 
@@ -284,43 +341,25 @@ pub(super) fn run_round_prep<'a>(
                             match summary_result {
                                 Ok(s) => {
                                     let mut summary_buf = String::new();
-                                    let mut check_bytes = 0usize;
                                     let mut aborted = false;
                                     let mut interrupted = false;
-                                    let mut pin = Box::pin(s);
-                                    loop {
-                                        let chunk = match next_chunk_or_timeout_or_interrupt(
-                                            &mut pin,
-                                            rt.safeguards.max_stream_duration,
-                                            rt.safeguards.interrupt_signal.as_ref(),
-                                        )
-                                        .await
-                                        {
-                                            StreamWait::Chunk(Some(c)) => c,
-                                            StreamWait::Chunk(None) => break,
-                                            StreamWait::Interrupted => {
-                                                interrupted = true;
-                                                break;
+                                    let mut stream = super::final_reply::stream_filtered_summary(
+                                        Box::pin(s),
+                                        rt.safeguards.max_stream_duration,
+                                        rt.safeguards.interrupt_signal.clone(),
+                                        true,
+                                        false,
+                                        false,
+                                        "backend-error fallback summary",
+                                    );
+                                    while let Some(item) = futures::StreamExt::next(&mut stream).await {
+                                        match item {
+                                            PhaseItem::Event(ev) => yield PhaseItem::Event(ev),
+                                            PhaseItem::Done(out) => {
+                                                summary_buf = out.raw_content;
+                                                aborted = out.loop_aborted;
+                                                interrupted = out.interrupted;
                                             }
-                                        };
-                                        match chunk {
-                                            Ok((text, is_thinking)) => {
-                                                if !is_thinking {
-                                                    summary_buf.push_str(&text);
-                                                    yield PhaseItem::Event(AgentEvent::content(text));
-                                                    if summary_buf.len() >= 256
-                                                        && summary_buf.len().saturating_sub(check_bytes) >= 96
-                                                    {
-                                                        check_bytes = summary_buf.len();
-                                                        if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&summary_buf) {
-                                                            tracing::warn!("Mid-stream repetitive loop detected in backend-error fallback summary — aborting early");
-                                                            aborted = true;
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            Err(_) => break,
                                         }
                                     }
                                     let cleaned_raw = remove_tool_calls_from_response(&summary_buf);
@@ -367,6 +406,7 @@ pub(super) fn run_round_prep<'a>(
                 rt.yielded_up_to = 0;
                 rt.last_loop_check_bytes = 0;
                 rt.stream_loop_aborted = false;
+                rt.incomplete_tool_json = false;
                 rt.tool_calls.clear();
                 rt.content_before_tools = String::new();
                 // Per-round stream state: the thinking-stall clock (and
@@ -387,5 +427,40 @@ pub(super) fn run_round_prep<'a>(
             }
 
         yield PhaseItem::Done(RoundPrepOutcome::Proceed);
+    })
+}
+
+pub(super) fn format_running_bg_tasks_note(
+    tasks: &[crate::toolkit::shell::tasks::BackgroundTaskSnapshot],
+    prefers_chinese: bool,
+) -> Option<String> {
+    if tasks.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = tasks
+        .iter()
+        .map(|t| {
+            let cmd = t.command.trim();
+            let mut chars = cmd.chars();
+            let preview: String = chars.by_ref().take(120).collect();
+            let cmd_preview = if chars.next().is_some() {
+                format!("{preview}...")
+            } else {
+                preview
+            };
+            let elapsed_s = t.elapsed_ms as f64 / 1000.0;
+            format!("- {} (`{}`, {:.0}s)", t.id, cmd_preview, elapsed_s)
+        })
+        .collect();
+    let list = lines.join("\n");
+    let first_id = tasks[0].id.as_str();
+    Some(if prefers_chinese {
+        format!(
+            "\n\n[当前仍在运行的后台任务：\n{list}\n注意：上述后台进程尚未退出或停止。如果当前任务要求停止/清理它，必须先调用 `task({{\"action\":\"stop\",\"task_id\":\"{first_id}\"}})` 确认停止后再总结，切勿在未调用 `task(stop)` 前宣称已停止；如果应等待它在后台自行运行结束，可直接简短回复结束本轮，系统会在进程退出后自动续写。]"
+        )
+    } else {
+        format!(
+            "\n\n[Still-running background task(s):\n{list}\nNote: these background processes are STILL running. If the task requires stopping/cleaning them up, call `task({{\"action\":\"stop\",\"task_id\":\"{first_id}\"}})` first and never claim they are stopped beforehand; if they should run to completion in the background, briefly inform the user and finish this reply now to auto-resume on exit.]"
+        )
     })
 }

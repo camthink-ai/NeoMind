@@ -276,10 +276,10 @@ pub fn extract_client_id(
     }
 
     // Try JWT Bearer token (frontend uses Authorization: Bearer <token>)
-    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
-        if let Some(token) = auth.strip_prefix("Bearer ") {
-            return format!("jwt:{:x}", hash_string(token));
-        }
+    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok())
+        && let Some(token) = auth.strip_prefix("Bearer ")
+    {
+        return format!("jwt:{:x}", hash_string(token));
     }
 
     // Try to get session ID from headers (for WebSocket/chat sessions)

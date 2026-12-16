@@ -69,13 +69,13 @@ impl TransformEngine {
                 }
 
                 // Re-check Pure allow-list at execute time (dry-run only).
-                if let Some(allow) = dry_run_allow_list {
-                    if !super::extension_allowed_in_dry_run(&metadata_id, allow) {
-                        late_unverified.push(format!(
+                if let Some(allow) = dry_run_allow_list
+                    && !super::extension_allowed_in_dry_run(&metadata_id, allow)
+                {
+                    late_unverified.push(format!(
                             "preprocess extension '{metadata_id}' not invoked in dry-run (side-effecting); raw data used; preprocessed behavior unverified"
                         ));
-                        continue;
-                    }
+                    continue;
                 }
 
                 let ext = match registry.get(&metadata_id).await {
@@ -85,14 +85,14 @@ impl TransformEngine {
 
                 // Second Pure gate after get() — registry may have changed
                 // between list and get (TOCTOU). Production passes None.
-                if let Some(allow) = dry_run_allow_list {
-                    if !super::extension_allowed_in_dry_run(&metadata_id, allow) {
-                        late_unverified.push(format!(
+                if let Some(allow) = dry_run_allow_list
+                    && !super::extension_allowed_in_dry_run(&metadata_id, allow)
+                {
+                    late_unverified.push(format!(
                             "preprocess extension '{metadata_id}' not invoked in dry-run (side-effecting); raw data used; preprocessed behavior unverified"
                         ));
-                        drop(ext);
-                        continue;
-                    }
+                    drop(ext);
+                    continue;
                 }
 
                 let args = serde_json::json!({
@@ -435,67 +435,67 @@ impl TransformEngine {
         );
 
         // Try JS-based execution first (new AI-native approach)
-        if let Some(ref js_code) = transform.js_code {
-            if !js_code.is_empty() {
-                // Pass extension registry to JS executor for extensions.invoke() support
-                let ext_reg = self.extension_registry.clone();
-                match super::JsTransformExecutor::execute_async(
-                    js_code.clone(),
-                    raw_data.clone(),
-                    actual_prefix.clone(),
-                    device_id.to_string(),
-                    timestamp,
-                    ext_reg,
-                    mode,
-                )
-                .await
-                {
-                    Ok(js_out) => {
-                        // Set transform_id on each metric
-                        for mut m in js_out.metrics {
-                            m.transform_id = Some(transform.metadata.id.clone());
-                            metrics.push(m);
-                        }
-                        if metrics.is_empty() {
-                            warnings.push(
+        if let Some(ref js_code) = transform.js_code
+            && !js_code.is_empty()
+        {
+            // Pass extension registry to JS executor for extensions.invoke() support
+            let ext_reg = self.extension_registry.clone();
+            match super::JsTransformExecutor::execute_async(
+                js_code.clone(),
+                raw_data.clone(),
+                actual_prefix.clone(),
+                device_id.to_string(),
+                timestamp,
+                ext_reg,
+                mode,
+            )
+            .await
+            {
+                Ok(js_out) => {
+                    // Set transform_id on each metric
+                    for mut m in js_out.metrics {
+                        m.transform_id = Some(transform.metadata.id.clone());
+                        metrics.push(m);
+                    }
+                    if metrics.is_empty() {
+                        warnings.push(
                             "JS transform produced no output metrics (returned null/undefined or an empty result)"
                                 .to_string(),
                         );
-                        }
-                        // Host flag is authoritative: a caught invoke that
-                        // still returns a value must not look fully verified.
-                        if js_out.extension_invoke_blocked {
-                            unverified.push(
+                    }
+                    // Host flag is authoritative: a caught invoke that
+                    // still returns a value must not look fully verified.
+                    if js_out.extension_invoke_blocked {
+                        unverified.push(
                                 "extension invocation blocked in dry-run; extension-dependent behavior unverified"
                                     .to_string(),
                             );
-                        }
                     }
-                    // Uncaught dry-run stub throw: host discriminant, not
-                    // error-text substring (user-echoed markers must not flip
-                    // classification).
-                    Err(e) if e.is_dry_run_extension_blocked() => {
-                        unverified.push(
+                }
+                // Uncaught dry-run stub throw: host discriminant, not
+                // error-text substring (user-echoed markers must not flip
+                // classification).
+                Err(e) if e.is_dry_run_extension_blocked() => {
+                    unverified.push(
                             "extension invocation blocked in dry-run; extension-dependent behavior unverified"
                                 .to_string(),
                         );
-                        return Ok(TransformResult {
-                            metrics,
-                            warnings,
-                            unverified,
-                        });
-                    }
-                    // A JS error IS the transform failing. It used to be
-                    // downgraded to a warning, so the execution history showed a
-                    // clean "Completed" with no error for a broken transform.
-                    Err(e) => return Err(e),
+                    return Ok(TransformResult {
+                        metrics,
+                        warnings,
+                        unverified,
+                    });
                 }
-                return Ok(TransformResult {
-                    metrics,
-                    warnings,
-                    unverified,
-                });
+                // A JS error IS the transform failing. It used to be
+                // downgraded to a warning, so the execution history showed a
+                // clean "Completed" with no error for a broken transform.
+                Err(e) => return Err(e),
             }
+            return Ok(TransformResult {
+                metrics,
+                warnings,
+                unverified,
+            });
         }
 
         // Fall back to legacy operations
@@ -657,27 +657,45 @@ impl TransformEngine {
                 // placeholder metrics (quality 0.0) were recorded as
                 // Completed and fed fake 0s into the rule value cache.
                 if let Some(ref registry) = self.extension_registry {
-                    if let Some(ext) = registry.get(extension_id).await {
-                        // 1. Resolve input mappings (e.g., url_to_base64)
-                        let (resolved, image_dimensions) =
-                            resolve_input_mapping(parameters, raw_data, &self.http_client).await;
+                    match registry.get(extension_id).await {
+                        Some(ext) => {
+                            // 1. Resolve input mappings (e.g., url_to_base64)
+                            let (resolved, image_dimensions) =
+                                resolve_input_mapping(parameters, raw_data, &self.http_client)
+                                    .await;
 
-                        // 2. Merge resolved parameters with device data
-                        let mut args = resolved;
-                        args.insert("data".to_string(), raw_data.clone());
-                        args.insert("device_id".to_string(), device_id.to_string().into());
+                            // 2. Merge resolved parameters with device data
+                            let mut args = resolved;
+                            args.insert("data".to_string(), raw_data.clone());
+                            args.insert("device_id".to_string(), device_id.to_string().into());
 
-                        match ext
-                            .read()
-                            .await
-                            .execute_command(command, &serde_json::to_value(args)?)
-                            .await
-                        {
-                            Ok(result) => {
-                                // 3. Extract outputs using mapping or fallback
-                                let extracted = if let Some(ref mapping) = output_mapping {
-                                    if mapping.is_empty() {
-                                        // Empty mapping — fall back to output_metrics
+                            match ext
+                                .read()
+                                .await
+                                .execute_command(command, &serde_json::to_value(args)?)
+                                .await
+                            {
+                                Ok(result) => {
+                                    // 3. Extract outputs using mapping or fallback
+                                    let extracted = if let Some(mapping) = output_mapping {
+                                        if mapping.is_empty() {
+                                            // Empty mapping — fall back to output_metrics
+                                            output_metrics
+                                                .iter()
+                                                .map(|m| {
+                                                    (
+                                                        m.clone(),
+                                                        MetricValue::Float(
+                                                            Self::extract_metric_value(&result, m),
+                                                        ),
+                                                    )
+                                                })
+                                                .collect()
+                                        } else {
+                                            extract_outputs(&result, mapping, &image_dimensions)
+                                        }
+                                    } else {
+                                        // Backward compat: use output_metrics + extract_metric_value
                                         output_metrics
                                             .iter()
                                             .map(|m| {
@@ -689,53 +707,39 @@ impl TransformEngine {
                                                 )
                                             })
                                             .collect()
-                                    } else {
-                                        extract_outputs(&result, mapping, &image_dimensions)
-                                    }
-                                } else {
-                                    // Backward compat: use output_metrics + extract_metric_value
-                                    output_metrics
-                                        .iter()
-                                        .map(|m| {
-                                            (
-                                                m.clone(),
-                                                MetricValue::Float(Self::extract_metric_value(
-                                                    &result, m,
-                                                )),
-                                            )
-                                        })
-                                        .collect()
-                                };
+                                    };
 
-                                Ok(extracted
-                                    .into_iter()
-                                    .map(|(metric, value)| TransformedMetric {
-                                        device_id: device_id.to_string(),
-                                        transform_id: None,
-                                        metric,
-                                        value,
-                                        timestamp,
-                                        quality: Some(1.0),
+                                    Ok(extracted
+                                        .into_iter()
+                                        .map(|(metric, value)| TransformedMetric {
+                                            device_id: device_id.to_string(),
+                                            transform_id: None,
+                                            metric,
+                                            value,
+                                            timestamp,
+                                            quality: Some(1.0),
+                                        })
+                                        .collect())
+                                }
+                                Err(e) => {
+                                    tracing::error!("Extension transform failed: {:?}", e);
+                                    Err(AutomationError::TransformError {
+                                        operation: "Extension".to_string(),
+                                        message: format!(
+                                            "extension '{}' command '{}' failed: {:?}",
+                                            extension_id, command, e
+                                        ),
                                     })
-                                    .collect())
-                            }
-                            Err(e) => {
-                                tracing::error!("Extension transform failed: {:?}", e);
-                                Err(AutomationError::TransformError {
-                                    operation: "Extension".to_string(),
-                                    message: format!(
-                                        "extension '{}' command '{}' failed: {:?}",
-                                        extension_id, command, e
-                                    ),
-                                })
+                                }
                             }
                         }
-                    } else {
-                        tracing::warn!("Extension not found: {}", extension_id);
-                        Err(AutomationError::TransformError {
-                            operation: "Extension".to_string(),
-                            message: format!("extension '{}' not found", extension_id),
-                        })
+                        _ => {
+                            tracing::warn!("Extension not found: {}", extension_id);
+                            Err(AutomationError::TransformError {
+                                operation: "Extension".to_string(),
+                                message: format!("extension '{}' not found", extension_id),
+                            })
+                        }
                     }
                 } else {
                     tracing::warn!("No extension registry configured");

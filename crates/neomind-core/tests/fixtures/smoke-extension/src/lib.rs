@@ -1,9 +1,9 @@
 use async_trait::async_trait;
 use neomind_extension_sdk::capabilities::CapabilityContext;
 use neomind_extension_sdk::{
-    neomind_export, Extension, ExtensionCommand, ExtensionError, ExtensionMetadata,
-    ExtensionMetricValue, MetricDataType, MetricDescriptor, ParamMetricValue, ParameterDefinition,
-    Result,
+    Extension, ExtensionCommand, ExtensionError, ExtensionMetadata, ExtensionMetricValue,
+    MetricDataType, MetricDescriptor, ParamMetricValue, ParameterDefinition, Result,
+    neomind_export,
 };
 use serde_json::json;
 use std::sync::Mutex;

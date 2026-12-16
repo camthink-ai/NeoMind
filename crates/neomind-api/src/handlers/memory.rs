@@ -4,10 +4,10 @@
 //! Supports both file-based API (legacy) and category-based API (new).
 
 use axum::{
+    Json,
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -17,8 +17,8 @@ use neomind_storage::{
 };
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -138,8 +138,11 @@ pub async fn get_category(
         None => {
             return error_response(
                 StatusCode::BAD_REQUEST,
-                format!("Invalid category: {}. Valid: user_profile, domain_knowledge, task_patterns, system_evolution", category),
-            )
+                format!(
+                    "Invalid category: {}. Valid: user_profile, domain_knowledge, task_patterns, system_evolution",
+                    category
+                ),
+            );
         }
     };
 

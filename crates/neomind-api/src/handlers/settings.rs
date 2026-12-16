@@ -1,12 +1,12 @@
 //! LLM generation handler for one-shot LLM requests.
 //! Used for features like AI-assisted MDL generation.
 
-use axum::{extract::State, Json};
+use axum::{Json, extract::State};
 use serde_json::json;
 
 use super::{
-    common::{ok, HandlerResult},
     ServerState,
+    common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
 
@@ -34,8 +34,8 @@ pub async fn llm_generate_handler(
 ) -> HandlerResult<serde_json::Value> {
     use neomind_agent::LlmBackend;
     use neomind_core::{
-        llm::backend::{GenerationParams, LlmInput, LlmRuntime},
         Message,
+        llm::backend::{GenerationParams, LlmInput, LlmRuntime},
     };
 
     // Load current LLM backend configuration
@@ -652,12 +652,12 @@ pub async fn update_device_defaults(
         .save_device_defaults(&config)
         .map_err(|e| ErrorResponse::internal(format!("Failed to save device defaults: {}", e)))?;
 
-    if sync_auto_onboard {
-        if let Some(mgr) = state.auto_onboard_manager.read().await.as_ref().cloned() {
-            let mut mgr_cfg = mgr.get_config().await;
-            mgr_cfg.enabled = config.auto_onboard_enabled;
-            mgr.update_config(mgr_cfg).await;
-        }
+    if sync_auto_onboard
+        && let Some(mgr) = state.auto_onboard_manager.read().await.as_ref().cloned()
+    {
+        let mut mgr_cfg = mgr.get_config().await;
+        mgr_cfg.enabled = config.auto_onboard_enabled;
+        mgr.update_config(mgr_cfg).await;
     }
 
     tracing::info!(

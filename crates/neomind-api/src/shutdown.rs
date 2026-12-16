@@ -149,12 +149,12 @@ pub async fn cleanup_resources(state: &ServerState) {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(broker) = broker.as_ref() {
-            if broker.is_running() {
-                tracing::info!("Stopping embedded MQTT broker...");
-                if let Err(e) = broker.stop().await {
-                    tracing::warn!("Embedded broker stop error: {}", e);
-                }
+        if let Some(broker) = broker.as_ref()
+            && broker.is_running()
+        {
+            tracing::info!("Stopping embedded MQTT broker...");
+            if let Err(e) = broker.stop().await {
+                tracing::warn!("Embedded broker stop error: {}", e);
             }
         }
     }

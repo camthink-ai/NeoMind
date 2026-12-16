@@ -551,43 +551,40 @@ impl AuthUserState {
         let now = chrono::Utc::now().timestamp();
         let mut expired: Vec<String> = Vec::new();
 
-        if let Ok(db) = Database::open(path) {
-            if let Ok(read_txn) = db.begin_read() {
-                if let Ok(table) = read_txn.open_table(SESSIONS_TABLE) {
-                    if let Ok(iter) = table.iter() {
-                        for item in iter.flatten() {
-                            let (k, v) = item;
-                            if let Ok(info) = bincode::deserialize::<SessionInfo>(v.value()) {
-                                // Same grace as the login-time reaper, so a
-                                // boot never drops a session whose token is
-                                // still inside the clock-skew window.
-                                if info.expires_at + JWT_CLOCK_SKEW_SECS > now {
-                                    out.insert(k.value().to_string(), info);
-                                } else {
-                                    expired.push(k.value().to_string());
-                                }
-                            }
-                        }
+        if let Ok(db) = Database::open(path)
+            && let Ok(read_txn) = db.begin_read()
+            && let Ok(table) = read_txn.open_table(SESSIONS_TABLE)
+            && let Ok(iter) = table.iter()
+        {
+            for item in iter.flatten() {
+                let (k, v) = item;
+                if let Ok(info) = bincode::deserialize::<SessionInfo>(v.value()) {
+                    // Same grace as the login-time reaper, so a
+                    // boot never drops a session whose token is
+                    // still inside the clock-skew window.
+                    if info.expires_at + JWT_CLOCK_SKEW_SECS > now {
+                        out.insert(k.value().to_string(), info);
+                    } else {
+                        expired.push(k.value().to_string());
                     }
                 }
             }
         }
-        if !expired.is_empty() {
-            if let Ok(db) = Database::open(path) {
-                if let Ok(w) = db.begin_write() {
-                    if let Ok(mut t) = w.open_table(SESSIONS_TABLE) {
-                        for k in &expired {
-                            let _ = t.remove(k.as_str());
-                        }
-                    }
-                    if let Err(e) = w.commit() {
-                        tracing::warn!(
-                            category = "auth",
-                            error = %e,
-                            "Expired-session cleanup commit failed — stale rows persist"
-                        );
-                    }
+        if !expired.is_empty()
+            && let Ok(db) = Database::open(path)
+            && let Ok(w) = db.begin_write()
+        {
+            if let Ok(mut t) = w.open_table(SESSIONS_TABLE) {
+                for k in &expired {
+                    let _ = t.remove(k.as_str());
                 }
+            }
+            if let Err(e) = w.commit() {
+                tracing::warn!(
+                    category = "auth",
+                    error = %e,
+                    "Expired-session cleanup commit failed — stale rows persist"
+                );
             }
         }
         out
@@ -621,17 +618,15 @@ impl AuthUserState {
             if let Ok(mut t) = w.open_table(SESSIONS_TABLE) {
                 inserted = t.insert(key, bytes.as_slice()).is_ok();
             }
-            if inserted {
-                if let Err(e) = w.commit() {
-                    // Best-effort by design (session dies on restart), but it
-                    // must be VISIBLE — a persistently failing sessions DB
-                    // logged every user out on every restart with no trace.
-                    tracing::warn!(
-                        category = "auth",
-                        error = %e,
-                        "Session persist commit failed — this login will not survive a restart"
-                    );
-                }
+            if inserted && let Err(e) = w.commit() {
+                // Best-effort by design (session dies on restart), but it
+                // must be VISIBLE — a persistently failing sessions DB
+                // logged every user out on every restart with no trace.
+                tracing::warn!(
+                    category = "auth",
+                    error = %e,
+                    "Session persist commit failed — this login will not survive a restart"
+                );
             }
         }
     }
@@ -663,18 +658,17 @@ impl AuthUserState {
         // Collect matching keys (read), then delete (write) — redb cannot
         // mutate while iterating the same table.
         let mut keys_to_remove: Vec<String> = Vec::new();
-        if let Ok(read_txn) = db.begin_read() {
-            if let Ok(table) = read_txn.open_table(SESSIONS_TABLE) {
-                if let Ok(iter) = table.iter() {
-                    for item in iter.flatten() {
-                        let (k, v) = item;
-                        let ok_match = bincode::deserialize::<SessionInfo>(v.value())
-                            .map(|info| info.username == username)
-                            .unwrap_or(false);
-                        if ok_match {
-                            keys_to_remove.push(k.value().to_string());
-                        }
-                    }
+        if let Ok(read_txn) = db.begin_read()
+            && let Ok(table) = read_txn.open_table(SESSIONS_TABLE)
+            && let Ok(iter) = table.iter()
+        {
+            for item in iter.flatten() {
+                let (k, v) = item;
+                let ok_match = bincode::deserialize::<SessionInfo>(v.value())
+                    .map(|info| info.username == username)
+                    .unwrap_or(false);
+                if ok_match {
+                    keys_to_remove.push(k.value().to_string());
                 }
             }
         }
@@ -1311,20 +1305,23 @@ impl AuthUserState {
             if let Some(new_hash) = upgraded_hash {
                 let mut persisted = u.clone();
                 persisted.password_hash = new_hash.clone();
-                if let Err(e) = Self::save_user_to_db(self.db_path, &persisted) {
-                    tracing::warn!(
-                        category = "auth",
-                        username = %username,
-                        error = %e,
-                        "Failed to persist upgraded bcrypt password hash"
-                    );
-                } else {
-                    u.password_hash = new_hash;
-                    info!(
-                        category = "auth",
-                        username = %username,
-                        "Upgraded legacy SHA-256 password hash to bcrypt on login"
-                    );
+                match Self::save_user_to_db(self.db_path, &persisted) {
+                    Err(e) => {
+                        tracing::warn!(
+                            category = "auth",
+                            username = %username,
+                            error = %e,
+                            "Failed to persist upgraded bcrypt password hash"
+                        );
+                    }
+                    _ => {
+                        u.password_hash = new_hash;
+                        info!(
+                            category = "auth",
+                            username = %username,
+                            "Upgraded legacy SHA-256 password hash to bcrypt on login"
+                        );
+                    }
                 }
             }
         }
@@ -1598,10 +1595,10 @@ fn is_trusted_proxy(peer: &std::net::IpAddr) -> bool {
     if let Ok(raw) = std::env::var("NEOMIND_TRUSTED_PROXIES") {
         for entry in raw.split(',') {
             let trimmed = entry.trim();
-            if let Ok(trusted_ip) = trimmed.parse::<std::net::IpAddr>() {
-                if trusted_ip == *peer {
-                    return true;
-                }
+            if let Ok(trusted_ip) = trimmed.parse::<std::net::IpAddr>()
+                && trusted_ip == *peer
+            {
+                return true;
             }
         }
     }
@@ -1614,12 +1611,12 @@ fn is_trusted_proxy(peer: &std::net::IpAddr) -> bool {
 /// always use their socket address so spoofed headers cannot bypass IP throttling.
 pub fn client_ip_for_throttle(headers: &HeaderMap, addr: &std::net::SocketAddr) -> String {
     if is_trusted_proxy(&addr.ip()) {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next() {
-                let first = first.trim();
-                if !first.is_empty() {
-                    return first.to_string();
-                }
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+            && let Some(first) = xff.split(',').next()
+        {
+            let first = first.trim();
+            if !first.is_empty() {
+                return first.to_string();
             }
         }
         if let Some(rip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
@@ -1666,12 +1663,11 @@ pub async fn optional_jwt_auth_middleware(
     mut req: axum::extract::Request,
     next: Next,
 ) -> Response {
-    if let Some(auth_header) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
-        if let Some(token) = auth_header.strip_prefix("Bearer ") {
-            if let Ok(session_info) = state.auth.user_state.validate_token(token) {
-                req.extensions_mut().insert(session_info);
-            }
-        }
+    if let Some(auth_header) = headers.get("authorization").and_then(|v| v.to_str().ok())
+        && let Some(token) = auth_header.strip_prefix("Bearer ")
+        && let Ok(session_info) = state.auth.user_state.validate_token(token)
+    {
+        req.extensions_mut().insert(session_info);
     }
 
     next.run(req).await
@@ -1945,9 +1941,10 @@ mod tests {
             Err(AuthError::TooManyAttempts(_))
         ));
         // Different action namespace / IP unaffected; in-process callers skip.
-        assert!(auth
-            .check_signup_throttle("setup", Some("10.1.1.1"))
-            .is_ok());
+        assert!(
+            auth.check_signup_throttle("setup", Some("10.1.1.1"))
+                .is_ok()
+        );
         assert!(auth.check_signup_throttle("reg", Some("10.1.1.2")).is_ok());
         assert!(auth.check_signup_throttle("reg", None).is_ok());
     }
@@ -2201,14 +2198,17 @@ mod revocation_persistence_tests {
         assert_eq!(client_ip_for_throttle(&headers, &loopback), "203.0.113.50");
 
         // Untrusted non-loopback peer -> ignores spoofed X-Forwarded-For
-        std::env::remove_var("NEOMIND_TRUSTED_PROXIES");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_TRUSTED_PROXIES") };
         let untrusted: std::net::SocketAddr = "198.51.100.7:54321".parse().unwrap();
         assert_eq!(client_ip_for_throttle(&headers, &untrusted), "198.51.100.7");
 
         // Explicitly trusted proxy in NEOMIND_TRUSTED_PROXIES -> uses X-Forwarded-For
-        std::env::set_var("NEOMIND_TRUSTED_PROXIES", "10.0.0.2, 198.51.100.7");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_TRUSTED_PROXIES", "10.0.0.2, 198.51.100.7") };
         assert_eq!(client_ip_for_throttle(&headers, &untrusted), "203.0.113.50");
-        std::env::remove_var("NEOMIND_TRUSTED_PROXIES");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_TRUSTED_PROXIES") };
     }
 
     #[tokio::test]

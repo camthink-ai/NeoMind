@@ -1,5 +1,5 @@
 //! Simple standalone test for EventBus functionality
-use neomind_core::{event::NeoMindEvent, EventBus, MetricValue};
+use neomind_core::{EventBus, MetricValue, event::NeoMindEvent};
 
 #[tokio::main]
 async fn main() {

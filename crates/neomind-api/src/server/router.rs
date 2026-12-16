@@ -1,18 +1,18 @@
 //! Application router configuration.
 
 use axum::{
+    Router,
     extract::DefaultBodyLimit,
-    http::{header, HeaderValue},
+    http::{HeaderValue, header},
     middleware,
     routing::{any, delete, get, post, put},
-    Router,
 };
 
 use super::assets;
 use super::middleware::rate_limit_middleware;
-use super::types::ServerState;
 use super::types::MAX_EXTENSION_UPLOAD_SIZE;
 use super::types::MAX_REQUEST_BODY_SIZE;
+use super::types::ServerState;
 use crate::auth::hybrid_auth_middleware;
 use crate::auth_users::jwt_auth_middleware;
 

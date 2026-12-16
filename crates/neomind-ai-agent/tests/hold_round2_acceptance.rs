@@ -1,11 +1,11 @@
 //! Hold tip round-2 acceptance: overload negatives + real model request count.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use neomind_ai_agent::harness::build_harness;
-use neomind_ai_agent::model::{partial_meter_draft, AlertVerdict, ExecutionStatus, ToolPolicy};
+use neomind_ai_agent::model::{AlertVerdict, ExecutionStatus, ToolPolicy, partial_meter_draft};
 use neomind_ai_agent::ports::{
     LlmBackendCapabilities, LlmPort, LlmRequest, LlmResponse, SourceReadResult,
 };

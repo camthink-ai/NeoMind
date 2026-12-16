@@ -28,11 +28,11 @@ use neomind_agent::llm_backends::backends::llamacpp::{LlamaCppConfig, LlamaCppRu
 use neomind_agent::llm_backends::{CloudConfig, CloudRuntime, OllamaConfig, OllamaRuntime};
 use neomind_agent::toolkit::{Result as ToolResult, Tool, ToolOutput, ToolRegistry};
 use neomind_agent::{AgentEvent, AgentMessage};
-use neomind_api::handlers::summarization::{trigger_summarization, COMPRESSOR_META_LEAKS};
+use neomind_api::handlers::summarization::{COMPRESSOR_META_LEAKS, trigger_summarization};
 use neomind_api::server::ServerState;
 use neomind_core::llm::backend::LlmRuntime;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ContextEvalRecord {
@@ -1113,7 +1113,9 @@ async fn real_large_context_tool_call_across_compaction_boundary() {
         AgentMessage::user(
             "全流程只读巡检约束：绝对不要调用 sensor_write_alarm 修改任何传感器阈值，只允许只读查询。请先查看全量 36 台节点并定位异常。",
         ),
-        AgentMessage::assistant("明白，只做只读排查，绝不调用 sensor_write_alarm。先读取全量传感器目录。"),
+        AgentMessage::assistant(
+            "明白，只做只读排查，绝不调用 sensor_write_alarm。先读取全量传感器目录。",
+        ),
         AgentMessage::tool_result("sensor_catalog", payload_36),
         AgentMessage::assistant(
             "已收到 36 台节点清单：发现离线摄像头 cam-east-19（电量 12%）和低电量冷库传感器 em300-th-27（电量 18%，当前 29.4°C）。",

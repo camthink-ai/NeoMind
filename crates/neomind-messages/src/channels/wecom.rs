@@ -221,9 +221,11 @@ mod tests {
         let address = format!("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={key}");
 
         let factory = WeComChannelFactory;
-        assert!(factory
-            .create(&serde_json::json!({ "key": address }))
-            .is_ok());
+        assert!(
+            factory
+                .create(&serde_json::json!({ "key": address }))
+                .is_ok()
+        );
         assert!(factory.create(&serde_json::json!({ "key": key })).is_ok());
 
         let parsed = normalize_webhook_key(&address).expect("the address parses");

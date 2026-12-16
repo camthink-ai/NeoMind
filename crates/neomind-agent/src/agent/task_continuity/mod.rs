@@ -83,8 +83,8 @@ pub use types::*;
 pub(crate) use directives::is_continuation_phrase;
 
 #[cfg(test)]
-use directives::{extract_object, route_polarity, RoutePolarity, NOTIFY_WEBHOOK_TERMS};
+use directives::{NOTIFY_WEBHOOK_TERMS, RoutePolarity, extract_object, route_polarity};
 #[cfg(test)]
-use evidence::{parse_exact_delivery, ExactDelivery};
+use evidence::{ExactDelivery, parse_exact_delivery};
 #[cfg(test)]
 use protocol::attach_shell_prepared_invoke;

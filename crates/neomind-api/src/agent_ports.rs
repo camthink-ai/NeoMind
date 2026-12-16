@@ -5,8 +5,8 @@
 //! manager LLM, and delivers via MessageManager / DeviceService.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -18,12 +18,12 @@ use neomind_ai_agent::ports::{
 };
 use neomind_ai_agent::runner::alert_from_model_text;
 use neomind_ai_agent::service::{NotifyCounter, WriteCounter};
+use neomind_core::Message;
 use neomind_core::eventbus::EventBus;
 use neomind_core::extension::{CommandEffect, ExtensionRegistry};
-use neomind_core::llm::backend::{sanitize_tool_name, ToolDefinition as CoreToolDefinition};
+use neomind_core::llm::backend::{ToolDefinition as CoreToolDefinition, sanitize_tool_name};
 use neomind_core::llm::{GenerationParams, LlmError, LlmInput};
 use neomind_core::message::{Content, ContentPart, MessageRole};
-use neomind_core::Message;
 use neomind_devices::{CommandDelivery, DeviceService, TimeSeriesStorage};
 use neomind_messages::{Message as NotifyMessage, MessageManager, MessageSeverity};
 use tokio_util::sync::CancellationToken;
@@ -290,22 +290,24 @@ impl HostLlmPort {
 
         // Resolve authorized tools from the live ToolRegistry when both ToolPolicy
         // and the resolved backend support tool calling.
-        let (registry_opt, tool_defs, tool_name_map) =
-            if request.tools_enabled && backend_supports_tools {
-                if let Some(ref sm) = self.session_manager {
-                    if let Some(registry) = sm.get_tool_registry().await {
+        let (registry_opt, tool_defs, tool_name_map) = if request.tools_enabled
+            && backend_supports_tools
+        {
+            if let Some(ref sm) = self.session_manager {
+                match sm.get_tool_registry().await {
+                    Some(registry) => {
                         let (defs, name_map) =
                             select_authorized_tools(&registry, request.allowed_tools.as_deref());
                         (Some(registry), defs, name_map)
-                    } else {
-                        (None, Vec::new(), HashMap::new())
                     }
-                } else {
-                    (None, Vec::new(), HashMap::new())
+                    _ => (None, Vec::new(), HashMap::new()),
                 }
             } else {
                 (None, Vec::new(), HashMap::new())
-            };
+            }
+        } else {
+            (None, Vec::new(), HashMap::new())
+        };
 
         let mut system_text = request.system.clone();
         if request.tools_enabled && !backend_supports_tools {
@@ -315,11 +317,11 @@ impl HostLlmPort {
                 "You are a managed NeoMind agent with access to authorized tools.";
             const TOOLS_OPENER_END: &str = "respond directly with your final answer.";
             const ZERO_TOOL_OPENER: &str = "You are a managed NeoMind agent. Cite evidence keys. Mark missing deps. Respond directly without <tool_call> tags or function-call wrappers.";
-            if system_text.starts_with(TOOLS_OPENER_START) {
-                if let Some(end_idx) = system_text.find(TOOLS_OPENER_END) {
-                    let rest = &system_text[end_idx + TOOLS_OPENER_END.len()..];
-                    system_text = format!("{ZERO_TOOL_OPENER}{rest}");
-                }
+            if system_text.starts_with(TOOLS_OPENER_START)
+                && let Some(end_idx) = system_text.find(TOOLS_OPENER_END)
+            {
+                let rest = &system_text[end_idx + TOOLS_OPENER_END.len()..];
+                system_text = format!("{ZERO_TOOL_OPENER}{rest}");
             }
             system_text.push_str(
                 "\n\nImportant: Tool calling is unavailable on this model. Do NOT emit JSON tool calls or `<tool_call>` syntax; answer directly from the provided inputs.",
@@ -760,23 +762,23 @@ impl HostLlmPort {
                 ));
 
                 // Guard against stuck duplicate tool-call loops.
-                if let Some(&(count, last_failed)) = seen_tool_calls.get(&call_key) {
-                    if last_failed || count >= 2 {
-                        let msg = format!(
-                            "Duplicate call `{orig_name}` with identical arguments skipped; reuse the earlier result and proceed to the next step or give your final answer."
-                        );
-                        recorded_tool_calls.push(ToolCallTrace {
-                            round: round as u32,
-                            name: orig_name.clone(),
-                            arguments: trace_args,
-                            success: false,
-                            result_preview: String::new(),
-                            error: Some(msg.clone()),
-                            duration_ms: 0,
-                        });
-                        tool_results.push(format!("### Tool `{orig_name}` skipped\n{msg}"));
-                        continue;
-                    }
+                if let Some(&(count, last_failed)) = seen_tool_calls.get(&call_key)
+                    && (last_failed || count >= 2)
+                {
+                    let msg = format!(
+                        "Duplicate call `{orig_name}` with identical arguments skipped; reuse the earlier result and proceed to the next step or give your final answer."
+                    );
+                    recorded_tool_calls.push(ToolCallTrace {
+                        round: round as u32,
+                        name: orig_name.clone(),
+                        arguments: trace_args,
+                        success: false,
+                        result_preview: String::new(),
+                        error: Some(msg.clone()),
+                        duration_ms: 0,
+                    });
+                    tool_results.push(format!("### Tool `{orig_name}` skipped\n{msg}"));
+                    continue;
                 }
 
                 // Enforce kernel pre-dispatch hooks (AllowlistHook + SafetyPolicyHook),
@@ -903,10 +905,11 @@ impl HostLlmPort {
                 }
                 let started = Instant::now();
                 let exec_fut = async {
-                    if orig_name == "memory" && !registry.is_disabled("memory") {
-                        if let Some(ref mem_tool) = isolated_memory_tool {
-                            return mem_tool.execute(args.clone()).await;
-                        }
+                    if orig_name == "memory"
+                        && !registry.is_disabled("memory")
+                        && let Some(ref mem_tool) = isolated_memory_tool
+                    {
+                        return mem_tool.execute(args.clone()).await;
                     }
                     registry.execute(&orig_name, args.clone()).await
                 };
@@ -1030,12 +1033,11 @@ pub(crate) fn looks_like_valid_json_document(text: &str) -> bool {
         .strip_prefix("```json")
         .or_else(|| trimmed.strip_prefix("```JSON"))
         .or_else(|| trimmed.strip_prefix("```"))
+        && let Some(inner) = rest.strip_suffix("```")
     {
-        if let Some(inner) = rest.strip_suffix("```") {
-            let candidate = inner.trim();
-            return (candidate.starts_with('{') || candidate.starts_with('['))
-                && serde_json::from_str::<serde_json::Value>(candidate).is_ok();
-        }
+        let candidate = inner.trim();
+        return (candidate.starts_with('{') || candidate.starts_with('['))
+            && serde_json::from_str::<serde_json::Value>(candidate).is_ok();
     }
     false
 }
@@ -1226,13 +1228,12 @@ pub(crate) fn build_isolated_agent_memory_tool(
     if aid.is_empty() {
         return None;
     }
-    if let Some(reg) = registry {
-        if let Some(base_mem) = reg.get("memory") {
-            if let Some(isolated) = base_mem.clone_for_chat_session(&format!("agent:{aid}")) {
-                let _ = isolated.swap_agent_context(aid.to_string(), Vec::new());
-                return Some(isolated);
-            }
-        }
+    if let Some(reg) = registry
+        && let Some(base_mem) = reg.get("memory")
+        && let Some(isolated) = base_mem.clone_for_chat_session(&format!("agent:{aid}"))
+    {
+        let _ = isolated.swap_agent_context(aid.to_string(), Vec::new());
+        return Some(isolated);
     }
     let ms = memory_store?;
     let store = Arc::new(tokio::sync::RwLock::new((**ms).clone()));
@@ -1393,21 +1394,21 @@ fn extract_authorized_tool_calls(
 
     if let Some(ref native) = output.tool_calls {
         for tc in native {
-            if let Some(name) = tc.get("name").and_then(|v| v.as_str()) {
-                if let Some(orig) = resolve_authorized_tool_name(name, name_map) {
-                    let args = tc
-                        .get("arguments")
-                        .or_else(|| tc.get("parameters"))
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!({}));
-                    let args = match args {
-                        serde_json::Value::String(s) => {
-                            serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}))
-                        }
-                        other => other,
-                    };
-                    calls.push((orig.clone(), args));
-                }
+            if let Some(name) = tc.get("name").and_then(|v| v.as_str())
+                && let Some(orig) = resolve_authorized_tool_name(name, name_map)
+            {
+                let args = tc
+                    .get("arguments")
+                    .or_else(|| tc.get("parameters"))
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                let args = match args {
+                    serde_json::Value::String(s) => {
+                        serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}))
+                    }
+                    other => other,
+                };
+                calls.push((orig.clone(), args));
             }
         }
     }
@@ -1486,14 +1487,12 @@ fn extract_authorized_tool_calls(
     // `"name": "shell"` are never mis-dispatched as zero-arg tool calls.
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(text) {
         collect_calls_from_json_checked(&val, name_map, true, &mut calls);
-    } else if let Some(i) = text.find('[') {
-        if let Some(j) = text.rfind(']') {
-            if j > i {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text[i..=j]) {
-                    collect_calls_from_json_checked(&val, name_map, true, &mut calls);
-                }
-            }
-        }
+    } else if let Some(i) = text.find('[')
+        && let Some(j) = text.rfind(']')
+        && j > i
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text[i..=j])
+    {
+        collect_calls_from_json_checked(&val, name_map, true, &mut calls);
     }
     if !calls.is_empty() {
         return calls;
@@ -1529,45 +1528,45 @@ fn parse_calling_tools_fallback(
             rest = after_close.trim_start();
             continue;
         }
-        if trimmed_after.starts_with('{') {
-            if let Some(json_val) = parse_first_json_value(trimmed_after) {
-                // Advance past balanced JSON object and closing ')'
-                let mut depth = 0usize;
-                let mut in_str = false;
-                let mut esc = false;
-                let mut end_idx = None;
-                for (idx, b) in trimmed_after.as_bytes().iter().enumerate() {
-                    if in_str {
-                        if esc {
-                            esc = false;
-                        } else if *b == b'\\' {
-                            esc = true;
-                        } else if *b == b'"' {
-                            in_str = false;
-                        }
-                    } else {
-                        match *b {
-                            b'"' => in_str = true,
-                            b'{' => depth += 1,
-                            b'}' => {
-                                depth = depth.saturating_sub(1);
-                                if depth == 0 {
-                                    end_idx = Some(idx);
-                                    break;
-                                }
+        if trimmed_after.starts_with('{')
+            && let Some(json_val) = parse_first_json_value(trimmed_after)
+        {
+            // Advance past balanced JSON object and closing ')'
+            let mut depth = 0usize;
+            let mut in_str = false;
+            let mut esc = false;
+            let mut end_idx = None;
+            for (idx, b) in trimmed_after.as_bytes().iter().enumerate() {
+                if in_str {
+                    if esc {
+                        esc = false;
+                    } else if *b == b'\\' {
+                        esc = true;
+                    } else if *b == b'"' {
+                        in_str = false;
+                    }
+                } else {
+                    match *b {
+                        b'"' => in_str = true,
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                end_idx = Some(idx);
+                                break;
                             }
-                            _ => {}
                         }
+                        _ => {}
                     }
                 }
-                if let Some(orig) = resolve_authorized_tool_name(raw_name, name_map) {
-                    out.push((orig.clone(), json_val));
-                }
-                if let Some(e) = end_idx {
-                    let tail = trimmed_after[e + 1..].trim_start();
-                    rest = tail.strip_prefix(')').unwrap_or(tail).trim_start();
-                    continue;
-                }
+            }
+            if let Some(orig) = resolve_authorized_tool_name(raw_name, name_map) {
+                out.push((orig.clone(), json_val));
+            }
+            if let Some(e) = end_idx {
+                let tail = trimmed_after[e + 1..].trim_start();
+                rest = tail.strip_prefix(')').unwrap_or(tail).trim_start();
+                continue;
             }
         }
         break;
@@ -1635,25 +1634,24 @@ fn collect_calls_from_json_checked(
                 .or_else(|| obj.get("tool"))
                 .or_else(|| obj.get("function"))
                 .and_then(|v| v.as_str())
+                && let Some(orig) = resolve_authorized_tool_name(name, name_map)
             {
-                if let Some(orig) = resolve_authorized_tool_name(name, name_map) {
-                    let raw_args = obj
-                        .get("arguments")
-                        .or_else(|| obj.get("parameters"))
-                        .or_else(|| obj.get("params"))
-                        .cloned();
-                    if require_args_key && raw_args.is_none() {
-                        return;
-                    }
-                    let args = raw_args.unwrap_or_else(|| serde_json::json!({}));
-                    let args = match args {
-                        serde_json::Value::String(s) => {
-                            serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}))
-                        }
-                        other => other,
-                    };
-                    out.push((orig.clone(), args));
+                let raw_args = obj
+                    .get("arguments")
+                    .or_else(|| obj.get("parameters"))
+                    .or_else(|| obj.get("params"))
+                    .cloned();
+                if require_args_key && raw_args.is_none() {
+                    return;
                 }
+                let args = raw_args.unwrap_or_else(|| serde_json::json!({}));
+                let args = match args {
+                    serde_json::Value::String(s) => {
+                        serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}))
+                    }
+                    other => other,
+                };
+                out.push((orig.clone(), args));
             }
         }
         _ => {}
@@ -1743,7 +1741,9 @@ fn fit_user_prompt_to_context(
     }
     let kept: String = user.chars().take(max_chars).collect();
     let dropped = total_chars - max_chars;
-    format!("{kept}\n\n... [prompt truncated by {dropped} chars to fit {max_context_tokens}-token context]")
+    format!(
+        "{kept}\n\n... [prompt truncated by {dropped} chars to fit {max_context_tokens}-token context]"
+    )
 }
 
 // ── Source reads ────────────────────────────────────────────────────────────
@@ -2170,10 +2170,10 @@ fn parse_observation_time(value: &serde_json::Value) -> Option<i64> {
             return Some(n);
         }
     }
-    if let Some(inner) = value.get("value").or_else(|| value.get("data")) {
-        if let Some(n) = parse_observation_time(inner) {
-            return Some(n);
-        }
+    if let Some(inner) = value.get("value").or_else(|| value.get("data"))
+        && let Some(n) = parse_observation_time(inner)
+    {
+        return Some(n);
     }
     None
 }
@@ -2574,10 +2574,12 @@ mod tests {
             operation: None,
         };
         let cap = classify_host_tool_capability("web_search");
-        assert!(hooks
-            .iter()
-            .try_for_each(|h| h.before_dispatch(&call, &cap, false, &empty_scoped))
-            .is_err());
+        assert!(
+            hooks
+                .iter()
+                .try_for_each(|h| h.before_dispatch(&call, &cap, false, &empty_scoped))
+                .is_err()
+        );
     }
 
     #[test]
@@ -2592,14 +2594,18 @@ mod tests {
             operation: None,
         };
         let shell_cap = classify_host_tool_capability("shell");
-        assert!(hooks
-            .iter()
-            .try_for_each(|h| h.before_dispatch(&shell_call, &shell_cap, true, &policy))
-            .is_err());
-        assert!(hooks
-            .iter()
-            .try_for_each(|h| h.before_dispatch(&shell_call, &shell_cap, false, &policy))
-            .is_ok());
+        assert!(
+            hooks
+                .iter()
+                .try_for_each(|h| h.before_dispatch(&shell_call, &shell_cap, true, &policy))
+                .is_err()
+        );
+        assert!(
+            hooks
+                .iter()
+                .try_for_each(|h| h.before_dispatch(&shell_call, &shell_cap, false, &policy))
+                .is_ok()
+        );
 
         let search_call = neomind_ai_agent::ports::ToolInvocation {
             name: "web_search".into(),
@@ -2608,10 +2614,12 @@ mod tests {
             operation: None,
         };
         let search_cap = classify_host_tool_capability("web_search");
-        assert!(hooks
-            .iter()
-            .try_for_each(|h| h.before_dispatch(&search_call, &search_cap, true, &policy))
-            .is_ok());
+        assert!(
+            hooks
+                .iter()
+                .try_for_each(|h| h.before_dispatch(&search_call, &search_cap, true, &policy))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -2737,14 +2745,18 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(mem_store
-            .read_agent_custom_file("agt_alpha", "notes")
-            .unwrap()
-            .contains("alpha-only"));
-        assert!(mem_store
-            .read_agent_custom_file("agt_beta", "notes")
-            .unwrap()
-            .contains("beta-only"));
+        assert!(
+            mem_store
+                .read_agent_custom_file("agt_alpha", "notes")
+                .unwrap()
+                .contains("alpha-only")
+        );
+        assert!(
+            mem_store
+                .read_agent_custom_file("agt_beta", "notes")
+                .unwrap()
+                .contains("beta-only")
+        );
         assert!(
             shared_mem.agent_id_handle().read().await.is_none(),
             "shared chat MemoryTool must remain unscoped"

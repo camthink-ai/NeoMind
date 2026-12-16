@@ -30,10 +30,10 @@ use futures::StreamExt;
 use neomind_core::EventBus;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::sync::{broadcast, oneshot, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
 // TLS support
 
 /// Default wait for broker SUBACK after queueing a Subscribe (production).
@@ -89,10 +89,10 @@ pub(crate) struct PendingSubscribeState {
 impl PendingSubscribeState {
     pub(crate) fn find_active_mut(&mut self, topic: &str) -> Option<&mut PendingSubscribeSlot> {
         for entry in self.queue.iter_mut() {
-            if let PendingQueueEntry::Active(slot) = entry {
-                if slot.topic == topic {
-                    return Some(slot);
-                }
+            if let PendingQueueEntry::Active(slot) = entry
+                && slot.topic == topic
+            {
+                return Some(slot);
             }
         }
         None
@@ -103,12 +103,11 @@ impl PendingSubscribeState {
         request_id: u64,
     ) -> Option<&mut PendingSubscribeSlot> {
         for entry in self.queue.iter_mut() {
-            if let PendingQueueEntry::Active(slot) = entry {
-                if slot.owner_request_id == request_id
-                    || slot.waiters.iter().any(|w| w.request_id == request_id)
-                {
-                    return Some(slot);
-                }
+            if let PendingQueueEntry::Active(slot) = entry
+                && (slot.owner_request_id == request_id
+                    || slot.waiters.iter().any(|w| w.request_id == request_id))
+            {
+                return Some(slot);
             }
         }
         None
@@ -402,12 +401,12 @@ pub async fn test_mqtt_connection(
 
 pub use config::MqttAdapterConfig;
 pub use identity::{
-    is_pending_association_candidate_id, normalize_confirm_device_id,
-    pending_association_candidate_id, verify_confirm_identity_against_raw,
-    verify_confirm_identity_against_sample, AssociationExceptionKind, MqttIdentitySource,
-    MQTT_ASSOCIATION_EXCEPTION_KEY, MQTT_ASSOCIATION_KIND_KEY, MQTT_BLOCKED_DEVICE_IDS_KEY,
-    MQTT_CLAIMED_IDENTITY_KEY, MQTT_IDENTITY_FIELD_KEY, MQTT_IDENTITY_SOURCE_KEY,
-    MQTT_PENDING_CANDIDATE_ID_KEY, PENDING_ASSOCIATION_ID_PREFIX,
+    AssociationExceptionKind, MQTT_ASSOCIATION_EXCEPTION_KEY, MQTT_ASSOCIATION_KIND_KEY,
+    MQTT_BLOCKED_DEVICE_IDS_KEY, MQTT_CLAIMED_IDENTITY_KEY, MQTT_IDENTITY_FIELD_KEY,
+    MQTT_IDENTITY_SOURCE_KEY, MQTT_PENDING_CANDIDATE_ID_KEY, MqttIdentitySource,
+    PENDING_ASSOCIATION_ID_PREFIX, is_pending_association_candidate_id,
+    normalize_confirm_device_id, pending_association_candidate_id,
+    verify_confirm_identity_against_raw, verify_confirm_identity_against_sample,
 };
 
 // Domain submodules — impl blocks live across these files.

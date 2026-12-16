@@ -874,21 +874,21 @@ fn a_multibyte_value_does_not_panic_image_detection() {
 fn test_value_looks_like_image_detection() {
     // Data URL form (most camera extensions emit this)
     let data_url = serde_json::json!(
-            "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4wNDHL=="
-        );
+        "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4wNDHL=="
+    );
     assert!(value_looks_like_image(&data_url));
 
     // Raw base64 JPEG (magic FF D8 FF)
     // Encoded prefix "/9j/4AAQ" decodes to FF D8 FF E0 00 10
     let raw_jpeg = serde_json::json!(
-            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4wNDHL=="
-        );
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4wNDHL=="
+    );
     assert!(value_looks_like_image(&raw_jpeg));
 
     // PNG magic: iVBORw0KGgo → 89 50 4E 47 0D 0A 1A 0A
     let raw_png = serde_json::json!(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
-        );
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    );
     assert!(value_looks_like_image(&raw_png));
 
     // GIF: R0lGOD → 47 49 46 38
@@ -1932,18 +1932,20 @@ async fn sharded_pagination_dedup_aggregate_and_bounded_timestamps() {
         .try_drop_shard_if::<u64, _>(wk1_key, |_| Ok(None))
         .unwrap();
     assert!(declined.is_none());
-    assert!(dir
-        .path()
-        .join("sharded_ops_shards")
-        .join(wk1_key.filename())
-        .exists());
+    assert!(
+        dir.path()
+            .join("sharded_ops_shards")
+            .join(wk1_key.filename())
+            .exists()
+    );
     // When expired, sole Database handle drops before unlink; cloned handle observes None safely.
     let dropped = sm.try_drop_shard_if(wk1_key, |_| Ok(Some(2u64))).unwrap();
     assert_eq!(dropped, Some(2));
-    assert!(!dir
-        .path()
-        .join("sharded_ops_shards")
-        .join(wk1_key.filename())
-        .exists());
+    assert!(
+        !dir.path()
+            .join("sharded_ops_shards")
+            .join(wk1_key.filename())
+            .exists()
+    );
     assert!(live_clone.with_read(|_| Ok(())).unwrap().is_none());
 }

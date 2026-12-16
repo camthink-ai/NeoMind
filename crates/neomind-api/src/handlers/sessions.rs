@@ -221,27 +221,62 @@ async fn process_stream_to_channel(
                         tool,
                         arguments,
                         round,
+                        call_id,
+                        started_at_ms,
                     } => {
                         had_tool_activity = true;
                         let adjusted_round = offset_tool_round(*round, round_offset);
                         if let Some(r) = adjusted_round {
                             max_seen_round = max_seen_round.max(r);
+                            let r_u32 = u32::try_from(r).unwrap_or(u32::MAX);
+                            if r_u32 > pending_round {
+                                pending_round = r_u32;
+                            }
+                            pending_state.current_round = pending_state.current_round.max(r_u32);
                         }
                         attachment_collector.record_tool_start(tool, arguments);
                         // Pending snapshot: register the call so a restored
                         // bubble shows the tool process (result arrives on End).
                         pending_state.push_tool_call(json!({
                             "name": tool,
-                            "id": "",
+                            "id": call_id.clone().unwrap_or_default(),
                             "arguments": arguments,
                             "result": serde_json::Value::Null,
                             "round": adjusted_round.unwrap_or(pending_round as usize),
+                            "startedAt": started_at_ms,
                         }));
                         save_pending_now(&pending_state);
                         let mut json = json!({
                             "type": "ToolCallStart",
                             "tool": tool,
                             "arguments": arguments,
+                            "sessionId": session_id,
+                        });
+                        if let Some(r) = adjusted_round {
+                            json["round"] = json!(r);
+                        }
+                        if let Some(cid) = call_id {
+                            json["callId"] = json!(cid);
+                        }
+                        if let Some(ts) = started_at_ms {
+                            json["startedAtMs"] = json!(ts);
+                        }
+                        json
+                    }
+                    AgentEvent::ToolOutputDelta {
+                        call_id,
+                        tool,
+                        stream,
+                        chunk,
+                        round,
+                    } => {
+                        let adjusted_round = offset_tool_round(*round, round_offset);
+                        let mut json = json!({
+                            "type": "ToolOutputDelta",
+                            "callId": call_id,
+                            "tool": tool,
+                            "stream": stream,
+                            "chunk": chunk,
                             "sessionId": session_id,
                         });
                         if let Some(r) = adjusted_round {
@@ -254,15 +289,19 @@ async fn process_stream_to_channel(
                         result,
                         success,
                         round,
+                        call_id,
+                        duration_ms,
                     } => {
                         let adjusted_round = offset_tool_round(*round, round_offset);
                         if let Some(r) = adjusted_round {
                             max_seen_round = max_seen_round.max(r);
                         }
                         attachment_collector.record_tool_end(tool, result, *success);
-                        pending_state.complete_tool_call(
+                        pending_state.complete_tool_call_with_meta(
                             tool,
                             adjusted_round.map(|r| r as u32),
+                            call_id.as_deref(),
+                            *duration_ms,
                             &json!(result),
                             *success,
                         );
@@ -276,6 +315,12 @@ async fn process_stream_to_channel(
                         });
                         if let Some(r) = adjusted_round {
                             json["round"] = json!(r);
+                        }
+                        if let Some(cid) = call_id {
+                            json["callId"] = json!(cid);
+                        }
+                        if let Some(ms) = duration_ms {
+                            json["durationMs"] = json!(ms);
                         }
                         json
                     }
@@ -646,34 +691,33 @@ async fn process_stream_to_channel(
                             });
                         }
 
-                        if !inline_compaction_attempted {
-                            if let Some(meter) = pt_for_summary {
-                                let sum_session_id = session_id.clone();
-                                let sum_state = state.clone();
-                                let summary_tx = tx.clone();
-                                let force_summarize = force_budget_recover;
-                                tokio::spawn(async move {
-                                    let (started_tx, started_rx) =
-                                        tokio::sync::oneshot::channel::<()>();
-                                    let notify_session_id = sum_session_id.clone();
-                                    let notify_tx = summary_tx.clone();
-                                    let notify_task = tokio::spawn(async move {
-                                        if started_rx.await.is_ok() {
-                                            let event = json!({
-                                                "type": "ContextCompacting",
-                                                "sessionId": notify_session_id,
-                                            });
-                                            let _ = notify_tx
-                                                .send(StreamEvent {
-                                                    json: event.to_string(),
-                                                })
-                                                .await;
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    });
-                                    let result = crate::handlers::summarization::trigger_summarization_with_start_notify(
+                        if !inline_compaction_attempted && let Some(meter) = pt_for_summary {
+                            let sum_session_id = session_id.clone();
+                            let sum_state = state.clone();
+                            let summary_tx = tx.clone();
+                            let force_summarize = force_budget_recover;
+                            tokio::spawn(async move {
+                                let (started_tx, started_rx) =
+                                    tokio::sync::oneshot::channel::<()>();
+                                let notify_session_id = sum_session_id.clone();
+                                let notify_tx = summary_tx.clone();
+                                let notify_task = tokio::spawn(async move {
+                                    if started_rx.await.is_ok() {
+                                        let event = json!({
+                                            "type": "ContextCompacting",
+                                            "sessionId": notify_session_id,
+                                        });
+                                        let _ = notify_tx
+                                            .send(StreamEvent {
+                                                json: event.to_string(),
+                                            })
+                                            .await;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                                let result = crate::handlers::summarization::trigger_summarization_with_start_notify(
                                         &sum_session_id,
                                         &sum_state,
                                         meter,
@@ -682,49 +726,45 @@ async fn process_stream_to_channel(
                                         Some(started_tx),
                                     )
                                     .await;
-                                    let started_sent = notify_task.await.unwrap_or(false);
-                                    match result {
-                                        Ok(outcome)
-                                            if outcome.summarized_messages > 0 || started_sent =>
-                                        {
-                                            let mut event = json!({
+                                let started_sent = notify_task.await.unwrap_or(false);
+                                match result {
+                                    Ok(outcome)
+                                        if outcome.summarized_messages > 0 || started_sent =>
+                                    {
+                                        let mut event = json!({
+                                            "type": "ContextCompacted",
+                                            "sessionId": sum_session_id,
+                                            "summarizedMessages": outcome.summarized_messages,
+                                            "fallbackUsed": outcome.fallback_used,
+                                        });
+                                        if let Some(usage) = outcome.token_usage {
+                                            event["tokenUsage"] = json!(usage);
+                                        }
+                                        let _ = summary_tx
+                                            .send(StreamEvent {
+                                                json: event.to_string(),
+                                            })
+                                            .await;
+                                    }
+                                    Ok(_) => {}
+                                    Err(e) => {
+                                        tracing::warn!("Background summarization failed: {}", e);
+                                        if started_sent {
+                                            let event = json!({
                                                 "type": "ContextCompacted",
                                                 "sessionId": sum_session_id,
-                                                "summarizedMessages": outcome.summarized_messages,
-                                                "fallbackUsed": outcome.fallback_used,
+                                                "summarizedMessages": 0,
+                                                "failed": true,
                                             });
-                                            if let Some(usage) = outcome.token_usage {
-                                                event["tokenUsage"] = json!(usage);
-                                            }
                                             let _ = summary_tx
                                                 .send(StreamEvent {
                                                     json: event.to_string(),
                                                 })
                                                 .await;
                                         }
-                                        Ok(_) => {}
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                "Background summarization failed: {}",
-                                                e
-                                            );
-                                            if started_sent {
-                                                let event = json!({
-                                                    "type": "ContextCompacted",
-                                                    "sessionId": sum_session_id,
-                                                    "summarizedMessages": 0,
-                                                    "failed": true,
-                                                });
-                                                let _ = summary_tx
-                                                    .send(StreamEvent {
-                                                        json: event.to_string(),
-                                                    })
-                                                    .await;
-                                            }
-                                        }
                                     }
-                                });
-                            }
+                                }
+                            });
                         }
 
                         tracing::info!("*** Sending End event (total events: {}) ***", event_count);
@@ -766,13 +806,11 @@ async fn process_stream_to_channel(
                             if let Some(measured) = snap
                                 .measured_prompt_tokens
                                 .filter(|pt| neomind_core::plausible_prompt_token_meter(*pt))
+                                && max_ctx > 0
                             {
-                                if max_ctx > 0 {
-                                    let tip_ratio = (measured as f64 / max_ctx as f64 * 1000.0)
-                                        .round()
-                                        / 1000.0;
-                                    trunc["usageRatio"] = json!(tip_ratio);
-                                }
+                                let tip_ratio =
+                                    (measured as f64 / max_ctx as f64 * 1000.0).round() / 1000.0;
+                                trunc["usageRatio"] = json!(tip_ratio);
                             }
                             end_json["truncation"] = trunc;
                         }
@@ -926,6 +964,11 @@ async fn process_stream_to_channel(
                         elapsed_ms,
                         ..
                     } => {
+                        if last_pending_save.elapsed() >= std::time::Duration::from_secs(15) {
+                            pending_state.touch();
+                            save_pending_now(&pending_state);
+                            last_pending_save = std::time::Instant::now();
+                        }
                         let elapsed = elapsed_ms
                             .unwrap_or_else(|| stream_start.elapsed().as_millis() as u64)
                             / 1000;
@@ -945,6 +988,11 @@ async fn process_stream_to_channel(
                         })
                     }
                     AgentEvent::Heartbeat { timestamp } => {
+                        if last_pending_save.elapsed() >= std::time::Duration::from_secs(15) {
+                            pending_state.touch();
+                            save_pending_now(&pending_state);
+                            last_pending_save = std::time::Instant::now();
+                        }
                         json!({
                             "type": "Heartbeat",
                             "timestamp": timestamp,
@@ -969,15 +1017,24 @@ async fn process_stream_to_channel(
                     json: event_json.to_string(),
                 };
 
-                // Stop delivering once the client is gone; keep consuming
-                // (see [detached-delivery] above).
-                if !client_detached && tx.send(stream_event).await.is_err() {
+                // Forward detached stream events onto session_push_tx so a reconnected
+                // WebSocket client receives live progress without waiting for /pending polling.
+                if !client_detached && tx.send(stream_event.clone()).await.is_err() {
                     tracing::info!(
                         session_id,
-                        "Stream client detached — continuing the turn to completion \
-                         so the final reply lands in history"
+                        "Stream client detached — forwarding live stream events to reconnected clients and continuing to completion"
                     );
                     client_detached = true;
+                }
+                if client_detached {
+                    let _ =
+                        state
+                            .agents
+                            .session_push_tx
+                            .send(crate::server::state::SessionPushEvent {
+                                session_id: session_id.clone(),
+                                json: stream_event.json,
+                            });
                 }
 
                 // If this was the End event, exit the loop
@@ -995,12 +1052,26 @@ async fn process_stream_to_channel(
                     let end_json = json!({
                         "type": "end",
                         "sessionId": session_id,
-                    });
-                    let _ = tx
-                        .send(StreamEvent {
-                            json: end_json.to_string(),
-                        })
-                        .await;
+                    })
+                    .to_string();
+                    if !client_detached
+                        && tx
+                            .send(StreamEvent {
+                                json: end_json.clone(),
+                            })
+                            .await
+                            .is_err()
+                    {
+                        client_detached = true;
+                    }
+                    if client_detached {
+                        let _ = state.agents.session_push_tx.send(
+                            crate::server::state::SessionPushEvent {
+                                session_id: session_id.clone(),
+                                json: end_json,
+                            },
+                        );
+                    }
                 }
                 break;
             }
@@ -1020,23 +1091,53 @@ async fn process_stream_to_channel(
                     "type": "Error",
                     "message": "Stream timeout: response took too long",
                     "sessionId": session_id,
-                });
-                let _ = tx
-                    .send(StreamEvent {
-                        json: timeout_json.to_string(),
-                    })
-                    .await;
+                })
+                .to_string();
+                if !client_detached
+                    && tx
+                        .send(StreamEvent {
+                            json: timeout_json.clone(),
+                        })
+                        .await
+                        .is_err()
+                {
+                    client_detached = true;
+                }
+                if client_detached {
+                    let _ =
+                        state
+                            .agents
+                            .session_push_tx
+                            .send(crate::server::state::SessionPushEvent {
+                                session_id: session_id.clone(),
+                                json: timeout_json,
+                            });
+                }
                 // Send end event after timeout
                 if !end_event_sent {
                     let end_json = json!({
                         "type": "end",
                         "sessionId": session_id,
-                    });
-                    let _ = tx
-                        .send(StreamEvent {
-                            json: end_json.to_string(),
-                        })
-                        .await;
+                    })
+                    .to_string();
+                    if !client_detached
+                        && tx
+                            .send(StreamEvent {
+                                json: end_json.clone(),
+                            })
+                            .await
+                            .is_err()
+                    {
+                        client_detached = true;
+                    }
+                    if client_detached {
+                        let _ = state.agents.session_push_tx.send(
+                            crate::server::state::SessionPushEvent {
+                                session_id: session_id.clone(),
+                                json: end_json,
+                            },
+                        );
+                    }
                 }
                 break;
             }
@@ -1045,20 +1146,214 @@ async fn process_stream_to_channel(
 
     // Persist history after stream completes (skip duplicate write if
     // attach_attachments_to_last_assistant already persisted on End).
-    if !history_persisted_with_attachments {
-        if let Err(e) = state
+    if !history_persisted_with_attachments
+        && let Err(e) = state
             .agents
             .session_manager
             .persist_history(&session_id)
             .await
-        {
-            tracing::warn!(category = "session", error = %e, "Failed to persist history");
-        }
+    {
+        tracing::warn!(category = "session", error = %e, "Failed to persist history");
+    }
+
+    // Release the stream & its CancelSenderGuard before checking for background
+    // tasks that completed while this turn was finishing.
+    drop(stream);
+    if !state.shutdown_token.is_cancelled()
+        && !state
+            .agents
+            .session_manager
+            .task_manager()
+            .is_auto_wake_suppressed(&session_id)
+        && state
+            .agents
+            .session_manager
+            .task_manager()
+            .has_unconsumed_completions(&session_id)
+    {
+        schedule_idle_auto_wake(state, session_id);
     }
 }
+
+/// Coalesce per-session idle auto-wake triggers over a 250ms window and
+/// headlessly resume the session when it is idle and has unconsumed completions.
+fn schedule_idle_auto_wake(state: super::ServerState, session_id: String) {
+    {
+        let mut pending = state
+            .agents
+            .bg_wake_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !pending.insert(session_id.clone()) {
+            return;
+        }
+    }
+
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        {
+            let mut pending = state
+                .agents
+                .bg_wake_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.remove(&session_id);
+        }
+
+        if state.shutdown_token.is_cancelled() {
+            return;
+        }
+        let manager = state.agents.session_manager.clone();
+        if manager.is_session_streaming(&session_id).await
+            || manager.task_manager().is_auto_wake_suppressed(&session_id)
+            || !manager
+                .task_manager()
+                .has_unconsumed_completions(&session_id)
+        {
+            return;
+        }
+
+        match manager.continue_after_background_tasks(&session_id).await {
+            Ok(Some((task_ids, stream))) => {
+                let start_frame = json!({
+                    "type": "auto_continue_start",
+                    "sessionId": session_id,
+                    "taskIds": task_ids,
+                })
+                .to_string();
+                let _ = state
+                    .agents
+                    .session_push_tx
+                    .send(crate::server::state::SessionPushEvent {
+                        session_id: session_id.clone(),
+                        json: start_frame,
+                    });
+
+                let (fwd_tx, mut fwd_rx) = mpsc::channel::<StreamEvent>(100);
+                let push_tx = state.agents.session_push_tx.clone();
+                let push_sid = session_id.clone();
+                tokio::spawn(async move {
+                    while let Some(ev) = fwd_rx.recv().await {
+                        let _ = push_tx.send(crate::server::state::SessionPushEvent {
+                            session_id: push_sid.clone(),
+                            json: ev.json,
+                        });
+                    }
+                });
+
+                process_stream_to_channel(stream, session_id, String::new(), fwd_tx, state).await;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::debug!(
+                    session_id = %session_id,
+                    error = %e,
+                    "Idle auto-wake could not start turn (budget refunded & completions requeued)"
+                );
+            }
+        }
+    });
+}
+
+/// Spawn the server-wide coordinator forwarding background shell task updates
+/// to `AgentState::session_push_tx` and triggering idle auto-continuations.
+pub fn spawn_background_task_coordinator(state: ServerState) {
+    use neomind_agent::toolkit::shell::BackgroundTaskEvent;
+    let tm = state.agents.session_manager.task_manager();
+    tm.cleanup_orphaned_tasks_on_startup();
+    let mut rx = tm.subscribe();
+    let shutdown_token = state.shutdown_token.clone();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown_token.cancelled() => {
+                    state.agents.session_manager.task_manager().stop_all().await;
+                    break;
+                }
+                res = rx.recv() => {
+                    match res {
+                        Ok(BackgroundTaskEvent::Updated(snapshot)) => {
+                            let frame = json!({
+                                "type": "bg_task_update",
+                                "sessionId": snapshot.session_id,
+                                "task": snapshot,
+                            })
+                            .to_string();
+                            let _ = state.agents.session_push_tx.send(
+                                crate::server::state::SessionPushEvent {
+                                    session_id: snapshot.session_id,
+                                    json: frame,
+                                },
+                            );
+                        }
+                        Ok(BackgroundTaskEvent::ReadyForAutoWake { session_id, .. }) => {
+                            if !state
+                                .agents
+                                .session_manager
+                                .task_manager()
+                                .is_auto_wake_suppressed(&session_id)
+                            {
+                                schedule_idle_auto_wake(state.clone(), session_id);
+                            }
+                        }
+                        Ok(BackgroundTaskEvent::AutoWakeDeferred { session_id, task_ids }) => {
+                            let frame = json!({
+                                "type": "auto_continue_deferred",
+                                "sessionId": session_id,
+                                "taskIds": task_ids,
+                            })
+                            .to_string();
+                            let _ = state.agents.session_push_tx.send(
+                                crate::server::state::SessionPushEvent {
+                                    session_id,
+                                    json: frame,
+                                },
+                            );
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(
+                                skipped,
+                                "Background task coordinator lagged; scanning sessions with unconsumed completions"
+                            );
+                            let pending_sids = state
+                                .agents
+                                .session_manager
+                                .task_manager()
+                                .sessions_with_unconsumed_completions();
+                            for sid in pending_sids {
+                                schedule_idle_auto_wake(state.clone(), sid);
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+}
+
+async fn send_running_bg_tasks_snapshot(
+    socket: &mut WebSocket,
+    session_id: &str,
+    state: &ServerState,
+) {
+    let tasks = state
+        .agents
+        .session_manager
+        .task_manager()
+        .list_running(session_id);
+    let msg = json!({
+        "type": "bg_tasks_snapshot",
+        "sessionId": session_id,
+        "tasks": tasks,
+    })
+    .to_string();
+    let _ = socket.send(AxumMessage::Text(msg)).await;
+}
 use crate::models::{
-    common::ApiResponse, pagination::Pagination, ChatRequest, ChatResponse, CreateSessionRequest,
-    ErrorResponse,
+    ChatRequest, ChatResponse, CreateSessionRequest, ErrorResponse, common::ApiResponse,
+    pagination::Pagination,
 };
 
 use super::ServerState;
@@ -1630,6 +1925,12 @@ pub async fn get_pending_stream_handler(
         ));
     }
     let session_store = state.agents.session_manager.session_store();
+    let running_bg_tasks = state
+        .agents
+        .session_manager
+        .task_manager()
+        .list_running(&id);
+    let is_active = state.agents.session_manager.is_session_streaming(&id).await;
 
     match session_store
         .get_pending_stream(&id)
@@ -1641,8 +1942,10 @@ pub async fn get_pending_stream_handler(
     {
         Ok(Some(pending)) => Ok(Json(ApiResponse::success(json!({
             "hasPending": true,
+            "isActive": is_active,
             "sessionId": id,
             "userMessage": pending.user_message,
+            "isAutoContinue": pending.user_message.is_empty(),
             "content": pending.content,
             "thinking": pending.thinking,
             "toolCalls": pending.tool_calls.clone().unwrap_or_default(),
@@ -1651,10 +1954,13 @@ pub async fn get_pending_stream_handler(
             "stage": pending.stage,
             "elapsed": pending.elapsed_secs(),
             "startedAt": pending.started_at,
+            "runningBackgroundTasks": running_bg_tasks,
         })))),
         Ok(None) => Ok(Json(ApiResponse::success(json!({
             "hasPending": false,
+            "isActive": is_active,
             "sessionId": id,
+            "runningBackgroundTasks": running_bg_tasks,
         })))),
         Err(e) => Err(ErrorResponse::with_message(format!(
             "Failed to check pending stream: {}",
@@ -1932,7 +2238,7 @@ pub async fn chat_handler(
         .set_session_host_tools_enabled(&id, is_admin)
         .await;
     use futures::StreamExt;
-    use tokio::time::{timeout, Duration};
+    use tokio::time::{Duration, timeout};
 
     tracing::info!(
         session_id = %id,
@@ -2182,10 +2488,10 @@ pub async fn chat_handler(
             }
         }
     }
-    if !persisted_via_attachments {
-        if let Err(e) = state.agents.session_manager.persist_history(&id).await {
-            tracing::warn!(session_id = %id, error = %e, "chat_handler: failed to persist history");
-        }
+    if !persisted_via_attachments
+        && let Err(e) = state.agents.session_manager.persist_history(&id).await
+    {
+        tracing::warn!(session_id = %id, error = %e, "chat_handler: failed to persist history");
     }
 
     // Background chat memory extraction — durable facts from this exchange get
@@ -2244,10 +2550,10 @@ fn message_received_frame_with_resolutions(
     if let Some(r) = reason {
         body["reason"] = json!(r);
     }
-    if let Some(res) = resolutions {
-        if !res.is_empty() {
-            body["refResolutions"] = json!(res);
-        }
+    if let Some(res) = resolutions
+        && !res.is_empty()
+    {
+        body["refResolutions"] = json!(res);
     }
     body.to_string()
 }
@@ -2473,26 +2779,26 @@ pub async fn ws_chat_handler(
 
     // Reject Viewer role after authentication: viewers are read-only and may
     // not drive the chat agent or invoke tools over WebSocket.
-    if let Some(ref info) = session_info {
-        if info.role == crate::auth_users::UserRole::Viewer {
-            tracing::warn!(
-                username = %info.username,
-                "Viewer role rejected on WebSocket chat"
-            );
-            return ws.on_upgrade(|mut socket| async move {
-                let _ = socket
-                    .send(AxumMessage::Text(
-                        json!({"type": "Error", "message": "Viewers cannot use chat"}).to_string(),
-                    ))
-                    .await;
-                let _ = socket
-                    .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
-                        code: axum::extract::ws::CloseCode::from(4003u16),
-                        reason: "Viewers cannot use chat".into(),
-                    })))
-                    .await;
-            });
-        }
+    if let Some(ref info) = session_info
+        && info.role == crate::auth_users::UserRole::Viewer
+    {
+        tracing::warn!(
+            username = %info.username,
+            "Viewer role rejected on WebSocket chat"
+        );
+        return ws.on_upgrade(|mut socket| async move {
+            let _ = socket
+                .send(AxumMessage::Text(
+                    json!({"type": "Error", "message": "Viewers cannot use chat"}).to_string(),
+                ))
+                .await;
+            let _ = socket
+                .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
+                    code: axum::extract::ws::CloseCode::from(4003u16),
+                    reason: "Viewers cannot use chat".into(),
+                })))
+                .await;
+        });
     }
 
     // Principal for session ownership: which authenticated identity does
@@ -2543,57 +2849,56 @@ async fn send_session_history(
                         "timestamp": msg.timestamp,
                     });
                     // Include round_contents if present (for multi-step tool call display)
-                    if let Some(ref rc) = msg.round_contents {
-                        if let Some(obj) = history_json.as_object_mut() {
-                            obj.insert("round_contents".to_string(), rc.clone());
-                        }
+                    if let Some(ref rc) = msg.round_contents
+                        && let Some(obj) = history_json.as_object_mut()
+                    {
+                        obj.insert("round_contents".to_string(), rc.clone());
                     }
                     // Include round_thinking if present (for per-round thinking display)
-                    if let Some(ref rt) = msg.round_thinking {
-                        if let Some(obj) = history_json.as_object_mut() {
-                            obj.insert("round_thinking".to_string(), rt.clone());
-                        }
+                    if let Some(ref rt) = msg.round_thinking
+                        && let Some(obj) = history_json.as_object_mut()
+                    {
+                        obj.insert("round_thinking".to_string(), rt.clone());
                     }
                     // Include system_notes if present (guard callouts)
-                    if let Some(ref sn) = msg.system_notes {
-                        if let Some(obj) = history_json.as_object_mut() {
-                            obj.insert("system_notes".to_string(), serde_json::json!(sn));
-                        }
+                    if let Some(ref sn) = msg.system_notes
+                        && let Some(obj) = history_json.as_object_mut()
+                    {
+                        obj.insert("system_notes".to_string(), serde_json::json!(sn));
                     }
                     // Stored End snapshot — return as-is (do not recompute TaskState)
-                    if let Some(ref gs) = msg.goal_status {
-                        if let Some(obj) = history_json.as_object_mut() {
-                            obj.insert(
-                                "goalStatus".to_string(),
-                                serde_json::to_value(gs).unwrap_or(serde_json::Value::Null),
-                            );
-                        }
+                    if let Some(ref gs) = msg.goal_status
+                        && let Some(obj) = history_json.as_object_mut()
+                    {
+                        obj.insert(
+                            "goalStatus".to_string(),
+                            serde_json::to_value(gs).unwrap_or(serde_json::Value::Null),
+                        );
                     }
-                    if let Some(ref er) = msg.end_reason {
-                        if let Some(obj) = history_json.as_object_mut() {
-                            obj.insert(
-                                "endReason".to_string(),
-                                serde_json::to_value(er).unwrap_or(serde_json::Value::Null),
-                            );
-                        }
+                    if let Some(ref er) = msg.end_reason
+                        && let Some(obj) = history_json.as_object_mut()
+                    {
+                        obj.insert(
+                            "endReason".to_string(),
+                            serde_json::to_value(er).unwrap_or(serde_json::Value::Null),
+                        );
                     }
                     // Match HTTP history: contentNodes + contentVersion
-                    if let Some(ref nodes) = msg.content_nodes {
-                        if let Some(obj) = history_json.as_object_mut() {
-                            obj.insert("contentNodes".to_string(), json!(nodes));
-                        }
+                    if let Some(ref nodes) = msg.content_nodes
+                        && let Some(obj) = history_json.as_object_mut()
+                    {
+                        obj.insert("contentNodes".to_string(), json!(nodes));
                     }
-                    if let Some(ver) = msg.content_version {
-                        if let Some(obj) = history_json.as_object_mut() {
-                            obj.insert("contentVersion".to_string(), json!(ver));
-                        }
+                    if let Some(ver) = msg.content_version
+                        && let Some(obj) = history_json.as_object_mut()
+                    {
+                        obj.insert("contentVersion".to_string(), json!(ver));
                     }
-                    if let Some(ref atts) = msg.attachments {
-                        if !atts.is_empty() {
-                            if let Some(obj) = history_json.as_object_mut() {
-                                obj.insert("attachments".to_string(), json!(atts));
-                            }
-                        }
+                    if let Some(ref atts) = msg.attachments
+                        && !atts.is_empty()
+                        && let Some(obj) = history_json.as_object_mut()
+                    {
+                        obj.insert("attachments".to_string(), json!(atts));
                     }
                     let history_msg = history_json.to_string();
 
@@ -2724,6 +3029,8 @@ async fn handle_ws_socket(
     // Channel for receiving LLM stream events from spawned tasks
     // This keeps the main event loop responsive to WebSocket pings
     let (stream_tx, mut stream_rx) = mpsc::channel::<StreamEvent>(100);
+    // Subscribe to server-pushed background task updates and idle auto-continuations
+    let mut session_push_rx = state.agents.session_push_tx.subscribe();
 
     // Send welcome message
     let welcome = json!({
@@ -2740,26 +3047,32 @@ async fn handle_ws_socket(
 
     // Send session history if reconnecting with an existing session —
     // but only if this connection's principal owns (or may claim) it.
-    if let Some(ref sid) = session_id {
-        if !sid.is_empty() {
-            if !session_allowed(sid, &principal) {
-                tracing::warn!(
-                    session_id = %sid,
-                    principal = %principal,
-                    "WS attach rejected — session belongs to another principal"
-                );
-                let _ = socket
-                    .send(AxumMessage::Text(
-                        json!({"type": "Error", "message": "Session belongs to another user."})
-                            .to_string(),
-                    ))
-                    .await;
-                let _ = socket.close().await;
-                conn_meta.mark_closed().await;
-                return;
-            }
-            let _ = send_session_history(&mut socket, sid, &state).await;
+    if let Some(ref sid) = session_id
+        && !sid.is_empty()
+    {
+        if !session_allowed(sid, &principal) {
+            tracing::warn!(
+                session_id = %sid,
+                principal = %principal,
+                "WS attach rejected — session belongs to another principal"
+            );
+            let _ = socket
+                .send(AxumMessage::Text(
+                    json!({"type": "Error", "message": "Session belongs to another user."})
+                        .to_string(),
+                ))
+                .await;
+            let _ = socket.close().await;
+            conn_meta.mark_closed().await;
+            return;
         }
+        state
+            .agents
+            .session_manager
+            .task_manager()
+            .enable_session_handoff(sid);
+        let _ = send_session_history(&mut socket, sid, &state).await;
+        send_running_bg_tasks_snapshot(&mut socket, sid, &state).await;
     }
 
     let shutdown_token = state.shutdown_token.clone();
@@ -2796,6 +3109,35 @@ async fn handle_ws_socket(
                                     if value.get("type") == Some(&json!("pong")) {
                                         conn_meta.record_pong().await;
                                         tracing::debug!("Received pong from client");
+                                        continue;
+                                    }
+                                    if value.get("type") == Some(&json!("stop_task"))
+                                        && let Some(task_id) = value
+                                            .get("taskId")
+                                            .and_then(|v| v.as_str())
+                                            .filter(|s| !s.is_empty())
+                                    {
+                                        let target_sid = match value
+                                            .get("sessionId")
+                                            .and_then(|v| v.as_str())
+                                        {
+                                            Some(sid) if !sid.is_empty() => sid.to_string(),
+                                            _ => current_session_id
+                                                .read()
+                                                .await
+                                                .clone()
+                                                .unwrap_or_default(),
+                                        };
+                                        if !target_sid.is_empty()
+                                            && session_allowed(&target_sid, &principal)
+                                        {
+                                            let _ = state
+                                                .agents
+                                                .session_manager
+                                                .task_manager()
+                                                .stop_from_user(&target_sid, task_id)
+                                                .await;
+                                        }
                                         continue;
                                     }
                                 }
@@ -2911,7 +3253,13 @@ async fn handle_ws_socket(
                                             }
 
                                             // Send session history after switching
+                                            state
+                                                .agents
+                                                .session_manager
+                                                .task_manager()
+                                                .enable_session_handoff(req_id);
                                             let _ = send_session_history(&mut socket, req_id, &state).await;
+                                            send_running_bg_tasks_snapshot(&mut socket, req_id, &state).await;
 
                                             req_id.clone()
                                         } else if !has_valid_session {
@@ -2945,6 +3293,11 @@ async fn handle_ws_socket(
                                             if socket.send(AxumMessage::Text(msg)).await.is_err() {
                                                 break;
                                             }
+                                            state
+                                                .agents
+                                                .session_manager
+                                                .task_manager()
+                                                .enable_session_handoff(&new_id);
                                             new_id
                                         } else {
                                             // Use current session - no need to resend history
@@ -2996,12 +3349,18 @@ async fn handle_ws_socket(
                                         continue;
                                     }
 
-                                    // Enforce per-session host tool RBAC (`shell`, `file_*` restricted to Admin).
+                                    // Enforce per-session host tool RBAC (`shell`, `file_*` restricted to Admin)
+                                    // and mark WS sessions as eligible for background handoff.
                                     state
                                         .agents
                                         .session_manager
                                         .set_session_host_tools_enabled(&session_id, is_admin)
                                         .await;
+                                    state
+                                        .agents
+                                        .session_manager
+                                        .task_manager()
+                                        .enable_session_handoff(&session_id);
 
                                     // Try event streaming first (rich response with tool calls)
                                     // Spawn a task to process the stream asynchronously, keeping the main loop responsive
@@ -3488,6 +3847,42 @@ async fn handle_ws_socket(
                     }
                 }
             }
+            // Forward background task updates and idle auto-continuation streams
+            // for ANY principal-visible session on this shared socket (both main
+            // chat and side panel subscribe and filter by sessionId client-side).
+            push_res = session_push_rx.recv() => {
+                match push_res {
+                    Ok(ev) => {
+                        let visible = is_admin
+                            || state
+                                .agents
+                                .session_manager
+                                .session_owner(&ev.session_id)
+                                .is_none_or(|owner| owner == principal);
+                        if visible
+                            && socket.send(AxumMessage::Text(ev.json)).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            skipped,
+                            "Chat WebSocket lagged behind session push broadcast; sending stream_resync"
+                        );
+                        let resync_frame = json!({
+                            "type": "stream_resync",
+                            "skipped": skipped,
+                        })
+                        .to_string();
+                        if socket.send(AxumMessage::Text(resync_frame)).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
+                }
+            }
             // Handle heartbeat - send periodic ping to detect dead connections
             _ = heartbeat_interval.tick() => {
                 // Check for heartbeat timeout before sending ping
@@ -3611,6 +4006,88 @@ mod detached_delivery_tests {
             total,
             "stream must be fully consumed after client detach — the final reply \
              only reaches history if consumption reaches End"
+        );
+    }
+
+    #[tokio::test]
+    async fn detached_stream_forwards_live_and_eof_events_onto_session_push_tx() {
+        let state = super::super::ServerState::new_for_testing().await;
+        let mut push_rx = state.agents.session_push_tx.subscribe();
+
+        // 1. Detached stream without End event emits live events AND fallback `end` on push_tx.
+        let stream: Pin<Box<dyn Stream<Item = AgentEvent> + Send>> =
+            Box::pin(async_stream::stream! {
+                yield AgentEvent::tool_call_start_with_id(
+                    "shell",
+                    json!({"command": "echo hi"}),
+                    1,
+                    "tc-1-0".to_string(),
+                    1000,
+                );
+                yield AgentEvent::Content {
+                    content: "detached delta".to_string(),
+                };
+            });
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        process_stream_to_channel(
+            stream,
+            "detached-forward-test".to_string(),
+            "hi".to_string(),
+            tx,
+            state.clone(),
+        )
+        .await;
+
+        let mut forwarded_types = Vec::new();
+        while let Ok(ev) = push_rx.try_recv() {
+            if ev.session_id == "detached-forward-test"
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&ev.json)
+            {
+                forwarded_types.push(val["type"].as_str().unwrap_or("").to_string());
+            }
+        }
+        assert!(
+            forwarded_types.contains(&"ToolCallStart".to_string()),
+            "expected ToolCallStart on push_tx, got {forwarded_types:?}"
+        );
+        assert!(
+            forwarded_types.contains(&"Content".to_string()),
+            "expected Content on push_tx, got {forwarded_types:?}"
+        );
+        assert_eq!(
+            forwarded_types.last().map(String::as_str),
+            Some("end"),
+            "expected EOF fallback end frame on push_tx, got {forwarded_types:?}"
+        );
+
+        // 2. Attached stream does NOT duplicate events onto session_push_tx.
+        let attached_stream: Pin<Box<dyn Stream<Item = AgentEvent> + Send>> =
+            Box::pin(async_stream::stream! {
+                yield AgentEvent::Content {
+                    content: "attached delta".to_string(),
+                };
+                yield AgentEvent::end();
+            });
+        let (att_tx, mut att_rx) = mpsc::channel(16);
+        process_stream_to_channel(
+            attached_stream,
+            "attached-no-dup-test".to_string(),
+            "hi".to_string(),
+            att_tx,
+            state,
+        )
+        .await;
+        while att_rx.try_recv().is_ok() {}
+        let mut dup_found = false;
+        while let Ok(ev) = push_rx.try_recv() {
+            if ev.session_id == "attached-no-dup-test" {
+                dup_found = true;
+            }
+        }
+        assert!(
+            !dup_found,
+            "attached stream must never double-emit to session_push_tx"
         );
     }
 }
@@ -3909,7 +4386,7 @@ mod history_pagination_tests {
     #[test]
     fn before_pages_backwards_without_overlap() {
         let h = history(10); // 40 records
-                             // Page 1: newest 8 (two whole turns)
+        // Page 1: newest 8 (two whole turns)
         let (p1, more1) = slice_history(&h, Some(8), None);
         assert_eq!(p1.len(), 8);
         assert!(more1);
@@ -3956,10 +4433,10 @@ mod end_token_usage_ui_tests {
 #[cfg(test)]
 mod compact_clear_tests {
     use super::*;
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::post;
-    use axum::Router;
     use tower::ServiceExt;
 
     /// Six alternating user/assistant turns. Users sit at even indices;
@@ -4115,12 +4592,14 @@ mod compact_clear_tests {
         // Compact first so a summary exists to reset.
         let (status, _) = post_json(state.clone(), format!("/api/sessions/{}/compact", sid)).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(manager
-            .session_store()
-            .get_session_metadata(&sid)
-            .unwrap()
-            .conversation_summary
-            .is_some());
+        assert!(
+            manager
+                .session_store()
+                .get_session_metadata(&sid)
+                .unwrap()
+                .conversation_summary
+                .is_some()
+        );
 
         let (status, body) = post_json(state, format!("/api/sessions/{}/clear", sid)).await;
         assert_eq!(status, StatusCode::OK);
@@ -4348,5 +4827,33 @@ mod compact_clear_tests {
             super::offset_tool_round(Some(1), usize::MAX),
             Some(usize::MAX)
         );
+    }
+
+    #[tokio::test]
+    async fn pending_stream_handler_reports_running_bg_tasks_and_auto_continue_flag() {
+        let state = ServerState::new_for_testing().await;
+        let sid = state
+            .agents
+            .session_manager
+            .create_session()
+            .await
+            .expect("create session");
+        let pending = PendingStreamState::new(sid.clone(), String::new());
+        state
+            .agents
+            .session_manager
+            .session_store()
+            .save_pending_stream(&pending)
+            .expect("save pending");
+
+        let Json(ApiResponse { data, .. }) =
+            super::get_pending_stream_handler(State(state), Path(sid.clone()), None)
+                .await
+                .expect("handler succeeds");
+        let payload = data.expect("payload present");
+        assert_eq!(payload["hasPending"], true);
+        assert_eq!(payload["isAutoContinue"], true);
+        assert_eq!(payload["isActive"], false);
+        assert!(payload["runningBackgroundTasks"].is_array());
     }
 }

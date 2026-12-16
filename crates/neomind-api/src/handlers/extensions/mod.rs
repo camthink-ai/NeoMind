@@ -402,7 +402,7 @@ async fn publish_extension_metrics(
     extension_id: &str,
     result: &serde_json::Value,
 ) {
-    use neomind_core::{event::NeoMindEvent, MetricValue as CoreMetricValue};
+    use neomind_core::{MetricValue as CoreMetricValue, event::NeoMindEvent};
 
     // Get event bus if available
     let event_bus = match &state.core.event_bus {

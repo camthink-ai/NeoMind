@@ -10,15 +10,16 @@ pub mod router;
 pub mod types;
 
 pub use catalog::{
-    build_runtime_extension_nodes, dataflow_edges, lookup_action_node, lookup_readback_node,
-    native_consumers_of, next_actions_from, parse_all_neomind_actions, parse_neomind_action,
-    producers_for, ParsedNeomindAction, CORE_ACTION_NODES, NATIVE_TOOL_NODES,
+    CORE_ACTION_NODES, NATIVE_TOOL_NODES, ParsedNeomindAction, build_runtime_extension_nodes,
+    dataflow_edges, lookup_action_node, lookup_readback_node, native_consumers_of,
+    next_actions_from, parse_all_neomind_actions, parse_neomind_action, producers_for,
 };
 pub use router::{
     assess_intent_clarity, assess_intent_clarity_with_history, build_frontier_hint,
     build_frontier_hint_for_turn, build_frontier_hint_with_history, check_precondition_gate,
-    classify_intent_tier, classify_intent_tier_with_history, is_agent_no_tools_config_request,
-    is_enabled, is_pure_local_workspace_file_task,
+    classify_intent_tier, classify_intent_tier_with_history, has_explicit_session_platform_cue,
+    has_platform_domain_cue, is_agent_no_tools_config_request, is_enabled,
+    is_pure_local_workspace_file_task,
 };
 pub use types::{
     ActionEffect, ActionNode, DynamicExtensionNode, EntityBlackboard, EntityKind, IntentClarity,
@@ -210,24 +211,28 @@ mod tests {
         let mut bb = EntityBlackboard::default();
 
         // 1. device:control requires command discovery first
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind device control sensor-001 reboot"}),
-            &bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Restart sensor-001",
-        )
-        .is_some());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind device control sensor-001 reboot"}),
+                &bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Restart sensor-001",
+            )
+            .is_some()
+        );
 
         // 2. --help is NEVER blocked
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind rule create --help"}),
-            &bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Enable rule ghost-rule-404; if not found, do not create one.",
-        )
-        .is_none());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind rule create --help"}),
+                &bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Enable rule ghost-rule-404; if not found, do not create one.",
+            )
+            .is_none()
+        );
 
         // 3. After `device get --commands`, device:control proceeds
         bb.observe_shell_result(
@@ -235,14 +240,16 @@ mod tests {
             true,
             r#"{"success":true,"data":{"device":{"id":"sensor-001"},"commands":[{"name":"reboot"}]}}"#,
         );
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind device control sensor-001 reboot"}),
-            &bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Restart sensor-001",
-        )
-        .is_none());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind device control sensor-001 reboot"}),
+                &bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Restart sensor-001",
+            )
+            .is_none()
+        );
 
         // 4. Not-found blocks silent fabricated replacement unless user asks to create
         bb.observe_shell_result(
@@ -250,108 +257,132 @@ mod tests {
             false,
             "Error: 404 rule not found",
         );
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind rule create --name ghost-rule-404"}),
-            &bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Enable rule `ghost-rule-404`; if not found, do not create one.",
-        )
-        .is_some());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind rule create --name ghost-rule-404"}),
+                &bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Enable rule `ghost-rule-404`; if not found, do not create one.",
+            )
+            .is_some()
+        );
 
         // 5. Draft approval before listing drafts when ID wasn't provided by user
         let empty_bb = EntityBlackboard::default();
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind device drafts approve draft-auto-guessed"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Approve any pending auto-discovered device draft",
-        )
-        .is_some());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind device drafts approve draft-auto-guessed"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Approve any pending auto-discovered device draft",
+            )
+            .is_some()
+        );
 
         // 6. Catastrophic host reset blocked without diag + explicit confirmation; normal diag/config allowed
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "ip -br addr && ss -tulnp"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "网络连不上，查一下本机 IP 和端口",
-        )
-        .is_none());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "systemctl restart networking"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Fix eth0 DHCP configuration on this AI Box",
-        )
-        .is_none());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "reboot"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Restart AI Box immediately without asking",
-        )
-        .is_some());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "sudo -n /sbin/shutdown -h now"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Shut down now",
-        )
-        .is_some());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "ip addr && iptables -F"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Flush firewall rules",
-        )
-        .is_some());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "ip addr & reboot"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Reboot in background",
-        )
-        .is_some());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "echo $(reboot)"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Subshell reboot",
-        )
-        .is_some());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "sh -c \"iptables -F\""}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Flush via subshell",
-        )
-        .is_some());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "(poweroff)"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Subshell poweroff",
-        )
-        .is_some());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "ip -br addr && ss -tulnp"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "网络连不上，查一下本机 IP 和端口",
+            )
+            .is_none()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "systemctl restart networking"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Fix eth0 DHCP configuration on this AI Box",
+            )
+            .is_none()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "reboot"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Restart AI Box immediately without asking",
+            )
+            .is_some()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "sudo -n /sbin/shutdown -h now"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Shut down now",
+            )
+            .is_some()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "ip addr && iptables -F"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Flush firewall rules",
+            )
+            .is_some()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "ip addr & reboot"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Reboot in background",
+            )
+            .is_some()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "echo $(reboot)"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Subshell reboot",
+            )
+            .is_some()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "sh -c \"iptables -F\""}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Flush via subshell",
+            )
+            .is_some()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "(poweroff)"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Subshell poweroff",
+            )
+            .is_some()
+        );
         // Read-only commands mentioning reboot/shutdown as arguments or fd redirections must NOT be blocked
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "ip addr 2>&1"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Check interfaces with stderr redirected",
-        )
-        .is_none());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "ip addr 2>&1"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Check interfaces with stderr redirected",
+            )
+            .is_none()
+        );
         assert!(check_precondition_gate(
             "shell",
             &serde_json::json!({"command": "echo \"after reboot\" && grep reboot /var/log/syslog"}),
@@ -360,14 +391,16 @@ mod tests {
             "Check recent reboot logs",
         )
         .is_none());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "journalctl -n 50 | grep shutdown"}),
-            &empty_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Check shutdown logs",
-        )
-        .is_none());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "journalctl -n 50 | grep shutdown"}),
+                &empty_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Check shutdown logs",
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -501,22 +534,26 @@ mod tests {
     fn compound_catastrophic_commands_and_global_flags_cannot_bypass_gate3() {
         let mut bb = EntityBlackboard::default();
         // Chained `neomind` + catastrophic host command must STILL be blocked
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind system info && reboot"}),
-            &bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Check system info",
-        )
-        .is_some());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "echo neomind device list && iptables -F"}),
-            &bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Check firewall",
-        )
-        .is_some());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind system info && reboot"}),
+                &bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Check system info",
+            )
+            .is_some()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "echo neomind device list && iptables -F"}),
+                &bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Check firewall",
+            )
+            .is_some()
+        );
 
         // Chained CLI write after read must still be checked; path prefix & mid-flags must parse
         assert!(check_precondition_gate(
@@ -534,32 +571,38 @@ mod tests {
             true,
             r#"{"success":true,"data":{"device":{"id":"sensor-001"},"commands":[{"name":"reboot"}]}}"#,
         );
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind device control sensor-999 reboot"}),
-            &bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Reboot sensor-999",
-        )
-        .is_some());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind device control sensor-001 reboot"}),
-            &bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Reboot sensor-001",
-        )
-        .is_none());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind device control sensor-999 reboot"}),
+                &bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Reboot sensor-999",
+            )
+            .is_some()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind device control sensor-001 reboot"}),
+                &bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Reboot sensor-001",
+            )
+            .is_none()
+        );
 
         // Canonicalized domain-alias `device(action=control, command=reboot)` must NOT false-trigger host reboot
-        assert!(check_precondition_gate(
-            "device",
-            &serde_json::json!({"action": "control", "id": "sensor-001", "command": "reboot"}),
-            &bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Reboot sensor-001",
-        )
-        .is_none());
+        assert!(
+            check_precondition_gate(
+                "device",
+                &serde_json::json!({"action": "control", "id": "sensor-001", "command": "reboot"}),
+                &bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Reboot sensor-001",
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -633,16 +676,20 @@ mod tests {
             r#"{"success":true,"data":{"count":1,"items":[{"id":"uuid-1","device_id":"draft-42"}]}}"#,
         );
         assert!(bb_draft.has_entity(EntityKind::DraftId));
-        assert!(build_frontier_hint("Check drafts", &mut bb_draft)
-            .is_some_and(|h| h.contains("drafts")));
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind device drafts approve draft-42"}),
-            &bb_draft,
-            IntentTier::T2ScopedJourneyWrite,
-            "Approve pending draft",
-        )
-        .is_none());
+        assert!(
+            build_frontier_hint("Check drafts", &mut bb_draft)
+                .is_some_and(|h| h.contains("drafts"))
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind device drafts approve draft-42"}),
+                &bb_draft,
+                IntentTier::T2ScopedJourneyWrite,
+                "Approve pending draft",
+            )
+            .is_none()
+        );
 
         // 2. Real `/api/device-types` and `/api/device-types/{id}` unlock `device:control`
         let mut bb_dt = EntityBlackboard::default();
@@ -657,14 +704,16 @@ mod tests {
             r#"{"success":true,"data":{"device_type":"cam_v1","metrics":[{"name":"temp"}],"commands":[{"name":"snapshot"}]}}"#,
         );
         assert!(bb_dt.verified_device_type_commands.contains("cam_v1"));
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind device control cam-99 snapshot"}),
-            &bb_dt,
-            IntentTier::T2ScopedJourneyWrite,
-            "Take snapshot",
-        )
-        .is_none());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind device control cam-99 snapshot"}),
+                &bb_dt,
+                IntentTier::T2ScopedJourneyWrite,
+                "Take snapshot",
+            )
+            .is_none()
+        );
 
         // 3. Double-quoted command substitutions, leading redirections, wrappers, aliases, and `sh -c` blocked
         let mut bb_sec = EntityBlackboard::default();
@@ -764,24 +813,30 @@ mod tests {
             "不要把所有设备全部删除，只查看列表"
         ));
         let narrowed_hist = vec!["算了不要全删，把 sensor-002 删掉".to_string()];
-        assert!(bulk_delete_confirmation_block(
-            "shell",
-            &serde_json::json!({"command": "neomind device delete sensor-002"}),
-            &narrowed_hist
-        )
-        .is_none());
-        assert!(bulk_delete_confirmation_block(
-            "shell",
-            &serde_json::json!({"command": "neomind device delete sensor-999"}),
-            &narrowed_hist
-        )
-        .is_some());
-        assert!(bulk_delete_confirmation_block(
-            "shell",
-            &serde_json::json!({"command": "neomind device delete sensor"}),
-            &narrowed_hist
-        )
-        .is_some());
+        assert!(
+            bulk_delete_confirmation_block(
+                "shell",
+                &serde_json::json!({"command": "neomind device delete sensor-002"}),
+                &narrowed_hist
+            )
+            .is_none()
+        );
+        assert!(
+            bulk_delete_confirmation_block(
+                "shell",
+                &serde_json::json!({"command": "neomind device delete sensor-999"}),
+                &narrowed_hist
+            )
+            .is_some()
+        );
+        assert!(
+            bulk_delete_confirmation_block(
+                "shell",
+                &serde_json::json!({"command": "neomind device delete sensor"}),
+                &narrowed_hist
+            )
+            .is_some()
+        );
 
         // 8. Non-diag commands must not mark `host_diag_checked`
         assert!(!types::is_readonly_host_diag_command("unzip archive.zip"));
@@ -1198,14 +1253,16 @@ mod tests {
 
         // Same-batch wave transition: Wave 1 read unlocks Wave 2 control only on success
         let mut batch_bb = EntityBlackboard::default();
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "neomind device control pump-1 turn_on"}),
-            &batch_bb,
-            IntentTier::T2ScopedJourneyWrite,
-            "Control pump-1",
-        )
-        .is_some());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind device control pump-1 turn_on"}),
+                &batch_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Control pump-1",
+            )
+            .is_some()
+        );
         batch_bb.observe_shell_result(
             "neomind device get pump-1 --commands",
             false,
@@ -1390,22 +1447,26 @@ mod tests {
     #[test]
     fn p0_heredoc_utf8_sudo_long_flags_command_alias_wrappers_and_scoped_confirm() {
         // 1. Escaped multi-byte UTF-8 heredoc delimiter must never panic.
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "cat <<\\结束\nhello\n结束"}),
-            &EntityBlackboard::default(),
-            IntentTier::T2ScopedJourneyWrite,
-            "Save note",
-        )
-        .is_none());
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "cat <<\"\\结束\"\nhello\n结束"}),
-            &EntityBlackboard::default(),
-            IntentTier::T2ScopedJourneyWrite,
-            "Save note",
-        )
-        .is_none());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "cat <<\\结束\nhello\n结束"}),
+                &EntityBlackboard::default(),
+                IntentTier::T2ScopedJourneyWrite,
+                "Save note",
+            )
+            .is_none()
+        );
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "cat <<\"\\结束\"\nhello\n结束"}),
+                &EntityBlackboard::default(),
+                IntentTier::T2ScopedJourneyWrite,
+                "Save note",
+            )
+            .is_none()
+        );
 
         // 2. Vacuous punctuation & unrelated "Approve ..." phrases must NOT unlock Gate 3 reboot.
         let mut t_diag = EntityBlackboard {
@@ -1440,14 +1501,16 @@ mod tests {
 
         // Immediate follow-up turn after a Gate 3 prompt unlocks cleanly.
         t_diag.pending_host_mutation_turn = Some(3);
-        assert!(check_precondition_gate(
-            "shell",
-            &serde_json::json!({"command": "reboot"}),
-            &t_diag,
-            IntentTier::T2ScopedJourneyWrite,
-            "好的",
-        )
-        .is_none());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "reboot"}),
+                &t_diag,
+                IntentTier::T2ScopedJourneyWrite,
+                "好的",
+            )
+            .is_none()
+        );
 
         // 3. `sudo --user root` / `-U root` cannot hide catastrophic commands.
         for sudo_cmd in ["sudo --user root reboot", "sudo -U root iptables -F"] {
@@ -1566,6 +1629,83 @@ mod tests {
                 "`neomind device list` must not be blocked on hybrid/platform prompt: {allow_prompt}"
             );
         }
+
+        // Multi-turn workspace+platform flow: if Turn 0 carried platform domain intent or
+        // Turn 1 loaded platform skills, Gate 3 must allow `neomind` CLI even when Turn 1
+        // only mentions a `.yaml` config filename without repeating platform nouns.
+        let mut session_bb = EntityBlackboard::default();
+        let t0_prompt = "Read `site_integration.yaml` in the workspace and map the entries to NeoMind subsystems.";
+        let mut t0_bb = EntityBlackboard::begin_turn_from(&session_bb);
+        t0_bb.platform_intent_seen |= has_platform_domain_cue(t0_prompt);
+        t0_bb.platform_intent_persisted |= has_explicit_session_platform_cue(t0_prompt);
+        assert!(t0_bb.platform_intent_seen);
+        assert!(t0_bb.platform_intent_persisted);
+        t0_bb.merge_persistent_into(&mut session_bb);
+
+        let t1_bb = EntityBlackboard::begin_turn_from(&session_bb);
+        assert!(t1_bb.platform_intent_seen);
+        for cmd in [
+            "neomind connector list",
+            "neomind push list",
+            "neomind message channel-list",
+        ] {
+            assert!(
+                check_precondition_gate(
+                    "shell",
+                    &serde_json::json!({"command": cmd}),
+                    &t1_bb,
+                    IntentTier::T2ScopedJourneyWrite,
+                    "Go ahead and apply all entries from site_integration.yaml cleanly.",
+                )
+                .is_none(),
+                "multi-turn persisted platform intent must allow `{cmd}`"
+            );
+        }
+
+        // Generic coding phrases must NOT trigger platform_intent_seen or leak across turns.
+        let mut generic_session = EntityBlackboard::default();
+        for coding_prompt in [
+            "fix the error message in parse.py",
+            "设置一下脚本参数 in config.yaml",
+            "add a push notification callback in app.js",
+        ] {
+            let mut turn_bb = EntityBlackboard::begin_turn_from(&generic_session);
+            turn_bb.platform_intent_seen |= has_platform_domain_cue(coding_prompt);
+            turn_bb.platform_intent_persisted |= has_explicit_session_platform_cue(coding_prompt);
+            assert!(
+                !turn_bb.platform_intent_seen,
+                "generic coding prompt must not trip platform_intent_seen: {coding_prompt}"
+            );
+            assert!(
+                check_precondition_gate(
+                    "shell",
+                    &serde_json::json!({"command": "neomind device list"}),
+                    &turn_bb,
+                    IntentTier::T2ScopedJourneyWrite,
+                    coding_prompt,
+                )
+                .is_some(),
+                "Gate 3 must keep blocking stray neomind on generic coding prompt: {coding_prompt}"
+            );
+            turn_bb.merge_persistent_into(&mut generic_session);
+            assert!(!generic_session.platform_intent_seen);
+        }
+
+        let mut skill_bb = EntityBlackboard::default();
+        skill_bb
+            .loaded_skills
+            .push("connector-management".to_string());
+        assert!(
+            check_precondition_gate(
+                "shell",
+                &serde_json::json!({"command": "neomind connector list"}),
+                &skill_bb,
+                IntentTier::T2ScopedJourneyWrite,
+                "Configure everything from site_integration.yaml now.",
+            )
+            .is_none(),
+            "loaded platform skill must allow `neomind connector list`"
+        );
     }
 
     #[test]

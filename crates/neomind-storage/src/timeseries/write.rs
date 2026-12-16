@@ -404,10 +404,10 @@ impl TimeSeriesStore {
         // point, and monitoring/rules read the regression for the cache TTL
         // (query_latest prefers the cache absolutely). Refuse to regress;
         // the disk write itself is unaffected.
-        if let Some(existing) = self.latest_cache.get(&key) {
-            if existing.point.timestamp > point.timestamp {
-                return;
-            }
+        if let Some(existing) = self.latest_cache.get(&key)
+            && existing.point.timestamp > point.timestamp
+        {
+            return;
         }
 
         // moka handles LRU eviction automatically when capacity is reached

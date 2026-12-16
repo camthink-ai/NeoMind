@@ -9,19 +9,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use neomind_agent::SessionManager;
 use neomind_agent::llm_backends::instance_manager::{
-    set_instance_manager, LlmBackendInstanceManager,
+    LlmBackendInstanceManager, set_instance_manager,
 };
 use neomind_agent::toolkit::shell::{ShellConfig, ShellTool};
 use neomind_agent::toolkit::{FileReadTool, FileWriteTool, ToolRegistry};
-use neomind_agent::SessionManager;
+use neomind_ai_agent::SubmitSource;
 use neomind_ai_agent::model::{
     AgentSpecDraft, AgentStatus, AlertVerdict, CallerInput, ControlledAction, DeliveryState,
     ExecutionStatus, FreshnessPolicy, InputContract, InputModality, InputRequirement,
     InputSourceRef, MissingPolicy, NotifyPolicy, OutputContract, OutputField, PacingPolicy,
     ToolPolicy, TriggerSpec,
 };
-use neomind_ai_agent::SubmitSource;
 use neomind_api::agent_events::AgentEventBridge;
 use neomind_api::agent_ports::HostAgentDeps;
 use neomind_api::ai_agent_runtime::HostedAiAgentRuntime;

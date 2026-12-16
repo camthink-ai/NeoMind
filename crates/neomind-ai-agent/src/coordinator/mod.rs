@@ -123,20 +123,21 @@ impl ExecutionCoordinator {
         let tz = quota::quota_timezone(&spec.pacing, &spec.trigger);
         let now = self.clock.now_ms();
         quota::roll_quota_day(&mut runtime.stats, now, &tz);
-        if let Some(max) = spec.pacing.max_runs_per_day {
-            if runtime.stats.runs_today >= max as u64 && !matches!(source, SubmitSource::Manual) {
-                let day = runtime
-                    .stats
-                    .quota_day
-                    .clone()
-                    .unwrap_or_else(|| "unknown".into());
-                runtime.stats.skipped_daily_limit += 1;
-                runtime.updated_at = now;
-                self.store.set_runtime(runtime)?;
-                return Err(AgentError::Other(format!(
-                    "daily limit ({max}/day, day={day}, tz={tz})"
-                )));
-            }
+        if let Some(max) = spec.pacing.max_runs_per_day
+            && runtime.stats.runs_today >= max as u64
+            && !matches!(source, SubmitSource::Manual)
+        {
+            let day = runtime
+                .stats
+                .quota_day
+                .clone()
+                .unwrap_or_else(|| "unknown".into());
+            runtime.stats.skipped_daily_limit += 1;
+            runtime.updated_at = now;
+            self.store.set_runtime(runtime)?;
+            return Err(AgentError::Other(format!(
+                "daily limit ({max}/day, day={day}, tz={tz})"
+            )));
         }
         // Persist rolled quota_day even when under the limit so restart sees it.
         runtime.updated_at = now;
@@ -145,12 +146,12 @@ impl ExecutionCoordinator {
         self.store.set_runtime(runtime)?;
 
         // Error probe backoff for auto triggers
-        if !matches!(source, SubmitSource::Manual) && status == AgentStatus::Error {
-            if let Some(next) = next_probe_at {
-                if self.clock.now_ms() < next {
-                    return Err(AgentError::Other("probe backoff".into()));
-                }
-            }
+        if !matches!(source, SubmitSource::Manual)
+            && status == AgentStatus::Error
+            && let Some(next) = next_probe_at
+            && self.clock.now_ms() < next
+        {
+            return Err(AgentError::Other("probe backoff".into()));
         }
 
         // Scheduled timer submits never carry ask text, while Manual, Event

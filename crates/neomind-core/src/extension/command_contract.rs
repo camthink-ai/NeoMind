@@ -12,7 +12,7 @@
 //! (old IPC), `Some(Mutating)` = explicit claim (must not be overridden).
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -2031,10 +2031,11 @@ pub fn invalidate_instance_capability(instance_id: &str) {
 /// registration to have already warmed the cache.
 pub fn sync_effect_for_invoke(instance_id: &str, command: &str) -> CommandEffect {
     if let Ok(guard) = cap_cache().lock() {
-        if let Some(gen) = guard.generation.get(instance_id) {
-            if let Some(c) = guard
-                .caps
-                .get(&versioned_key(instance_id, command, gen.as_str()))
+        if let Some(generation) = guard.generation.get(instance_id) {
+            if let Some(c) =
+                guard
+                    .caps
+                    .get(&versioned_key(instance_id, command, generation.as_str()))
             {
                 return c.effect;
             }
@@ -2045,10 +2046,11 @@ pub fn sync_effect_for_invoke(instance_id: &str, command: &str) -> CommandEffect
 
 pub fn sync_replay_for_invoke(instance_id: &str, command: &str) -> CommandReplaySafety {
     if let Ok(guard) = cap_cache().lock() {
-        if let Some(gen) = guard.generation.get(instance_id) {
-            if let Some(c) = guard
-                .caps
-                .get(&versioned_key(instance_id, command, gen.as_str()))
+        if let Some(generation) = guard.generation.get(instance_id) {
+            if let Some(c) =
+                guard
+                    .caps
+                    .get(&versioned_key(instance_id, command, generation.as_str()))
             {
                 return c.replay;
             }
@@ -2629,9 +2631,11 @@ mod tests {
             "properties": {"x": {"type": "string"}},
             "allOf": [{"required": ["x"]}]
         });
-        assert!(validate_and_normalize(&schema, &json!({"x": "a"}))
-            .unwrap_err()
-            .contains("unsupported"));
+        assert!(
+            validate_and_normalize(&schema, &json!({"x": "a"}))
+                .unwrap_err()
+                .contains("unsupported")
+        );
     }
 
     #[test]
@@ -2668,28 +2672,31 @@ mod tests {
             },
             "required": ["loc"]
         });
-        assert!(validate_and_normalize(
-            &schema,
-            &json!({"loc": {"lat": 1.0, "lon": 2.0}, "tags": ["a"]})
-        )
-        .is_ok());
+        assert!(
+            validate_and_normalize(
+                &schema,
+                &json!({"loc": {"lat": 1.0, "lon": 2.0}, "tags": ["a"]})
+            )
+            .is_ok()
+        );
         assert!(
             validate_and_normalize(&schema, &json!({"loc": {"lat": 1.0}}))
                 .unwrap_err()
                 .contains("required")
         );
-        assert!(validate_and_normalize(
-            &schema,
-            &json!({"loc": {"lat": 1.0, "lon": 2.0}, "tags": [""]})
-        )
-        .unwrap_err()
-        .contains("minLength"));
-        assert!(validate_and_normalize(
-            &schema,
-            &json!({"loc": {"lat": 1.0, "lon": 2.0, "alt": 3}})
-        )
-        .unwrap_err()
-        .contains("additionalProperties"));
+        assert!(
+            validate_and_normalize(
+                &schema,
+                &json!({"loc": {"lat": 1.0, "lon": 2.0}, "tags": [""]})
+            )
+            .unwrap_err()
+            .contains("minLength")
+        );
+        assert!(
+            validate_and_normalize(&schema, &json!({"loc": {"lat": 1.0, "lon": 2.0, "alt": 3}}))
+                .unwrap_err()
+                .contains("additionalProperties")
+        );
     }
 
     #[test]
@@ -2698,9 +2705,11 @@ mod tests {
             "type": "object",
             "properties": {"city": {"type": "string"}}
         });
-        assert!(validate_and_normalize(&schema, &json!({"city": null}))
-            .unwrap_err()
-            .contains("null"));
+        assert!(
+            validate_and_normalize(&schema, &json!({"city": null}))
+                .unwrap_err()
+                .contains("null")
+        );
     }
 
     #[test]
@@ -2713,12 +2722,16 @@ mod tests {
             "required": ["code"]
         });
         assert!(validate_and_normalize(&schema, &json!({"code": "AB"})).is_ok());
-        assert!(validate_and_normalize(&schema, &json!({"code": "A"}))
-            .unwrap_err()
-            .contains("minLength"));
-        assert!(validate_and_normalize(&schema, &json!({"code": "ab"}))
-            .unwrap_err()
-            .contains("pattern"));
+        assert!(
+            validate_and_normalize(&schema, &json!({"code": "A"}))
+                .unwrap_err()
+                .contains("minLength")
+        );
+        assert!(
+            validate_and_normalize(&schema, &json!({"code": "ab"}))
+                .unwrap_err()
+                .contains("pattern")
+        );
     }
 
     #[test]
@@ -2729,9 +2742,11 @@ mod tests {
                 "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1}
             }
         });
-        assert!(validate_and_normalize(&schema, &json!({"tags": []}))
-            .unwrap_err()
-            .contains("unsupported"));
+        assert!(
+            validate_and_normalize(&schema, &json!({"tags": []}))
+                .unwrap_err()
+                .contains("unsupported")
+        );
     }
 
     #[test]
@@ -2750,9 +2765,11 @@ mod tests {
             "type": ["string", "null"],
             "enum": ["safe"]
         });
-        assert!(validate_and_normalize(&schema, &json!("safe"))
-            .unwrap_err()
-            .contains("unions"));
+        assert!(
+            validate_and_normalize(&schema, &json!("safe"))
+                .unwrap_err()
+                .contains("unions")
+        );
     }
 
     #[test]
@@ -2764,9 +2781,11 @@ mod tests {
             "required": ["mode"]
         });
         assert!(validate_and_normalize(&schema, &json!({"mode": "safe"})).is_ok());
-        assert!(validate_and_normalize(&schema, &json!({"mode": "unsafe"}))
-            .unwrap_err()
-            .contains("one of"));
+        assert!(
+            validate_and_normalize(&schema, &json!({"mode": "unsafe"}))
+                .unwrap_err()
+                .contains("one of")
+        );
     }
 
     #[test]
@@ -2834,16 +2853,18 @@ mod tests {
             sync_effect_for_invoke("cache-test-ext", "get_weather"),
             CommandEffect::Mutating
         );
-        assert!(remember_capability(
-            "cache-test-ext",
-            "get_weather",
-            CommandEffect::ReadOnly,
-            CommandReplaySafety::Safe,
-            CommandExecutionKind::Immediate,
-            &gen2,
-        )
-        .unwrap_err()
-        .contains("no active"));
+        assert!(
+            remember_capability(
+                "cache-test-ext",
+                "get_weather",
+                CommandEffect::ReadOnly,
+                CommandReplaySafety::Safe,
+                CommandExecutionKind::Immediate,
+                &gen2,
+            )
+            .unwrap_err()
+            .contains("no active")
+        );
     }
 
     #[test]
@@ -2893,7 +2914,7 @@ mod tests {
     fn prepare_sets_uuid_operation_and_canonical() {
         let id = "weather-forecast-v802";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let cmd = weather_get_undeclared();
         let prep = prepare_invoke(PrepareInvokeRequest {
             instance_id: id,
@@ -2901,7 +2922,7 @@ mod tests {
             raw_params: &json!({"city": "Xiamen"}),
             extension_version: Some("2.14.0"),
             package_digest: None,
-            capability_generation: &gen,
+            capability_generation: &generation,
         })
         .unwrap();
         assert!(prep.operation_id.starts_with("op_"));
@@ -3095,7 +3116,7 @@ mod tests {
         invalidate_instance_capability(id);
         // Generation alone (no publish) stays Mutating — proves classify does
         // not invent RO from the name.
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         assert_eq!(
             sync_effect_for_invoke(id, "get_weather"),
             CommandEffect::Mutating
@@ -3106,7 +3127,7 @@ mod tests {
             "2.14.0",
             None,
             vec![weather_get_undeclared()],
-            gen,
+            generation,
         );
         assert_eq!(snap.effect_for("get_weather"), CommandEffect::ReadOnly);
         snap.publish_capabilities().unwrap();
@@ -3164,7 +3185,7 @@ mod tests {
     fn snapshot_publish_keeps_write_and_unknown_mutating() {
         let id = "weather-forecast-v837";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let set = ExtensionCommand {
             name: "set_default_city".into(),
             parameters: vec![ParameterDefinition {
@@ -3195,7 +3216,7 @@ mod tests {
             "2.14.0",
             None,
             vec![weather_get_undeclared(), set, mystery],
-            gen,
+            generation,
         );
         assert_eq!(snap.effect_for("get_weather"), CommandEffect::ReadOnly);
         assert_eq!(snap.effect_for("set_default_city"), CommandEffect::Mutating);
@@ -3222,13 +3243,13 @@ mod tests {
     fn snapshot_classify_independent_of_prepare_history() {
         let id = "weather-forecast-v838";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         ExtensionCommandSnapshot::build(
             id,
             "2.14.0",
             None,
             vec![weather_get_undeclared()],
-            gen.clone(),
+            generation.clone(),
         )
         .publish_capabilities()
         .unwrap();
@@ -3246,7 +3267,7 @@ mod tests {
             raw_params: &json!({"city": "Xiamen"}),
             extension_version: Some("2.14.0"),
             package_digest: None,
-            capability_generation: &gen,
+            capability_generation: &generation,
         })
         .unwrap();
         assert_eq!(
@@ -3262,26 +3283,26 @@ mod tests {
 
     fn publish_ro_weather(id: &str) -> CapabilityGeneration {
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let mut get = weather_get_undeclared();
         get.effect = Some(CommandEffect::ReadOnly);
         get.replay_safety = Some(CommandReplaySafety::Safe);
-        ExtensionCommandSnapshot::build(id, "2.14.0", None, vec![get], gen.clone())
+        ExtensionCommandSnapshot::build(id, "2.14.0", None, vec![get], generation.clone())
             .publish_capabilities()
             .unwrap();
-        gen
+        generation
     }
 
     fn publish_mutating_weather(id: &str) -> CapabilityGeneration {
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let mut get = weather_get_undeclared();
         get.effect = Some(CommandEffect::Mutating);
         get.replay_safety = Some(CommandReplaySafety::Unsafe);
-        ExtensionCommandSnapshot::build(id, "2.14.0", None, vec![get], gen.clone())
+        ExtensionCommandSnapshot::build(id, "2.14.0", None, vec![get], generation.clone())
             .publish_capabilities()
             .unwrap();
-        gen
+        generation
     }
 
     #[test]
@@ -3322,12 +3343,12 @@ mod tests {
         assert_eq!(bind.effect, CommandEffect::ReadOnly);
         let op = bind.prepared_operation_id.unwrap();
         let prep = claim_prepared_by_id(&op).unwrap();
-        let gen = prep.capability_generation.clone();
+        let generation = prep.capability_generation.clone();
         let fp = prep.param_fingerprint.clone();
 
         begin_instance_generation(id);
 
-        let err = consume_authorized_prepared(&op, &gen, &fp).unwrap_err();
+        let err = consume_authorized_prepared(&op, &generation, &fp).unwrap_err();
         assert!(
             err.contains("stale") || err.contains("missing ticket"),
             "reload must stale Chat token: {err}"
@@ -3714,10 +3735,16 @@ mod tests {
     fn nm247_ai_extension_catalog_lists_published_pair() {
         for id in ["weather-nm247-cat", "ocr-nm247-cat", "yolo-nm247-cat"] {
             invalidate_instance_capability(id);
-            let gen = begin_instance_generation(id);
-            ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![weather_get_undeclared()], gen)
-                .publish_capabilities()
-                .unwrap();
+            let generation = begin_instance_generation(id);
+            ExtensionCommandSnapshot::build(
+                id,
+                "1.0.0",
+                None,
+                vec![weather_get_undeclared()],
+                generation,
+            )
+            .publish_capabilities()
+            .unwrap();
             set_instance_ai_visibility(id, true, vec![]);
         }
         let catalog = format_ai_extension_catalog(12, 2000);
@@ -3762,13 +3789,13 @@ mod tests {
         let _cleanup = Nm252FixturesDropGuard;
         let weather = "weather-nm252-search";
         invalidate_instance_capability(weather);
-        let gen = begin_instance_generation(weather);
+        let generation = begin_instance_generation(weather);
         ExtensionCommandSnapshot::build(
             weather,
             "1.0.0",
             None,
             vec![weather_get_undeclared()],
-            gen,
+            generation,
         )
         .publish_capabilities()
         .unwrap();
@@ -3778,12 +3805,12 @@ mod tests {
         for i in 0..40 {
             let id = format!("noise-nm252-{i}");
             invalidate_instance_capability(&id);
-            let gen = begin_instance_generation(&id);
+            let generation = begin_instance_generation(&id);
             let mut cmd = weather_get_undeclared();
             cmd.name = format!("do_thing_{i}");
             cmd.description = format!("Unrelated operation number {i}");
             cmd.parameters.clear();
-            ExtensionCommandSnapshot::build(&id, "1.0.0", None, vec![cmd], gen)
+            ExtensionCommandSnapshot::build(&id, "1.0.0", None, vec![cmd], generation)
                 .publish_capabilities()
                 .unwrap();
             set_instance_ai_visibility(&id, true, vec![]);
@@ -3898,10 +3925,10 @@ mod tests {
         clear_nm252_search_fixtures();
         let id = "weather-nm252-exposed";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let mut hidden = weather_get_undeclared();
         hidden.ai_exposed = false;
-        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![hidden], gen)
+        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![hidden], generation)
             .publish_capabilities()
             .unwrap();
         set_instance_ai_visibility(id, true, vec![]);
@@ -3919,12 +3946,12 @@ mod tests {
         clear_nm252_search_fixtures();
         let id = "wx-nm252-placeholder";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let mut cmd = weather_get_undeclared();
         // No enum/default/options → placeholder `<city>`, not an invented city.
         cmd.parameters[0].options.clear();
         cmd.samples.clear();
-        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![cmd], gen)
+        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![cmd], generation)
             .publish_capabilities()
             .unwrap();
         set_instance_ai_visibility(id, true, vec![]);
@@ -4019,7 +4046,7 @@ mod tests {
         clear_nm252_search_fixtures();
         let id = "fat-nm252-schema";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let mut cmd = weather_get_undeclared();
         cmd.description = "Query weather with a moderately long purpose string for ranking".into();
         cmd.parameters = (0..12)
@@ -4037,7 +4064,7 @@ mod tests {
                 options: vec![],
             })
             .collect();
-        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![cmd], gen)
+        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![cmd], generation)
             .publish_capabilities()
             .unwrap();
         set_instance_ai_visibility(id, true, vec![]);
@@ -4086,16 +4113,22 @@ mod tests {
     fn nm247_catalog_honors_ai_enabled_and_disabled_commands() {
         let id = "weather-nm247-ai-vis";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
+        let generation = begin_instance_generation(id);
         let mut get = weather_get_undeclared();
         let mut hidden = weather_get_undeclared();
         hidden.name = "hidden_cmd".into();
         hidden.ai_exposed = false;
         let mut other = weather_get_undeclared();
         other.name = "forecast".into();
-        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![get.clone(), hidden, other], gen)
-            .publish_capabilities()
-            .unwrap();
+        ExtensionCommandSnapshot::build(
+            id,
+            "1.0.0",
+            None,
+            vec![get.clone(), hidden, other],
+            generation,
+        )
+        .publish_capabilities()
+        .unwrap();
 
         set_instance_ai_visibility(id, true, vec![]);
         let on = format_ai_extension_catalog(12, 2000);
@@ -4143,10 +4176,16 @@ mod tests {
     fn nm247_catalog_skips_without_ai_visibility_policy() {
         let id = "weather-nm247-no-policy";
         invalidate_instance_capability(id);
-        let gen = begin_instance_generation(id);
-        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![weather_get_undeclared()], gen)
-            .publish_capabilities()
-            .unwrap();
+        let generation = begin_instance_generation(id);
+        ExtensionCommandSnapshot::build(
+            id,
+            "1.0.0",
+            None,
+            vec![weather_get_undeclared()],
+            generation,
+        )
+        .publish_capabilities()
+        .unwrap();
         // Register / prepareable published, but AI policy not synced yet.
         let before = format_ai_extension_catalog(12, 2000);
         assert!(
@@ -4167,10 +4206,16 @@ mod tests {
     fn nm247_catalog_byte_budget_keeps_complete_entries() {
         for id in ["a-nm247-budget", "b-nm247-budget", "c-nm247-budget"] {
             invalidate_instance_capability(id);
-            let gen = begin_instance_generation(id);
-            ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![weather_get_undeclared()], gen)
-                .publish_capabilities()
-                .unwrap();
+            let generation = begin_instance_generation(id);
+            ExtensionCommandSnapshot::build(
+                id,
+                "1.0.0",
+                None,
+                vec![weather_get_undeclared()],
+                generation,
+            )
+            .publish_capabilities()
+            .unwrap();
             set_instance_ai_visibility(id, true, vec![]);
         }
         // Tiny budget: only complete lines fit; never a mid-line cut of an id.
@@ -4332,10 +4377,16 @@ mod tests {
         assert!(desc.contains("/api/images/..."), "schema desc: {desc}");
         assert!(desc.contains("host auto-encodes"), "schema desc: {desc}");
 
-        let gen = begin_instance_generation(id);
-        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![cmd_with_sample.clone()], gen)
-            .publish_capabilities()
-            .unwrap();
+        let generation = begin_instance_generation(id);
+        ExtensionCommandSnapshot::build(
+            id,
+            "1.0.0",
+            None,
+            vec![cmd_with_sample.clone()],
+            generation,
+        )
+        .publish_capabilities()
+        .unwrap();
         set_instance_ai_visibility(id, true, vec![]);
 
         let search = search_ai_extension_commands("image", Some(id), 3, 2000);

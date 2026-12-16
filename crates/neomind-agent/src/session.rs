@@ -196,7 +196,7 @@ use super::error::{NeoMindError, Result};
 
 // Re-export instance manager for convenience
 pub use crate::llm_backends::{
-    get_instance_manager, BackendTypeDefinition, LlmBackendInstanceManager,
+    BackendTypeDefinition, LlmBackendInstanceManager, get_instance_manager,
 };
 
 use neomind_storage::LlmBackendInstance;
@@ -508,6 +508,8 @@ pub struct SessionManager {
     /// extension. A slow subscriber that fills its channel just drops events
     /// (deliberate: voice workloads should never accumulate backlog).
     event_subscribers: Arc<RwLock<HashMap<String, Vec<tokio::sync::mpsc::Sender<AgentEvent>>>>>,
+    /// Shared session-scoped background shell task manager.
+    task_manager: Arc<crate::toolkit::shell::SessionTaskManager>,
 }
 
 // ---------------------------------------------------------------------------
@@ -605,10 +607,10 @@ fn parse_extracted_facts(text: &str) -> (Vec<String>, Vec<String>) {
             if !is_junk_fact(&f) {
                 user.push(f);
             }
-        } else if let Some(f) = strip_tag(line, "[knowledge]") {
-            if !is_junk_fact(&f) {
-                knowledge.push(f);
-            }
+        } else if let Some(f) = strip_tag(line, "[knowledge]")
+            && !is_junk_fact(&f)
+        {
+            knowledge.push(f);
         }
     }
     (user, knowledge)
@@ -625,10 +627,10 @@ struct ImageDelegation {
 }
 
 async fn delegate_images_to_companion(message: &str, images: &[String]) -> Option<ImageDelegation> {
-    if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_DELEGATE") {
-        if v.trim().eq_ignore_ascii_case("off") {
-            return None;
-        }
+    if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_DELEGATE")
+        && v.trim().eq_ignore_ascii_case("off")
+    {
+        return None;
     }
     let manager = get_instance_manager().ok()?;
     let companion = manager
@@ -745,6 +747,14 @@ impl SessionManager {
     /// Create a new session manager with in-memory storage.
     /// This does not open any database files, avoiding lock conflicts.
     pub fn memory() -> Self {
+        Self::memory_with_task_manager(Arc::new(crate::toolkit::shell::SessionTaskManager::new()))
+    }
+
+    /// Create an in-memory session manager with a caller-supplied
+    /// [`SessionTaskManager`] (primarily for fast end-to-end tests).
+    pub fn memory_with_task_manager(
+        task_manager: Arc<crate::toolkit::shell::SessionTaskManager>,
+    ) -> Self {
         tracing::debug!(message = "Creating memory SessionManager (fallback mode)");
         let store = SessionStore::open_isolated(":memory:").unwrap_or_else(|e| {
             // Fallback to temp file if :memory: fails
@@ -769,6 +779,7 @@ impl SessionManager {
             history_io: Arc::new(tokio::sync::Mutex::new(())),
             persist_clear_hooks: Arc::new(PersistClearHooks::default()),
             event_subscribers: Arc::new(RwLock::new(HashMap::new())),
+            task_manager,
         }
     }
 
@@ -793,6 +804,7 @@ impl SessionManager {
             history_io: Arc::new(tokio::sync::Mutex::new(())),
             persist_clear_hooks: Arc::new(PersistClearHooks::default()),
             event_subscribers: Arc::new(RwLock::new(HashMap::new())),
+            task_manager: Arc::new(crate::toolkit::shell::SessionTaskManager::new()),
         };
 
         // Restore sessions from database on startup
@@ -903,16 +915,16 @@ impl SessionManager {
                                 "arguments": call.arguments,
                             });
                             // Add result field if present
-                            if let Some(ref result) = call.result {
-                                if let Some(obj_map) = obj.as_object_mut() {
-                                    obj_map.insert("result".to_string(), result.clone());
-                                }
+                            if let Some(ref result) = call.result
+                                && let Some(obj_map) = obj.as_object_mut()
+                            {
+                                obj_map.insert("result".to_string(), result.clone());
                             }
                             // Add round field if present
-                            if let Some(ref round) = call.round {
-                                if let Some(obj_map) = obj.as_object_mut() {
-                                    obj_map.insert("round".to_string(), serde_json::json!(round));
-                                }
+                            if let Some(ref round) = call.round
+                                && let Some(obj_map) = obj.as_object_mut()
+                            {
+                                obj_map.insert("round".to_string(), serde_json::json!(round));
                             }
                             obj
                         })
@@ -1235,7 +1247,37 @@ impl SessionManager {
 
     /// Set the tool registry for all new sessions.
     pub async fn set_tool_registry(&self, registry: Arc<crate::toolkit::ToolRegistry>) {
+        if let Some(shell_tool) = registry.get("shell")
+            && let Some(shell) = shell_tool
+                .try_as_any()
+                .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+        {
+            shell.set_task_manager(self.task_manager.clone());
+        }
+        if let Some(task_tool) = registry.get("task")
+            && let Some(task) = task_tool
+                .try_as_any()
+                .and_then(|a| a.downcast_ref::<crate::toolkit::task_tool::TaskTool>())
+        {
+            task.set_task_manager(self.task_manager.clone());
+        }
         *self.tool_registry.write().await = Some(registry);
+    }
+
+    /// Shared background shell task manager.
+    pub fn task_manager(&self) -> Arc<crate::toolkit::shell::SessionTaskManager> {
+        Arc::clone(&self.task_manager)
+    }
+
+    /// True while a turn stream is actively registered for `session_id`.
+    pub async fn is_session_streaming(&self, session_id: &str) -> bool {
+        self.cancel_senders.read().await.contains_key(session_id)
+    }
+
+    /// True while any chat session currently has an active streaming turn
+    /// (including tool execution pauses between LLM rounds).
+    pub async fn has_active_streaming_sessions(&self) -> bool {
+        !self.cancel_senders.read().await.is_empty()
     }
 
     /// Get a clone of the tool registry (if set).
@@ -1356,10 +1398,10 @@ impl SessionManager {
 
         if let Ok(ledgers) = self.store.list_op_ledgers() {
             for (sid, bytes) in ledgers {
-                if let Some(want_sid) = session_id {
-                    if sid != want_sid {
-                        continue;
-                    }
+                if let Some(want_sid) = session_id
+                    && sid != want_sid
+                {
+                    continue;
                 }
                 let Ok(ledger) = serde_json::from_slice::<
                     crate::agent::task_continuity::PersistedOpLedger,
@@ -1529,6 +1571,7 @@ impl SessionManager {
     /// per-session mutual-exclusion lock so a second turn cannot race with
     /// the cancelling turn's teardown or history writes.
     pub async fn cancel_session(&self, session_id: &str) -> bool {
+        self.task_manager.suppress_auto_wake_for_session(session_id);
         let senders = self.cancel_senders.read().await;
         if let Some((_, sender)) = senders.get(session_id) {
             let already_cancelled = *sender.borrow();
@@ -1657,11 +1700,12 @@ impl SessionManager {
     /// Raw stamper — for the race-free first-CLAIM decision use
     /// [`SessionManager::claim_session_owner`].
     pub fn set_session_owner(&self, session_id: &str, owner: &str) {
-        if let Ok(mut meta) = self.store.get_session_metadata(session_id) {
-            if meta.owner.as_deref() != Some(owner) && meta.owner.is_none() {
-                meta.owner = Some(owner.to_string());
-                let _ = self.store.save_session_metadata(session_id, &meta);
-            }
+        if let Ok(mut meta) = self.store.get_session_metadata(session_id)
+            && meta.owner.as_deref() != Some(owner)
+            && meta.owner.is_none()
+        {
+            meta.owner = Some(owner.to_string());
+            let _ = self.store.save_session_metadata(session_id, &meta);
         }
     }
 
@@ -1715,18 +1759,18 @@ impl SessionManager {
         let mut cfg = self.default_config.clone();
         if let Some(sp) = opts.system_prompt {
             cfg.system_prompt = sp;
-        } else if let Some(suffix) = opts.system_prompt_suffix {
-            if !suffix.trim().is_empty() {
-                // Append on top of the platform default — page-scoped focus
-                // without losing the base agent instructions. Both slots get
-                // it: `system_prompt` feeds the non-streaming paths, the new
-                // dedicated suffix field feeds the streaming chat builder
-                // (which builds its own slim-template prompt and never read
-                // `system_prompt` — the suffix used to die there silently).
-                let trimmed = suffix.trim().to_string();
-                cfg.system_prompt = format!("{}\n\n{}", cfg.system_prompt.trim_end(), trimmed);
-                cfg.system_prompt_suffix = Some(trimmed);
-            }
+        } else if let Some(suffix) = opts.system_prompt_suffix
+            && !suffix.trim().is_empty()
+        {
+            // Append on top of the platform default — page-scoped focus
+            // without losing the base agent instructions. Both slots get
+            // it: `system_prompt` feeds the non-streaming paths, the new
+            // dedicated suffix field feeds the streaming chat builder
+            // (which builds its own slim-template prompt and never read
+            // `system_prompt` — the suffix used to die there silently).
+            let trimmed = suffix.trim().to_string();
+            cfg.system_prompt = format!("{}\n\n{}", cfg.system_prompt.trim_end(), trimmed);
+            cfg.system_prompt_suffix = Some(trimmed);
         }
         if let Some(t) = opts.temperature {
             cfg.temperature = t;
@@ -1803,6 +1847,8 @@ impl SessionManager {
 
         // Restore history to agent's memory
         if !history.is_empty() {
+            self.task_manager
+                .seed_session_sequence_from_history(session_id, &history);
             agent.restore_history(history.clone()).await;
             tracing::debug!(session_id = %session_id, count = history.len(), "Restored messages for session");
         }
@@ -1964,6 +2010,9 @@ impl SessionManager {
             tracing::debug!(" Session not found in memory or database");
             return Err(NeoMindError::NotFound(format!("Session: {}", session_id)));
         }
+
+        // Stop any running background shell tasks before dropping session state.
+        self.task_manager.stop_all_for_session(session_id).await;
 
         // Remove from memory (if present)
         self.sessions.write().await.remove(session_id);
@@ -2332,10 +2381,10 @@ Assistant: {ar}\n"
     /// When `enabled == false`, host tools are excluded from LLM tool schemas
     /// AND refused at execution time in `ToolRegistry::execute`.
     pub async fn set_session_host_tools_enabled(&self, session_id: &str, enabled: bool) {
-        if let Ok(agent) = self.get_session(session_id).await {
-            if agent.set_host_tools_enabled(enabled) {
-                agent.update_tool_definitions().await;
-            }
+        if let Ok(agent) = self.get_session(session_id).await
+            && agent.set_host_tools_enabled(enabled)
+        {
+            agent.update_tool_definitions().await;
         }
     }
 
@@ -2636,6 +2685,8 @@ Assistant: {ar}\n"
                 "A response is already being generated for this session — wait for it to finish or cancel it first",
             ));
         };
+        // A real user turn resets the consecutive idle auto-wake budget.
+        self.task_manager.reset_auto_wake_budget(session_id);
 
         let session_id_owned = session_id.to_string();
         let cancel_senders = self.cancel_senders.clone();
@@ -2658,18 +2709,17 @@ Assistant: {ar}\n"
 
         // Configure requested backend ONLY after acquiring the session busy lock
         // so rejected concurrent requests cannot mutate the active turn's backend.
-        if let Some(backend) = backend_id {
-            if let Err(e) = self
+        if let Some(backend) = backend_id
+            && let Err(e) = self
                 .configure_agent_by_backend_id(session_id, backend)
                 .await
-            {
-                tracing::error!(
-                    session_id = %session_id,
-                    backend_id = %backend,
-                    error = %e,
-                    "Failed to configure agent backend for streaming — falling back to current runtime"
-                );
-            }
+        {
+            tracing::error!(
+                session_id = %session_id,
+                backend_id = %backend,
+                error = %e,
+                "Failed to configure agent backend for streaming — falling back to current runtime"
+            );
         }
 
         // Apply per-message pinned skills ONLY after acquiring the session busy lock
@@ -2739,12 +2789,12 @@ Assistant: {ar}\n"
             return Err(e);
         }
         agent.clear_pending_accept_rollback().await;
-        if let Some(skills) = selected_skills {
-            if !skills.is_empty() {
-                let guard = self.skill_registry.read().await;
-                for skill_id in skills {
-                    guard.record_usage(skill_id);
-                }
+        if let Some(skills) = selected_skills
+            && !skills.is_empty()
+        {
+            let guard = self.skill_registry.read().await;
+            for skill_id in skills {
+                guard.record_usage(skill_id);
             }
         }
 
@@ -2822,6 +2872,118 @@ Assistant: {ar}\n"
         });
 
         Ok(cleanup_stream)
+    }
+
+    /// Headlessly resume an idle session when background shell task(s) finish,
+    /// without inserting a synthetic user message or advancing turn count.
+    ///
+    /// Acquires the exclusive session stream lease BEFORE checking budget /
+    /// draining completions, and creates the initial pending snapshot BEFORE
+    /// awaiting the LLM stream setup so reconnect recovery immediately sees
+    /// `isAutoContinue: true` even during slow local prefill.
+    pub async fn continue_after_background_tasks(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(Vec<String>, Pin<Box<dyn Stream<Item = AgentEvent> + Send>>)>> {
+        self.wait_for_compaction_if_active(session_id, Self::CHAT_COMPACTION_WAIT_TIMEOUT)
+            .await;
+        self.refuse_if_clearing(session_id).await?;
+        let agent = self.get_session(session_id).await?;
+
+        let (cancel_guard, cancel_rx) = self.arm_stream_cancel(session_id).await.ok_or_else(|| {
+            NeoMindError::validation(
+                "A response is already being generated for this session — wait for it to finish or cancel it first",
+            )
+        })?;
+
+        if !self.task_manager.has_unconsumed_completions(session_id) {
+            return Ok(None);
+        }
+        if !self.task_manager.try_consume_auto_wake_budget(session_id) {
+            tracing::warn!(
+                session_id = %session_id,
+                "Idle auto-wake budget reached; preserving completions for next user turn"
+            );
+            let deferred_ids = self.task_manager.unconsumed_completion_ids(session_id);
+            if !deferred_ids.is_empty() {
+                self.task_manager
+                    .notify_auto_wake_deferred(session_id, deferred_ids);
+            }
+            return Ok(None);
+        }
+        let completed = self.task_manager.drain_unconsumed_completions(session_id);
+        if completed.is_empty() {
+            self.task_manager.refund_auto_wake_budget(session_id);
+            return Ok(None);
+        }
+        let completed_backup = completed.clone();
+        let task_ids: Vec<String> = completed.iter().map(|c| c.id.clone()).collect();
+
+        let (conversation_summary, summary_up_to_index) = self
+            .store
+            .get_session_metadata(session_id)
+            .map(|m| (m.conversation_summary, m.summary_up_to_index))
+            .unwrap_or((None, None));
+
+        // Persist an initial pending snapshot BEFORE awaiting LLM connect/prefill
+        // so reconnect polling immediately sees an active auto-continuation turn.
+        let created_pending = if matches!(self.store.get_pending_stream(session_id), Ok(None)) {
+            let pending =
+                neomind_storage::PendingStreamState::new(session_id.to_string(), String::new());
+            self.store.save_pending_stream(&pending).is_ok()
+        } else {
+            false
+        };
+
+        let cancel_check = cancel_rx.clone();
+        let safeguards = super::agent::StreamSafeguards::default().with_interrupt_signal(cancel_rx);
+        let stream = match agent
+            .continue_background_tasks_stream_events(
+                completed,
+                conversation_summary,
+                summary_up_to_index,
+                safeguards,
+            )
+            .await
+        {
+            Ok(s) => {
+                if *cancel_check.borrow() {
+                    drop(s);
+                    if created_pending {
+                        let _ = self.store.delete_pending_stream(session_id);
+                    }
+                    let _ = self.persist_history(session_id).await;
+                    return Ok(None);
+                }
+                s
+            }
+            Err(e) => {
+                if created_pending {
+                    let _ = self.store.delete_pending_stream(session_id);
+                }
+                self.task_manager.refund_auto_wake_budget(session_id);
+                self.task_manager
+                    .requeue_unconsumed_completions(session_id, completed_backup);
+                return Err(e);
+            }
+        };
+
+        let session_id_owned = session_id.to_string();
+        let cancel_senders = self.cancel_senders.clone();
+        let cancel_token = cancel_guard.token();
+
+        let cleanup_stream = Box::pin(async_stream::stream! {
+            let mut cancel_guard = cancel_guard;
+            let mut stream = stream;
+            while let Some(event) = stream.next().await {
+                yield event;
+            }
+            Self::remove_cancel_sender_if_token(&cancel_senders, &session_id_owned, cancel_token)
+                .await;
+            cancel_guard.mark_cleaned_up();
+        });
+
+        Ok(Some((task_ids, cleanup_stream)))
     }
 
     /// Process a message in a session with event streaming and optional LLM backend override.
@@ -3081,6 +3243,7 @@ Assistant: {ar}\n"
                 "A response is already being generated for this session — wait for it to finish or cancel it first",
             ));
         };
+        self.task_manager.reset_auto_wake_budget(session_id);
 
         // Guard immediately after registration so any early `?` error below
         // (or stream drop) automatically removes `cancel_token`.
@@ -3100,17 +3263,15 @@ Assistant: {ar}\n"
             return Err(e);
         }
 
-        if let Some(backend) = backend_id {
-            if let Err(e) = self
+        if let Some(backend) = backend_id
+            && let Err(e) = self
                 .configure_agent_by_backend_id(session_id, backend)
                 .await
-            {
-                tracing::error!(backend_id = %backend, error = ?e, "Failed to configure agent with backend");
-                Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token)
-                    .await;
-                guard.mark_cleaned_up();
-                return Err(e);
-            }
+        {
+            tracing::error!(backend_id = %backend, error = ?e, "Failed to configure agent with backend");
+            Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token).await;
+            guard.mark_cleaned_up();
+            return Err(e);
         }
 
         // Validate multimodal support / companion delegation BEFORE mutating pinned skills.
@@ -3193,12 +3354,12 @@ Assistant: {ar}\n"
             return Err(e);
         }
         agent.clear_pending_accept_rollback().await;
-        if let Some(skills) = selected_skills {
-            if !skills.is_empty() {
-                let guard = self.skill_registry.read().await;
-                for skill_id in skills {
-                    guard.record_usage(skill_id);
-                }
+        if let Some(skills) = selected_skills
+            && !skills.is_empty()
+        {
+            let guard = self.skill_registry.read().await;
+            for skill_id in skills {
+                guard.record_usage(skill_id);
             }
         }
 
@@ -3451,6 +3612,7 @@ Assistant: {ar}\n"
         })?;
 
         self.cancel_and_await_stream(session_id).await;
+        self.task_manager.clear_session_tasks(session_id).await;
 
         self.persist_clear_hooks.yield_after_clear_mark().await;
 
@@ -3585,13 +3747,18 @@ Assistant: {ar}\n"
             return Ok(());
         }
 
-        let (messages, generation) = if let Ok(agent) = self.get_session(session_id).await {
-            let generation = agent.history_generation().await;
-            (agent.history().await, Some((agent, generation)))
-        } else if let Some(cached) = self.session_messages.read().await.get(session_id) {
-            (cached.clone(), None)
-        } else {
-            return Ok(());
+        let (messages, generation) = match self.get_session(session_id).await {
+            Ok(agent) => {
+                let generation = agent.history_generation().await;
+                (agent.history().await, Some((agent, generation)))
+            }
+            _ => {
+                if let Some(cached) = self.session_messages.read().await.get(session_id) {
+                    (cached.clone(), None)
+                } else {
+                    return Ok(());
+                }
+            }
         };
 
         // Optional test pause after snapshot / before history_io so clear can
@@ -3613,14 +3780,14 @@ Assistant: {ar}\n"
         }
 
         // Stale stream after clear: generation bumped → refuse rewrite.
-        if let Some((agent, generation)) = generation.as_ref() {
-            if agent.history_generation().await != *generation {
-                tracing::debug!(
-                    session_id = %session_id,
-                    "Skipping persist_history — history generation advanced (cleared)"
-                );
-                return Ok(());
-            }
+        if let Some((agent, generation)) = generation.as_ref()
+            && agent.history_generation().await != *generation
+        {
+            tracing::debug!(
+                session_id = %session_id,
+                "Skipping persist_history — history generation advanced (cleared)"
+            );
+            return Ok(());
         }
 
         // Authoritative end-of-turn persist. A failure here loses the
@@ -3665,26 +3832,25 @@ Assistant: {ar}\n"
         }
 
         // Update preview from first user message if not already set
-        if let Ok(mut metadata) = self.store.get_session_metadata(session_id) {
-            if metadata.preview.is_none() || metadata.preview.as_ref().is_none_or(|p| p.is_empty())
-            {
-                if let Some(first_user_msg) = messages.iter().find(|m| m.role == "user") {
-                    let content = first_user_msg.content.trim();
-                    let preview = if content.chars().count() > 50 {
-                        format!("{}...", content.chars().take(50).collect::<String>())
-                    } else {
-                        content.to_string()
-                    };
-                    if !preview.is_empty() {
-                        metadata.preview = Some(preview);
-                        if let Err(e) = self.store.save_session_metadata(session_id, &metadata) {
-                            tracing::debug!(
-                                session_id = %session_id,
-                                error = %e,
-                                "Failed to save session preview"
-                            );
-                        }
-                    }
+        if let Ok(mut metadata) = self.store.get_session_metadata(session_id)
+            && (metadata.preview.is_none()
+                || metadata.preview.as_ref().is_none_or(|p| p.is_empty()))
+            && let Some(first_user_msg) = messages.iter().find(|m| m.role == "user")
+        {
+            let content = first_user_msg.content.trim();
+            let preview = if content.chars().count() > 50 {
+                format!("{}...", content.chars().take(50).collect::<String>())
+            } else {
+                content.to_string()
+            };
+            if !preview.is_empty() {
+                metadata.preview = Some(preview);
+                if let Err(e) = self.store.save_session_metadata(session_id, &metadata) {
+                    tracing::debug!(
+                        session_id = %session_id,
+                        error = %e,
+                        "Failed to save session preview"
+                    );
                 }
             }
         }
@@ -3818,6 +3984,7 @@ impl Default for SessionManager {
                 history_io: Arc::new(tokio::sync::Mutex::new(())),
                 persist_clear_hooks: Arc::new(PersistClearHooks::default()),
                 event_subscribers: Arc::new(RwLock::new(HashMap::new())),
+                task_manager: Arc::new(crate::toolkit::shell::SessionTaskManager::new()),
             }
         })
     }
@@ -3846,9 +4013,9 @@ mod tests {
     #[cfg(feature = "test-utils")]
     #[tokio::test]
     async fn early_interrupt_stream_save_reload_keeps_goal_status() {
+        use crate::agent::StreamSafeguards;
         use crate::agent::task_continuity::StreamEndReason;
         use crate::agent::types::AgentInternalState;
-        use crate::agent::StreamSafeguards;
         use crate::testing_helpers::mock_llm::{MockLlmRuntime, MockResponse};
         use crate::toolkit::registry::ToolRegistry;
         use futures::StreamExt;
@@ -4055,6 +4222,7 @@ mod tests {
             history_io: Arc::new(tokio::sync::Mutex::new(())),
             persist_clear_hooks: Arc::new(PersistClearHooks::default()),
             event_subscribers: Arc::new(RwLock::new(HashMap::new())),
+            task_manager: Arc::new(crate::toolkit::shell::SessionTaskManager::new()),
         }
     }
 
@@ -4760,7 +4928,7 @@ mod tests {
     #[tokio::test]
     async fn confirm_save_fail_retry_keeps_auth_no_double_exec() {
         use crate::agent::task_continuity::{
-            write_fingerprint, AuthorizeNewOpSubmit, StructuredResult,
+            AuthorizeNewOpSubmit, StructuredResult, write_fingerprint,
         };
 
         let manager = create_temp_manager();
@@ -4880,7 +5048,7 @@ mod tests {
     #[tokio::test]
     async fn accept_clear_save_fail_rollback_stays_cleared() {
         use crate::agent::task_continuity::{
-            write_fingerprint, AuthorizeNewOpSubmit, StructuredResult,
+            AuthorizeNewOpSubmit, StructuredResult, write_fingerprint,
         };
 
         let manager = create_temp_manager();
@@ -4982,6 +5150,7 @@ mod tests {
             history_io: manager.history_io.clone(),
             persist_clear_hooks: manager.persist_clear_hooks.clone(),
             event_subscribers: manager.event_subscribers.clone(),
+            task_manager: manager.task_manager.clone(),
         };
         let sid = session_id.clone();
         let clear_task = tokio::spawn(async move { mgr.clear_history(&sid).await });
@@ -5064,6 +5233,7 @@ mod tests {
             history_io: manager.history_io.clone(),
             persist_clear_hooks: manager.persist_clear_hooks.clone(),
             event_subscribers: manager.event_subscribers.clone(),
+            task_manager: manager.task_manager.clone(),
         };
         let sid = session_id.clone();
         let persist_task = tokio::spawn(async move { mgr.persist_history(&sid).await });
@@ -5117,6 +5287,7 @@ mod tests {
             history_io: manager.history_io.clone(),
             persist_clear_hooks: manager.persist_clear_hooks.clone(),
             event_subscribers: manager.event_subscribers.clone(),
+            task_manager: manager.task_manager.clone(),
         };
         let sid = session_id.clone();
         let clear_task = tokio::spawn(async move { mgr.clear_history(&sid).await });
@@ -5248,7 +5419,7 @@ mod tests {
     #[cfg(feature = "test-utils")]
     #[tokio::test]
     async fn untrusted_persist_history_keeps_corrupt_ledger_across_restart() {
-        use crate::agent::task_continuity::{write_fingerprint, MutatingGateOutcome};
+        use crate::agent::task_continuity::{MutatingGateOutcome, write_fingerprint};
 
         let manager = create_temp_manager();
         let session_id = manager.create_session().await.unwrap();
@@ -5302,8 +5473,8 @@ mod tests {
     #[tokio::test]
     async fn process_kill_mid_write_intent_reopen_db_blocks_auto_replay() {
         use crate::agent::task_continuity::{
-            write_fingerprint, MutatingGateOutcome, OperationStatus, PersistedOpLedger,
-            WriteDispatch,
+            MutatingGateOutcome, OperationStatus, PersistedOpLedger, WriteDispatch,
+            write_fingerprint,
         };
 
         let dir =
@@ -5397,17 +5568,21 @@ mod tests {
             let _ = agent
                 .evaluate_mutating_gate_durable("shell", &args, &fp, Some("owner-clear"), 1)
                 .await;
-            assert!(manager
-                .session_store()
-                .load_op_ledger(&session_id)
-                .unwrap()
-                .is_some());
+            assert!(
+                manager
+                    .session_store()
+                    .load_op_ledger(&session_id)
+                    .unwrap()
+                    .is_some()
+            );
             manager.clear_history(&session_id).await.unwrap();
-            assert!(manager
-                .session_store()
-                .load_op_ledger(&session_id)
-                .unwrap()
-                .is_none());
+            assert!(
+                manager
+                    .session_store()
+                    .load_op_ledger(&session_id)
+                    .unwrap()
+                    .is_none()
+            );
             drop(agent);
             drop(manager);
             session_id
@@ -5415,11 +5590,13 @@ mod tests {
         let manager2 = create_isolated_file_manager(&db_path);
         let agent2 = manager2.get_session(&session_id).await.unwrap();
         assert!(!agent2.op_ledger_untrusted().await);
-        assert!(manager2
-            .session_store()
-            .load_op_ledger(&session_id)
-            .unwrap()
-            .is_none());
+        assert!(
+            manager2
+                .session_store()
+                .load_op_ledger(&session_id)
+                .unwrap()
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -5520,7 +5697,7 @@ mod extraction_parse_tests {
 #[cfg(test)]
 mod companion_delegation_tests {
     use super::delegate_images_to_companion;
-    use crate::llm_backends::{set_instance_manager, LlmBackendInstanceManager};
+    use crate::llm_backends::{LlmBackendInstanceManager, set_instance_manager};
     use neomind_storage::{LlmBackendInstance, LlmBackendStore, LlmBackendType};
     use std::sync::Arc;
 
@@ -5551,7 +5728,8 @@ mod companion_delegation_tests {
                 let _ = socket.read(&mut buf).await;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(), body
+                    body.len(),
+                    body
                 );
                 let _ = socket.write_all(resp.as_bytes()).await;
             }
@@ -5617,9 +5795,11 @@ mod companion_delegation_tests {
         // No companion at all.
         let manager = Arc::new(LlmBackendInstanceManager::new(test_store("none")));
         set_instance_manager(manager.clone());
-        assert!(delegate_images_to_companion("hi", &[data_url()])
-            .await
-            .is_none());
+        assert!(
+            delegate_images_to_companion("hi", &[data_url()])
+                .await
+                .is_none()
+        );
 
         // A companion-lookalike WITHOUT the multimodal flag is skipped —
         // the flag is the vision contract, the id alone is not.
@@ -5631,19 +5811,23 @@ mod companion_delegation_tests {
         inst.endpoint = Some("http://127.0.0.1:1".into());
         inst.capabilities.supports_multimodal = false;
         manager.upsert_instance(inst).await.unwrap();
-        assert!(delegate_images_to_companion("hi", &[data_url()])
-            .await
-            .is_none());
+        assert!(
+            delegate_images_to_companion("hi", &[data_url()])
+                .await
+                .is_none()
+        );
     }
 
     #[serial_test::serial]
     #[tokio::test]
     async fn env_off_restores_legacy_rejection() {
-        std::env::set_var("NEOMIND_BUILTIN_VLM_DELEGATE", "off");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_BUILTIN_VLM_DELEGATE", "off") };
         let manager = Arc::new(LlmBackendInstanceManager::new(test_store("off")));
         set_instance_manager(manager);
         let r = delegate_images_to_companion("hi", &[data_url()]).await;
-        std::env::remove_var("NEOMIND_BUILTIN_VLM_DELEGATE");
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::remove_var("NEOMIND_BUILTIN_VLM_DELEGATE") };
         assert!(
             r.is_none(),
             "kill switch must short-circuit before any call"
@@ -5681,34 +5865,38 @@ mod on_demand_memory_tests {
         let a = manager.get_session(&a_id).await.unwrap();
         let b = manager.get_session(&b_id).await.unwrap();
         let read = json!({"action":"read", "target":"user"});
-        assert!(a
-            .execute_tool("memory", &read)
-            .await
-            .unwrap()
-            .contains("Chinese"));
+        assert!(
+            a.execute_tool("memory", &read)
+                .await
+                .unwrap()
+                .contains("Chinese")
+        );
         manager.toggle_memory(&a_id, false).await.unwrap();
         assert!(
             a.execute_tool("memory", &read).await.is_err(),
             "cached read must also be blocked"
         );
-        assert!(a
-            .execute_tool(
+        assert!(
+            a.execute_tool(
                 "memory",
                 &json!({"action":"add", "target":"user", "content":"bad write"})
             )
             .await
-            .is_err());
-        assert!(!a
-            .llm_interface()
-            .get_tool_definitions()
-            .await
-            .iter()
-            .any(|d| d.name == "memory"));
-        assert!(b
-            .execute_tool("memory", &read)
-            .await
-            .unwrap()
-            .contains("Chinese"));
+            .is_err()
+        );
+        assert!(
+            !a.llm_interface()
+                .get_tool_definitions()
+                .await
+                .iter()
+                .any(|d| d.name == "memory")
+        );
+        assert!(
+            b.execute_tool("memory", &read)
+                .await
+                .unwrap()
+                .contains("Chinese")
+        );
         assert!(
             !registry.is_disabled("memory"),
             "shared registry must not be disabled"
@@ -5720,11 +5908,13 @@ mod on_demand_memory_tests {
         let restored = manager.get_session(&a_id).await.unwrap();
         assert!(restored.execute_tool("memory", &read).await.is_err());
         manager.toggle_memory(&a_id, true).await.unwrap();
-        assert!(restored
-            .execute_tool("memory", &read)
-            .await
-            .unwrap()
-            .contains("Chinese"));
+        assert!(
+            restored
+                .execute_tool("memory", &read)
+                .await
+                .unwrap()
+                .contains("Chinese")
+        );
         restored
             .execute_tool(
                 "memory",
@@ -5743,13 +5933,15 @@ mod on_demand_memory_tests {
         let b_notes = b.execute_tool("memory", &notes).await.unwrap();
         assert!(a_notes.contains("session A task") && !a_notes.contains("session B task"));
         assert!(b_notes.contains("session B task") && !b_notes.contains("session A task"));
-        assert!(!store
-            .read()
-            .await
-            .read_file("user")
-            .await
-            .unwrap()
-            .contains("bad write"));
+        assert!(
+            !store
+                .read()
+                .await
+                .read_file("user")
+                .await
+                .unwrap()
+                .contains("bad write")
+        );
         registry.disable("memory");
         assert!(
             restored.execute_tool("memory", &read).await.is_err(),
@@ -5909,12 +6101,14 @@ mod on_demand_memory_tests {
         let compacting = manager
             .try_begin_compacting(sid)
             .expect("compacting guard must acquire after clear finishes");
-        assert!(ClearingGuard::try_arm(
-            manager.clearing_sessions.clone(),
-            &manager.compacting_sessions,
-            sid,
-        )
-        .is_none());
+        assert!(
+            ClearingGuard::try_arm(
+                manager.clearing_sessions.clone(),
+                &manager.compacting_sessions,
+                sid,
+            )
+            .is_none()
+        );
         drop(compacting);
     }
 
@@ -6028,9 +6222,11 @@ mod on_demand_memory_tests {
             Err(e) => e,
             Ok(_) => panic!("busy session must reject concurrent turn with backend_id"),
         };
-        assert!(err_busy_backend
-            .to_string()
-            .contains("already being generated"));
+        assert!(
+            err_busy_backend
+                .to_string()
+                .contains("already being generated")
+        );
 
         drop(guard);
         // Wait for async drop cleanup of cancel_token before testing multimodal validation failure.
@@ -6237,5 +6433,125 @@ mod on_demand_memory_tests {
                 .is_none(),
             "context-overflow multimodal early return must consume staged delegation captions"
         );
+    }
+
+    #[tokio::test]
+    async fn continue_after_background_tasks_guards_budget_drain_and_pending_cleanup() {
+        let manager = SessionManager::memory();
+        let session_id = manager.create_session().await.unwrap();
+        let tm = manager.task_manager();
+
+        // No completions -> Ok(None) without touching budget or leaving pending snapshot.
+        let empty = manager
+            .continue_after_background_tasks(&session_id)
+            .await
+            .unwrap();
+        assert!(empty.is_none());
+        assert!(
+            matches!(manager.store.get_pending_stream(&session_id), Ok(None)),
+            "empty auto-wake must not write a pending stream snapshot"
+        );
+
+        // Adopt a fast exiting task and wait for it to finish with unnotified completion.
+        #[cfg(unix)]
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        #[cfg(unix)]
+        cmd.arg("-c").arg("echo auto-wake-ok");
+        #[cfg(windows)]
+        let mut cmd = tokio::process::Command::new("cmd");
+        #[cfg(windows)]
+        cmd.arg("/C").arg("echo auto-wake-ok");
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let out_ring = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::toolkit::shell::tasks::ByteRing::new(1024),
+        ));
+        let err_ring = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::toolkit::shell::tasks::ByteRing::new(1024),
+        ));
+        let oh = {
+            let mut pipe = child.stdout.take().unwrap();
+            let ring = std::sync::Arc::clone(&out_ring);
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut buf = [0u8; 256];
+                while let Ok(n) = pipe.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    ring.lock().unwrap().push(&buf[..n]);
+                }
+            })
+        };
+        let eh = {
+            let mut pipe = child.stderr.take().unwrap();
+            let ring = std::sync::Arc::clone(&err_ring);
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut buf = [0u8; 256];
+                while let Ok(n) = pipe.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    ring.lock().unwrap().push(&buf[..n]);
+                }
+            })
+        };
+        let _ = tm.adopt_running_process(
+            &session_id,
+            "echo auto-wake-ok".to_string(),
+            child,
+            out_ring,
+            err_ring,
+            Some(oh),
+            Some(eh),
+            std::time::Instant::now(),
+            0,
+            std::time::Duration::from_secs(5),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !tm.has_unconsumed_completions(&session_id) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(tm.has_unconsumed_completions(&session_id));
+
+        // Exhaust auto-wake budget -> Ok(None) while keeping completion intact.
+        for _ in 0..crate::toolkit::shell::tasks::MAX_CONSECUTIVE_AUTO_WAKES {
+            assert!(tm.try_consume_auto_wake_budget(&session_id));
+        }
+        let capped = manager
+            .continue_after_background_tasks(&session_id)
+            .await
+            .unwrap();
+        assert!(capped.is_none());
+        assert!(
+            tm.has_unconsumed_completions(&session_id),
+            "budget-exhausted auto-wake must leave completions unconsumed for Path A"
+        );
+
+        // Reset budget on unconfigured session (no LLM) -> returns Err, deletes pending
+        // snapshot, refunds budget, and requeues completion with preserved stdout.
+        tm.reset_auto_wake_budget(&session_id);
+        let err = match manager.continue_after_background_tasks(&session_id).await {
+            Ok(_) => panic!("expected LLM error when no working backend is configured"),
+            Err(e) => e,
+        };
+        assert!(
+            !err.to_string().is_empty(),
+            "expected non-empty error: {err}"
+        );
+        assert!(
+            matches!(manager.store.get_pending_stream(&session_id), Ok(None)),
+            "failed auto-wake must clean up pre-created pending snapshot"
+        );
+        assert!(tm.has_unconsumed_completions(&session_id));
+        // Budget must be refunded (still has all MAX_CONSECUTIVE_AUTO_WAKES slots).
+        for _ in 0..crate::toolkit::shell::tasks::MAX_CONSECUTIVE_AUTO_WAKES {
+            assert!(tm.try_consume_auto_wake_budget(&session_id));
+        }
+        let drained = tm.drain_unconsumed_completions(&session_id);
+        assert_eq!(drained.len(), 1);
+        assert!(drained[0].stdout.contains("auto-wake-ok"));
     }
 }

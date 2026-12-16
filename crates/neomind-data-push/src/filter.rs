@@ -31,12 +31,11 @@ impl DataSourceMatcher {
         if !self.filter.matches(source_id) {
             return false;
         }
-        if self.filter.only_changes {
-            if let Some(last) = self.last_values.get(source_id) {
-                if last == value {
-                    return false;
-                }
-            }
+        if self.filter.only_changes
+            && let Some(last) = self.last_values.get(source_id)
+            && last == value
+        {
+            return false;
         }
         if self.last_values.len() >= MAX_LAST_VALUES && !self.last_values.contains_key(source_id) {
             // At cap with a NEW key: drop the oldest half. std HashMap has no

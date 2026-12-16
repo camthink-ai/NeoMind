@@ -68,20 +68,20 @@ impl CredentialCache {
 }
 
 use neomind_agent::SessionManager;
-use neomind_core::{extension::ExtensionRegistry, EventBus};
+use neomind_core::{EventBus, extension::ExtensionRegistry};
 use neomind_devices::adapter::AdapterResult;
 use neomind_devices::{DeviceRegistry, DeviceService, TimeSeriesStorage};
 use neomind_rules::{
-    device_integration::DeviceActionExecutor, device_status_emitter::DeviceStatusEmitter,
-    extension_integration::ExtensionActionExecutor, store::RuleStore, RuleEngine,
-    UnifiedValueProvider,
+    RuleEngine, UnifiedValueProvider, device_integration::DeviceActionExecutor,
+    device_status_emitter::DeviceStatusEmitter, extension_integration::ExtensionActionExecutor,
+    store::RuleStore,
 };
 use neomind_storage::dashboards::DashboardStore;
 use neomind_storage::frontend_components::FrontendComponentStore;
 use neomind_storage::instances::InstanceStore;
 
 use crate::automation::{
-    store::SharedAutomationStore, transform::TransformEngine, AutoOnboardManager,
+    AutoOnboardManager, store::SharedAutomationStore, transform::TransformEngine,
 };
 
 use neomind_data_push::PushManager;
@@ -360,14 +360,14 @@ impl ServerState {
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            if let Some(ref broker) = old_broker {
-                if broker.is_running() {
-                    tracing::info!("Stopping embedded broker for config change...");
-                    broker
-                        .stop()
-                        .await
-                        .map_err(|e| format!("Broker stop failed: {}", e))?;
-                }
+            if let Some(ref broker) = old_broker
+                && broker.is_running()
+            {
+                tracing::info!("Stopping embedded broker for config change...");
+                broker
+                    .stop()
+                    .await
+                    .map_err(|e| format!("Broker stop failed: {}", e))?;
             }
             let config = old_broker.as_ref().map(|b| b.config());
             *self
@@ -509,22 +509,21 @@ impl ServerState {
                                     .to_string(),
                             ),
                         };
-                        if let Some(event_bus) = self.core.event_bus.as_ref() {
-                            if let Ok(val) = serde_json::to_value(&rollback_mqtt_config) {
-                                if let Ok(adapter) = create_adapter("mqtt", &val, event_bus) {
-                                    adapter.set_telemetry_storage(self.devices.telemetry.clone());
-                                    self.devices
-                                        .service
-                                        .register_adapter(
-                                            "internal-mqtt".to_string(),
-                                            adapter.clone(),
-                                        )
-                                        .await;
-                                    if let Err(e) = adapter.start().await {
-                                        tracing::warn!("Rollback adapter start failed: {}", e);
-                                    } else {
-                                        tracing::info!("Rollback: internal-mqtt adapter restarted");
-                                    }
+                        if let Some(event_bus) = self.core.event_bus.as_ref()
+                            && let Ok(val) = serde_json::to_value(&rollback_mqtt_config)
+                            && let Ok(adapter) = create_adapter("mqtt", &val, event_bus)
+                        {
+                            adapter.set_telemetry_storage(self.devices.telemetry.clone());
+                            self.devices
+                                .service
+                                .register_adapter("internal-mqtt".to_string(), adapter.clone())
+                                .await;
+                            match adapter.start().await {
+                                Err(e) => {
+                                    tracing::warn!("Rollback adapter start failed: {}", e);
+                                }
+                                _ => {
+                                    tracing::info!("Rollback: internal-mqtt adapter restarted");
                                 }
                             }
                         }
@@ -551,8 +550,8 @@ impl ServerState {
 
         // 4. Create new internal-mqtt adapter with updated config
         let (adapter_username, adapter_password) = {
-            if let Ok(store) = open_settings_store() {
-                match store.get_system_mqtt_credential() {
+            match open_settings_store() {
+                Ok(store) => match store.get_system_mqtt_credential() {
                     Ok(Some(pass)) => (Some("__neomind_internal__".to_string()), Some(pass)),
                     _ => {
                         tracing::warn!(
@@ -560,9 +559,8 @@ impl ServerState {
                         );
                         (None, None)
                     }
-                }
-            } else {
-                (None, None)
+                },
+                _ => (None, None),
             }
         };
 
@@ -625,10 +623,13 @@ impl ServerState {
             .register_adapter("internal-mqtt".to_string(), mqtt_adapter.clone())
             .await;
 
-        if let Err(e) = mqtt_adapter.start().await {
-            tracing::warn!("Failed to start internal-mqtt adapter: {}", e);
-        } else {
-            tracing::info!("Internal-mqtt adapter restarted successfully");
+        match mqtt_adapter.start().await {
+            Err(e) => {
+                tracing::warn!("Failed to start internal-mqtt adapter: {}", e);
+            }
+            _ => {
+                tracing::info!("Internal-mqtt adapter restarted successfully");
+            }
         }
 
         Ok(())
@@ -1328,13 +1329,13 @@ impl ServerState {
                 cleanup_interval.tick().await;
                 loop {
                     cleanup_interval.tick().await;
-                    if let Ok(cleaned_msgs) = mm.cleanup_old(30).await {
-                        if cleaned_msgs > 0 {
-                            tracing::info!(
-                                "Periodic cleanup: removed {} messages older than 30 days",
-                                cleaned_msgs
-                            );
-                        }
+                    if let Ok(cleaned_msgs) = mm.cleanup_old(30).await
+                        && cleaned_msgs > 0
+                    {
+                        tracing::info!(
+                            "Periodic cleanup: removed {} messages older than 30 days",
+                            cleaned_msgs
+                        );
                     }
                 }
             });
@@ -1419,7 +1420,7 @@ impl ServerState {
             Arc::new(std::sync::RwLock::new(cfg))
         };
 
-        Self {
+        let state = Self {
             core,
             devices,
             extensions,
@@ -1472,7 +1473,11 @@ impl ServerState {
             upgrade: Arc::new(crate::upgrade::service::UpgradeState::new()),
             web_search_config,
             shutdown_token: tokio_util::sync::CancellationToken::new(),
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            crate::handlers::sessions::spawn_background_task_coordinator(state.clone());
         }
+        state
     }
 
     /// Create a new server state for testing.
@@ -1530,6 +1535,16 @@ impl ServerState {
     /// - No API key generation
     #[cfg(any(test, feature = "testing"))]
     pub async fn new_for_testing() -> Self {
+        Self::new_for_testing_with_task_manager(Arc::new(
+            neomind_agent::toolkit::shell::SessionTaskManager::new(),
+        ))
+        .await
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn new_for_testing_with_task_manager(
+        task_manager: Arc<neomind_agent::toolkit::shell::SessionTaskManager>,
+    ) -> Self {
         let started_at = chrono::Utc::now().timestamp();
 
         // Create unified value provider
@@ -1626,7 +1641,7 @@ impl ServerState {
         );
 
         // ========== Build AGENT STATE ==========
-        let session_manager = Arc::new(SessionManager::memory());
+        let session_manager = Arc::new(SessionManager::memory_with_task_manager(task_manager));
         let agent_store = neomind_storage::AgentStore::memory().unwrap();
         let system_memory_store = Arc::new(neomind_storage::MarkdownMemoryStore::with_config(
             Self::fresh_test_memory_dir(),
@@ -1955,15 +1970,15 @@ impl ServerState {
         let port = broker_config.port;
 
         // Always ensure system credential exists.
-        if let Ok(store) = open_settings_store() {
-            if let Ok(None) = store.get_system_mqtt_credential() {
-                let system_password = uuid::Uuid::new_v4().to_string().replace("-", "");
+        if let Ok(store) = open_settings_store()
+            && let Ok(None) = store.get_system_mqtt_credential()
+        {
+            let system_password = uuid::Uuid::new_v4().to_string().replace("-", "");
 
-                if let Err(e) = store.set_system_mqtt_credential(&system_password) {
-                    tracing::error!("Failed to set system MQTT credential: {}", e);
-                } else {
-                    tracing::info!("Generated system MQTT credential for internal broker");
-                }
+            if let Err(e) = store.set_system_mqtt_credential(&system_password) {
+                tracing::error!("Failed to set system MQTT credential: {}", e);
+            } else {
+                tracing::info!("Generated system MQTT credential for internal broker");
             }
         }
 
@@ -2071,7 +2086,9 @@ impl ServerState {
                     tracing::debug!("Internal MQTT adapter: using system credential from cache");
                     (Some("__neomind_internal__".to_string()), Some(pass.clone()))
                 } else {
-                    tracing::warn!("Internal MQTT adapter: no system credential in cache, connecting without auth");
+                    tracing::warn!(
+                        "Internal MQTT adapter: no system credential in cache, connecting without auth"
+                    );
                     (None, None)
                 }
             }
@@ -2152,10 +2169,13 @@ impl ServerState {
                     .await;
 
                 // Start the adapter
-                if let Err(e) = mqtt_adapter.start().await {
-                    tracing::warn!("Failed to start MQTT adapter: {}", e);
-                } else {
-                    tracing::info!("MQTT adapter started successfully");
+                match mqtt_adapter.start().await {
+                    Err(e) => {
+                        tracing::warn!("Failed to start MQTT adapter: {}", e);
+                    }
+                    _ => {
+                        tracing::info!("MQTT adapter started successfully");
+                    }
                 }
             }
             Err(e) => {
@@ -2199,10 +2219,13 @@ impl ServerState {
                         .service
                         .register_adapter("internal-webhook".to_string(), adapter.clone())
                         .await;
-                    if let Err(e) = adapter.start().await {
-                        tracing::warn!("Failed to start webhook adapter: {}", e);
-                    } else {
-                        tracing::info!("Webhook adapter started successfully");
+                    match adapter.start().await {
+                        Err(e) => {
+                            tracing::warn!("Failed to start webhook adapter: {}", e);
+                        }
+                        _ => {
+                            tracing::info!("Webhook adapter started successfully");
+                        }
                     }
                 }
                 Err(e) => {
@@ -2217,7 +2240,7 @@ impl ServerState {
 
     /// Reconnect to all enabled external MQTT brokers on startup
     async fn reconnect_external_mqtt_brokers(&self) {
-        use crate::handlers::mqtt::brokers::{create_and_connect_broker, ExternalBrokerContext};
+        use crate::handlers::mqtt::brokers::{ExternalBrokerContext, create_and_connect_broker};
 
         let store = match crate::config::open_settings_store() {
             Ok(s) => s,
@@ -2352,20 +2375,23 @@ impl ServerState {
 
         // Keep the builtin tool registered; candidates are resolved per call so
         // adding/removing a VLM after startup needs no registry rebuild.
-        if let Ok(llm_manager) = neomind_agent::llm_backends::get_instance_manager() {
-            registry.register(Arc::new(neomind_agent::toolkit::VisionTool::new(
-                neomind_agent::toolkit::VisionConfig::default(),
-                llm_manager,
-            )));
-            tracing::info!(
-                category = "ai",
-                "Vision tool registered (dynamic VLM resolution)"
-            );
-        } else {
-            tracing::debug!(
-                category = "ai",
-                "Vision tool skipped: LLM instance manager not available"
-            );
+        match neomind_agent::llm_backends::get_instance_manager() {
+            Ok(llm_manager) => {
+                registry.register(Arc::new(neomind_agent::toolkit::VisionTool::new(
+                    neomind_agent::toolkit::VisionConfig::default(),
+                    llm_manager,
+                )));
+                tracing::info!(
+                    category = "ai",
+                    "Vision tool registered (dynamic VLM resolution)"
+                );
+            }
+            _ => {
+                tracing::debug!(
+                    category = "ai",
+                    "Vision tool skipped: LLM instance manager not available"
+                );
+            }
         }
 
         // Image edit tool — crop, draw, blur. No VLM capability gate:
@@ -2456,20 +2482,23 @@ impl ServerState {
 
         // Keep the builtin tool registered; candidates are resolved per call so
         // adding/removing a VLM after startup needs no registry rebuild.
-        if let Ok(llm_manager) = neomind_agent::llm_backends::get_instance_manager() {
-            registry.register(Arc::new(neomind_agent::toolkit::VisionTool::new(
-                neomind_agent::toolkit::VisionConfig::default(),
-                llm_manager,
-            )));
-            tracing::info!(
-                category = "ai",
-                "Vision tool registered (dynamic VLM resolution)"
-            );
-        } else {
-            tracing::debug!(
-                category = "ai",
-                "Vision tool skipped: LLM instance manager not available"
-            );
+        match neomind_agent::llm_backends::get_instance_manager() {
+            Ok(llm_manager) => {
+                registry.register(Arc::new(neomind_agent::toolkit::VisionTool::new(
+                    neomind_agent::toolkit::VisionConfig::default(),
+                    llm_manager,
+                )));
+                tracing::info!(
+                    category = "ai",
+                    "Vision tool registered (dynamic VLM resolution)"
+                );
+            }
+            _ => {
+                tracing::debug!(
+                    category = "ai",
+                    "Vision tool skipped: LLM instance manager not available"
+                );
+            }
         }
 
         // Image edit tool — crop, draw, blur. No VLM capability gate.
@@ -2965,29 +2994,27 @@ impl ServerState {
                             }
                             _ => None,
                         };
-                        if let Some(is_online) = online {
-                            if last_ext_online.insert(extension_id.clone(), is_online)
+                        if let Some(is_online) = online
+                            && last_ext_online.insert(extension_id.clone(), is_online)
                                 != Some(is_online)
-                            {
-                                let v = if is_online { 1.0 } else { 0.0 };
-                                value_provider_ext
-                                    .update_value(
-                                        "extension",
-                                        &extension_id,
-                                        neomind_rules::EXTENSION_ONLINE_METRIC,
-                                        v,
-                                    )
+                        {
+                            let v = if is_online { 1.0 } else { 0.0 };
+                            value_provider_ext
+                                .update_value(
+                                    "extension",
+                                    &extension_id,
+                                    neomind_rules::EXTENSION_ONLINE_METRIC,
+                                    v,
+                                )
+                                .await;
+                            if !suppress_ext_triggers.load(std::sync::atomic::Ordering::Acquire) {
+                                let ds = neomind_core::datasource::DataSourceId::extension(
+                                    &extension_id,
+                                    neomind_rules::EXTENSION_ONLINE_METRIC,
+                                );
+                                rule_engine_ext
+                                    .on_data_update(&ds, neomind_rules::RuleValue::Number(v))
                                     .await;
-                                if !suppress_ext_triggers.load(std::sync::atomic::Ordering::Acquire)
-                                {
-                                    let ds = neomind_core::datasource::DataSourceId::extension(
-                                        &extension_id,
-                                        neomind_rules::EXTENSION_ONLINE_METRIC,
-                                    );
-                                    rule_engine_ext
-                                        .on_data_update(&ds, neomind_rules::RuleValue::Number(v))
-                                        .await;
-                                }
                             }
                         }
                     }
@@ -3123,33 +3150,33 @@ impl ServerState {
                         // Evaluate strictly after `last_tick` up to `now` in the
                         // configured timezone so execution latency never skips
                         // windows and timer jitter never double-fires.
-                        if let Some(next_time) = parsed.after(&window_start_tz).next() {
-                            if next_time <= now_tz {
-                                let rule_engine_exec = rule_engine.clone();
-                                tokio::spawn(async move {
-                                    tracing::debug!(
+                        if let Some(next_time) = parsed.after(&window_start_tz).next()
+                            && next_time <= now_tz
+                        {
+                            let rule_engine_exec = rule_engine.clone();
+                            tokio::spawn(async move {
+                                tracing::debug!(
+                                    rule_id = %rule_id,
+                                    cron = %cron_expr,
+                                    "Executing scheduled rule"
+                                );
+                                let result = rule_engine_exec.execute_rule(&rule_id).await;
+                                if result.success {
+                                    tracing::info!(
                                         rule_id = %rule_id,
-                                        cron = %cron_expr,
-                                        "Executing scheduled rule"
+                                        rule_name = %result.rule_name,
+                                        duration_ms = result.duration_ms,
+                                        "Scheduled rule executed successfully"
                                     );
-                                    let result = rule_engine_exec.execute_rule(&rule_id).await;
-                                    if result.success {
-                                        tracing::info!(
-                                            rule_id = %rule_id,
-                                            rule_name = %result.rule_name,
-                                            duration_ms = result.duration_ms,
-                                            "Scheduled rule executed successfully"
-                                        );
-                                    } else {
-                                        tracing::warn!(
-                                            rule_id = %rule_id,
-                                            rule_name = %result.rule_name,
-                                            error = ?result.error,
-                                            "Scheduled rule execution failed"
-                                        );
-                                    }
-                                });
-                            }
+                                } else {
+                                    tracing::warn!(
+                                        rule_id = %rule_id,
+                                        rule_name = %result.rule_name,
+                                        error = ?result.error,
+                                        "Scheduled rule execution failed"
+                                    );
+                                }
+                            });
                         }
                     }
                 }
@@ -3178,7 +3205,7 @@ impl ServerState {
                 mgr.clone()
             } else {
                 drop(mgr_guard); // Release read lock before acquiring write lock
-                                 // Create manager if it doesn't exist
+                // Create manager if it doesn't exist
                 let mut mgr_guard = self.auto_onboard_manager.write().await;
                 if let Some(mgr) = mgr_guard.as_ref() {
                     mgr.clone()
@@ -3322,9 +3349,9 @@ impl ServerState {
         is_binary: bool,
     ) -> bool {
         use neomind_devices::adapters::mqtt::{
-            pending_association_candidate_id, MQTT_ASSOCIATION_EXCEPTION_KEY,
-            MQTT_ASSOCIATION_KIND_KEY, MQTT_BLOCKED_DEVICE_IDS_KEY, MQTT_CLAIMED_IDENTITY_KEY,
-            MQTT_PENDING_CANDIDATE_ID_KEY,
+            MQTT_ASSOCIATION_EXCEPTION_KEY, MQTT_ASSOCIATION_KIND_KEY, MQTT_BLOCKED_DEVICE_IDS_KEY,
+            MQTT_CLAIMED_IDENTITY_KEY, MQTT_PENDING_CANDIDATE_ID_KEY,
+            pending_association_candidate_id,
         };
 
         let payload_data = sample.get("data").unwrap_or(sample);
@@ -3541,7 +3568,7 @@ impl ServerState {
     /// IM messages are silently dropped, so callers in server/mod.rs startup
     /// surface errors via `tracing::error!` — do not swallow with `let _ =`.
     pub async fn start_im_router(&self) -> Result<(), crate::models::ErrorResponse> {
-        use neomind_messages::im_bridge::{router::InboundMessage, ImPlatform};
+        use neomind_messages::im_bridge::{ImPlatform, router::InboundMessage};
         use std::collections::HashSet;
 
         // Open the IM session store under data/. A failure here means the
@@ -3640,68 +3667,71 @@ impl ServerState {
         );
 
         // Subscribe to ImMessageReceived events and forward each to the router.
-        if let Some(bus) = self.core.event_bus.clone() {
-            let r = router.clone();
-            let shutdown_token = self.shutdown_token.clone();
-            let mut rx = bus.subscribe_filtered(move |e| {
-                matches!(e, neomind_core::NeoMindEvent::ImMessageReceived { .. })
-            });
-            tokio::spawn(async move {
-                tracing::info!(category = "im", "IM router event listener started");
-                loop {
-                    let ev = tokio::select! {
-                        _ = shutdown_token.cancelled() => {
-                            tracing::info!(category = "im", "IM router event listener shutting down");
-                            break;
-                        }
-                        next = rx.recv() => match next {
-                            Some((ev, _meta)) => ev,
-                            None => {
-                                tracing::warn!(
-                                    category = "im",
-                                    "IM router event listener exited (EventBus closed)"
-                                );
+        match self.core.event_bus.clone() {
+            Some(bus) => {
+                let r = router.clone();
+                let shutdown_token = self.shutdown_token.clone();
+                let mut rx = bus.subscribe_filtered(move |e| {
+                    matches!(e, neomind_core::NeoMindEvent::ImMessageReceived { .. })
+                });
+                tokio::spawn(async move {
+                    tracing::info!(category = "im", "IM router event listener started");
+                    loop {
+                        let ev = tokio::select! {
+                            _ = shutdown_token.cancelled() => {
+                                tracing::info!(category = "im", "IM router event listener shutting down");
                                 break;
                             }
-                        }
-                    };
-                    if let neomind_core::NeoMindEvent::ImMessageReceived {
-                        platform,
-                        im_chat_id,
-                        sender_id,
-                        text,
-                        msg_id,
-                        timestamp,
-                    } = ev
-                    {
-                        let Some(p) = ImPlatform::parse(&platform) else {
-                            tracing::warn!(
-                                category = "im",
-                                platform = %platform,
-                                "Ignoring ImMessageReceived for unknown platform"
-                            );
-                            continue;
+                            next = rx.recv() => match next {
+                                Some((ev, _meta)) => ev,
+                                None => {
+                                    tracing::warn!(
+                                        category = "im",
+                                        "IM router event listener exited (EventBus closed)"
+                                    );
+                                    break;
+                                }
+                            }
                         };
-                        let msg = InboundMessage {
-                            platform: p,
-                            chat_id: im_chat_id,
+                        if let neomind_core::NeoMindEvent::ImMessageReceived {
+                            platform,
+                            im_chat_id,
                             sender_id,
                             text,
                             msg_id,
                             timestamp,
-                        };
-                        let r = r.clone();
-                        tokio::spawn(async move {
-                            r.handle_inbound(msg).await;
-                        });
+                        } = ev
+                        {
+                            let Some(p) = ImPlatform::parse(&platform) else {
+                                tracing::warn!(
+                                    category = "im",
+                                    platform = %platform,
+                                    "Ignoring ImMessageReceived for unknown platform"
+                                );
+                                continue;
+                            };
+                            let msg = InboundMessage {
+                                platform: p,
+                                chat_id: im_chat_id,
+                                sender_id,
+                                text,
+                                msg_id,
+                                timestamp,
+                            };
+                            let r = r.clone();
+                            tokio::spawn(async move {
+                                r.handle_inbound(msg).await;
+                            });
+                        }
                     }
-                }
-            });
-        } else {
-            tracing::warn!(
-                category = "im",
-                "EventBus not available — IM router will not receive inbound messages"
-            );
+                });
+            }
+            _ => {
+                tracing::warn!(
+                    category = "im",
+                    "EventBus not available — IM router will not receive inbound messages"
+                );
+            }
         }
 
         // Reload persisted bridges: each platform's credential set was saved by
@@ -3712,14 +3742,21 @@ impl ServerState {
         // registry). Single-bridge failure is warned + skipped inside
         // reload_persisted_bridges — it does not block server startup. No bus
         // means no spawn target; the persisted rows remain on disk for next boot.
-        if let Some(bus) = self.core.event_bus.clone() {
-            crate::handlers::im_bridges::reload_persisted_bridges(&router, router.store(), &bus)
+        match self.core.event_bus.clone() {
+            Some(bus) => {
+                crate::handlers::im_bridges::reload_persisted_bridges(
+                    &router,
+                    router.store(),
+                    &bus,
+                )
                 .await;
-        } else {
-            tracing::warn!(
-                category = "im",
-                "EventBus not available — persisted IM bridges skipped this boot (rows remain on disk)"
-            );
+            }
+            _ => {
+                tracing::warn!(
+                    category = "im",
+                    "EventBus not available — persisted IM bridges skipped this boot (rows remain on disk)"
+                );
+            }
         }
 
         // Publish IM as a notification channel. Agents route by channel *name*
@@ -4068,10 +4105,10 @@ impl neomind_messages::im_bridge::AgentRunner for SessionManagerAgentRunner {
         // the router replies something instead of empty→400→silent. When content
         // was produced we keep it as-is (an error mid-stream after partial output
         // is still useful to the user).
-        if out.is_empty() {
-            if let Some(msg) = last_error {
-                out = format!("（处理失败：{msg}）");
-            }
+        if out.is_empty()
+            && let Some(msg) = last_error
+        {
+            out = format!("（处理失败：{msg}）");
         }
 
         // Persist the turn. The session manager keeps a running conversation in

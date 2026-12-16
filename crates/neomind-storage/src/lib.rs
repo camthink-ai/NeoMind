@@ -63,7 +63,7 @@ pub mod timeseries;
 // Re-exports
 pub use error::{Error, Result};
 
-pub use timeseries::{compress_series_adaptive, DataPoint, TelemetryStorageStats, TimeSeriesStore};
+pub use timeseries::{DataPoint, TelemetryStorageStats, TimeSeriesStore, compress_series_adaptive};
 
 pub use session::{
     PendingStreamState, PersistedOperationRecord, SessionMessage, SessionMessageImage,
@@ -73,8 +73,8 @@ pub use session::{
 pub use messages::{MessageStore, StoredMessage};
 
 pub use settings::{
-    AgentDefaults, DeviceDefaults, ExternalBroker, LlmBackendType, LlmSettings, MqttSettings,
-    SecurityLevel, SettingsStore, WebSearchConfig, DEFAULT_GLOBAL_TIMEZONE,
+    AgentDefaults, DEFAULT_GLOBAL_TIMEZONE, DeviceDefaults, ExternalBroker, LlmBackendType,
+    LlmSettings, MqttSettings, SecurityLevel, SettingsStore, WebSearchConfig,
 };
 
 pub use llm_backends::{
@@ -88,15 +88,15 @@ pub use extensions::{ExtensionRecord, ExtensionStore};
 
 pub use agents::{
     ActionExecuted, AgentExecutionRecord, AgentFilter, AgentMemory, AgentNotify, AgentResource,
-    AgentSchedule, AgentStats, AgentStatus, AgentStore, AgentToolConfig, AiAgent, DataCollected,
-    DataSummary, Decision, DecisionProcess, ExecutionInputSummary, ExecutionJournal, ExecutionMode,
-    ExecutionRecord, ExecutionResult, ExecutionStatus, GeneratedReport, IntentType,
-    KnowledgeFileRef, MemoryMode, NotificationSent, NotifyOn, OperatorConfig, OperatorField,
-    OperatorFieldType, ParsedIntent, ReasoningStep, ResourceType, ScheduleType, UserMessage,
-    DEFAULT_MAX_CHAIN_DEPTH,
+    AgentSchedule, AgentStats, AgentStatus, AgentStore, AgentToolConfig, AiAgent,
+    DEFAULT_MAX_CHAIN_DEPTH, DataCollected, DataSummary, Decision, DecisionProcess,
+    ExecutionInputSummary, ExecutionJournal, ExecutionMode, ExecutionRecord, ExecutionResult,
+    ExecutionStatus, GeneratedReport, IntentType, KnowledgeFileRef, MemoryMode, NotificationSent,
+    NotifyOn, OperatorConfig, OperatorField, OperatorFieldType, ParsedIntent, ReasoningStep,
+    ResourceType, ScheduleType, UserMessage,
 };
 
-pub use agent_store::{ensure_agent_tables, has_legacy_agents_table, AgentRecordStore};
+pub use agent_store::{AgentRecordStore, ensure_agent_tables, has_legacy_agents_table};
 
 pub use agent_migration::{
     map_legacy_agent_record, map_notify_policy, map_tool_policy, migrate_legacy_agents_table,
@@ -112,7 +112,7 @@ pub use memory_config::MemoryConfig;
 
 // Task-understanding knowledge file (the agent's task definition)
 pub use task_understanding::{
-    task_understanding_mission, task_understanding_repair, MissionRepair, TASK_UNDERSTANDING_FILE,
+    MissionRepair, TASK_UNDERSTANDING_FILE, task_understanding_mission, task_understanding_repair,
 };
 
 /// Version information

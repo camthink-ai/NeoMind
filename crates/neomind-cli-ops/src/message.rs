@@ -1,5 +1,5 @@
-use crate::types::CliResponse;
 use crate::ApiClient;
+use crate::types::CliResponse;
 use anyhow::Result;
 use serde_json::json;
 
@@ -434,7 +434,7 @@ pub async fn test_channel(client: &ApiClient, name: &str) -> Result<CliResponse>
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_channel_config, SEND_SUCCESS_MESSAGE};
+    use super::{SEND_SUCCESS_MESSAGE, merge_channel_config};
     use crate::types::CliResponse;
     use serde_json::json;
 

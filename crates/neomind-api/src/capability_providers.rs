@@ -10,14 +10,14 @@
 //! when needed, avoiding the need for separate trait definitions.
 
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
-use neomind_core::extension::{
-    keys, CapabilityError, CapabilityManifest, CapabilityServices, ExtensionCapability,
-    ExtensionCapabilityProvider,
-};
 use neomind_core::EventBus;
+use neomind_core::extension::{
+    CapabilityError, CapabilityManifest, CapabilityServices, ExtensionCapability,
+    ExtensionCapabilityProvider, keys,
+};
 use neomind_devices::{DeviceService, TimeSeriesStorage};
 use neomind_rules::{RuleEngine, RuleId};
 
@@ -997,13 +997,13 @@ impl ExtensionCallCapabilityProvider {
 
         // Loop guard: prevent an extension from calling itself via extension_call,
         // which would deadlock its single-threaded IPC command loop.
-        if let Some(caller_id) = params.get("_extension_id").and_then(|v| v.as_str()) {
-            if caller_id == extension_id {
-                return Err(CapabilityError::InvalidParameters(format!(
-                    "Extension '{}' cannot call itself via extension_call",
-                    caller_id
-                )));
-            }
+        if let Some(caller_id) = params.get("_extension_id").and_then(|v| v.as_str())
+            && caller_id == extension_id
+        {
+            return Err(CapabilityError::InvalidParameters(format!(
+                "Extension '{}' cannot call itself via extension_call",
+                caller_id
+            )));
         }
 
         let command = params
@@ -1961,8 +1961,35 @@ fn agent_event_to_json(event: &AgentEvent) -> Value {
             tool,
             arguments,
             round,
+            call_id,
+            started_at_ms,
         } => {
             let mut v = json!({ "type": "ToolCallStart", "tool": tool, "arguments": arguments });
+            if let Some(r) = round {
+                v["round"] = json!(r);
+            }
+            if let Some(cid) = call_id {
+                v["callId"] = json!(cid);
+            }
+            if let Some(ts) = started_at_ms {
+                v["startedAtMs"] = json!(ts);
+            }
+            v
+        }
+        AgentEvent::ToolOutputDelta {
+            call_id,
+            tool,
+            stream,
+            chunk,
+            round,
+        } => {
+            let mut v = json!({
+                "type": "ToolOutputDelta",
+                "callId": call_id,
+                "tool": tool,
+                "stream": stream,
+                "chunk": chunk,
+            });
             if let Some(r) = round {
                 v["round"] = json!(r);
             }
@@ -1973,6 +2000,8 @@ fn agent_event_to_json(event: &AgentEvent) -> Value {
             result,
             success,
             round,
+            call_id,
+            duration_ms,
         } => {
             let mut v = json!({
                 "type": "ToolCallEnd",
@@ -1982,6 +2011,12 @@ fn agent_event_to_json(event: &AgentEvent) -> Value {
             });
             if let Some(r) = round {
                 v["round"] = json!(r);
+            }
+            if let Some(cid) = call_id {
+                v["callId"] = json!(cid);
+            }
+            if let Some(ms) = duration_ms {
+                v["durationMs"] = json!(ms);
             }
             v
         }

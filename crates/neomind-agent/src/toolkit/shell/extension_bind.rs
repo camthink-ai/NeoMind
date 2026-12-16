@@ -166,14 +166,27 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
     }
     let argv = tokenize_neomind_command(cmd).map_err(|e| e.to_string())?;
     let argv = normalize_leaked_shell_params_flags(strip_host_meta_from_argv(argv));
-    if let Some(contract) = neomind_cli_ops::json_arg::find_domain_command_contract_for_argv(&argv)
-    {
-        contract.validate_primary_json(params_val)?;
-    }
     let Some(spec) = neomind_cli_ops::json_arg::primary_json_spec(&argv) else {
         // Structured params with no known primary flag — ignore (legacy callers).
         return Ok(());
     };
+    if spec.flag != "--params" && params_val.as_object().is_some_and(|m| m.is_empty()) {
+        // LLMs often emit harmless `"params": {}` alongside CLI fast-path flags
+        // (e.g. `neomind rule update <id> --trigger-device ...`); treat as no-op.
+        return Ok(());
+    }
+    if let Some(contract) = neomind_cli_ops::json_arg::find_domain_command_contract_for_argv(&argv)
+    {
+        let normalized_payload =
+            if contract.domain == "dashboard" && contract.action == "add-components" {
+                extract_components_array_owned(params_val)
+            } else if contract.domain == "dashboard" && contract.action == "update-component" {
+                extract_set_object_owned(params_val)
+            } else {
+                None
+            };
+        contract.validate_primary_json(normalized_payload.as_ref().unwrap_or(params_val))?;
+    }
     match spec.kind {
         neomind_cli_ops::json_arg::ExpectedJsonKind::Object if !params_val.is_object() => {
             return Err(format!(
@@ -183,7 +196,7 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
         }
         neomind_cli_ops::json_arg::ExpectedJsonKind::Array if !params_val.is_array() => {
             let wrapped_components_or_single = spec.flag == "--components"
-                && (extract_components_array(params_val).is_some()
+                && (extract_components_array_owned(params_val).is_some()
                     || params_val.as_object().is_some_and(|o| {
                         o.get("type")
                             .or_else(|| o.get("component_type"))
@@ -213,9 +226,10 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
     };
     if argv.iter().any(|a| has_conflict_flag(a)) {
         // When both `params` and `--params` carry identical JSON (common with
-        // smaller models that mirror the flag), allow and deduplicate in
-        // `inject_structured_json_argv`. Differing payloads and `--params-file`
-        // conflicts remain rejected.
+        // smaller models that mirror the flag), or when CLI holds an empty
+        // `[]`/`{}` placeholder alongside non-empty `params`, allow and resolve
+        // in `inject_structured_json_argv`. Differing non-empty payloads and
+        // `*-file` conflicts remain rejected.
         let has_file = argv
             .iter()
             .any(|a| a == &file_flag || a.starts_with(&format!("{file_flag}=")));
@@ -225,11 +239,20 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
             } else {
                 &[flag]
             };
-            if let Some(raw_cli) = extract_cli_flag_value(&argv, flag_names) {
-                if let Ok(cli_val) = neomind_cli_ops::json_arg::parse_json_arg(raw_cli) {
-                    let identical = if flag == "--components" {
+            if let Some(raw_cli) = extract_cli_flag_value(&argv, flag_names)
+                && let Ok(cli_val) = neomind_cli_ops::json_arg::parse_json_arg(raw_cli)
+            {
+                let is_empty_cli_placeholder =
+                    cli_val == serde_json::json!([]) || cli_val == serde_json::json!({});
+                let non_empty_params = !params_val.as_object().is_some_and(|m| m.is_empty())
+                    && !params_val.as_array().is_some_and(|a| a.is_empty());
+                let identical = (is_empty_cli_placeholder && non_empty_params)
+                    || if flag == "--components" {
                         matches!(
-                            (extract_components_array(&cli_val), extract_components_array(params_val)),
+                            (
+                                extract_components_array_owned(&cli_val),
+                                extract_components_array_owned(params_val)
+                            ),
                             (Some(a), Some(b)) if a == b
                         )
                     } else if flag == "--ids" {
@@ -237,12 +260,19 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
                             (extract_ids_array(&cli_val), extract_ids_array(params_val)),
                             (Some(a), Some(b)) if a == b
                         )
+                    } else if flag == "--set" {
+                        matches!(
+                            (
+                                extract_set_object_owned(&cli_val),
+                                extract_set_object_owned(params_val)
+                            ),
+                            (Some(a), Some(b)) if a == b
+                        )
                     } else {
                         cli_val == *params_val
                     };
-                    if identical {
-                        return Ok(());
-                    }
+                if identical {
+                    return Ok(());
                 }
             }
         }
@@ -261,22 +291,21 @@ pub(super) fn parse_dot_param_scalar(raw: &str) -> Value {
     if trimmed == "false" {
         return Value::Bool(false);
     }
-    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+    if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && let Ok(v) = neomind_cli_ops::json_arg::parse_json_arg(trimmed)
     {
-        if let Ok(v) = neomind_cli_ops::json_arg::parse_json_arg(trimmed) {
-            return v;
-        }
+        return v;
     }
     if !trimmed.is_empty() && !trimmed.chars().any(|c| c.is_whitespace()) && !trimmed.contains('/')
     {
         if let Ok(n) = trimmed.parse::<i64>() {
             return Value::Number(n.into());
         }
-        if let Ok(f) = trimmed.parse::<f64>() {
-            if let Some(num) = serde_json::Number::from_f64(f) {
-                return Value::Number(num);
-            }
+        if let Ok(f) = trimmed.parse::<f64>()
+            && let Some(num) = serde_json::Number::from_f64(f)
+        {
+            return Value::Number(num);
         }
     }
     Value::String(trimmed.to_string())
@@ -398,17 +427,77 @@ pub fn normalize_extension_invoke_dot_params(args: &mut Value) -> bool {
     }
 }
 
-pub(super) fn extract_components_array(val: &Value) -> Option<&Value> {
+pub(super) fn extract_components_array_owned(val: &Value) -> Option<Value> {
     let mut cur = val;
     for _ in 0..4 {
         if cur.is_array() {
-            return Some(cur);
+            return Some(cur.clone());
+        }
+        if let Some(s) = cur.as_str()
+            && let Ok(parsed) = neomind_cli_ops::json_arg::parse_json_arg(s)
+            && parsed.is_array()
+        {
+            return Some(parsed);
         }
         let obj = cur.as_object()?;
-        cur = obj.get("components").or_else(|| obj.get("params"))?;
+        cur = obj
+            .get("components")
+            .or_else(|| obj.get("--components"))
+            .or_else(|| obj.get("params"))?;
     }
     if cur.is_array() {
+        Some(cur.clone())
+    } else if let Some(s) = cur.as_str() {
+        neomind_cli_ops::json_arg::parse_json_arg(s)
+            .ok()
+            .filter(|v| v.is_array())
+    } else {
+        None
+    }
+}
+
+pub(super) fn extract_set_object_owned(val: &Value) -> Option<Value> {
+    const WIDGET_FIELDS: &[&str] = &[
+        "data_source",
+        "dataSource",
+        "title",
+        "type",
+        "position",
+        "config",
+        "style",
+    ];
+    let mut cur = val.clone();
+    for _ in 0..4 {
+        if let Some(s) = cur.as_str() {
+            if let Ok(parsed) = neomind_cli_ops::json_arg::parse_json_arg(s)
+                && parsed.is_object()
+            {
+                cur = parsed;
+                continue;
+            }
+            return None;
+        }
+        let obj = cur.as_object()?;
+        let has_widget_field = WIDGET_FIELDS.iter().any(|k| obj.contains_key(*k));
+        let wrapped = obj.get("set").or_else(|| obj.get("--set")).or_else(|| {
+            if !has_widget_field {
+                obj.get("params")
+            } else {
+                None
+            }
+        });
+        if let Some(next) = wrapped {
+            cur = next.clone();
+            continue;
+        }
+        return Some(cur);
+    }
+    if cur.is_object() {
         Some(cur)
+    } else if let Some(s) = cur.as_str() {
+        neomind_cli_ops::json_arg::parse_json_arg(s)
+            .ok()
+            .filter(|v| v.is_object())
     } else {
         None
     }
@@ -465,6 +554,7 @@ pub(super) fn extension_invoke_host_context_from_args(
     args: &Value,
 ) -> Option<neomind_cli_ops::dispatch::ExtensionInvokeHostContext> {
     let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+    let is_invoke = cmd.contains("extension invoke") || cmd.contains("extension  invoke");
     let ticket = args
         .get(crate::agent::task_continuity::HOST_PREPARED_OPERATION_ARG)
         .and_then(|v| v.as_str())
@@ -472,7 +562,7 @@ pub(super) fn extension_invoke_host_context_from_args(
     let structured = args.get("params").and_then(|v| {
         if v.is_object() || v.is_array() {
             Some(v.clone())
-        } else if v.is_null() {
+        } else if is_invoke && v.is_null() {
             Some(serde_json::json!({}))
         } else {
             None
@@ -484,7 +574,6 @@ pub(super) fn extension_invoke_host_context_from_args(
         .unwrap_or(false);
     // Prepared ticket only applies to extension invoke; structured JSON applies
     // to any primary-JSON-flag command.
-    let is_invoke = cmd.contains("extension invoke") || cmd.contains("extension  invoke");
     if ticket.is_none() && structured.is_none() && !(stripped && is_invoke) {
         return None;
     }
@@ -635,12 +724,12 @@ pub(crate) fn normalize_leaked_shell_params_flags(argv: Vec<String>) -> Vec<Stri
                 idx += 2;
                 continue;
             }
-            if let Some(val) = t.strip_prefix("--format=") {
-                if is_img_fmt(val) {
-                    normalized.push(format!("--image-format={val}"));
-                    idx += 1;
-                    continue;
-                }
+            if let Some(val) = t.strip_prefix("--format=")
+                && is_img_fmt(val)
+            {
+                normalized.push(format!("--image-format={val}"));
+                idx += 1;
+                continue;
             }
             normalized.push(argv[idx].clone());
             idx += 1;
@@ -707,6 +796,20 @@ pub(super) fn inject_structured_json_argv(
     let Some(flag) = neomind_cli_ops::json_arg::primary_json_flag(&argv) else {
         return Ok(argv);
     };
+    if flag != "--params" && params.as_object().is_some_and(|m| m.is_empty()) {
+        return Ok(argv);
+    }
+    let payload_str = if flag == "--components" {
+        extract_components_array_owned(&params)
+            .unwrap_or(params)
+            .to_string()
+    } else if flag == "--set" {
+        extract_set_object_owned(&params)
+            .unwrap_or(params)
+            .to_string()
+    } else {
+        params.to_string()
+    };
     let file_flag = format!("{flag}-file");
     let accepts_params_alias = flag == "--components" || flag == "--set";
     let has_any_flag = argv.iter().any(|a| {
@@ -725,12 +828,12 @@ pub(super) fn inject_structured_json_argv(
             strip_cli_flag_occurrences(argv, &[flag, file_flag.as_str()])
         };
         out.push(flag.to_string());
-        out.push(params.to_string());
+        out.push(payload_str);
         return Ok(out);
     }
     let mut out = argv;
     out.push(flag.to_string());
-    out.push(params.to_string());
+    out.push(payload_str);
     Ok(out)
 }
 

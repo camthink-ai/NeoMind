@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 use super::error::{Result, ToolError};
-use super::tool::{object_schema, string_property, Tool, ToolOutput};
+use super::tool::{Tool, ToolOutput, object_schema, string_property};
 use crate::image_utils::{is_private_host, resolve_image};
 use crate::llm_backends::LlmBackendInstanceManager;
 
@@ -216,21 +216,22 @@ impl VisionTool {
         if let Some(m) = model {
             let needle = m.to_lowercase();
             for inst in self.llm_manager.list_instances() {
-                if inst.model.to_lowercase().contains(&needle) && !seen.contains(&inst.id) {
-                    if let Ok(rt) = self.llm_manager.get_runtime(&inst.id).await {
-                        seen.insert(inst.id.clone());
-                        candidates.push((inst.id.clone(), rt));
-                    }
+                if inst.model.to_lowercase().contains(&needle)
+                    && !seen.contains(&inst.id)
+                    && let Ok(rt) = self.llm_manager.get_runtime(&inst.id).await
+                {
+                    seen.insert(inst.id.clone());
+                    candidates.push((inst.id.clone(), rt));
                 }
             }
         }
 
         // 1. Explicit backend ID
-        if let Some(ref id) = self.config.vlm_backend_id {
-            if let Ok(rt) = self.llm_manager.get_runtime(id).await {
-                seen.insert(id.clone());
-                candidates.push((id.clone(), rt));
-            }
+        if let Some(ref id) = self.config.vlm_backend_id
+            && let Ok(rt) = self.llm_manager.get_runtime(id).await
+        {
+            seen.insert(id.clone());
+            candidates.push((id.clone(), rt));
         }
 
         // 2. Other multimodal-capable instances (dedicated VLMs) — preferred
@@ -270,13 +271,13 @@ impl VisionTool {
         // 3. Active backend (fallback) — only reached if no dedicated VLM was
         //    found above. Gated on supports_multimodal; if that flag is a false
         //    positive, health-tracking demotes it after one failure.
-        if let Some(active) = self.llm_manager.get_active_instance() {
-            if active.capabilities.supports_multimodal && !seen.contains(&active.id) {
-                if let Ok(rt) = self.llm_manager.get_runtime(&active.id).await {
-                    seen.insert(active.id.clone());
-                    candidates.push((active.id.clone(), rt));
-                }
-            }
+        if let Some(active) = self.llm_manager.get_active_instance()
+            && active.capabilities.supports_multimodal
+            && !seen.contains(&active.id)
+            && let Ok(rt) = self.llm_manager.get_runtime(&active.id).await
+        {
+            seen.insert(active.id.clone());
+            candidates.push((active.id.clone(), rt));
         }
 
         if candidates.is_empty() {
@@ -708,10 +709,10 @@ fn find_json_boxes_array(text: &str) -> Option<Vec<Value>> {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
                         let cand = &slice[..=rel];
-                        if let Ok(val) = serde_json::from_str::<Value>(cand) {
-                            if let Some(arr) = val.get("boxes").and_then(|v| v.as_array()) {
-                                return Some(arr.clone());
-                            }
+                        if let Ok(val) = serde_json::from_str::<Value>(cand)
+                            && let Some(arr) = val.get("boxes").and_then(|v| v.as_array())
+                        {
+                            return Some(arr.clone());
                         }
                         break;
                     }
@@ -764,12 +765,11 @@ pub(crate) fn extract_detected_boxes_scaled(
                 .filter(|a| a.len() == 4)
             {
                 let nums: Option<Vec<f64>> = coords.iter().map(|v| v.as_f64()).collect();
-                if let Some(ns) = nums {
-                    if let Some(b) =
+                if let Some(ns) = nums
+                    && let Some(b) =
                         norm1000_to_pixel_box(label, ns[0], ns[1], ns[2], ns[3], img_w, img_h)
-                    {
-                        out.push(b);
-                    }
+                {
+                    out.push(b);
                 }
                 continue;
             }
@@ -888,7 +888,7 @@ fn validate_url(url: &reqwest::Url) -> Result<()> {
         _ => {
             return Err(ToolError::PermissionDenied(
                 "Only http:// and https:// URLs are allowed".into(),
-            ))
+            ));
         }
     }
 
@@ -1102,7 +1102,7 @@ mod tests {
 #[cfg(test)]
 mod candidate_tests {
     use super::*;
-    use crate::llm_backends::{set_instance_manager, LlmBackendInstanceManager};
+    use crate::llm_backends::{LlmBackendInstanceManager, set_instance_manager};
     use crate::toolkit::tool::Tool;
     use neomind_storage::{LlmBackendInstance, LlmBackendStore, LlmBackendType};
     use std::sync::Arc;

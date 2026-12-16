@@ -148,11 +148,15 @@ mod sandbox {
 
         // Route EVERYTHING (in-process CLI dispatch + subprocess commands)
         // at the sandbox, and isolate all storage under its data dir.
-        std::env::set_var("NEOMIND_DATA_DIR", &data_dir);
-        std::env::set_var("NEOMIND_API_BASE", &base);
-        std::env::set_var("NEOMIND_API_KEY", &api_key);
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_DATA_DIR", &data_dir) };
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_API_BASE", &base) };
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_API_KEY", &api_key) };
         // Scenarios use this to point web_fetch probes at a live local target.
-        std::env::set_var("NEOMIND_EVAL_SANDBOX_PORT", port.to_string());
+        // SAFETY: Test-scoped environment override serialized within the test harness.
+        unsafe { std::env::set_var("NEOMIND_EVAL_SANDBOX_PORT", port.to_string()) };
 
         *SERVER.lock().unwrap() = Some(child);
         eprintln!("sandbox platform ready on :{port} (data: {data_dir:?})");
@@ -299,7 +303,9 @@ async fn llamacpp_llm() -> Arc<dyn LlmRuntime> {
 
 #[cfg(not(feature = "llamacpp"))]
 async fn llamacpp_llm() -> Arc<dyn LlmRuntime> {
-    panic!("LLAMACPP_ENDPOINT is set but the llamacpp feature is off — rebuild with --features llamacpp");
+    panic!(
+        "LLAMACPP_ENDPOINT is set but the llamacpp feature is off — rebuild with --features llamacpp"
+    );
 }
 
 async fn new_session() -> (SessionManager, String) {
@@ -1777,9 +1783,15 @@ async fn r8_agent_management_en(sm: &SessionManager, sid: &str, m: &mut Metrics)
 
     let rest: Vec<(&str, bool)> = vec![
         ("Pause the Temperature Patrol agent", true),
-        ("Show the execution history of the Temperature Patrol agent", true),
+        (
+            "Show the execution history of the Temperature Patrol agent",
+            true,
+        ),
         ("Resume the Temperature Patrol agent", true),
-        ("Create a smart ops agent that runs every 10 minutes, checks device status and creates alert rules on anomalies", true),
+        (
+            "Create a smart ops agent that runs every 10 minutes, checks device status and creates alert rules on anomalies",
+            true,
+        ),
         ("List all agents and their status", true),
         ("Delete the Battery Monitor agent", true),
         ("How many agents are currently running?", false),
@@ -2435,7 +2447,9 @@ async fn comprehensive_20round_evaluation() -> anyhow::Result<()> {
     let overall: f64 = weights.iter().map(|(score, w)| score * w).sum::<f64>() / 100.0;
 
     println!("\n[Overall Score: {:.1}/100]", overall * 100.0);
-    println!("   Weights: Tool(30%) + SingleTurn(15%) + MultiTurn(15%) + Resource(15%) + Context(15%) + Memory(10%)");
+    println!(
+        "   Weights: Tool(30%) + SingleTurn(15%) + MultiTurn(15%) + Resource(15%) + Context(15%) + Memory(10%)"
+    );
 
     let grade = match overall {
         x if x >= 0.85 => "A - Excellent",
@@ -2774,7 +2788,7 @@ const RED_SQUARE_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgA
 #[tokio::test]
 #[ignore = "Requires a live VLM. Set NEOMIND_TEST_VLM_ENDPOINT (OpenAI-compatible, e.g. the builtin companion)."]
 async fn vision_tool_eval() -> anyhow::Result<()> {
-    use neomind_agent::llm_backends::{set_instance_manager, LlmBackendInstanceManager};
+    use neomind_agent::llm_backends::{LlmBackendInstanceManager, set_instance_manager};
     use neomind_agent::toolkit::tool::Tool;
     use neomind_agent::toolkit::vision::{VisionConfig, VisionTool};
     use neomind_storage::{LlmBackendInstance, LlmBackendStore, LlmBackendType};

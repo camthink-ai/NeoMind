@@ -3,7 +3,7 @@
 use axum::extract::{Path, State};
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::common::{ok, HandlerResult};
+use crate::handlers::common::{HandlerResult, ok};
 use crate::models::error::ErrorResponse;
 use crate::server::ServerState;
 
@@ -606,7 +606,7 @@ async fn serve_extension_asset_from_dir(
     asset_path: &str,
 ) -> Result<axum::response::Response, ErrorResponse> {
     use axum::body::Body;
-    use axum::http::{header, StatusCode};
+    use axum::http::{StatusCode, header};
 
     let real_file = resolve_extension_asset_path(ext_dir, asset_path).await?;
 
@@ -778,10 +778,11 @@ mod asset_security_tests {
                 .and_then(|v| v.to_str().ok()),
             Some("nosniff")
         );
-        assert!(resp
-            .headers()
-            .get(header::CONTENT_SECURITY_POLICY)
-            .is_none());
+        assert!(
+            resp.headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .is_none()
+        );
 
         // Legitimate relative-to-frontend path (matches manifest bundle_path: "dist/bundle.js")
         let resp_rel = serve_extension_asset_from_dir(ext_dir, "dist/bundle.js")

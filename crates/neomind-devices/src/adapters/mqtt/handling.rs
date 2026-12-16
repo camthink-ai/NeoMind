@@ -27,18 +27,18 @@ use std::path::PathBuf;
 
 use std::sync::Arc;
 
-use tokio::sync::{broadcast, oneshot, RwLock};
+use tokio::sync::{RwLock, broadcast, oneshot};
 
 use tracing::{debug, error, info, warn};
 
 use super::identity::{
-    approved_identity_from_extra, lookup_topic_device_ids, match_by_approved_identity,
-    match_registered_device, match_registered_device_except, pending_association_candidate_id,
-    resolve_mqtt_device_identity, topic_map_insert, topic_map_remove_device_all,
-    ApprovedIdentityOutcome, AssociationExceptionKind, OutboundEchoBuffer, TopicDeviceMap,
-    MQTT_ASSOCIATION_EXCEPTION_KEY, MQTT_ASSOCIATION_KIND_KEY, MQTT_BLOCKED_DEVICE_IDS_KEY,
-    MQTT_CLAIMED_IDENTITY_KEY, MQTT_IDENTITY_FIELD_KEY, MQTT_IDENTITY_SOURCE_KEY,
-    MQTT_PENDING_CANDIDATE_ID_KEY, OUTBOUND_ECHO_TTL,
+    ApprovedIdentityOutcome, AssociationExceptionKind, MQTT_ASSOCIATION_EXCEPTION_KEY,
+    MQTT_ASSOCIATION_KIND_KEY, MQTT_BLOCKED_DEVICE_IDS_KEY, MQTT_CLAIMED_IDENTITY_KEY,
+    MQTT_IDENTITY_FIELD_KEY, MQTT_IDENTITY_SOURCE_KEY, MQTT_PENDING_CANDIDATE_ID_KEY,
+    OUTBOUND_ECHO_TTL, OutboundEchoBuffer, TopicDeviceMap, approved_identity_from_extra,
+    lookup_topic_device_ids, match_by_approved_identity, match_registered_device,
+    match_registered_device_except, pending_association_candidate_id, resolve_mqtt_device_identity,
+    topic_map_insert, topic_map_remove_device_all,
 };
 
 /// Latest value per metric per device — updated on write, before anything is
@@ -460,22 +460,22 @@ impl MqttAdapter {
             }
             MetricValue::String(s) => {
                 // MQTT JSON payloads carry images as base64 strings — detect and convert
-                if let Some(bytes) = crate::image_storage::try_decode_base64_image(&s) {
-                    if let Some(dir) = data_dir {
-                        match save_image_binary(device_id, metric_name, timestamp, &bytes, dir) {
-                            Ok(url) => {
-                                debug!(
-                                    "Saved string image for {}/{} -> {}",
-                                    device_id, metric_name, url
-                                );
-                                return MetricValue::String(url);
-                            }
-                            Err(e) => {
-                                error!(
-                                    "Failed to save string image for {}/{}: {}",
-                                    device_id, metric_name, e
-                                );
-                            }
+                if let Some(bytes) = crate::image_storage::try_decode_base64_image(&s)
+                    && let Some(dir) = data_dir
+                {
+                    match save_image_binary(device_id, metric_name, timestamp, &bytes, dir) {
+                        Ok(url) => {
+                            debug!(
+                                "Saved string image for {}/{} -> {}",
+                                device_id, metric_name, url
+                            );
+                            return MetricValue::String(url);
+                        }
+                        Err(e) => {
+                            error!(
+                                "Failed to save string image for {}/{}: {}",
+                                device_id, metric_name, e
+                            );
                         }
                     }
                 }
