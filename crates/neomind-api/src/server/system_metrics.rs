@@ -884,10 +884,10 @@ fn query_jetson_gpu_load() -> Option<f64> {
         "/sys/devices/platform/17000000.ga10b/load",
         "/sys/devices/platform/gpu.0/load",
     ] {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            if let Some(pct) = parse_jetson_gpu_load(&content) {
-                return Some(pct);
-            }
+        if let Ok(content) = std::fs::read_to_string(path)
+            && let Some(pct) = parse_jetson_gpu_load(&content)
+        {
+            return Some(pct);
         }
     }
     None
@@ -905,28 +905,28 @@ fn query_amd_gpu_utilization() -> (Option<f64>, Option<f64>) {
         }
         let dev = entry.path().join("device");
         let busy_path = dev.join("gpu_busy_percent");
-        if let Ok(busy_raw) = std::fs::read_to_string(&busy_path) {
-            if let Ok(pct) = busy_raw.trim().parse::<f64>() {
-                if !pct.is_finite() {
-                    continue;
-                }
-                let mem_pct = match (
-                    std::fs::read_to_string(dev.join("mem_info_vram_used"))
-                        .ok()
-                        .and_then(|s| s.trim().parse::<f64>().ok())
-                        .filter(|v| v.is_finite()),
-                    std::fs::read_to_string(dev.join("mem_info_vram_total"))
-                        .ok()
-                        .and_then(|s| s.trim().parse::<f64>().ok())
-                        .filter(|v| v.is_finite()),
-                ) {
-                    (Some(used), Some(total)) if total > 0.0 => {
-                        Some(round2(((used / total) * 100.0).clamp(0.0, 100.0)))
-                    }
-                    _ => None,
-                };
-                return (Some(round2(pct.clamp(0.0, 100.0))), mem_pct);
+        if let Ok(busy_raw) = std::fs::read_to_string(&busy_path)
+            && let Ok(pct) = busy_raw.trim().parse::<f64>()
+        {
+            if !pct.is_finite() {
+                continue;
             }
+            let mem_pct = match (
+                std::fs::read_to_string(dev.join("mem_info_vram_used"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite()),
+                std::fs::read_to_string(dev.join("mem_info_vram_total"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite()),
+            ) {
+                (Some(used), Some(total)) if total > 0.0 => {
+                    Some(round2(((used / total) * 100.0).clamp(0.0, 100.0)))
+                }
+                _ => None,
+            };
+            return (Some(round2(pct.clamp(0.0, 100.0))), mem_pct);
         }
     }
     (None, None)

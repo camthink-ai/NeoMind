@@ -137,10 +137,10 @@ fn get_available_memory_bytes() -> usize {
             for line in info.lines() {
                 if line.starts_with("MemAvailable:") {
                     let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 2 {
-                        if let Ok(kb) = parts[1].parse::<usize>() {
-                            return kb * 1024;
-                        }
+                    if parts.len() >= 2
+                        && let Ok(kb) = parts[1].parse::<usize>()
+                    {
+                        return kb * 1024;
                     }
                 }
             }

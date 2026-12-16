@@ -916,10 +916,10 @@ fn should_disable_chrome_sandbox() -> bool {
     }
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
         for line in status.lines() {
-            if let Some(rest) = line.strip_prefix("Uid:") {
-                if rest.split_whitespace().next() == Some("0") {
-                    return true;
-                }
+            if let Some(rest) = line.strip_prefix("Uid:")
+                && rest.split_whitespace().next() == Some("0")
+            {
+                return true;
             }
         }
     }

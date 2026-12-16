@@ -599,10 +599,10 @@ fn is_linux_iface_up(iface_dir: &std::path::Path) -> bool {
 
 #[cfg(target_os = "linux")]
 fn probe_linux_wifi_ssid() -> Option<String> {
-    if let Ok(out) = std::process::Command::new("iwgetid").arg("-r").output() {
-        if let Some(clean) = sanitize_ssid(&String::from_utf8_lossy(&out.stdout)) {
-            return Some(clean);
-        }
+    if let Ok(out) = std::process::Command::new("iwgetid").arg("-r").output()
+        && let Some(clean) = sanitize_ssid(&String::from_utf8_lossy(&out.stdout))
+    {
+        return Some(clean);
     }
     if let Ok(out) = std::process::Command::new("nmcli")
         .args([
@@ -618,10 +618,10 @@ fn probe_linux_wifi_ssid() -> Option<String> {
         .output()
     {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some(rest) = line.strip_prefix("yes:") {
-                if let Some(clean) = sanitize_ssid(rest) {
-                    return Some(clean);
-                }
+            if let Some(rest) = line.strip_prefix("yes:")
+                && let Some(clean) = sanitize_ssid(rest)
+            {
+                return Some(clean);
             }
         }
     }
@@ -684,13 +684,13 @@ fn probe_linux_connectivity() -> HardwareConnectivity {
     }
 
     // Check Linux QMI/MBIM cellular control nodes even if no wwan netdev is up yet.
-    if !cellular.available {
-        if let Ok(usbmisc) = std::fs::read_dir("/sys/class/usbmisc") {
-            for entry in usbmisc.flatten() {
-                if entry.file_name().to_string_lossy().starts_with("cdc-wdm") {
-                    cellular.available = true;
-                    break;
-                }
+    if !cellular.available
+        && let Ok(usbmisc) = std::fs::read_dir("/sys/class/usbmisc")
+    {
+        for entry in usbmisc.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("cdc-wdm") {
+                cellular.available = true;
+                break;
             }
         }
     }

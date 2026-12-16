@@ -3673,13 +3673,11 @@ fn linux_listening_pids_on_port(port: u16, self_pid: u32) -> Vec<u32> {
             if let Some(rest) = target_str
                 .strip_prefix("socket:[")
                 .and_then(|s| s.strip_suffix(']'))
+                && let Ok(inode) = rest.parse::<u64>()
+                && inodes.contains(&inode)
             {
-                if let Ok(inode) = rest.parse::<u64>() {
-                    if inodes.contains(&inode) {
-                        pids.push(pid);
-                        break;
-                    }
-                }
+                pids.push(pid);
+                break;
             }
         }
     }

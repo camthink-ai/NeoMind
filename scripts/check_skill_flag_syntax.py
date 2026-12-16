@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path("/Users/shenmingming/CamThink Project/NeoMind")
+ROOT = Path(__file__).resolve().parent.parent
 CMDS = ROOT / "crates/neomind-cli-ops/src/dispatch/commands.rs"
 SKILLS = ROOT / "crates/neomind-agent/src/skills/builtins"
 DASHBOARD_CORE = ROOT / "crates/neomind-core/src/dashboard.rs"
