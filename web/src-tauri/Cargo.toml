@@ -46,3 +46,35 @@ custom-protocol = ["tauri/custom-protocol"]
 default = ["embedded-broker"]
 devtools = ["tauri/devtools"]
 embedded-broker = []
+
+# Keep local workspace path crates unoptimized in dev builds.
+# Root `.cargo/config.toml` sets `[profile.dev.package."*"] opt-level = 2` for
+# third-party dependencies, but because `web/src-tauri` is excluded from the
+# root workspace, Cargo treats local `crates/neomind-*` path crates as
+# dependencies too. Combining `opt-level = 2` with `incremental = true` runs
+# local ThinLTO across 256 CGUs, which slows down dev rebuilds and can trigger
+# rustc `.llvm.<hash>` undefined symbol linker failures on incremental builds.
+[profile.dev.package.neomind-agent]
+opt-level = 0
+[profile.dev.package.neomind-ai-agent]
+opt-level = 0
+[profile.dev.package.neomind-api]
+opt-level = 0
+[profile.dev.package.neomind-cli-ops]
+opt-level = 0
+[profile.dev.package.neomind-core]
+opt-level = 0
+[profile.dev.package.neomind-data-push]
+opt-level = 0
+[profile.dev.package.neomind-devices]
+opt-level = 0
+[profile.dev.package.neomind-extension-sdk]
+opt-level = 0
+[profile.dev.package.neomind-llm-loop]
+opt-level = 0
+[profile.dev.package.neomind-messages]
+opt-level = 0
+[profile.dev.package.neomind-rules]
+opt-level = 0
+[profile.dev.package.neomind-storage]
+opt-level = 0
