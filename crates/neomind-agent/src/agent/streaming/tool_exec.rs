@@ -809,7 +809,7 @@ pub(crate) fn user_confirms_follow_up(msg: &str) -> bool {
 pub(crate) fn bulk_delete_block_result(
     name: &str,
     arguments: &serde_json::Value,
-    latest_user_msg: &str,
+    _latest_user_msg: &str,
     domain: &str,
     targets: &[String],
 ) -> ToolExecutionResult {
@@ -818,15 +818,9 @@ pub(crate) fn bulk_delete_block_result(
     } else {
         format!(" [{}]", targets.join(", "))
     };
-    let msg = if crate::agent::text_prefers_chinese(latest_user_msg) {
-        format!(
-            "Confirmation required: 批量删除 {domain} 高危操作已被安全护栏拦截（未执行删除）{target_list}。请先列出受影响的具体资源 ID 和数量，提示删除不可逆，并等待用户在下一轮确认或点击确认卡片后再执行删除。"
-        )
-    } else {
-        format!(
-            "Confirmation required: bulk deletion of {domain} is blocked pending confirmation (no deletion executed){target_list}. List the exact affected resource IDs and count first, warn that deletion is permanent, and wait for user confirmation in the next turn or via the confirmation card."
-        )
-    };
+    let msg = format!(
+        "Confirmation required: bulk deletion of {domain} is blocked pending confirmation (no deletion executed){target_list}. List the exact affected resource IDs and count first, warn that deletion is permanent, and wait for user confirmation in the next turn or via the confirmation card."
+    );
     ToolExecutionResult {
         _name: name.to_string(),
         arguments: arguments.clone(),
@@ -938,11 +932,7 @@ pub(crate) fn bulk_delete_confirmation_block(
         command = %cmd,
         "Blocked unconfirmed bulk delete on first request — requiring operation-bound confirmation"
     );
-    let msg = if crate::agent::text_prefers_chinese(latest) {
-        "Confirmation required: 批量/全量删除高危操作已被安全护栏拦截（未执行删除）。请先列出受影响的具体资源 ID 和数量，提示删除不可逆，并等待用户在下一轮明确回复确认后再执行删除。"
-    } else {
-        "Confirmation required: bulk/wildcard deletion is blocked on the first request (no deletion executed). List the exact affected resource IDs and count first, warn that deletion is permanent, and wait for explicit user confirmation in a follow-up turn before running delete."
-    };
+    let msg = "Confirmation required: bulk/wildcard deletion is blocked on the first request (no deletion executed). List the exact affected resource IDs and count first, warn that deletion is permanent, and wait for explicit user confirmation in a follow-up turn before running delete.";
     Some(ToolExecutionResult {
         _name: name.to_string(),
         arguments: arguments.clone(),

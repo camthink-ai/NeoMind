@@ -26,26 +26,17 @@ pub(super) fn run_round_prep<'a>(
             if rt.tool_iteration_count > 0 {
                 tracing::debug!("Starting tool iteration round {}", rt.tool_iteration_count + 1);
 
-                // Drain finished background tasks BEFORE building the next round's
-                // context window so both history persistence and this round's LLM
-                // request receive full structured tool messages. (Never mutate
+                // Atomically drain finished background tasks and snapshot still-running tasks
+                // BEFORE building the next round's context window so both history persistence
+                // and this round's LLM request stay disjoint and consistent. (Never mutate
                 // `tool_definitions` mid-turn so KV-prefix remains byte-identical.)
-                let completed_bg = rt
+                let (completed_bg, running_bg) = rt
                     .tools
                     .get("shell")
                     .and_then(|t| {
                         t.try_as_any()
                             .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
-                            .map(|s| s.drain_completed_background_tasks())
-                    })
-                    .unwrap_or_default();
-                let running_bg = rt
-                    .tools
-                    .get("shell")
-                    .and_then(|t| {
-                        t.try_as_any()
-                            .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
-                            .map(|s| s.list_running_background_tasks())
+                            .map(|s| s.drain_completed_and_list_running_background_tasks())
                     })
                     .unwrap_or_default();
                 let max_context = rt.llm_interface.max_context_length().await;
@@ -56,7 +47,7 @@ pub(super) fn run_round_prep<'a>(
                 let recorded = crate::agent::process::build_and_record_background_results(
                     &mut state_guard,
                     &completed_bg,
-                    rt.tool_iteration_count + 1,
+                    rt.display_round(),
                     max_context,
                 );
                 let (bg_events, bg_task_ids) = (recorded.events, recorded.task_ids);
@@ -130,17 +121,10 @@ pub(super) fn run_round_prep<'a>(
                     // its way around it.
                     nudge
                 } else if recently_executed.is_empty() {
-                    if rt.session_prefers_chinese {
-                        format!(
-                            "第 {} 轮处理：请使用中文思考并回复。如需调用多个工具，请在一次 JSON 数组中批量调用；若无需更多工具，请直接给出最终回答。",
-                            rt.tool_iteration_count + 1
-                        )
-                    } else {
-                        format!(
-                            "Round {} of processing. Call ALL needed tools in ONE batch using JSON array format. Give the final response if no more tools needed.",
-                            rt.tool_iteration_count + 1
-                        )
-                    }
+                    format!(
+                        "Round {} of processing. Call ALL needed tools in ONE batch using JSON array format. Give the final response in the user's language if no more tools are needed.",
+                        rt.tool_iteration_count + 1
+                    )
                 } else {
                     let executed_summary = if rt.recently_executed_commands.is_empty() {
                         recently_executed.iter()
@@ -187,55 +171,43 @@ pub(super) fn run_round_prep<'a>(
                     } else {
                         String::new()
                     };
-                    if rt.session_prefers_chinese {
-                        format!(
-                            "第 {} 轮处理（请保持与用户一致的中文回复；仅依据上方已有工具结果作答，若结果不足或搜索不可用请如实说明，切勿编造或重复无效搜索）。\n\n\
-                            已执行的工具（结果见上方上下文）：\n{}\n\n\
-                            请先判断：是否还需要更多工具，或已可直接回答？\n\
-                            - 若上方工具结果已包含所需信息 → 立即给出最终中文回复，不要再重复调用工具。\n\
-                            - 若缺少只有用户能提供的信息 → 在最终回复中简洁向用户确认一次，不要猜测或反复搜索。\n\
-                            - 若原始目标尚未端到端完成（预期数据未返回或资源尚未可读）→ 立即执行下一步工具调用，仅列计划不算完成。\n\
-                            - 若需要调用其他工具 → 在一次 JSON 数组中批量调用：[{{\"name\":\"tool\",\"arguments\":{{...}}}}]{}{}",
-                            rt.tool_iteration_count + 1,
-                            executed_summary,
-                            failure_guard,
-                            tg_frontier_hint
+                    let (first_bullet, third_bullet) = if running_bg.is_empty() {
+                        (
+                            "- If tools above already returned the data you need → give the final response NOW. Do NOT call them again.",
+                            "- If the original goal is NOT yet verified end-to-end (expected data not returned, created resource not yet readable) → continue with the next tool call now — a plan alone is not a completed task.",
                         )
                     } else {
-                        format!(
-                            "Round {} of processing.\n\n\
-                            Previously executed tools (results are in context above):\n{}\n\n\
-                            STOP AND THINK: Do you need MORE tools, or can you answer from the results above?\n\
-                            - If tools above already returned the data you need → give the final response NOW. Do NOT call them again.\n\
-                            - If information that ONLY the user can provide is missing → ask ONE concise clarifying question in your final answer; do not guess and do not keep calling tools to search for it.\n\
-                            - If the original goal is NOT yet verified end-to-end (expected data not returned, created resource not yet readable) → continue with the next tool call now — a plan alone is not a completed task.\n\
-                            - If you need different tools → call them in ONE batch using JSON array: [{{\"name\":\"tool\",\"arguments\":{{...}}}}]\n\
-                            - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.{}{}",
-                            rt.tool_iteration_count + 1,
-                            executed_summary,
-                            failure_guard,
-                            tg_frontier_hint
+                        (
+                            "- If no further tool calls are needed while background task(s) finish → reply in 1–2 brief sentences noting the still-running task(s) and stop so the session auto-resumes on exit; do NOT write the full final summary yet.",
+                            "- Background task(s) finish asynchronously — do NOT stop or restart a running background task just because it has not exited yet.",
                         )
-                    }
+                    };
+                    format!(
+                        "Round {} of processing (reply in the same language as the user; answer strictly from the tool results above and never fabricate missing data).\n\n\
+                        Previously executed tools (results are in context above):\n{}\n\n\
+                        STOP AND THINK: Do you need MORE tools, or can you answer from the results above?\n\
+                        {}\n\
+                        - If information that ONLY the user can provide is missing → ask ONE concise clarifying question in your final answer; do not guess and do not keep calling tools to search for it.\n\
+                        {}\n\
+                        - If you need different tools → call them in ONE batch using JSON array: [{{\"name\":\"tool\",\"arguments\":{{...}}}}]\n\
+                        - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.{}{}",
+                        rt.tool_iteration_count + 1,
+                        executed_summary,
+                        first_bullet,
+                        third_bullet,
+                        failure_guard,
+                        tg_frontier_hint
+                    )
                 };
 
                 if !bg_task_ids.is_empty() {
                     let ids_joined = bg_task_ids.join(", ");
-                    if rt.session_prefers_chinese {
-                        context_msg.push_str(&format!(
-                            "\n\n[后台任务 {} 已完成，完整输出已写入上方工具消息中。]",
-                            ids_joined
-                        ));
-                    } else {
-                        context_msg.push_str(&format!(
-                            "\n\n[Background task(s) {} finished — full results are recorded in the tool messages above.]",
-                            ids_joined
-                        ));
-                    }
+                    context_msg.push_str(&format!(
+                        "\n\n[Background task(s) {} finished — full results are recorded in the tool messages above.]",
+                        ids_joined
+                    ));
                 }
-                if let Some(running_note) =
-                    format_running_bg_tasks_note(&running_bg, rt.session_prefers_chinese)
-                {
+                if let Some(running_note) = format_running_bg_tasks_note(&running_bg, true) {
                     context_msg.push_str(&running_note);
                 }
 
@@ -274,11 +246,11 @@ pub(super) fn run_round_prep<'a>(
                     // Clear it immediately before constructing this request.
                     rt.llm_interface.clear_skill_context().await;
                     rt.llm_interface.chat_stream_tool_followup_without_guides(
-                        &rt.user_message, &context_msg, &history_for_llm, thinking_override,
+                        rt.original_request_for_llm(), &context_msg, &history_for_llm, thinking_override,
                     ).await
                 } else {
                     rt.llm_interface.chat_stream_tool_followup_with_choice_and_mode(
-                        &rt.user_message,
+                        rt.original_request_for_llm(),
                         &context_msg,
                         &history_for_llm,
                         thinking_override,
@@ -306,10 +278,10 @@ pub(super) fn run_round_prep<'a>(
                             let fallback_base = if has_errors {
                                 "The tool calls above encountered errors and the LLM failed to generate a follow-up response. \
                                 Summarize what was attempted and explain the errors to the user in plain language. \
-                                Suggest what the user can do next. Do NOT output any tool calls."
+                                Suggest what the user can do next. Reply in the same language as the user. Do NOT output any tool calls."
                             } else {
                                 "The tool calls above completed but the LLM failed to generate a follow-up response. \
-                                Summarize the results for the user. Do NOT output any tool calls."
+                                Summarize the results for the user. Reply in the same language as the user. Do NOT output any tool calls."
                             };
                             let fallback_fact_block = {
                                 let state_guard = rt.internal_state.read().await;
@@ -320,10 +292,13 @@ pub(super) fn run_round_prep<'a>(
                                         has_errors,
                                     )
                             };
-                            let fallback_prompt = match fallback_fact_block {
+                            let mut fallback_prompt = match fallback_fact_block {
                                 Some(block) => format!("{fallback_base}\n\n{block}"),
                                 None => fallback_base.to_string(),
                             };
+                            if let Some(bg_note) = format_running_bg_tasks_note(&running_bg, false) {
+                                fallback_prompt.push_str(&bg_note);
+                            }
 
                             let summary_history: Vec<neomind_core::Message> = {
                                 let mut state_guard = rt.internal_state.write().await;
@@ -332,7 +307,7 @@ pub(super) fn run_round_prep<'a>(
                             };
 
                             let summary_result = rt.llm_interface.chat_stream_summary_for_task(
-                                &rt.user_message,
+                                rt.original_request_for_llm(),
                                 &fallback_prompt,
                                 &summary_history,
                                 false,
@@ -430,9 +405,9 @@ pub(super) fn run_round_prep<'a>(
     })
 }
 
-pub(super) fn format_running_bg_tasks_note(
+pub(in crate::agent) fn format_running_bg_tasks_note(
     tasks: &[crate::toolkit::shell::tasks::BackgroundTaskSnapshot],
-    prefers_chinese: bool,
+    tools_available: bool,
 ) -> Option<String> {
     if tasks.is_empty() {
         return None;
@@ -454,13 +429,14 @@ pub(super) fn format_running_bg_tasks_note(
         .collect();
     let list = lines.join("\n");
     let first_id = tasks[0].id.as_str();
-    Some(if prefers_chinese {
+    let guidance = if tools_available {
         format!(
-            "\n\n[当前仍在运行的后台任务：\n{list}\n注意：上述后台进程尚未退出或停止。如果当前任务要求停止/清理它，必须先调用 `task({{\"action\":\"stop\",\"task_id\":\"{first_id}\"}})` 确认停止后再总结，切勿在未调用 `task(stop)` 前宣称已停止；如果应等待它在后台自行运行结束，可直接简短回复结束本轮，系统会在进程退出后自动续写。]"
+            "Note: these background processes are STILL running, so the overall task is NOT finished yet. If the task requires stopping/cleaning them up, call `task({{\"action\":\"stop\",\"task_id\":\"{first_id}\"}})` first and never claim they are stopped beforehand; if they should run to completion in the background, do NOT claim completion or write the full final summary yet — output only a 1–2 sentence status note in the user's language naming the still-running task(s) and finish this reply now to auto-resume on exit."
         )
     } else {
-        format!(
-            "\n\n[Still-running background task(s):\n{list}\nNote: these background processes are STILL running. If the task requires stopping/cleaning them up, call `task({{\"action\":\"stop\",\"task_id\":\"{first_id}\"}})` first and never claim they are stopped beforehand; if they should run to completion in the background, briefly inform the user and finish this reply now to auto-resume on exit.]"
-        )
-    })
+        "Note: these background processes are STILL running, so the overall task is NOT finished yet. Do NOT output any tool calls and do NOT claim they are stopped or completed — output only a 1–2 sentence status note in the user's language naming the still-running task(s) and finish this reply now to auto-resume on exit.".to_string()
+    };
+    Some(format!(
+        "\n\n[Still-running background task(s):\n{list}\n{guidance}]"
+    ))
 }

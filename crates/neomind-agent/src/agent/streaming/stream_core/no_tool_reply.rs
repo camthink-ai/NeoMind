@@ -15,6 +15,18 @@ pub(super) enum NoToolOutcome {
     BreakLoop,
 }
 
+pub(super) fn should_treat_bg_tasks_as_active_for_no_tool_turn(
+    has_running_bg: bool,
+    undelivered_action: bool,
+    tool_iteration_count: usize,
+    all_round_tool_results_empty: bool,
+    synthetic_continuation: bool,
+) -> bool {
+    has_running_bg
+        && !undelivered_action
+        && (tool_iteration_count > 0 || !all_round_tool_results_empty || synthetic_continuation)
+}
+
 pub(super) fn run_no_tool_reply<'a>(
     rt: &'a mut ReactTurnState,
 ) -> Pin<Box<dyn Stream<Item = PhaseItem<NoToolOutcome>> + Send + 'a>> {
@@ -76,7 +88,6 @@ pub(super) fn run_no_tool_reply<'a>(
                     no_execution_requested: rt.no_execution_requested,
                     greeting_input: rt.greeting_input,
                     native_tools,
-                    prefers_chinese: rt.session_prefers_chinese,
                     task_state_primary_signal: true,
                 };
                 let trimmed_reply = raw_response.trim();
@@ -137,6 +148,22 @@ pub(super) fn run_no_tool_reply<'a>(
                         &rt.successful_mutations,
                         &rt.all_round_tool_results,
                     );
+                let running_bg = rt
+                    .tools
+                    .get("shell")
+                    .and_then(|t| {
+                        t.try_as_any()
+                            .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                            .map(|s| s.list_running_background_tasks())
+                    })
+                    .unwrap_or_default();
+                let has_running_bg_tasks = should_treat_bg_tasks_as_active_for_no_tool_turn(
+                    !running_bg.is_empty(),
+                    undelivered_action,
+                    rt.tool_iteration_count,
+                    rt.all_round_tool_results.is_empty(),
+                    rt.synthetic_continuation,
+                );
                 let has_unverified_post_run_edit = rt.unverified_edited_file.is_some()
                     && rt.unverified_edit_nudges == 0
                     && !rt.no_execution_requested
@@ -155,6 +182,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     any_failed_tool_call: rt.has_unrecovered_tool_failure,
                     failed_tool_calls: rt.recent_failed_tool_calls,
                     has_unverified_post_run_edit,
+                    has_running_bg_tasks,
                 };
                 let no_tool_obs = super::super::turn_policy::NoToolObservation {
                     is_narration_reply,
@@ -244,11 +272,7 @@ pub(super) fn run_no_tool_reply<'a>(
                 let label_allowed = label_allowed_from_policy;
                 let mut recovered_foreshadow_via_summary = false;
                 if post_mutation_summary_requested {
-                    let summary_base = if rt.session_prefers_chinese {
-                        "工具调用阶段已结束。请严格基于上方已执行的工具结果，直接用中文简明总结已经完成的操作、关键返回数据，以及尚未验证或未完成的部分。不要承诺后续工具调用，也不要输出 JSON 或工具调用。"
-                    } else {
-                        "Tool execution has ended. Based strictly on the tool results already in the conversation above, concisely summarize what succeeded, the key returned data, and anything still unverified. Do NOT promise further tool calls or output JSON."
-                    };
+                    let summary_base = "Tool execution has ended. Based strictly on the tool results already in the conversation above, concisely summarize what succeeded, the key returned data, and anything still unverified. Reply in the same language as the user. Do NOT promise further tool calls or output JSON.";
                     let fact_block = rt.internal_state
                         .read()
                         .await
@@ -257,17 +281,21 @@ pub(super) fn run_no_tool_reply<'a>(
                             rt.current_turn_id,
                             rt.has_unrecovered_tool_failure,
                         );
-                    let summary_prompt = match fact_block {
+                    let mut summary_prompt = match fact_block {
                         Some(block) => format!("{summary_base}\n\n{block}"),
                         None => summary_base.to_string(),
                     };
+                    if let Some(bg_note) = super::round_prep::format_running_bg_tasks_note(&running_bg, false) {
+                        summary_prompt.push_str(&bg_note);
+                    }
+                    let orig_req = rt.original_request_for_llm().to_string();
                     if let Ok((cleaned, _)) = collect_tool_free_summary(
                         &rt.llm_interface,
                         &rt.internal_state,
                         &rt.turn_context,
                         rt.effective_max,
                         8,
-                        &rt.user_message,
+                        &orig_req,
                         &summary_prompt,
                         &mut rt.transient_guard_assistant,
                         false,
@@ -340,33 +368,29 @@ pub(super) fn run_no_tool_reply<'a>(
                     };
 
                     let deduped_results = deduplicate_tool_results(&rt.all_round_tool_results);
-                    let summary_prompt = match (rt.session_prefers_chinese, deduped_results.is_empty()) {
-                        (true, true) => {
-                            "上一轮输出因长度上限被中断。请用中文简洁说明你刚才准备执行的内容或当前进展，并询问用户是否继续。不要输出工具调用或内部状态标签。"
-                        }
-                        (true, false) => {
-                            "请严格基于上方已执行的工具结果，用中文简洁总结已完成的操作与关键结果；若任务尚未完成，说明剩余步骤并询问用户是否继续。不要输出工具调用或内部状态标签。"
-                        }
-                        (false, true) => {
+                    let summary_base = if deduped_results.is_empty() {
                             "The previous tool call was interrupted mid-execution. \
                              Summarize what you were trying to do and ask the user \
-                             if they want you to continue. \
+                             if they want you to continue. Reply in the same language as the user. \
                              Do NOT output any tool calls — give a direct text response. \
                              Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
-                        }
-                        (false, false) => {
+                    } else {
                             "Based on the tool execution results gathered so far, \
                              provide a concise summary of what was accomplished. \
                              If the task is incomplete, explain what still needs to be done \
                              and ask the user if they want to continue. \
+                             Reply in the same language as the user. \
                              Do NOT output any tool calls — give a direct text response. \
                              Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
-                        }
                     };
+                    let mut summary_prompt = summary_base.to_string();
+                    if let Some(bg_note) = super::round_prep::format_running_bg_tasks_note(&running_bg, false) {
+                        summary_prompt.push_str(&bg_note);
+                    }
 
                     let summary_result = rt.llm_interface.chat_stream_summary_for_task(
-                        &rt.user_message,
-                        summary_prompt,
+                        rt.original_request_for_llm(),
+                        &summary_prompt,
                         &summary_history,
                         false,
                     ).await;
@@ -479,7 +503,63 @@ pub(super) fn run_no_tool_reply<'a>(
                 // Also covers degenerate output — fence-only (e.g. DeepSeek emitting
                 // just "```" as the final answer) and bare empty JSON containers
                 // (`[]`/`{}`) — treated as empty so the retry fires.
-                if is_degenerate_final_output(&raw_response) {
+                let (fresh_running_bg, has_unconsumed_bg) = rt
+                    .tools
+                    .get("shell")
+                    .and_then(|t| {
+                        t.try_as_any()
+                            .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                            .map(|s| {
+                                (
+                                    s.list_running_background_tasks(),
+                                    s.has_unconsumed_completed_background_tasks(),
+                                )
+                            })
+                    })
+                    .unwrap_or_default();
+                if is_degenerate_final_output(&raw_response) && !fresh_running_bg.is_empty() {
+                    let orig_len = raw_response.len();
+                    let running_ids = fresh_running_bg
+                        .iter()
+                        .map(|t| t.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let waiting_note = if rt.session_prefers_chinese {
+                        format!(
+                            "后台任务 {running_ids} 正在运行中，完成后将自动继续并更新最终结果。"
+                        )
+                    } else {
+                        format!(
+                            "Background task(s) {running_ids} are running — will automatically resume and update the final result once finished."
+                        )
+                    };
+                    if orig_len > 0 || rt.yielded_up_to > 0 {
+                        yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                    }
+                    raw_response = waiting_note.clone();
+                    rt.yielded_up_to = rt.buffer.len();
+                    yield PhaseItem::Event(AgentEvent::content(waiting_note));
+                    recovered_foreshadow_via_summary = true;
+                    rt.stream_loop_aborted = false;
+                } else if is_degenerate_final_output(&raw_response)
+                    && !running_bg.is_empty()
+                    && has_unconsumed_bg
+                {
+                    let orig_len = raw_response.len();
+                    let finished_note = if rt.session_prefers_chinese {
+                        "后台任务已完成，正在自动整理最终结果。".to_string()
+                    } else {
+                        "Background task(s) finished — automatically resuming with the final result.".to_string()
+                    };
+                    if orig_len > 0 || rt.yielded_up_to > 0 {
+                        yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                    }
+                    raw_response = finished_note.clone();
+                    rt.yielded_up_to = rt.buffer.len();
+                    yield PhaseItem::Event(AgentEvent::content(finished_note));
+                    recovered_foreshadow_via_summary = true;
+                    rt.stream_loop_aborted = false;
+                } else if is_degenerate_final_output(&raw_response) {
                     let had_thinking = !rt.thinking_content.is_empty();
                     let orig_len = raw_response.len();
                     // Blank out the degenerate buffer so the retry fully replaces it
@@ -494,22 +574,15 @@ pub(super) fn run_no_tool_reply<'a>(
 
                     // Build a compact history for the tool-free summary retry
                     // (keep last few messages so the prompt stays small).
-                    let retry_base = match (rt.session_prefers_chinese, !rt.all_round_tool_results.is_empty()) {
-                        (true, true) => {
-                            "请严格基于上方已执行的工具结果，直接用中文给出简明最终回答。不要输出工具调用或 JSON 数组。"
-                        }
-                        (true, false) => {
-                            "请直接用简明中文回复用户消息，不要输出工具调用或 JSON 数组。"
-                        }
-                        (false, true) => {
-                            "Based on the tool execution results already in the conversation above, \
-                             provide a direct and concise final answer to the user's request. \
-                             Do NOT output any tool calls or JSON arrays — respond in plain text only."
-                        }
-                        (false, false) => {
-                            "Please respond to the user's message directly and concisely in plain text. \
-                             Do NOT output any tool calls or JSON arrays."
-                        }
+                    let retry_base = if !rt.all_round_tool_results.is_empty() {
+                        "Based on the tool execution results already in the conversation above, \
+                         provide a direct and concise final answer to the user's request. \
+                         Reply in the same language as the user. \
+                         Do NOT output any tool calls or JSON arrays — respond in plain text only."
+                    } else {
+                        "Please respond to the user's message directly and concisely in plain text. \
+                         Reply in the same language as the user. \
+                         Do NOT output any tool calls or JSON arrays."
                     };
                     let retry_fact_block = rt.internal_state
                         .read()
@@ -524,13 +597,14 @@ pub(super) fn run_no_tool_reply<'a>(
                         None => retry_base.to_string(),
                     };
 
+                    let orig_req = rt.original_request_for_llm().to_string();
                     match collect_tool_free_summary(
                         &rt.llm_interface,
                         &rt.internal_state,
                         &rt.turn_context,
                         rt.effective_max,
                         6,
-                        &rt.user_message,
+                        &orig_req,
                         &retry_prompt,
                         &mut rt.transient_guard_assistant,
                         true,

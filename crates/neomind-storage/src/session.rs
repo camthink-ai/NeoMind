@@ -376,6 +376,10 @@ pub struct PendingStreamState {
     /// never deletes a newer turn's active pending state on the same session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// Whether this pending stream was triggered by a headless background-task
+    /// auto-continuation rather than a user-initiated (possibly image-only) message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_auto_continue: bool,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -448,7 +452,14 @@ impl PendingStreamState {
             current_round: 1,
             thinking_committed_len: 0,
             turn_id: None,
+            is_auto_continue: false,
         }
+    }
+
+    /// Mark whether this pending stream represents a background-task auto-continuation.
+    pub fn with_auto_continue(mut self, is_auto_continue: bool) -> Self {
+        self.is_auto_continue = is_auto_continue;
+        self
     }
 
     /// Update the content and timestamp.

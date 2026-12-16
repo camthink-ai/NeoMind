@@ -574,15 +574,15 @@ impl SemanticToolMapper {
         self.resource_index.read().await.list_devices().await
     }
 
-    /// Get available device names for LLM context (multilingual).
+    /// Get available device names for LLM context.
     pub async fn get_device_names_for_llm(&self) -> String {
         let devices = self.list_devices().await;
 
         if devices.is_empty() {
-            return "暂无可用设备 / No devices available".to_string();
+            return "No devices available".to_string();
         }
 
-        let mut text = String::from("可用设备 / Available Devices:\n");
+        let mut text = String::from("Available Devices:\n");
 
         for device in &devices {
             let location = ResourceDataHelper::location(&device.data)
@@ -594,28 +594,18 @@ impl SemanticToolMapper {
             // Show capabilities
             let caps = ResourceDataHelper::capabilities(&device.data);
             if !caps.is_empty() {
-                text.push_str(&format!("  能力 / Capabilities: {}\n", caps.join(", ")));
+                text.push_str(&format!("  Capabilities: {}\n", caps.join(", ")));
             }
         }
 
         text
     }
 
-    /// Get complete semantic context for LLM prompt (multilingual).
+    /// Get complete semantic context for LLM prompt.
     pub async fn get_semantic_context(&self) -> String {
         let mut context = String::new();
 
-        context.push_str("## 资源语义映射 / Semantic Resource Mapping\n\n");
-        context.push_str("### 支持的语言 / Supported Languages\n");
-        context.push_str("- 中文 (Chinese): 客厅灯, 卧室空调, ...\n");
-        context.push_str("- English: living room light, bedroom AC, ...\n\n");
-
-        context.push_str("### 设备别名 / Device Aliases\n");
-        context.push_str("- 灯 ↔ light / lamp\n");
-        context.push_str("- 空调 ↔ AC / air conditioner\n");
-        context.push_str("- 走廊 ↔ corridor / hallway\n");
-        context.push_str("- 客厅 ↔ living room / lounge\n\n");
-
+        context.push_str("## Semantic Resource Mapping\n\n");
         context.push_str(&self.get_device_names_for_llm().await);
 
         context
@@ -725,7 +715,8 @@ mod tests {
 
         let context = mapper.get_semantic_context().await;
         assert!(context.contains("客厅灯"));
-        assert!(context.contains("Supported Languages"));
+        assert!(context.contains("## Semantic Resource Mapping"));
+        assert!(context.contains("Available Devices:"));
     }
 
     #[test]

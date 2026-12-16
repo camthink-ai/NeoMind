@@ -22,6 +22,7 @@ pub(super) struct ReactTurnState {
     pub(super) internal_state: Arc<tokio::sync::RwLock<AgentInternalState>>,
     pub(super) tools: Arc<crate::toolkit::ToolRegistry>,
     pub(super) user_message: String,
+    pub(super) synthetic_continuation: bool,
     pub(super) safeguards: StreamSafeguards,
     pub(super) turn_context: super::super::context::TurnContext,
     pub(super) effective_max: usize,
@@ -111,6 +112,23 @@ pub(super) struct ReactTurnState {
     pub(super) unverified_edited_file: Option<String>,
     pub(super) unverified_edit_nudges: usize,
     pub(super) had_shell_failure_before_edit: bool,
+    pub(super) round_number_offset: usize,
+}
+
+impl ReactTurnState {
+    pub(super) fn display_round(&self) -> usize {
+        self.tool_iteration_count + 1 + self.round_number_offset
+    }
+
+    pub(super) fn original_request_for_llm(&self) -> &str {
+        if !self.user_message.trim().is_empty() {
+            &self.user_message
+        } else if self.synthetic_continuation {
+            "Continue based on the background task results above."
+        } else {
+            &self.user_message
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -232,7 +250,7 @@ pub(super) async fn init_turn_state(
     let turn_started_at = Instant::now();
     let mut all_round_tool_results: Vec<(String, String)> = Vec::new();
     let mut has_unrecovered_tool_failure = false;
-    {
+    let has_injected_bg_results = {
         // On idle auto-continuation (Path B), `st.memory` ends directly with
         // `[assistant(bg_*), tool(bg_*)]` and no trailing user message. Seed
         // this turn's result/failure trackers from those injected results so
@@ -258,8 +276,13 @@ pub(super) async fn init_turn_state(
                     }
                 }
             }
+            true
+        } else {
+            false
         }
-    }
+    };
+    let round_number_offset =
+        usize::from(safeguards.synthetic_continuation && has_injected_bg_results);
     let last_round_had_failed_tool_call = false;
     let recent_failed_tool_calls: usize = 0;
     let seen_tool_sigs: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -292,7 +315,12 @@ pub(super) async fn init_turn_state(
             .filter(|m| m.role == "user")
             .map(|m| m.content.as_ref())
             .collect();
-        super::loop_guards::resolve_session_prefers_chinese(&user_message, &recent)
+        let current_for_lang = if safeguards.synthetic_continuation {
+            ""
+        } else {
+            user_message.as_str()
+        };
+        super::loop_guards::resolve_session_prefers_chinese(current_for_lang, &recent)
     };
     let round_thinking_map: std::collections::HashMap<u32, String> =
         std::collections::HashMap::new();
@@ -341,8 +369,10 @@ pub(super) async fn init_turn_state(
             intent_event,
             plan_steps,
         } => {
-            initial_events.push(intent_event);
-            last_event_time = Instant::now();
+            if let Some(ev) = intent_event {
+                initial_events.push(ev);
+                last_event_time = Instant::now();
+            }
             for (step, stage) in &plan_steps {
                 initial_events.push(AgentEvent::plan(*step, *stage));
             }
@@ -363,11 +393,13 @@ pub(super) async fn init_turn_state(
         turn_system_notes.push(note.clone());
         initial_events.push(AgentEvent::system_note(note));
     }
+    let synthetic_continuation = safeguards.synthetic_continuation;
     let rt = ReactTurnState {
         llm_interface,
         internal_state,
         tools,
         user_message,
+        synthetic_continuation,
         safeguards,
         turn_context,
         effective_max,
@@ -454,6 +486,7 @@ pub(super) async fn init_turn_state(
         unverified_edited_file: None,
         unverified_edit_nudges: 0,
         had_shell_failure_before_edit: false,
+        round_number_offset,
     };
     (rt, initial_events)
 }

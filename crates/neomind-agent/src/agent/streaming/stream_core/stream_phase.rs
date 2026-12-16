@@ -226,7 +226,12 @@ pub(super) fn run_stream_phase<'a>(
                                         "Thinking-only stall: aborting the stream, falling through to the no-thinking retry"
                                     );
                                     yield PhaseItem::Event(AgentEvent::warning(
-                                        "The model is stuck in a thinking loop — cutting it off and retrying without thinking. / 模型陷入思考循环，正在切断并以禁用思考的方式重试。".to_string()
+                                        if rt.session_prefers_chinese {
+                                            "模型陷入思考循环，正在切断并以禁用思考的方式重试。"
+                                        } else {
+                                            "The model is stuck in a thinking loop — cutting it off and retrying without thinking."
+                                        }
+                                        .to_string(),
                                     ));
                                     rt.stream = Box::pin(futures::stream::empty());
                                     break;
@@ -573,7 +578,6 @@ pub(super) fn run_stream_phase<'a>(
                 no_execution_requested: rt.no_execution_requested,
                 greeting_input: rt.greeting_input,
                 native_tools: rt.llm_interface.supports_native_tools().await,
-                prefers_chinese: rt.session_prefers_chinese,
                 task_state_primary_signal: true,
             };
             if saw_finish_length && !rt.tool_calls_detected {

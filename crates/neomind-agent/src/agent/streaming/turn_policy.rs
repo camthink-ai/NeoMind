@@ -47,6 +47,7 @@ pub(crate) struct TaskStateView {
     pub any_failed_tool_call: bool,
     pub failed_tool_calls: usize,
     pub has_unverified_post_run_edit: bool,
+    pub has_running_bg_tasks: bool,
 }
 
 /// Behavioral and backend policy configuration for the current turn.
@@ -56,7 +57,6 @@ pub(crate) struct GuardPolicy {
     pub no_execution_requested: bool,
     pub greeting_input: bool,
     pub native_tools: bool,
-    pub prefers_chinese: bool,
     /// P1-c-3 switch: when `true`, an active unfinished TaskState operation in a
     /// non-greeting, non-plan-only turn triggers `ForceToolRound` even without an
     /// `ACTION_PROMISE_PATTERNS` phrase hit, and default mode allows bounded
@@ -142,11 +142,7 @@ pub(crate) fn decide_truncation_recovery(
         && !budget.wall_clock_exhausted
         && (yielded_up_to == 0 || trimmed_chars < 200);
     if can_retry {
-        let directive = if policy.prefers_chinese {
-            "上一轮输出因长度限制被截断。请直接发出一个完整、简洁的工具调用，或给出简明直接的中文回复。"
-        } else {
-            "Your previous output was truncated before completing. Emit one complete, concise tool call or a concise direct answer."
-        };
+        let directive = "Your previous output was truncated before completing. Emit one complete, concise tool call or a concise direct answer in the user's language.";
         Some(NextAction::RecoverTruncated { directive })
     } else {
         None
@@ -191,9 +187,32 @@ pub(crate) fn decide_no_tool(
     task: &TaskStateView,
     policy: &GuardPolicy,
     user_lang_hint: &str,
-    raw_response_lang_hint: &str,
+    _raw_response_lang_hint: &str,
 ) -> PolicyDecision {
     let mut ledger_events = Vec::new();
+    if task.has_running_bg_tasks
+        && !task.has_unverified_post_run_edit
+        && !obs.is_degenerate_output
+        && !obs.is_repetitive_loop
+    {
+        if obs.is_narration_reply {
+            ledger_events.push((
+                GuardKind::ForeshadowContinue,
+                GuardOutcome::Suppressed,
+                "waiting_on_bg_tasks",
+            ));
+            ledger_events.push((
+                GuardKind::NarrationLabel,
+                GuardOutcome::Suppressed,
+                "waiting_on_bg_tasks",
+            ));
+        }
+        return PolicyDecision {
+            action: NextAction::Complete,
+            ledger_events,
+        };
+    }
+
     let iteration_budget_left = budget.iteration_budget_left();
     let wall_clock_left = !budget.wall_clock_exhausted;
     let shared_continue_budget_left = budget.shared_continue_budget_left();
@@ -274,19 +293,10 @@ pub(crate) fn decide_no_tool(
             "active_task_unfinished_op"
         };
         ledger_events.push((GuardKind::ForeshadowContinue, GuardOutcome::Fired, reason));
-        let lang_hint = if policy.prefers_chinese {
-            user_lang_hint
-        } else {
-            raw_response_lang_hint
-        };
         let directive = if reason == "unverified_post_run_edit" {
-            if policy.prefers_chinese || crate::agent::text_prefers_chinese(lang_hint) {
-                "你刚刚修改了先前运行/校验过的文件，但尚未在修改后重新运行验证。请立即调用工具运行验证，或基于已验证的结果给出最终答复。".to_string()
-            } else {
-                "You modified a file after running/checking it earlier in this turn, and have not re-run verification since the edit. Run the verification command now, or summarize verified results if no re-run is needed.".to_string()
-            }
+            "You modified a file after running/checking it earlier in this turn, and have not re-run verification since the edit. Run the verification command now, or summarize verified results in the user's language if no re-run is needed.".to_string()
         } else {
-            crate::agent::narration_nudge_prompt_for_mode(lang_hint, policy.native_tools)
+            crate::agent::narration_nudge_prompt_for_mode(user_lang_hint, policy.native_tools)
                 .to_string()
         };
         let deescalate_after_failure = has_tool_failure && !unfinished_signal;
@@ -400,7 +410,6 @@ mod tests {
             no_execution_requested: false,
             greeting_input: false,
             native_tools: true,
-            prefers_chinese: true,
             task_state_primary_signal: false,
         }
     }
@@ -704,7 +713,6 @@ mod tests {
             no_execution_requested: false,
             greeting_input: false,
             native_tools: true,
-            prefers_chinese: true,
             task_state_primary_signal: false,
         };
         let task_failed_with_mutations = TaskStateView {
@@ -713,6 +721,7 @@ mod tests {
             any_failed_tool_call: true,
             failed_tool_calls: 4,
             has_unverified_post_run_edit: false,
+            ..Default::default()
         };
 
         // 1) Long aborted loop (`is_repetitive_loop = true`) must trigger ForeshadowContinue
@@ -926,5 +935,68 @@ mod tests {
             "",
         );
         assert_eq!(d_plan.action, NextAction::Complete);
+    }
+
+    #[test]
+    fn running_bg_tasks_suppresses_foreshadow_and_post_mutation_summary() {
+        let mut obs = no_tool_obs();
+        obs.is_narration_reply = true;
+        obs.reply_chars = 64;
+        let pol = default_policy();
+        let task = TaskStateView {
+            has_successful_mutations: true,
+            has_active_unfinished_op: false,
+            has_running_bg_tasks: true,
+            ..Default::default()
+        };
+
+        let d = decide_no_tool(
+            &obs,
+            &default_budget(),
+            &task,
+            &pol,
+            "脚本已写入，t1 正在后台运行，稍后为你汇总。",
+            "",
+        );
+        assert_eq!(d.action, NextAction::Complete);
+        assert!(d.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::ForeshadowContinue
+                && *o == GuardOutcome::Suppressed
+                && *r == "waiting_on_bg_tasks"
+        }));
+        assert!(d.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::NarrationLabel
+                && *o == GuardOutcome::Suppressed
+                && *r == "waiting_on_bg_tasks"
+        }));
+
+        // Realistic degenerate output (not narration): returns Complete without waiting_on_bg_tasks suppression
+        // so `no_tool_reply` can emit its deterministic background-waiting fallback.
+        let mut deg_obs = no_tool_obs();
+        deg_obs.is_degenerate_output = true;
+        let d_deg = decide_no_tool(&deg_obs, &default_budget(), &task, &pol, "run", "");
+        assert_eq!(d_deg.action, NextAction::Complete);
+        assert!(d_deg.ledger_events.is_empty());
+
+        // Repetitive loop falls through to ForceToolRound rather than short-circuiting.
+        let mut rep_obs = obs.clone();
+        rep_obs.is_repetitive_loop = true;
+        let d_rep = decide_no_tool(&rep_obs, &default_budget(), &task, &pol, "run", "");
+        assert_ne!(d_rep.action, NextAction::Complete);
+
+        // Unverified post-run edit must NOT be suppressed just because an earlier bg task is running.
+        let edit_task = TaskStateView {
+            has_unverified_post_run_edit: true,
+            ..task.clone()
+        };
+        let d_edit = decide_no_tool(
+            &no_tool_obs(),
+            &default_budget(),
+            &edit_task,
+            &pol,
+            "check",
+            "",
+        );
+        assert_ne!(d_edit.action, NextAction::Complete);
     }
 }

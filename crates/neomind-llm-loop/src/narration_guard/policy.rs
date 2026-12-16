@@ -1,13 +1,9 @@
-/// True when `text` contains Chinese text — the language selector for
-/// model-facing guard prompts.
+/// True when `text` contains Chinese text.
 ///
 /// Any CJK ideograph counts: Chinese conversations routinely embed English
 /// identifiers (`neomind dashboard add-components`), while English
-/// conversations essentially never embed CJK, so "contains CJK" is the
-/// reliable discriminator. One prompt language per turn matters: a prompt
-/// that states the instruction in BOTH languages makes small models drift
-/// into the language they read LAST (observed as English replies to Chinese
-/// questions after the old bilingual nudge).
+/// conversations essentially never embed CJK, so "contains CJK" is a
+/// reliable language signal for user-facing localization.
 pub fn text_prefers_chinese(text: &str) -> bool {
     text.chars()
         .any(|c| matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'))
@@ -223,38 +219,25 @@ pub fn user_requested_no_execution(msg: &str) -> bool {
 /// `[]`). The branch order and the explicit empty-array ban exist so the
 /// model must judge before it emits anything.
 ///
-/// ONE language per call, chosen from the narration being corrected (see
-/// [`narration_nudge_prompt`]) — never both at once.
-const NARRATION_NUDGE_PROMPT_ZH_TEXT_TOOLS: &str = "你上一条回复承诺了要执行操作，但没有发出任何工具调用——这不是最终答复。请先判断：\n\
-1. 如果确实需要工具才能完成用户的需求，不要重复说明计划，现在立即调用所需工具（直接发起工具调用，或仅输出工具调用数组：[{\"name\":\"工具名\",\"arguments\":{...}}]），不要输出其他解释文字。\n\
-2. 如果不需要任何工具，就不要输出空数组 []，直接用文字给用户完整的最终答复。\n\
-回复直接面向用户，不要在正文中复述或解释系统内部状态、工具调用规则，也不要输出“无需再调用工具”“最终答复结束”等元说明。";
-
+/// Always emit pure English internal steering instructions while directing
+/// the model to reply in the user's language, avoiding mixed-language prompts.
 const NARRATION_NUDGE_PROMPT_EN_TEXT_TOOLS: &str = "Your previous reply promised an action but emitted no tool call — that is not a final answer. Decide first:\n\
 1. If a tool is genuinely required, do NOT repeat your plan — invoke the required tool now (via a direct tool call or ONLY the JSON array [{\"name\":\"...\",\"arguments\":{...}}]) with no extra prose.\n\
 2. If no tool is needed, do NOT output an empty array \"[]\" — give the user the complete final answer as plain text.\n\
-Address the user directly; never quote internal task-state or tool-call rules, and never append meta-notes like \"no tool call needed\" or \"final answer complete\".";
-
-const NARRATION_NUDGE_PROMPT_ZH_NATIVE_TOOLS: &str = "你上一条回复承诺了要执行操作，但没有发出任何工具调用——这不是最终答复。请先判断：\n\
-1. 如果确实需要工具才能完成用户的需求，不要重复说明计划，现在立即通过原生工具调用发起所需工具，不要输出其他解释文字。\n\
-2. 如果不需要任何工具，直接用文字给用户完整的最终答复。\n\
-回复直接面向用户，不要在正文中复述或解释系统内部状态、工具调用规则，也不要输出“无需再调用工具”“最终答复结束”等元说明。";
+Reply in the same language as the user. Address the user directly; never quote internal task-state or tool-call rules, and never append meta-notes like \"no tool call needed\" or \"final answer complete\".";
 
 const NARRATION_NUDGE_PROMPT_EN_NATIVE_TOOLS: &str = "Your previous reply promised an action but emitted no tool call — that is not a final answer. Decide first:\n\
 1. If a tool is genuinely required, do NOT repeat your plan — invoke the required tool directly via tool calling now with no extra prose.\n\
 2. If no tool is needed, give the user the complete final answer as plain text.\n\
-Address the user directly; never quote internal task-state or tool-call rules, and never append meta-notes like \"no tool call needed\" or \"final answer complete\".";
+Reply in the same language as the user. Address the user directly; never quote internal task-state or tool-call rules, and never append meta-notes like \"no tool call needed\" or \"final answer complete\".";
 
-/// Pick the nudge prompt in the same language as `language_hint` (the
-/// narration that triggered the guard), using single-format instructions
-/// (`native_tools == true` omits the raw JSON-array syntax).
-pub fn narration_nudge_prompt_for_mode(language_hint: &str, native_tools: bool) -> &'static str {
-    let zh = text_prefers_chinese(language_hint);
-    match (zh, native_tools) {
-        (true, true) => NARRATION_NUDGE_PROMPT_ZH_NATIVE_TOOLS,
-        (true, false) => NARRATION_NUDGE_PROMPT_ZH_TEXT_TOOLS,
-        (false, true) => NARRATION_NUDGE_PROMPT_EN_NATIVE_TOOLS,
-        (false, false) => NARRATION_NUDGE_PROMPT_EN_TEXT_TOOLS,
+/// Pick the nudge prompt in pure English (with `native_tools == true` omitting
+/// raw JSON-array syntax).
+pub fn narration_nudge_prompt_for_mode(_language_hint: &str, native_tools: bool) -> &'static str {
+    if native_tools {
+        NARRATION_NUDGE_PROMPT_EN_NATIVE_TOOLS
+    } else {
+        NARRATION_NUDGE_PROMPT_EN_TEXT_TOOLS
     }
 }
 

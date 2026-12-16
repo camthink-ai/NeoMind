@@ -120,7 +120,7 @@ impl Tool for FileWriteTool {
                 "bytes_written": 0,
                 "created": false,
                 "identical": true,
-                "message": "Identical content already on disk — no write needed. You already wrote this exact file in a previous step; move on to the NEXT step. / 该文件内容已完全相同，无需重写，请继续下一步。"
+                "message": "Identical content already on disk — no write needed. You already wrote this exact file in a previous step; move on to the NEXT step."
             });
             apply_shell_path_hint(self.validator.data_dir(), &resolved, &mut payload);
             return Ok(ToolOutput::success(payload));

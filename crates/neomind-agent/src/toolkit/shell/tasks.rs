@@ -375,6 +375,10 @@ struct TaskEntry {
 impl TaskEntry {
     fn snapshot(&self) -> BackgroundTaskSnapshot {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.snapshot_with_state(&st)
+    }
+
+    fn snapshot_with_state(&self, st: &TaskState) -> BackgroundTaskSnapshot {
         let elapsed_ms = if st.status.is_terminal() {
             st.elapsed_ms
         } else {
@@ -1697,7 +1701,30 @@ impl SessionTaskManager {
 
     /// Atomically drain finished non-manually-stopped tasks for idle auto-wake (Path B).
     pub fn drain_unconsumed_completions(&self, session_id: &str) -> Vec<CompletedTaskNotification> {
-        self.drain_completions_inner(session_id, false)
+        self.drain_completions_inner(session_id, false).0
+    }
+
+    /// Atomically drain finished non-manually-stopped tasks AND capture the
+    /// currently still-running sibling task IDs in the same per-entry lock pass so
+    /// concurrent completions between draining and prompt construction cannot slip
+    /// through undetected or appear in both lists.
+    pub fn drain_unconsumed_completions_with_running(
+        &self,
+        session_id: &str,
+    ) -> (Vec<CompletedTaskNotification>, Vec<String>) {
+        let (drained, running) = self.drain_completions_inner(session_id, false);
+        let running_ids = running.into_iter().map(|s| s.id).collect();
+        (drained, running_ids)
+    }
+
+    /// Atomically drain finished tasks (optionally including user-stopped notices)
+    /// AND return snapshots of currently still-running tasks in the same per-entry lock pass.
+    pub fn drain_completions_with_running_snapshots(
+        &self,
+        session_id: &str,
+        include_user_stops: bool,
+    ) -> (Vec<CompletedTaskNotification>, Vec<BackgroundTaskSnapshot>) {
+        self.drain_completions_inner(session_id, include_user_stops)
     }
 
     /// Atomically drain finished tasks plus any manually stopped notifications
@@ -1706,14 +1733,14 @@ impl SessionTaskManager {
         &self,
         session_id: &str,
     ) -> Vec<CompletedTaskNotification> {
-        self.drain_completions_inner(session_id, true)
+        self.drain_completions_inner(session_id, true).0
     }
 
     fn drain_completions_inner(
         &self,
         session_id: &str,
         include_user_stops: bool,
-    ) -> Vec<CompletedTaskNotification> {
+    ) -> (Vec<CompletedTaskNotification>, Vec<BackgroundTaskSnapshot>) {
         let entries: Vec<Arc<TaskEntry>> = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner
@@ -1725,26 +1752,29 @@ impl SessionTaskManager {
         };
 
         let mut drained = Vec::new();
+        let mut running = Vec::new();
         for entry in entries {
             let take = {
                 let mut st = entry.state.lock().unwrap_or_else(|e| e.into_inner());
-                let normal_ready =
-                    st.status.is_terminal() && !st.manually_stopped && st.unnotified_completion;
-                let user_stop_ready = include_user_stops
-                    && st.status.is_terminal()
-                    && st.notify_stop_on_next_user_turn;
-                if normal_ready || user_stop_ready {
-                    st.unnotified_completion = false;
-                    st.notify_stop_on_next_user_turn = false;
-                    st.consumed_by_llm = true;
-                    Some((
-                        st.status.as_str().to_string(),
-                        st.status.exit_code(),
-                        st.elapsed_ms,
-                        st.pending_requeue.take(),
-                    ))
-                } else {
+                if !st.status.is_terminal() {
+                    running.push(entry.snapshot_with_state(&st));
                     None
+                } else {
+                    let normal_ready = !st.manually_stopped && st.unnotified_completion;
+                    let user_stop_ready = include_user_stops && st.notify_stop_on_next_user_turn;
+                    if normal_ready || user_stop_ready {
+                        st.unnotified_completion = false;
+                        st.notify_stop_on_next_user_turn = false;
+                        st.consumed_by_llm = true;
+                        Some((
+                            st.status.as_str().to_string(),
+                            st.status.exit_code(),
+                            st.elapsed_ms,
+                            st.pending_requeue.take(),
+                        ))
+                    } else {
+                        None
+                    }
                 }
             };
 
@@ -1781,6 +1811,18 @@ impl SessionTaskManager {
                 Self::compact_if_terminal_and_consumed(&entry);
             }
         }
+        running.sort_by(|a, b| {
+            (
+                a.started_at_ms,
+                parse_task_seq_number(&a.id).unwrap_or(u32::MAX),
+                a.id.as_str(),
+            )
+                .cmp(&(
+                    b.started_at_ms,
+                    parse_task_seq_number(&b.id).unwrap_or(u32::MAX),
+                    b.id.as_str(),
+                ))
+        });
         drained.sort_by(|a, b| {
             (
                 parse_task_seq_number(&a.id).unwrap_or(u32::MAX),
@@ -1791,7 +1833,7 @@ impl SessionTaskManager {
                     b.id.as_str(),
                 ))
         });
-        drained
+        (drained, running)
     }
 
     /// Return task IDs of currently unconsumed completions for `session_id` without draining them.
@@ -3243,5 +3285,99 @@ mod tests {
             .expect("orphan must exit after SIGKILL")
             .unwrap();
         assert!(!status.success());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn drain_completions_with_running_is_disjoint_and_deterministic() {
+        let tm =
+            SessionTaskManager::with_timeouts(Duration::from_millis(20), Duration::from_secs(10));
+
+        // t1: fast exit (completed)
+        let mut cmd1 = tokio::process::Command::new("/bin/sh");
+        cmd1.arg("-c").arg("echo T1_DONE");
+        cmd1.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd1.process_group(0);
+        let mut c1 = cmd1.spawn().unwrap();
+        let o1 = Arc::new(Mutex::new(ByteRing::new(STDOUT_RING_BYTES)));
+        let e1 = Arc::new(Mutex::new(ByteRing::new(STDERR_RING_BYTES)));
+        let oh1 = spawn_test_reader(c1.stdout.take(), Arc::clone(&o1));
+        let eh1 = spawn_test_reader(c1.stderr.take(), Arc::clone(&e1));
+        let _ = tm.adopt_running_process(
+            "s-disjoint",
+            "echo T1_DONE".to_string(),
+            c1,
+            o1,
+            e1,
+            Some(oh1),
+            Some(eh1),
+            Instant::now(),
+            1000,
+            Duration::from_secs(10),
+        );
+
+        // t2: long running (still running)
+        let mut cmd2 = tokio::process::Command::new("/bin/sh");
+        cmd2.arg("-c").arg("sleep 30");
+        cmd2.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd2.process_group(0);
+        let mut c2 = cmd2.spawn().unwrap();
+        let o2 = Arc::new(Mutex::new(ByteRing::new(STDOUT_RING_BYTES)));
+        let e2 = Arc::new(Mutex::new(ByteRing::new(STDERR_RING_BYTES)));
+        let oh2 = spawn_test_reader(c2.stdout.take(), Arc::clone(&o2));
+        let eh2 = spawn_test_reader(c2.stderr.take(), Arc::clone(&e2));
+        let _ = tm.adopt_running_process(
+            "s-disjoint",
+            "sleep 30".to_string(),
+            c2,
+            o2,
+            e2,
+            Some(oh2),
+            Some(eh2),
+            Instant::now(),
+            2000,
+            Duration::from_secs(10),
+        );
+
+        // t3: manually stopped before drain
+        let mut cmd3 = tokio::process::Command::new("/bin/sh");
+        cmd3.arg("-c").arg("sleep 30");
+        cmd3.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd3.process_group(0);
+        let mut c3 = cmd3.spawn().unwrap();
+        let o3 = Arc::new(Mutex::new(ByteRing::new(STDOUT_RING_BYTES)));
+        let e3 = Arc::new(Mutex::new(ByteRing::new(STDERR_RING_BYTES)));
+        let oh3 = spawn_test_reader(c3.stdout.take(), Arc::clone(&o3));
+        let eh3 = spawn_test_reader(c3.stderr.take(), Arc::clone(&e3));
+        let _ = tm.adopt_running_process(
+            "s-disjoint",
+            "sleep 30b".to_string(),
+            c3,
+            o3,
+            e3,
+            Some(oh3),
+            Some(eh3),
+            Instant::now(),
+            3000,
+            Duration::from_secs(10),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !tm.has_unconsumed_completions("s-disjoint") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = tm.stop_from_user("s-disjoint", "t3").await;
+
+        let (drained, running_ids) = tm.drain_unconsumed_completions_with_running("s-disjoint");
+        let drained_ids: Vec<&str> = drained.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(drained_ids, vec!["t1"]);
+        assert_eq!(running_ids, vec!["t2".to_string()]);
+        assert!(
+            !running_ids
+                .iter()
+                .any(|id| drained_ids.contains(&id.as_str()))
+        );
+
+        tm.stop_all().await;
     }
 }

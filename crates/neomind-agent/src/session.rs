@@ -2911,7 +2911,9 @@ Assistant: {ar}\n"
             }
             return Ok(None);
         }
-        let completed = self.task_manager.drain_unconsumed_completions(session_id);
+        let (completed, running_ids) = self
+            .task_manager
+            .drain_unconsumed_completions_with_running(session_id);
         if completed.is_empty() {
             self.task_manager.refund_auto_wake_budget(session_id);
             return Ok(None);
@@ -2929,7 +2931,8 @@ Assistant: {ar}\n"
         // so reconnect polling immediately sees an active auto-continuation turn.
         let created_pending = if matches!(self.store.get_pending_stream(session_id), Ok(None)) {
             let pending =
-                neomind_storage::PendingStreamState::new(session_id.to_string(), String::new());
+                neomind_storage::PendingStreamState::new(session_id.to_string(), String::new())
+                    .with_auto_continue(true);
             self.store.save_pending_stream(&pending).is_ok()
         } else {
             false
@@ -2940,6 +2943,7 @@ Assistant: {ar}\n"
         let stream = match agent
             .continue_background_tasks_stream_events(
                 completed,
+                running_ids,
                 conversation_summary,
                 summary_up_to_index,
                 safeguards,
@@ -6498,7 +6502,8 @@ mod on_demand_memory_tests {
                 }
             })
         };
-        let _ = tm.adopt_running_process(
+        tm.enable_session_handoff(&session_id);
+        let adopted = tm.adopt_running_process(
             &session_id,
             "echo auto-wake-ok".to_string(),
             child,
@@ -6509,6 +6514,13 @@ mod on_demand_memory_tests {
             std::time::Instant::now(),
             0,
             std::time::Duration::from_secs(5),
+        );
+        assert!(
+            matches!(
+                adopted,
+                crate::toolkit::shell::tasks::AdoptOutcome::Adopted(_)
+            ),
+            "expected task adoption to succeed once session handoff is enabled"
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while !tm.has_unconsumed_completions(&session_id) && std::time::Instant::now() < deadline {

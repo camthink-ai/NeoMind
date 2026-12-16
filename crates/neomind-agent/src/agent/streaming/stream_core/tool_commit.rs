@@ -50,6 +50,15 @@ pub(super) fn run_tool_commit<'a>(
                 let mut round_edited_paths: Vec<String> = Vec::new();
                 let mut round_had_shell_success = false;
                 let mut round_had_shell_failure = false;
+                let round_had_task_stop = tool_results_executed.iter().any(|(_, name, exec)| {
+                    let real_name = crate::tools::resolve_tool_name(name);
+                    super::tool_batch::is_task_stop_call(&real_name, &exec.arguments)
+                        && exec
+                            .result
+                            .as_ref()
+                            .is_ok_and(|out| crate::toolkit::tool::effective_success(&real_name, out))
+                });
+                let mut round_had_fresh_bg_handoff = false;
                 let mut this_round_success_sigs: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
                 for (idx, name, execution) in tool_results_executed {
@@ -82,7 +91,7 @@ pub(super) fn run_tool_commit<'a>(
                         yield PhaseItem::Event(AgentEvent::tool_call_start_round(
                             &name,
                             exec_arguments.clone(),
-                            rt.tool_iteration_count + 1,
+                            rt.display_round(),
                         ));
                     }
 
@@ -91,11 +100,23 @@ pub(super) fn run_tool_commit<'a>(
                         Ok(out) if out.data.get("_operation_resume").and_then(|v| v.as_bool()) == Some(true)
                             || out.data.get("_not_reexecuted").and_then(|v| v.as_bool()) == Some(true)
                     );
+                    let is_bg_task_action =
+                        super::loop_guards::is_background_task_action(&real_name, &exec_arguments);
                     let is_background_handoff = real_name == "shell"
+                        && !is_bg_task_action
                         && matches!(
                             &execution.result,
                             Ok(out) if out.data.get("background").and_then(|v| v.as_bool()) == Some(true)
                         );
+                    let is_already_running_bg = is_background_handoff
+                        && matches!(
+                            &execution.result,
+                            Ok(out) if out.data.get("already_running").and_then(|v| v.as_bool()) == Some(true)
+                        );
+                    let is_fresh_bg_handoff = is_background_handoff && !is_already_running_bg;
+                    if is_fresh_bg_handoff {
+                        round_had_fresh_bg_handoff = true;
+                    }
 
                     // Mutation-flavored SHELL commands that effectively
                     // SUCCEEDED this turn (and were actually executed, not
@@ -310,11 +331,12 @@ pub(super) fn run_tool_commit<'a>(
                     // Duplicate-call advisory (read-only layer, canonical fingerprint):
                     // non-reusable tool, identical canonical signature, succeeded LAST
                     // round. Tag the result value; execution already happened.
-                    let is_bg_task_action =
-                        super::loop_guards::is_background_task_action(&real_name, &exec_arguments);
-                    let was_dup = !REUSABLE_TOOLS.contains(&real_name.as_str())
-                        && !is_bg_task_action
-                        && rt.last_round_success_sigs.contains(&canonical_sig);
+                    let skip_dup_check = REUSABLE_TOOLS.contains(&real_name.as_str())
+                        || is_bg_task_action
+                        || is_fresh_bg_handoff
+                        || (round_had_task_stop && real_name == "shell");
+                    let was_dup =
+                        !skip_dup_check && rt.last_round_success_sigs.contains(&canonical_sig);
 
                     let outcome = match &execution.result {
                         Ok(output) => serde_json::json!({
@@ -323,6 +345,13 @@ pub(super) fn run_tool_commit<'a>(
                             "error": output.error,
                         }).to_string(),
                         Err(error) => error.to_string(),
+                    };
+                    let progress_outcome = if is_already_running_bg
+                        && let Ok(output) = &execution.result
+                    {
+                        super::loop_guards::already_running_progress_outcome(&output.data)
+                    } else {
+                        outcome
                     };
                     let succeeded = execution.result.as_ref().is_ok_and(|output|
                         crate::toolkit::tool::effective_success(
@@ -471,7 +500,7 @@ pub(super) fn run_tool_commit<'a>(
                             let progress_key = if real_name == "shell" && super::super::dedup::command_similarity_key(command) == "system info" {
                                 "host_system_info".to_string()
                             } else {
-                                format!("{}|{}", canonical_sig, outcome)
+                                format!("{}|{}", canonical_sig, progress_outcome)
                             };
                             round_other_progress |= rt.seen_non_skill_outcomes.insert(progress_key);
                             if !resumed && !is_background_handoff {
@@ -490,11 +519,14 @@ pub(super) fn run_tool_commit<'a>(
                     if is_new_call && image_failure.is_none() {
                         rt.round_new_calls += 1;
                     }
-                    round_progress_results.push(image_failure.unwrap_or((canonical_sig.clone(), outcome)));
+                    round_progress_results.push(image_failure.unwrap_or((canonical_sig.clone(), progress_outcome)));
 
                     match execution.result {
                         Ok(output) => {
-                            if crate::toolkit::tool::effective_success(&real_name, &output) {
+                            if !is_already_running_bg
+                                && !is_fresh_bg_handoff
+                                && crate::toolkit::tool::effective_success(&real_name, &output)
+                            {
                                 this_round_success_sigs.insert(canonical_sig.clone());
                             }
                             let mut result_value = output.prompt_value();
@@ -555,7 +587,7 @@ pub(super) fn run_tool_commit<'a>(
                                 }
                             if was_dup {
                                 let advisory = serde_json::json!(
-                                    "you made this EXACT call (same tool + arguments) last round and it already succeeded — if you are verifying a change, state what changed; otherwise do NOT repeat it again / 你上一轮已做过完全相同的调用且已成功；若在验证改动请说明差异，否则不要重复"
+                                    "you made this EXACT call (same tool + arguments) last round and it already succeeded — if you are verifying a change, state what changed; otherwise do NOT repeat it again"
                                 );
                                 if let Some(obj) = result_value.as_object_mut() {
                                     obj.insert("_duplicate".into(), advisory);
@@ -625,19 +657,20 @@ pub(super) fn run_tool_commit<'a>(
                                 serde_json::from_str::<serde_json::Value>(&slimmed_str)
                             })
                             .unwrap_or_else(|_| result_value.clone());
+                            let display_round = rt.display_round();
                             tool_calls_with_results.push(ToolCall {
                                 name: name.clone(),
                                 id: execution.call_id.clone(),
                                 arguments: exec_arguments,
                                 result: Some(stored_result),
-                                round: Some(rt.tool_iteration_count + 1),
+                                round: Some(display_round),
                             });
 
                             yield PhaseItem::Event(AgentEvent::tool_call_end_with_id(
                                 &name,
                                 &display_str,
                                 succeeded,
-                                rt.tool_iteration_count + 1,
+                                display_round,
                                 (!execution.call_id.is_empty()).then(|| execution.call_id.clone()),
                                 Some(execution.duration_ms),
                             ));
@@ -656,19 +689,20 @@ pub(super) fn run_tool_commit<'a>(
                             }
                             let error_value = serde_json::json!({"error": error_msg});
 
+                            let display_round = rt.display_round();
                             tool_calls_with_results.push(ToolCall {
                                 name: name.clone(),
                                 id: execution.call_id.clone(),
                                 arguments: exec_arguments,
                                 result: Some(error_value.clone()),
-                                round: Some(rt.tool_iteration_count + 1),
+                                round: Some(display_round),
                             });
 
                             yield PhaseItem::Event(AgentEvent::tool_call_end_with_id(
                                 &name,
                                 &error_msg,
                                 false,
-                                rt.tool_iteration_count + 1,
+                                display_round,
                                 (!execution.call_id.is_empty()).then(|| execution.call_id.clone()),
                                 Some(execution.duration_ms),
                             ));
@@ -732,6 +766,7 @@ pub(super) fn run_tool_commit<'a>(
                 // never force-aborts (by-design; hard brakes are for scheduled
                 // agents only). Fires at streak 4 and every +4 after that.
                 if shell_ran_this_round
+                    && (round_has_errors || round_had_task_stop || !round_had_fresh_bg_handoff)
                     && let Some((key, streak)) =
                         failing_or_similar_shell_streak(&rt.recently_executed_commands, round_has_errors)
                     {
@@ -1002,10 +1037,10 @@ pub(super) fn run_tool_commit<'a>(
 
                 // If we should continue the ReAct loop, save round state and loop back
                 if !force_summary {
+                    let round_num = rt.display_round() as u32;
                     rt.tool_iteration_count += 1;
 
                     // Save per-round thinking and content for persistence
-                    let round_num = rt.tool_iteration_count as u32;
                     if !rt.thinking_content.is_empty() {
                         rt.round_thinking_map.insert(round_num, rt.thinking_content.clone());
                         rt.all_rounds_thinking.push_str(&rt.thinking_content);

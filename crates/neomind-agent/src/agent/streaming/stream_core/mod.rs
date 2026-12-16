@@ -27,7 +27,6 @@ mod turn_prep;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use loop_guards::resolve_session_prefers_chinese;
 pub(super) use turn_prep::{
     build_turn_context_and_sync_task_state, prepare_turn_history_and_budget,
 };
@@ -77,6 +76,11 @@ pub struct StreamSafeguards {
     /// Optional interrupt signal - when set, stream should stop gracefully
     /// This allows users to interrupt long thinking processes
     pub interrupt_signal: Option<tokio::sync::watch::Receiver<bool>>,
+
+    /// True when the outer runner initiated this stream with a synthetic
+    /// continuation prompt (e.g. idle background-task auto-resume) rather than
+    /// a real user turn message.
+    pub synthetic_continuation: bool,
 }
 
 impl Default for StreamSafeguards {
@@ -108,6 +112,8 @@ impl Default for StreamSafeguards {
 
             // No interrupt signal by default
             interrupt_signal: None,
+
+            synthetic_continuation: false,
         }
     }
 }
@@ -117,6 +123,13 @@ impl StreamSafeguards {
     /// Returns a sender that can be used to trigger the interrupt
     pub fn with_interrupt_signal(mut self, rx: tokio::sync::watch::Receiver<bool>) -> Self {
         self.interrupt_signal = Some(rx);
+        self
+    }
+
+    /// Mark this stream as a synthetic continuation turn so session language
+    /// heuristics read prior user history rather than the synthetic prompt.
+    pub fn with_synthetic_continuation(mut self, enabled: bool) -> Self {
+        self.synthetic_continuation = enabled;
         self
     }
 }
@@ -134,9 +147,26 @@ pub(super) type AgentEventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>
 /// multi-round ReAct loop, two-layer gating, PreparedInvoke host context,
 /// single-copy skill tracking, exploration budget, bounded foreshadow continue,
 /// and tool-free empty-reply recovery are shared.
+pub(super) fn resolve_effective_user_message(
+    synthetic_continuation: bool,
+    user_message: &str,
+    memory: &[crate::agent::types::AgentMessage],
+) -> String {
+    if synthetic_continuation {
+        memory
+            .iter()
+            .rev()
+            .find(|m| m.role == "user" && !m.content.trim().is_empty())
+            .map(|m| m.content.to_string())
+            .unwrap_or_default()
+    } else {
+        user_message.to_string()
+    }
+}
+
 pub(super) enum InitialStreamMode {
     Text {
-        intent_event: AgentEvent,
+        intent_event: Option<AgentEvent>,
         plan_steps: Vec<(&'static str, &'static str)>,
     },
     Multimodal {
@@ -178,10 +208,21 @@ pub async fn process_stream_events_with_safeguards(
     // survives on AgentInternalState (accept already applied directives).
     super::super::task_continuity::begin_user_turn_clear_transient_skills(&llm_interface).await;
     let user_message = user_message.to_string();
+    // On synthetic background-task auto-continuation turns, `user_message` is a
+    // harness-generated English trigger ("while t2 is still running..."). Keep
+    // that trigger only for the Round 1 prompt/token budget, while routing intent,
+    // Tool Graph, Gate 3, guards, and Round 2+ `Original user request:` through
+    // the latest real user turn from memory.
+    let effective_user_message = if safeguards.synthetic_continuation {
+        let st = internal_state.read().await;
+        resolve_effective_user_message(true, &user_message, &st.memory)
+    } else {
+        user_message.clone()
+    };
     let (turn_context, continuation_note) = build_turn_context_and_sync_task_state(
         &llm_interface,
         &internal_state,
-        &user_message,
+        &effective_user_message,
         conversation_summary.clone(),
         summary_up_to_index,
         call_site_turn,
@@ -189,51 +230,58 @@ pub async fn process_stream_events_with_safeguards(
     .await;
 
     // === INTENT RECOGNITION: Understand user intent before LLM call ===
-    let classifier = IntentClassifier::default();
-    let intent_result = classifier.classify(&user_message);
+    let (intent_event, plan_steps) = if safeguards.synthetic_continuation {
+        (None, Vec::new())
+    } else {
+        let classifier = IntentClassifier::default();
+        let intent_result = classifier.classify(&effective_user_message);
 
-    tracing::info!(
-        "Intent recognized: category={:?}, confidence={:.2}, keywords={:?}",
-        intent_result.category,
-        intent_result.confidence,
-        intent_result.keywords
-    );
+        tracing::info!(
+            "Intent recognized: category={:?}, confidence={:.2}, keywords={:?}",
+            intent_result.category,
+            intent_result.confidence,
+            intent_result.keywords
+        );
 
-    let intent_event = AgentEvent::intent(
-        format!("{:?}", intent_result.category),
-        intent_result.category.display_name(),
-        intent_result.confidence,
-        intent_result.keywords.clone(),
-    );
+        let intent_event = AgentEvent::intent(
+            format!("{:?}", intent_result.category),
+            intent_result.category.display_name(),
+            intent_result.confidence,
+            intent_result.keywords.clone(),
+        );
 
-    let plan_steps = match intent_result.category {
-        IntentCategory::Device => vec![
-            ("识别用户查询意图", "Intent"),
-            ("获取设备列表", "Execution"),
-            ("返回设备信息", "Response"),
-        ],
-        IntentCategory::Rule => vec![
-            ("识别规则查询意图", "Intent"),
-            ("获取规则列表", "Execution"),
-            ("返回规则信息", "Response"),
-        ],
-        IntentCategory::Data => vec![
-            ("识别数据查询意图", "Intent"),
-            ("查询设备数据", "Execution"),
-            ("返回数据结果", "Response"),
-        ],
-        IntentCategory::Alert => vec![
-            ("识别告警查询意图", "Intent"),
-            ("获取告警列表", "Execution"),
-            ("返回告警信息", "Response"),
-        ],
-        IntentCategory::System => vec![
-            ("识别系统状态意图", "Intent"),
-            ("获取系统信息", "Execution"),
-            ("返回系统状态", "Response"),
-        ],
-        IntentCategory::Help => vec![("识别帮助请求意图", "Intent"), ("提供使用说明", "Response")],
-        IntentCategory::General => vec![("理解用户问题", "Intent"), ("生成回复", "Response")],
+        let plan_steps = match intent_result.category {
+            IntentCategory::Device => vec![
+                ("识别用户查询意图", "Intent"),
+                ("获取设备列表", "Execution"),
+                ("返回设备信息", "Response"),
+            ],
+            IntentCategory::Rule => vec![
+                ("识别规则查询意图", "Intent"),
+                ("获取规则列表", "Execution"),
+                ("返回规则信息", "Response"),
+            ],
+            IntentCategory::Data => vec![
+                ("识别数据查询意图", "Intent"),
+                ("查询设备数据", "Execution"),
+                ("返回数据结果", "Response"),
+            ],
+            IntentCategory::Alert => vec![
+                ("识别告警查询意图", "Intent"),
+                ("获取告警列表", "Execution"),
+                ("返回告警信息", "Response"),
+            ],
+            IntentCategory::System => vec![
+                ("识别系统状态意图", "Intent"),
+                ("获取系统信息", "Execution"),
+                ("返回系统状态", "Response"),
+            ],
+            IntentCategory::Help => {
+                vec![("识别帮助请求意图", "Intent"), ("提供使用说明", "Response")]
+            }
+            IntentCategory::General => vec![("理解用户问题", "Intent"), ("生成回复", "Response")],
+        };
+        (Some(intent_event), plan_steps)
     };
 
     let PreparedTurn {
@@ -263,21 +311,28 @@ pub async fn process_stream_events_with_safeguards(
     tracing::info!("Thinking control: respecting user/instance thinking_enabled setting directly");
 
     let tool_graph_on = crate::tool_graph::is_enabled();
-    let intent_tier = crate::tool_graph::classify_intent_tier(&user_message, false);
-    let stream_result =
-        if tool_graph_on && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory {
-            tracing::info!(
-                ?intent_tier,
-                "Tool Graph T0 gate: withholding tools per explicit user opt-out"
-            );
-            llm_interface
-                .chat_stream_without_tools(&user_message, &history_for_llm)
-                .await
+    let intent_tier =
+        if safeguards.synthetic_continuation && effective_user_message.trim().is_empty() {
+            crate::tool_graph::IntentTier::T1ReadOnlyTriage
         } else {
-            llm_interface
-                .chat_stream_with_history(&user_message, &history_for_llm)
-                .await
+            crate::tool_graph::classify_intent_tier(&effective_user_message, false)
         };
+    let stream_result = if !safeguards.synthetic_continuation
+        && tool_graph_on
+        && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory
+    {
+        tracing::info!(
+            ?intent_tier,
+            "Tool Graph T0 gate: withholding tools per explicit user opt-out"
+        );
+        llm_interface
+            .chat_stream_without_tools(&user_message, &history_for_llm)
+            .await
+    } else {
+        llm_interface
+            .chat_stream_with_history(&user_message, &history_for_llm)
+            .await
+    };
 
     let stream = stream_result.map_err(|e| NeoMindError::Llm(e.to_string()))?;
 
@@ -285,7 +340,7 @@ pub async fn process_stream_events_with_safeguards(
         llm_interface,
         internal_state,
         tools,
-        user_message,
+        effective_user_message,
         stream,
         safeguards,
         turn_context,

@@ -224,6 +224,28 @@ impl ShellTool {
         }
     }
 
+    /// Atomically drain completed background task notifications AND capture currently
+    /// running background task snapshots for the session in one pass.
+    pub fn drain_completed_and_list_running_background_tasks(
+        &self,
+    ) -> (
+        Vec<tasks::CompletedTaskNotification>,
+        Vec<tasks::BackgroundTaskSnapshot>,
+    ) {
+        match (self.task_manager(), self.session_id()) {
+            (Some(tm), Some(sid)) => tm.drain_completions_with_running_snapshots(sid, true),
+            _ => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// True if this session has unconsumed completed background task notifications waiting.
+    pub fn has_unconsumed_completed_background_tasks(&self) -> bool {
+        match (self.task_manager(), self.session_id()) {
+            (Some(tm), Some(sid)) => tm.has_unconsumed_completions(sid),
+            _ => false,
+        }
+    }
+
     /// List currently running background tasks for this chat session.
     pub fn list_running_background_tasks(&self) -> Vec<tasks::BackgroundTaskSnapshot> {
         match (self.task_manager(), self.session_id()) {
@@ -251,18 +273,9 @@ impl ShellTool {
             .map(|(tm, sid)| tm.list_active_task_ids(sid))
             .unwrap_or_default();
 
-        if is_literal_task_param_misuse(trimmed) {
-            let parsed_id = trimmed
-                .split(|c: char| {
-                    c.is_whitespace() || matches!(c, '=' | ':' | '(' | ')' | ',' | '"' | '\'')
-                })
-                .find_map(parse_task_id_token);
-            let parsed_action = trimmed
-                .split(|c: char| {
-                    c.is_whitespace() || matches!(c, '=' | ':' | '(' | ')' | ',' | '"' | '\'')
-                })
-                .find_map(parse_task_action_token)
-                .unwrap_or("status");
+        if let Some((parsed_id, parsed_action, is_literal)) =
+            parse_shell_task_command_syntax(trimmed)
+        {
             if let (Some(tid), Some((tm, sid))) = (parsed_id.as_ref(), tm_sid.as_ref())
                 && tm.has_task(sid, tid)
             {
@@ -271,53 +284,19 @@ impl ShellTool {
                     action: parsed_action,
                 });
             }
-            let example_id = active_ids.first().map(String::as_str).unwrap_or("t1");
-            let active_hint = if active_ids.is_empty() {
-                String::new()
-            } else {
-                format!(" Active background tasks: {}.", active_ids.join(", "))
-            };
-            return Some(TaskCommandMisuse::RejectInvalid(format!(
-                "`{trimmed}` is a background-task field/syntax, not a shell command.{active_hint} Use the dedicated `task` tool with JSON arguments e.g. {{\"action\": \"status\", \"task_id\": \"{example_id}\"}} (or \"wait\" with optional \"until\", \"stop\", \"list\") — or simply finish your reply to resume automatically when background tasks finish."
-            )));
-        }
-
-        let (tm, sid) = tm_sid?;
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        match tokens.as_slice() {
-            [only] => {
-                let tid = parse_exact_task_id_token(only)?;
-                tm.has_task(sid, &tid)
-                    .then_some(TaskCommandMisuse::Dispatch {
-                        task_id: tid,
-                        action: "status",
-                    })
+            if is_literal {
+                let example_id = active_ids.first().map(String::as_str).unwrap_or("t1");
+                let active_hint = if active_ids.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Active background tasks: {}.", active_ids.join(", "))
+                };
+                return Some(TaskCommandMisuse::RejectInvalid(format!(
+                    "`{trimmed}` is a background-task field/syntax, not a shell command.{active_hint} Use the dedicated `task` tool with JSON arguments e.g. {{\"action\": \"status\", \"task_id\": \"{example_id}\"}} (or \"wait\" with optional \"until\", \"stop\", \"list\") — or simply finish your reply to resume automatically when background tasks finish."
+                )));
             }
-            [first, second] => {
-                if let (Some(action), Some(tid)) = (
-                    parse_task_action_token(first),
-                    parse_exact_task_id_token(second),
-                ) && tm.has_task(sid, &tid)
-                {
-                    return Some(TaskCommandMisuse::Dispatch {
-                        task_id: tid,
-                        action,
-                    });
-                }
-                if let (Some(tid), Some(action)) = (
-                    parse_exact_task_id_token(first),
-                    parse_task_action_token(second),
-                ) && tm.has_task(sid, &tid)
-                {
-                    return Some(TaskCommandMisuse::Dispatch {
-                        task_id: tid,
-                        action,
-                    });
-                }
-                None
-            }
-            _ => None,
         }
+        None
     }
 
     /// Create an isolated `ShellTool` for a single chat session with fresh
@@ -443,38 +422,38 @@ impl Tool for ShellTool {
         // (easy-to-miss list, GUI guard) stays out — discoverable via
         // `neomind <domain> <action> --help` or the skill tool.
         #[cfg(target_os = "macos")]
-        static SLIM: &str = r#"PRIMARY tool for NeoMind `neomind` CLI (JSON default; omit `--json`) + host shell (macOS/zsh BSD: ifconfig/netstat/scutil/lsof; not ip/ss/free/systemctl).
+        static SLIM: &str = r#"PRIMARY tool: `neomind` CLI (JSON default; omit `--json`) + host shell (macOS/zsh: ifconfig/netstat/scutil/lsof, not ip/ss/free/systemctl).
 
 Quick reference (`neomind <domain> --help` or `skill`):
-- Read: `<domain> get <ID>` / `<domain> list` (positional ID, never `--id`).
+- Read: `<domain> get <ID>` | `list` (positional ID, never `--id`).
 - Control/writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
 - Extensions: `extension list`, `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>`.
-- NEVER guess IDs, metrics, or subcommands — read before write when missing or stale.
-- COMPLETE THE FULL FLOW and verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
-- Long-running scripts or temporary services needed within this conversation: run directly (do NOT use `nohup`/`&`); commands exceeding the handoff window automatically move to managed background tasks controllable via `task` (default 300s hard TTL, or up to 600s when `timeout` is explicitly passed)."#;
+- NEVER guess IDs/metrics/subcommands — read before write.
+- COMPLETE THE FULL FLOW & verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
+- Images: pass `/api/images/<f>` to `vision`/`extension invoke` `params` (`$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
+- Long-running commands: run directly (no `nohup`/`&`); slow runs move to background tasks (`task` tool)."#;
         #[cfg(target_os = "windows")]
-        static SLIM: &str = r#"PRIMARY tool for NeoMind `neomind` CLI (JSON default; omit `--json`) + host shell (Windows).
+        static SLIM: &str = r#"PRIMARY tool: `neomind` CLI (JSON default; omit `--json`) + host shell (Windows).
 
 Quick reference (`neomind <domain> --help` or `skill`):
-- Read: `<domain> get <ID>` / `<domain> list` (positional ID, never `--id`).
+- Read: `<domain> get <ID>` | `list` (positional ID, never `--id`).
 - Control/writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
 - Extensions: `extension list`, `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>`.
-- NEVER guess IDs, metrics, or subcommands — read before write when missing or stale.
-- COMPLETE THE FULL FLOW and verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
-- Long-running scripts or temporary services needed within this conversation: run directly; commands exceeding the handoff window automatically move to managed background tasks controllable via `task` (default 300s hard TTL, or up to 600s when `timeout` is explicitly passed)."#;
+- NEVER guess IDs/metrics/subcommands — read before write.
+- COMPLETE THE FULL FLOW & verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
+- Images: pass `/api/images/<f>` to `vision`/`extension invoke` `params` (`$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
+- Long-running commands: run directly; slow runs move to background tasks (`task` tool)."#;
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        static SLIM: &str = r#"PRIMARY tool for NeoMind `neomind` CLI (JSON default; omit `--json`) + host shell (Linux).
+        static SLIM: &str = r#"PRIMARY tool: `neomind` CLI (JSON default; omit `--json`) + host shell (Linux).
 
 Quick reference (`neomind <domain> --help` or `skill`):
-- Read: `<domain> get <ID>` / `<domain> list` (positional ID, never `--id`).
+- Read: `<domain> get <ID>` | `list` (positional ID, never `--id`).
 - Control/writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
 - Extensions: `extension list`, `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>`.
-- NEVER guess IDs, metrics, or subcommands — read before write when missing or stale.
-- COMPLETE THE FULL FLOW and verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
-- Long-running scripts or temporary services needed within this conversation: run directly (do NOT use `nohup`/`&`); commands exceeding the handoff window automatically move to managed background tasks controllable via `task` (default 300s hard TTL, or up to 600s when `timeout` is explicitly passed)."#;
+- NEVER guess IDs/metrics/subcommands — read before write.
+- COMPLETE THE FULL FLOW & verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
+- Images: pass `/api/images/<f>` to `vision`/`extension invoke` `params` (`$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
+- Long-running commands: run directly (no `nohup`/`&`); slow runs move to background tasks (`task` tool)."#;
         SLIM
     }
 
@@ -482,14 +461,14 @@ Quick reference (`neomind <domain> --help` or `skill`):
         let props = serde_json::json!({
             "command": {
                 "type": "string",
-                "description": "Command to run. neomind runs in-process (no pipes/redirects; use built-in filter flags); pipes/redirects work only with native host commands. Pass JSON flags via params below; never put _new_operation inside this command string."
+                "description": "Command to run. neomind runs in-process (no pipes/redirects; use built-in filter flags); pipes/redirects work only with native host commands. Pass JSON via params; never put _new_operation here."
             },
             "params": {
                 "anyOf": [
                     { "type": "object" },
                     { "type": "array" }
                 ],
-                "description": "Structured JSON payload for the command's primary JSON flag (--params/--set/--components/--ids/--body/--input/--config). Do not duplicate the flag in command."
+                "description": "JSON payload for primary JSON flag (--params/--set/--components/--ids/--body/--input/--config); omit flag in command."
             },
             "timeout": {
                 "type": "number",
@@ -641,6 +620,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
                     );
                     let mut result = serde_json::json!({
                         "status": "running",
+                        "completed": false,
                         "background": true,
                         "already_running": true,
                         "task_id": res.snapshot.id,
@@ -651,7 +631,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
                         "exit_code": serde_json::Value::Null,
                         "timed_out": false,
                         "note": format!(
-                            "Task {} is ALREADY running this exact command ({:.1}s). Do NOT re-run it. If you have no other independent work, briefly inform the user and finish this reply now — you will be resumed automatically when {} completes. To inspect, wait for output, or stop early, call `task` with {{\"action\": \"status\"|\"wait\"|\"stop\", \"task_id\": \"{}\"}}.",
+                            "Task {} is ALREADY running this exact command ({:.1}s). Do NOT re-run it. If you have no other independent work, do NOT claim completion or write the full final summary yet — give only a 1–2 sentence status note and finish this reply now to be resumed automatically when {} completes. To inspect, wait for output, or stop early, call `task` with {{\"action\": \"status\"|\"wait\"|\"stop\", \"task_id\": \"{}\"}}.",
                             res.snapshot.id,
                             res.snapshot.elapsed_ms as f64 / 1000.0,
                             res.snapshot.id,
@@ -764,6 +744,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
         if let Some(bg_id) = output.background_task_id {
             let mut result = serde_json::json!({
                 "status": "running",
+                "completed": false,
                 "background": true,
                 "task_id": bg_id,
                 "command": command,
@@ -773,7 +754,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
                 "exit_code": serde_json::Value::Null,
                 "timed_out": false,
                 "note": format!(
-                    "Task {bg_id} is running in background ({:.1}s). Do NOT re-run this command. Check `stdout`/`stderr` above: if this is a long-running service/daemon and you already have the output you need (or need to stop/clean up), call `task` with {{\"action\": \"stop\", \"task_id\": \"{bg_id}\"}}. To wait for exit or a log pattern (`until`), call `task` with {{\"action\": \"wait\", \"task_id\": \"{bg_id}\"}}; otherwise, if it should finish on its own in the background, briefly inform the user and finish this reply now to be resumed automatically when {bg_id} exits.",
+                    "Task {bg_id} is now running in the background ({:.1}s) — it has NOT failed and is NOT a duplicate. Do NOT re-run it. If this is the task you meant to run, stop calling tools now, do NOT claim completion or write the full final summary yet, and reply in 1–2 brief sentences noting {bg_id} is running (the session will resume automatically when {bg_id} exits). Only call `task` with {{\"action\": \"stop\", \"task_id\": \"{bg_id}\"}} if you intentionally need to abort a daemon/service, or {{\"action\": \"wait\", \"task_id\": \"{bg_id}\"}} if you must block for a log pattern (`until`) before continuing.",
                     output.elapsed_ms.unwrap_or(0) as f64 / 1000.0
                 )
             });
@@ -859,6 +840,55 @@ pub(super) fn is_literal_task_param_misuse(command: &str) -> bool {
         || lower.starts_with("task_id:")
         || lower.starts_with("shell(task_id")
         || lower.starts_with("shell (task_id")
+}
+
+pub(crate) fn is_shell_task_stop_misuse(command: &str) -> bool {
+    matches!(
+        parse_shell_task_command_syntax(command.trim()),
+        Some((_, "stop", _))
+    )
+}
+
+pub(crate) fn is_shell_task_command_misuse(command: &str) -> bool {
+    parse_shell_task_command_syntax(command.trim()).is_some()
+}
+
+fn parse_shell_task_command_syntax(trimmed: &str) -> Option<(Option<String>, &'static str, bool)> {
+    if is_literal_task_param_misuse(trimmed) {
+        let parsed_id = trimmed
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, '=' | ':' | '(' | ')' | ',' | '"' | '\'')
+            })
+            .find_map(parse_task_id_token);
+        let parsed_action = trimmed
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, '=' | ':' | '(' | ')' | ',' | '"' | '\'')
+            })
+            .find_map(parse_task_action_token)
+            .unwrap_or("status");
+        return Some((parsed_id, parsed_action, true));
+    }
+
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    match tokens.as_slice() {
+        [only] => parse_exact_task_id_token(only).map(|tid| (Some(tid), "status", false)),
+        [first, second] => {
+            if let (Some(action), Some(tid)) = (
+                parse_task_action_token(first),
+                parse_exact_task_id_token(second),
+            ) {
+                return Some((Some(tid), action, false));
+            }
+            if let (Some(tid), Some(action)) = (
+                parse_exact_task_id_token(first),
+                parse_task_action_token(second),
+            ) {
+                return Some((Some(tid), action, false));
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 fn parse_exact_task_id_token(tok: &str) -> Option<String> {

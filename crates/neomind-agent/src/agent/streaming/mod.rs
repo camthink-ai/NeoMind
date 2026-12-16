@@ -45,7 +45,6 @@ pub use intent::{
     extract_receipt_device_id, extract_send_destinations, extract_user_device_targets,
 };
 pub use result_format::format_tool_results;
-pub(crate) use stream_core::resolve_session_prefers_chinese;
 pub use stream_core::{StreamSafeguards, process_stream_events_with_safeguards};
 pub use stream_multimodal::process_multimodal_stream_events_with_safeguards;
 pub use thinking::cleanup_thinking_content;

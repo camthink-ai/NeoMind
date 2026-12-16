@@ -379,22 +379,12 @@ impl Agent {
     pub async fn continue_background_tasks_stream_events(
         &self,
         completed: Vec<crate::toolkit::shell::CompletedTaskNotification>,
+        running_ids: Vec<String>,
         conversation_summary: Option<String>,
         summary_up_to_index: Option<u64>,
         safeguards: StreamSafeguards,
     ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
         let call_site_turn = self.internal_state.read().await.task_state.turn_count;
-        let prefers_chinese = {
-            let state = self.internal_state.read().await;
-            let recent: Vec<&str> = state
-                .memory
-                .iter()
-                .rev()
-                .filter(|m| m.role == "user")
-                .map(|m| m.content.as_ref())
-                .collect();
-            crate::agent::streaming::resolve_session_prefers_chinese("", &recent)
-        };
 
         self.tools
             .set_memory_session_id(self.session_id.clone())
@@ -414,18 +404,15 @@ impl Agent {
             (prev_len, recorded.events)
         };
 
-        // Keep user_message stdout-free so intent/tier/language heuristics stay clean.
-        let prompt = if prefers_chinese {
-            "后台任务已完成（结果见上方工具消息），请简洁汇总结果或继续下一步。"
-        } else {
-            "Background task(s) finished (see tool results above). Summarize the results concisely or continue with the next step."
-        };
+        // Keep user_message stdout-free and command-free so intent/tier/language heuristics stay clean.
+        let prompt = build_bg_continuation_prompt(&completed, &running_ids);
+        let safeguards = safeguards.with_synthetic_continuation(true);
 
         let inner_stream = match process_stream_events_with_safeguards(
             self.llm_interface.clone(),
             self.internal_state.clone(),
             self.tools.clone(),
-            prompt,
+            &prompt,
             safeguards,
             conversation_summary,
             summary_up_to_index,
@@ -617,5 +604,71 @@ pub(crate) fn build_and_record_background_results(
         task_ids,
         tool_results: round_tool_results,
         any_failed,
+    }
+}
+
+pub(crate) fn build_bg_continuation_prompt(
+    completed: &[crate::toolkit::shell::CompletedTaskNotification],
+    running_ids: &[String],
+) -> String {
+    if running_ids.is_empty() {
+        return "Background task(s) finished (see tool results above). Provide the complete final answer incorporating all results from this turn (or continue with the next step); report any timed-out or failed tasks honestly rather than claiming everything succeeded. Reply in the same language as the user.".to_string();
+    }
+    let done_ids = completed
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let still_ids = running_ids.join(", ");
+    let (be_verb, exit_verb) = if running_ids.len() == 1 {
+        ("is", "exits")
+    } else {
+        ("are", "exit")
+    };
+    format!(
+        "Background task(s) {done_ids} finished (see tool results above), while {still_ids} {be_verb} still running. Act on any failure or follow-up now if needed; otherwise output only a 1–2 sentence progress note in the user's language (do NOT claim overall completion or write the full final summary yet) and wait for auto-resume when {still_ids} {exit_verb}."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_bg_continuation_prompt;
+    use crate::toolkit::shell::CompletedTaskNotification;
+
+    fn sample_completed(id: &str) -> CompletedTaskNotification {
+        CompletedTaskNotification {
+            id: id.to_string(),
+            session_id: "s1".to_string(),
+            command: "bash /secret/script.sh --flag=xyz".to_string(),
+            status: "completed".to_string(),
+            exit_code: Some(0),
+            elapsed_ms: 12_000,
+            started_at_ms: 1_700_000_000_000,
+            stdout: "SECRET_STDOUT_OUTPUT".to_string(),
+            stderr: String::new(),
+            dropped_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn bg_continuation_prompt_includes_running_siblings_without_leaking_command_or_stdout() {
+        let completed = vec![sample_completed("t1")];
+        let has_cjk = |s: &str| s.chars().any(|c| matches!(c, '\u{4e00}'..='\u{9fff}'));
+
+        let done_only = build_bg_continuation_prompt(&completed, &[]);
+        assert!(done_only.contains("Background task(s) finished"));
+        assert!(done_only.contains("honestly"));
+        assert!(!has_cjk(&done_only));
+        assert!(!done_only.contains("SECRET_STDOUT_OUTPUT"));
+        assert!(!done_only.contains("script.sh"));
+
+        let with_sibling = build_bg_continuation_prompt(&completed, &["t2".to_string()]);
+        assert!(with_sibling.contains("t1"));
+        assert!(with_sibling.contains("t2"));
+        assert!(with_sibling.contains("still running"));
+        assert!(with_sibling.contains("do NOT claim overall completion"));
+        assert!(!has_cjk(&with_sibling));
+        assert!(!with_sibling.contains("SECRET_STDOUT_OUTPUT"));
+        assert!(!with_sibling.contains("script.sh"));
     }
 }

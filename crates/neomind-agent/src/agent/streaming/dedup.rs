@@ -252,54 +252,33 @@ impl WebSearchTurnTracker {
         Self::default()
     }
 
-    fn format_trip_message(&self, prefers_chinese: bool) -> String {
+    fn format_trip_message(&self) -> String {
         match self.trip_reason {
             Some(WebSearchTripReason::ConsecutiveFailures(n)) => {
-                if prefers_chinese {
-                    format!(
-                        "本轮 web_search 连续 {n} 次未获得有效结果，搜索熔断器已触发。请停止继续搜索或改写查询，直接基于已有结果回答，或如实向用户说明当前搜索结果不可用。"
-                    )
-                } else {
-                    format!(
-                        "web_search circuit breaker tripped after {n} consecutive failed/unusable searches this turn. Stop searching or rewriting queries and either answer from existing context or report honestly that search results are unavailable."
-                    )
-                }
+                format!(
+                    "web_search circuit breaker tripped after {n} consecutive failed/unusable searches this turn. Stop searching or rewriting queries and either answer from existing context or report honestly that search results are unavailable."
+                )
             }
             Some(WebSearchTripReason::TurnLimit) => {
-                if prefers_chinese {
-                    format!(
-                        "本轮 web_search 调用已达上限（{} 次）。请停止继续搜索，直接整合已获取的结果回答，或说明缺失的信息。",
-                        MAX_WEB_SEARCH_CALLS_PER_TURN
-                    )
-                } else {
-                    format!(
-                        "Per-turn web_search limit ({}) reached. Stop calling web_search and summarize what was already retrieved or state what could not be verified.",
-                        MAX_WEB_SEARCH_CALLS_PER_TURN
-                    )
-                }
+                format!(
+                    "Per-turn web_search limit ({}) reached. Stop calling web_search and summarize what was already retrieved or state what could not be verified.",
+                    MAX_WEB_SEARCH_CALLS_PER_TURN
+                )
             }
             Some(WebSearchTripReason::NearDuplicate) => {
-                if prefers_chinese {
-                    "检测到连续发起高度相似的 web_search 查询，已阻断重复搜索。请直接使用现有上下文作答，或如实说明搜索未返回相关结果。".to_string()
-                } else {
-                    "Blocked near-duplicate web_search reformulation after multiple attempts this turn. Answer using the context already gathered or explain that relevant results were not found.".to_string()
-                }
+                "Blocked near-duplicate web_search reformulation after multiple attempts this turn. Answer using the context already gathered or explain that relevant results were not found.".to_string()
             }
             None => {
-                if prefers_chinese {
-                    "本轮 web_search 熔断器已触发，请停止继续搜索并基于现有上下文作答。".to_string()
-                } else {
-                    "web_search circuit breaker tripped this turn. Stop searching and answer from existing context.".to_string()
-                }
+                "web_search circuit breaker tripped this turn. Stop searching and answer from existing context.".to_string()
             }
         }
     }
 
     /// Reserve one `web_search` execution slot for this turn or return a
     /// circuit-breaker message telling the model to stop retrying searches.
-    pub fn check_and_reserve(&mut self, query: &str, prefers_chinese: bool) -> Result<(), String> {
+    pub fn check_and_reserve(&mut self, query: &str) -> Result<(), String> {
         if self.tripped {
-            return Err(self.format_trip_message(prefers_chinese));
+            return Err(self.format_trip_message());
         }
         if self.consecutive_failures >= MAX_CONSECUTIVE_WEB_SEARCH_FAILURES {
             self.tripped = true;
@@ -307,13 +286,13 @@ impl WebSearchTurnTracker {
                 .get_or_insert(WebSearchTripReason::ConsecutiveFailures(
                     self.consecutive_failures,
                 ));
-            return Err(self.format_trip_message(prefers_chinese));
+            return Err(self.format_trip_message());
         }
         if self.total_calls >= MAX_WEB_SEARCH_CALLS_PER_TURN {
             self.tripped = true;
             self.trip_reason
                 .get_or_insert(WebSearchTripReason::TurnLimit);
-            return Err(self.format_trip_message(prefers_chinese));
+            return Err(self.format_trip_message());
         }
         let tokens = query_similarity_tokens(query);
         if self.prior_query_tokens.len() >= WEB_SEARCH_SIMILAR_MIN_PRIOR
@@ -324,7 +303,7 @@ impl WebSearchTurnTracker {
             self.tripped = true;
             self.trip_reason
                 .get_or_insert(WebSearchTripReason::NearDuplicate);
-            return Err(self.format_trip_message(prefers_chinese));
+            return Err(self.format_trip_message());
         }
         self.total_calls += 1;
         self.prior_query_tokens.push(tokens);
@@ -510,40 +489,37 @@ mod web_search_tracker_tests {
     #[test]
     fn tracker_trips_after_two_consecutive_failures() {
         let mut tracker = WebSearchTurnTracker::new();
-        assert!(tracker.check_and_reserve("query one", false).is_ok());
+        assert!(tracker.check_and_reserve("query one").is_ok());
         tracker.record_outcome(false);
         assert!(!tracker.tripped);
 
         assert!(
             tracker
-                .check_and_reserve("completely different two", false)
+                .check_and_reserve("completely different two")
                 .is_ok()
         );
         tracker.record_outcome(false);
         assert!(tracker.tripped);
 
-        let err = tracker.check_and_reserve("third query", true).unwrap_err();
-        assert!(err.contains("熔断器已触发"));
+        let err = tracker.check_and_reserve("third query").unwrap_err();
+        assert!(err.contains("circuit breaker tripped"));
+        assert!(!err.chars().any(|c| matches!(c, '\u{4e00}'..='\u{9fff}')));
     }
 
     #[test]
     fn tracker_blocks_similar_reformulations_after_two_prior_calls() {
         let mut tracker = WebSearchTurnTracker::new();
-        assert!(
-            tracker
-                .check_and_reserve("today top AI news 2026", false)
-                .is_ok()
-        );
+        assert!(tracker.check_and_reserve("today top AI news 2026").is_ok());
         tracker.record_outcome(true);
         assert!(
             tracker
-                .check_and_reserve("latest semiconductor earnings", false)
+                .check_and_reserve("latest semiconductor earnings")
                 .is_ok()
         );
         tracker.record_outcome(true);
 
         let err = tracker
-            .check_and_reserve("today top AI news 2026 summary", false)
+            .check_and_reserve("today top AI news 2026 summary")
             .unwrap_err();
         assert!(err.contains("near-duplicate"));
         assert!(tracker.tripped);
@@ -558,33 +534,34 @@ mod web_search_tracker_tests {
             "shenzhen flights",
             "hangzhou hotels",
         ] {
-            assert!(tracker.check_and_reserve(q, false).is_ok());
+            assert!(tracker.check_and_reserve(q).is_ok());
             tracker.record_outcome(true);
         }
-        let err = tracker
-            .check_and_reserve("guangzhou food", false)
-            .unwrap_err();
+        let err = tracker.check_and_reserve("guangzhou food").unwrap_err();
         assert!(err.contains("Per-turn web_search limit"));
         assert!(tracker.tripped);
         // Repeated check after cap must keep reporting TurnLimit, never "0 consecutive failed".
-        let err_again = tracker
-            .check_and_reserve("hangzhou food", true)
-            .unwrap_err();
-        assert!(err_again.contains("已达上限"));
-        assert!(!err_again.contains("连续 0 次"));
+        let err_again = tracker.check_and_reserve("hangzhou food").unwrap_err();
+        assert!(err_again.contains("Per-turn web_search limit"));
+        assert!(
+            !err_again
+                .chars()
+                .any(|c| matches!(c, '\u{4e00}'..='\u{9fff}'))
+        );
+        assert!(!err_again.contains("consecutive failed"));
     }
 
     #[test]
     fn tracker_preserves_failure_reason_if_late_parallel_call_succeeds() {
         let mut tracker = WebSearchTurnTracker::new();
-        assert!(tracker.check_and_reserve("alpha topic", false).is_ok());
-        assert!(tracker.check_and_reserve("beta topic", false).is_ok());
-        assert!(tracker.check_and_reserve("gamma topic", false).is_ok());
+        assert!(tracker.check_and_reserve("alpha topic").is_ok());
+        assert!(tracker.check_and_reserve("beta topic").is_ok());
+        assert!(tracker.check_and_reserve("gamma topic").is_ok());
         tracker.record_outcome(false);
         tracker.record_outcome(false);
         assert!(tracker.tripped);
         tracker.record_outcome(true);
-        let msg = tracker.check_and_reserve("delta topic", false).unwrap_err();
+        let msg = tracker.check_and_reserve("delta topic").unwrap_err();
         assert!(msg.contains("after 2 consecutive"));
     }
 }

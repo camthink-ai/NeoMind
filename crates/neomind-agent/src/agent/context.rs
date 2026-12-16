@@ -1027,28 +1027,31 @@ mod narration_tests {
         assert!(!is_narration_without_action("我现在无法连接该设备。"));
     }
 
-    /// The nudge prompt must be ONE language, matching the narration being
-    /// corrected. A bilingual instruction made small models drift into the
-    /// language they read last (English replies to Chinese questions).
+    /// Internal narration nudge prompts stay pure English (no mixed Chinese
+    /// and English instructions) regardless of input language, while reminding
+    /// the model to reply in the user's language.
     #[test]
     fn nudge_prompt_is_single_language() {
-        let zh = narration_nudge_prompt("我现在使用 shell 工具执行命令。");
-        assert!(zh.contains("请先判断"), "{zh}");
+        let from_zh = narration_nudge_prompt("我现在使用 shell 工具执行命令。");
+        assert!(from_zh.contains("Decide first"), "{from_zh}");
         assert!(
-            !zh.contains("Your previous reply"),
-            "no English sentence in the Chinese nudge: {zh}"
+            !from_zh
+                .chars()
+                .any(|c| matches!(c, '\u{4e00}'..='\u{9fff}')),
+            "no CJK in internal nudge prompt: {from_zh}"
         );
-        // Chinese conversations embed English identifiers — still Chinese.
         assert_eq!(
-            zh,
+            from_zh,
             narration_nudge_prompt("我用 neomind dashboard add-components 来添加组件。")
         );
 
-        let en = narration_nudge_prompt("Let me run the command now.");
-        assert!(en.contains("Decide first"), "{en}");
+        let from_en = narration_nudge_prompt("Let me run the command now.");
+        assert_eq!(from_zh, from_en);
         assert!(
-            !en.chars().any(|c| matches!(c, '\u{4e00}'..='\u{9fff}')),
-            "no CJK in the English nudge: {en}"
+            !from_en
+                .chars()
+                .any(|c| matches!(c, '\u{4e00}'..='\u{9fff}')),
+            "no CJK in internal nudge prompt: {from_en}"
         );
     }
 

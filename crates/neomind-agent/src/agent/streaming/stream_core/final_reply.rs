@@ -26,7 +26,7 @@ pub(super) fn run_tool_loop_end<'a>(
                 // === LOOP END: iteration limit or duplicate detected ===
                 // The LLM will see tool results in history on the next turn.
                 // Save final round thinking for persistence.
-                let last_round = (rt.tool_iteration_count + 1) as u32;
+                let last_round = rt.display_round() as u32;
                 if !rt.thinking_content.is_empty() {
                     let cleaned = cleanup_thinking_content(&rt.thinking_content);
                     rt.round_thinking_map.insert(last_round, cleaned.clone());
@@ -99,10 +99,10 @@ pub(super) fn run_tool_loop_end<'a>(
                         "Some tool calls above returned errors. If the user's question can \
                         already be answered from the successful results, answer it now. \
                         Otherwise explain the failure in plain language and suggest what the \
-                        user can do. Do NOT output any tool calls — give a direct text response."
+                        user can do. Reply in the same language as the user. Do NOT output any tool calls — give a direct text response."
                     } else {
                         "Based on the tool execution results in the conversation above, \
-                        answer the user's question concisely. Do NOT output any tool calls. \
+                        answer the user's question concisely. Reply in the same language as the user. Do NOT output any tool calls. \
                         If information that ONLY the user can provide is missing, ask ONE \
                         concise clarifying question instead of guessing."
                     };
@@ -118,13 +118,25 @@ pub(super) fn run_tool_loop_end<'a>(
                                 rt.has_unrecovered_tool_failure || has_errors,
                             )
                     };
-                    let summary_prompt = match summary_fact_block {
+                    let running_bg = rt
+                        .tools
+                        .get("shell")
+                        .and_then(|t| {
+                            t.try_as_any()
+                                .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
+                                .map(|s| s.list_running_background_tasks())
+                        })
+                        .unwrap_or_default();
+                    let mut summary_prompt = match summary_fact_block {
                         Some(block) => format!("{summary_base}\n\n{block}"),
                         None => summary_base.to_string(),
                     };
+                    if let Some(bg_note) = super::round_prep::format_running_bg_tasks_note(&running_bg, false) {
+                        summary_prompt.push_str(&bg_note);
+                    }
 
                     let summary_result = rt.llm_interface.chat_stream_summary_for_task(
-                        &rt.user_message,
+                        rt.original_request_for_llm(),
                         &summary_prompt,
                         &summary_history,
                         false,

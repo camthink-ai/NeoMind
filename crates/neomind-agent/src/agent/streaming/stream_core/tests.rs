@@ -709,22 +709,29 @@ mod history_budget_tests {
             ttl_remaining_secs: Some(267),
         };
 
-        let zh = format_running_bg_tasks_note(std::slice::from_ref(&snap), true).unwrap();
-        assert!(zh.contains("t1"), "{zh}");
-        assert!(zh.contains("..."), "{zh}");
+        let note = format_running_bg_tasks_note(std::slice::from_ref(&snap), true).unwrap();
+        assert!(note.contains("t1"), "{note}");
+        assert!(note.contains("..."), "{note}");
         assert!(
-            zh.contains(r#"task({"action":"stop","task_id":"t1"})"#),
-            "{zh}"
+            note.contains(r#"task({"action":"stop","task_id":"t1"})"#),
+            "{note}"
         );
-        assert!(zh.contains("自动续写"), "{zh}");
+        assert!(note.contains("auto-resume on exit"), "{note}");
+        assert!(note.contains("do NOT claim completion"), "{note}");
+        // Command preview comes from `snap.command`; verify the framing itself uses no CJK prose.
+        assert!(!note.contains("当前仍在运行"), "{note}");
+        assert!(!note.contains("自动续写"), "{note}");
 
-        let en = format_running_bg_tasks_note(&[snap], false).unwrap();
-        assert!(en.contains("t1"), "{en}");
+        let tool_free_note =
+            format_running_bg_tasks_note(std::slice::from_ref(&snap), false).unwrap();
         assert!(
-            en.contains(r#"task({"action":"stop","task_id":"t1"})"#),
-            "{en}"
+            tool_free_note.contains("Do NOT output any tool calls"),
+            "{tool_free_note}"
         );
-        assert!(en.contains("auto-resume on exit"), "{en}");
+        assert!(
+            !tool_free_note.contains(r#"call `task({"action":"stop""#),
+            "{tool_free_note}"
+        );
     }
 
     #[test]
@@ -787,5 +794,107 @@ mod history_budget_tests {
         ));
         assert!(!is_incomplete_tool_tail("x < 5"));
         assert!(!is_incomplete_tool_tail("[note] normal list prefix"));
+    }
+
+    #[test]
+    fn should_defer_after_task_stop_splits_shell_and_task_behind_stop() {
+        use super::tool_batch::{is_task_stop_call, should_defer_after_task_stop};
+
+        assert!(is_task_stop_call(
+            "task",
+            &serde_json::json!({"action": "stop", "task_id": "t2"})
+        ));
+        assert!(is_task_stop_call(
+            "task",
+            &serde_json::json!({"task_action": " stop ", "task_id": "t2"})
+        ));
+        assert!(is_task_stop_call(
+            "shell",
+            &serde_json::json!({"task_id": "t2", "action": "stop"})
+        ));
+        assert!(is_task_stop_call(
+            "shell",
+            &serde_json::json!({"command": "stop t2"})
+        ));
+        assert!(is_task_stop_call(
+            "shell",
+            &serde_json::json!({"command": "task_id=t2 action=stop"})
+        ));
+        assert!(!is_task_stop_call(
+            "task",
+            &serde_json::json!({"action": "status", "task_id": "t2"})
+        ));
+        assert!(!is_task_stop_call(
+            "shell",
+            &serde_json::json!({"command": "python3 timer.py"})
+        ));
+
+        // Any stop stays in wave1 regardless of position; non-stop shell/task defer to wave2.
+        assert!(!should_defer_after_task_stop("task", true, true));
+        assert!(should_defer_after_task_stop("shell", false, true));
+        assert!(should_defer_after_task_stop("task", false, true));
+        assert!(!should_defer_after_task_stop("file_read", false, true));
+        assert!(!should_defer_after_task_stop("shell", false, false));
+    }
+
+    #[test]
+    fn host_shell_loop_hint_omits_neomind_cli_help() {
+        let hint = shell_loop_hint_for_command("python3 timer.py", 4, false, false)
+            .expect("host streak hint at threshold");
+        assert!(hint.contains("host shell"));
+        assert!(!hint.contains("neomind <domain> --help"));
+        assert!(!hint.contains("Domain index"));
+
+        let cli_hint = shell_loop_hint_for_command("device list", 4, false, true)
+            .expect("cli streak hint at threshold");
+        assert!(cli_hint.contains("neomind <domain> --help"));
+    }
+
+    #[test]
+    fn no_tool_reply_only_treats_bg_tasks_active_when_turn_has_context_or_continuation() {
+        use super::no_tool_reply::should_treat_bg_tasks_as_active_for_no_tool_turn as active;
+
+        // Fresh user turn with zero tools (e.g. "stop t1" or "create alert rule") must NOT short-circuit.
+        assert!(!active(true, false, 0, true, false));
+        // Undelivered platform action must NOT short-circuit even if a sibling daemon is running.
+        assert!(!active(true, true, 1, false, false));
+        // Current turn handed off a task or consumed injected bg results or is synthetic continuation.
+        assert!(active(true, false, 1, false, false));
+        assert!(active(true, false, 0, false, false));
+        assert!(active(true, false, 0, true, true));
+        assert!(!active(false, false, 1, false, true));
+    }
+
+    #[test]
+    fn synthetic_continuation_resolves_real_user_message_instead_of_english_trigger() {
+        use crate::agent::types::AgentMessage;
+
+        let synthetic_prompt = "Background task(s) t1 finished, while t2 is still running — output only a 1–2 sentence progress note and wait for auto-resume.";
+        let memory = vec![
+            AgentMessage::user("帮我编写 timer.py 并运行后总结".to_string()),
+            AgentMessage::assistant("已启动后台任务".to_string()),
+        ];
+
+        let effective = super::resolve_effective_user_message(true, synthetic_prompt, &memory);
+        assert_eq!(effective, "帮我编写 timer.py 并运行后总结");
+
+        let mut bb = crate::tool_graph::EntityBlackboard::default();
+        // Simulating empty CLI list failing to trigger memory note heuristic from "progress note".
+        bb.observe_tool_result(
+            "shell",
+            &serde_json::json!({"command": "neomind device list"}),
+            true,
+            "[]",
+        );
+        let hint =
+            crate::tool_graph::build_frontier_hint_for_turn(&effective, &mut bb, true, false);
+        assert!(
+            !hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("memory(action=\"read\""),
+            "must not infer memory note from synthetic prompt: {:?}",
+            hint
+        );
     }
 }

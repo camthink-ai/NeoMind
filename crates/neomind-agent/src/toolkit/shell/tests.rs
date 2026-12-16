@@ -3787,6 +3787,7 @@ mod p0_2_envelope_help_session_tests {
             .expect("soft handoff should succeed");
         assert!(handoff.success);
         assert_eq!(handoff.data["status"], "running");
+        assert_eq!(handoff.data["completed"], false);
         assert_eq!(handoff.data["background"], true);
         let task_id = handoff.data["task_id"].as_str().unwrap().to_string();
         assert_eq!(task_id, "t1");

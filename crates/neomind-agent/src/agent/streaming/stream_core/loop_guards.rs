@@ -238,8 +238,13 @@ pub(super) fn shell_loop_hint_for_command(
     if streak >= super::super::dedup::LOOP_STREAK_THRESHOLD
         && streak.is_multiple_of(super::super::dedup::LOOP_STREAK_THRESHOLD)
     {
+        if is_neomind_cli {
+            return Some(format!(
+                "\n\nLOOP HINT: you have now run {streak} similar \"{key}\" commands in a row without completing the goal. Change your approach: pick a different subcommand from the shell tool's Domain index, run `neomind <domain> --help` to see what exists, or re-read the original request and check each step's actual result before continuing."
+            ));
+        }
         return Some(format!(
-            "\n\nLOOP HINT: you have now run {streak} similar \"{key}\" commands in a row without completing the goal. Change your approach: pick a different subcommand from the shell tool's Domain index, run `neomind <domain> --help` to see what exists, or re-read the original request and check each step's actual result before continuing."
+            "\n\nLOOP HINT: you have now run {streak} similar host shell \"{key}\" commands in a row without finishing. STOP repeating or restarting the same command — check the latest result (if a background task is already running, report its status briefly and finish this reply so it resumes on exit) or change your approach."
         ));
     }
     None
@@ -395,15 +400,35 @@ fn has_substantial_latin(text: &str) -> bool {
 }
 
 /// Whether a tool invocation is an explicit background-task control call
-/// (`task` tool or legacy `shell` with non-empty `task_id`), which may
-/// legitimately repeat across rounds (`wait` / `status`) without triggering `_duplicate`.
+/// (`task` tool, legacy `shell` with non-empty `task_id`/`id`, or task-command
+/// shell misuse such as `"status t1"` / `"stop t1"`), which may legitimately
+/// repeat across rounds (`wait` / `status`) without triggering `_duplicate`.
 pub(super) fn is_background_task_action(real_name: &str, args: &serde_json::Value) -> bool {
     real_name == "task"
         || (real_name == "shell"
-            && args
+            && (args
                 .get("task_id")
+                .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
-                .is_some_and(|s| !s.trim().is_empty()))
+                .is_some_and(|s| !s.trim().is_empty())
+                || args
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(crate::toolkit::shell::is_shell_task_command_misuse)))
+}
+
+/// Normalize an `already_running` shell result for loop-progress comparison by
+/// stripping volatile wall-clock fields (`elapsed_ms`, `ttl_remaining_secs`,
+/// `note`) so unchanged background repeats trip `HaltNoProgress`.
+pub(super) fn already_running_progress_outcome(data: &serde_json::Value) -> String {
+    serde_json::json!({
+        "already_running": true,
+        "task_id": data.get("task_id").cloned().unwrap_or(serde_json::Value::Null),
+        "status": data.get("status").cloned().unwrap_or(serde_json::Value::Null),
+        "stdout": data.get("stdout").cloned().unwrap_or(serde_json::Value::Null),
+        "stderr": data.get("stderr").cloned().unwrap_or(serde_json::Value::Null),
+    })
+    .to_string()
 }
 
 /// Resolve whether this turn prefers Chinese responses from the current message
@@ -481,5 +506,46 @@ mod tests {
         assert!(msg.contains("LOOP BREAK"), "{msg}");
         assert!(msg.contains("gh26-south-dry"), "{msg}");
         assert!(msg.contains("file_read, shell, skill"), "{msg}");
+    }
+
+    #[test]
+    fn already_running_progress_outcome_ignores_volatile_clock_fields() {
+        let sig = "shell|python3 timer.py".to_string();
+        let mut progress = ChatLoopProgress::default();
+        let mut repeated = 0usize;
+        for ms in [20_000_u64, 24_000, 28_000, 32_000] {
+            let data = serde_json::json!({
+                "status": "running",
+                "completed": false,
+                "background": true,
+                "already_running": true,
+                "task_id": "t1",
+                "command": "python3 timer.py",
+                "elapsed_ms": ms,
+                "ttl_remaining_secs": 300 - (ms / 1000),
+                "stdout": "",
+                "stderr": "",
+                "note": format!("Task t1 is ALREADY running ({:.1}s)", ms as f64 / 1000.0),
+            });
+            let fp = already_running_progress_outcome(&data);
+            repeated = progress.observe(0, &[(sig.clone(), fp)]);
+        }
+        assert!(repeated >= 3);
+    }
+
+    #[test]
+    fn legacy_shell_task_action_classified_as_bg_action() {
+        assert!(is_background_task_action(
+            "shell",
+            &serde_json::json!({"task_id": "t1", "action": "status"})
+        ));
+        assert!(is_background_task_action(
+            "shell",
+            &serde_json::json!({"command": "status t1"})
+        ));
+        assert!(!is_background_task_action(
+            "shell",
+            &serde_json::json!({"command": "python3 timer.py"})
+        ));
     }
 }

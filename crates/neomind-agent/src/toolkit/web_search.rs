@@ -1898,20 +1898,11 @@ pub(crate) fn filter_relevant_results(
     (kept, rejected)
 }
 
-fn search_next_step(is_zh: bool, has_excerpt: bool) -> &'static str {
-    match (is_zh, has_excerpt) {
-        (true, true) => {
-            "已包含前排结果的网页摘录；如需查看其他链接或更多细节再调用 web_fetch(url, query=...)。"
-        }
-        (true, false) => {
-            "如需核实细节，请用 web_fetch(url, query=...) 打开最相关链接；若结果不足请直接向用户说明，不要重复相近搜索。"
-        }
-        (false, true) => {
-            "Verified `excerpt` text from top result(s) is already included; call `web_fetch(url, query=...)` only if you need another link or more details."
-        }
-        (false, false) => {
-            "Open the most relevant URL(s) with `web_fetch(url, query=...)` to read the source before drawing conclusions; if results are insufficient, inform the user instead of repeating similar searches."
-        }
+fn search_next_step(has_excerpt: bool) -> &'static str {
+    if has_excerpt {
+        "Verified `excerpt` text from top result(s) is already included; call `web_fetch(url, query=...)` only if you need another link or more details."
+    } else {
+        "Open the most relevant URL(s) with `web_fetch(url, query=...)` to read the source before drawing conclusions; if results are insufficient, inform the user instead of repeating similar searches."
     }
 }
 
@@ -2086,7 +2077,6 @@ impl Tool for WebSearchTool {
             .unwrap_or(DEFAULT_READ_TOP);
 
         let started_at = Instant::now();
-        let is_zh = contains_cjk(&query);
         tracing::info!(query = %query, count = count, read_top = read_top, "Web search");
 
         let cfg = self.resolved_config();
@@ -2117,17 +2107,10 @@ impl Tool for WebSearchTool {
                         error = %err,
                         "Web search failed across fallback engines"
                     );
-                    let msg = if is_zh {
-                        format!(
-                            "联网搜索 {:?} 失败（{err}）。这是搜索引擎渠道或网络故障，并非信息不存在。请勿反复用相近关键词重试，直接诚实告知用户当前搜索渠道受限。",
-                            query
-                        )
-                    } else {
-                        format!(
-                            "Search failed across fallback engines for {:?}: {err}. This is a channel/network failure, NOT proof the information is missing. Do not repeat similar searches; report the search channel limitation honestly.",
-                            query
-                        )
-                    };
+                    let msg = format!(
+                        "Search failed across fallback engines for {:?}: {err}. This is a channel/network failure, NOT proof the information is missing. Do not repeat similar searches; report the search channel limitation honestly.",
+                        query
+                    );
                     return Ok(ToolOutput::error(msg));
                 }
             };
@@ -2193,17 +2176,10 @@ impl Tool for WebSearchTool {
             );
             // Loud failure: an empty list would read to the model as
             // "this information does not exist online".
-            let msg = if is_zh {
-                format!(
-                    "联网搜索未获取到与 {:?} 相关的有效结果（搜索引擎渠道异常或被限流，并非信息不存在）。请勿反复用相近关键词重试，直接诚实告知用户当前搜索渠道受限。",
-                    query
-                )
-            } else {
-                format!(
-                    "Search returned no usable results for {:?} across fallback engines. This is a channel/result failure, NOT proof the information is missing. Do not repeat similar searches; report the search channel limitation honestly.",
-                    query
-                )
-            };
+            let msg = format!(
+                "Search returned no usable results for {:?} across fallback engines. This is a channel/result failure, NOT proof the information is missing. Do not repeat similar searches; report the search channel limitation honestly.",
+                query
+            );
             return Ok(ToolOutput::error(msg));
         }
 
@@ -2238,7 +2214,7 @@ impl Tool for WebSearchTool {
             "Web search completed"
         );
 
-        let next_step = search_next_step(is_zh, has_excerpt);
+        let next_step = search_next_step(has_excerpt);
 
         Ok(ToolOutput::success(serde_json::json!({
             "query": query,
@@ -2644,14 +2620,15 @@ mod tests {
     }
 
     #[test]
-    fn next_step_follows_query_language() {
-        let zh = search_next_step(true, false);
-        assert!(contains_cjk(zh));
-        assert!(zh.contains("不要重复相近搜索"));
+    fn next_step_uses_pure_english() {
+        let with_excerpt = search_next_step(true);
+        assert!(!contains_cjk(with_excerpt));
+        assert!(with_excerpt.contains("web_fetch"));
 
-        let en = search_next_step(false, false);
-        assert!(!contains_cjk(en));
-        assert!(en.contains("web_fetch"));
+        let without_excerpt = search_next_step(false);
+        assert!(!contains_cjk(without_excerpt));
+        assert!(without_excerpt.contains("web_fetch"));
+        assert!(without_excerpt.contains("repeating similar searches"));
     }
 
     #[tokio::test]

@@ -282,7 +282,7 @@ impl VisionTool {
 
         if candidates.is_empty() {
             return Err(ToolError::ConfigurationError(
-                "No vision model configured. Install the built-in vision companion (模型向导 → 视觉伴侣 / builtin-llm models with role vlm), or register any multimodal backend (cloud or Ollama) and it will be picked up automatically.".into(),
+                "No vision model configured. Install the built-in vision companion (Model Wizard -> Vision Companion / builtin-llm models with role vlm), or register any multimodal backend (cloud or Ollama) and it will be picked up automatically.".into(),
             ));
         }
         // Drop backends still inside a failure cool-down window, so we don't

@@ -30,6 +30,37 @@ pub(super) fn should_defer_after_file_mutation(
         .is_some_and(|m| idx > m && matches!(real_name, "shell" | "task" | "file_read"))
 }
 
+pub(super) fn is_task_stop_call(real_name: &str, arguments: &serde_json::Value) -> bool {
+    let action = arguments
+        .get("action")
+        .or_else(|| arguments.get("task_action"))
+        .and_then(|v| v.as_str())
+        .map(str::trim);
+    let is_explicit_task_target = real_name == "task"
+        || (real_name == "shell"
+            && arguments
+                .get("task_id")
+                .or_else(|| arguments.get("id"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty()));
+    if is_explicit_task_target && action.is_some_and(|a| a.eq_ignore_ascii_case("stop")) {
+        return true;
+    }
+    real_name == "shell"
+        && arguments
+            .get("command")
+            .and_then(|v| v.as_str())
+            .is_some_and(crate::toolkit::shell::is_shell_task_stop_misuse)
+}
+
+pub(super) fn should_defer_after_task_stop(
+    real_name: &str,
+    is_stop_call: bool,
+    has_task_stop: bool,
+) -> bool {
+    !is_stop_call && has_task_stop && matches!(real_name, "shell" | "task")
+}
+
 pub(super) enum ToolBatchOutcome {
     Executed(ToolBatchExecuted),
     ReturnEarly,
@@ -55,7 +86,7 @@ pub(super) fn run_tool_batch<'a>(
                 // Send progress event to inform user about tool iteration
                 let current_elapsed = rt.stream_start.elapsed();
                 yield PhaseItem::Event(AgentEvent::progress(
-                    format!("Executing tools (round {}/{})", rt.tool_iteration_count + 1, rt.safeguards.max_tool_iterations),
+                    format!("Executing tools (round {}/{})", rt.tool_iteration_count + 1, super::state::MAX_TOOL_ITERATIONS),
                     "executing",
                     current_elapsed.as_millis() as u64,
                 ));
@@ -85,7 +116,9 @@ pub(super) fn run_tool_batch<'a>(
                         .filter(|m| m.role == "user")
                         .map(|m| m.content.to_string())
                         .collect();
-                    if users.last().map(|s| s.as_str()) != Some(rt.user_message.as_str()) {
+                    if !rt.synthetic_continuation
+                        && users.last().map(|s| s.as_str()) != Some(rt.user_message.as_str())
+                    {
                         users.push(rt.user_message.clone());
                     }
                     // Keep last 3 user messages (same window as recent protected users).
@@ -332,6 +365,10 @@ pub(super) fn run_tool_batch<'a>(
                     )
                     .then_some(item.0)
                 });
+                let has_task_stop = tool_inputs.iter().any(|item| {
+                    let real_name = crate::tools::resolve_tool_name(&item.1);
+                    is_task_stop_call(&real_name, &item.2)
+                });
                 let tg_enabled = crate::tool_graph::is_enabled();
                 let waves: Vec<Vec<ToolWaveItem>> =
                     if tool_inputs.len() > 1 {
@@ -339,12 +376,20 @@ pub(super) fn run_tool_batch<'a>(
                         let mut wave2 = Vec::new();
                         for item in tool_inputs {
                             let real_name = crate::tools::resolve_tool_name(&item.1);
-                            let defer_after_edit = should_defer_after_file_mutation(
-                                item.0,
+                            let is_stop_call = is_task_stop_call(&real_name, &item.2);
+                            let defer_after_edit = !is_stop_call
+                                && should_defer_after_file_mutation(
+                                    item.0,
+                                    &real_name,
+                                    first_file_mut_idx,
+                                );
+                            let defer_after_stop = should_defer_after_task_stop(
                                 &real_name,
-                                first_file_mut_idx,
+                                is_stop_call,
+                                has_task_stop,
                             );
                             let defer_by_tg = tg_enabled
+                                && !is_stop_call
                                 && crate::tool_graph::check_precondition_gate(
                                     &item.1,
                                     &item.2,
@@ -353,7 +398,7 @@ pub(super) fn run_tool_batch<'a>(
                                     &rt.user_message,
                                 )
                                 .is_some();
-                            if defer_after_edit || defer_by_tg {
+                            if defer_after_edit || defer_after_stop || defer_by_tg {
                                 wave2.push(item);
                             } else {
                                 wave1.push(item);
@@ -387,10 +432,9 @@ pub(super) fn run_tool_batch<'a>(
 
 
                 let tools_for_waves = rt.tools.clone();
-                let session_prefers_chinese_for_waves = rt.session_prefers_chinese;
                 let intent_tier_for_waves = rt.intent_tier;
                 let guide_recovery_for_waves = rt.guide_recovery_this_round;
-                let current_round = rt.tool_iteration_count + 1;
+                let current_round = rt.display_round();
                 for (wave_idx, wave_inputs) in waves.into_iter().enumerate() {
                     let tools_for_waves = tools_for_waves.clone();
                     let (live_tx, mut live_rx) =
@@ -875,7 +919,7 @@ pub(super) fn run_tool_batch<'a>(
                             if let Err(msg) = ws_tracker
                                 .lock()
                                 .unwrap()
-                                .check_and_reserve(ws_query, session_prefers_chinese_for_waves)
+                                .check_and_reserve(ws_query)
                             {
                                 tracing::warn!(
                                     tool = %name,

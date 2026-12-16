@@ -161,6 +161,19 @@ pub(super) fn kill_process_by_pid(pid: Option<u32>) -> bool {
             // Process group already exited.
             return true;
         }
+        if err.raw_os_error() == Some(libc::EPERM) {
+            // On macOS, killpg on an exited/zombie child can return EPERM;
+            // fall back to direct kill(pid). Only treat ESRCH as already-exited;
+            // EPERM on kill(pid) indicates a real permission failure (or PID reuse)
+            // so return false to preserve SessionTaskManager concurrency caps.
+            if libc::kill(pid as i32, libc::SIGKILL) == 0 {
+                return true;
+            }
+            let pid_err = std::io::Error::last_os_error();
+            if pid_err.raw_os_error() == Some(libc::ESRCH) {
+                return true;
+            }
+        }
         tracing::warn!("Failed to kill process group {}: {}", pid, err);
         false
     }

@@ -241,6 +241,8 @@ pub(crate) async fn execute_background_task_action(
         payload["matched_prior_output"] = Value::Bool(true);
     }
     if res.snapshot.status == "running" {
+        payload["completed"] = Value::Bool(false);
+        payload["background"] = Value::Bool(true);
         if let Some(ttl) = res.snapshot.ttl_remaining_secs {
             payload["ttl_remaining_secs"] = Value::from(ttl);
         }
@@ -263,11 +265,11 @@ pub(crate) async fn execute_background_task_action(
                 res.snapshot.id
             ),
             (Some(true), Some(pat)) => format!(
-                "Pattern `{pat}` matched while task {} is still running ({elapsed_s:.1}s). You can read stdout/stderr above, keep working, call `task` (`{{\"action\": \"stop\", \"task_id\": \"{}\"}}`) if it is a daemon, or finish your reply to be resumed automatically on exit.",
+                "Pattern `{pat}` matched while task {} is still running ({elapsed_s:.1}s). You can read stdout/stderr above, keep working, call `task` (`{{\"action\": \"stop\", \"task_id\": \"{}\"}}`) if it is a daemon, or — do NOT claim completion or write the full final summary yet — finish your reply to be resumed automatically on exit.",
                 res.snapshot.id, res.snapshot.id
             ),
             (Some(false), Some(pat)) => format!(
-                "Pattern `{pat}` did not appear within the wait window{cap_suffix}; task {} is still running ({elapsed_s:.1}s). You can wait longer via `task` (`{{\"action\": \"wait\", \"task_id\": \"{}\", \"until\": \"...\"}}`), call `stop` if it is a daemon, or finish your reply to resume automatically when {} exits.",
+                "Pattern `{pat}` did not appear within the wait window{cap_suffix}; task {} is still running ({elapsed_s:.1}s). You can wait longer via `task` (`{{\"action\": \"wait\", \"task_id\": \"{}\", \"until\": \"...\"}}`), call `stop` if it is a daemon, or — do NOT claim completion or write the full final summary yet — finish your reply to resume automatically when {} exits.",
                 res.snapshot.id, res.snapshot.id, res.snapshot.id
             ),
             _ if is_silent_wait => {
@@ -277,12 +279,12 @@ pub(crate) async fn execute_background_task_action(
                     ""
                 };
                 format!(
-                    "Zero new output arrived during this wait window ({elapsed_s:.1}s running, {} empty wait(s){cap_suffix}).{prior_hint} If this is a long-running service/daemon and the expected output already appeared, call `task` with `{{\"action\": \"stop\", \"task_id\": \"{}\"}}` instead of calling `wait` again; otherwise finish this reply to be resumed automatically on exit.",
+                    "Zero new output arrived during this wait window ({elapsed_s:.1}s running, {} empty wait(s){cap_suffix}).{prior_hint} If this is a long-running service/daemon and the expected output already appeared, call `task` with `{{\"action\": \"stop\", \"task_id\": \"{}\"}}` instead of calling `wait` again; otherwise do NOT claim completion or write the full final summary yet — finish this reply to be resumed automatically on exit.",
                     res.consecutive_empty_waits, res.snapshot.id
                 )
             }
             _ => format!(
-                "Task {} is still running ({elapsed_s:.1}s). Do NOT re-run this command. If you have no other independent work, briefly inform the user and finish this reply now — you will be resumed automatically when {} completes. To inspect, wait for output, or stop early, call `task` with `{{\"action\": \"status\"|\"wait\"|\"stop\", \"task_id\": \"{}\"}}`.",
+                "Task {} is still running ({elapsed_s:.1}s). Do NOT re-run this command. If you have no other independent work, do NOT claim completion or write the full final summary yet — give only a 1–2 sentence status note and finish this reply now to be resumed automatically when {} completes. To inspect, wait for output, or stop early, call `task` with `{{\"action\": \"status\"|\"wait\"|\"stop\", \"task_id\": \"{}\"}}`.",
                 res.snapshot.id, res.snapshot.id, res.snapshot.id
             ),
         };
