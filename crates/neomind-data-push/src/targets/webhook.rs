@@ -299,11 +299,16 @@ impl PushDestination for WebhookTarget {
         }
 
         let body = response.text().await.unwrap_or_default();
-        Err(super::DeliveryError::Other(anyhow!(
-            "Webhook returned status {}: {}",
-            status,
-            body.chars().take(500).collect::<String>()
-        )))
+        let summary = crate::scheduler::scrub_credentials(&summarize_error_body(&body));
+        let err = if summary.is_empty() {
+            anyhow!("Webhook returned status {}", status)
+        } else {
+            anyhow!("Webhook returned status {}: {}", status, summary)
+        };
+        if is_permanent_client_error(status) {
+            return Err(super::DeliveryError::Permanent(err));
+        }
+        Err(super::DeliveryError::Other(err))
     }
 
     fn validate_config(&self, config: &serde_json::Value) -> Result<()> {
@@ -311,6 +316,48 @@ impl PushDestination for WebhookTarget {
             .map_err(|e| anyhow!("Invalid webhook config: {}", e))?;
         validate_webhook_url(&wc.url)?;
         Ok(())
+    }
+}
+
+fn is_permanent_client_error(status: reqwest::StatusCode) -> bool {
+    status.is_client_error() && !matches!(status.as_u16(), 408 | 429)
+}
+
+fn summarize_error_body(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let ascii_low = trimmed.to_ascii_lowercase();
+    if ascii_low.starts_with("<!doctype html") || ascii_low.starts_with("<html") {
+        if let Some(title_start) = ascii_low.find("<title")
+            && let Some(tag_end_rel) = ascii_low[title_start..].find('>')
+        {
+            let content_start = title_start + tag_end_rel + 1;
+            if let Some(close_rel) = ascii_low[content_start..].find("</title>") {
+                let raw_title = &trimmed[content_start..content_start + close_rel];
+                let collapsed: String = raw_title
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(120)
+                    .collect();
+                if !collapsed.is_empty() {
+                    return format!("HTML page: {collapsed}");
+                }
+            }
+        }
+        return "[HTML response omitted]".to_string();
+    }
+
+    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(180).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
     }
 }
 
@@ -494,5 +541,45 @@ mod tests {
         }
 
         server.abort();
+    }
+
+    #[test]
+    fn is_permanent_client_error_classifies_statuses() {
+        for code in [400, 401, 403, 404, 405, 410, 422] {
+            let status = reqwest::StatusCode::from_u16(code).unwrap();
+            assert!(
+                is_permanent_client_error(status),
+                "status {code} must fail fast"
+            );
+        }
+        for code in [408, 429, 500, 502, 503, 504] {
+            let status = reqwest::StatusCode::from_u16(code).unwrap();
+            assert!(
+                !is_permanent_client_error(status),
+                "status {code} must remain retryable"
+            );
+        }
+    }
+
+    #[test]
+    fn summarize_error_body_condenses_html_and_truncates_plain_text() {
+        let example_html = "<!doctype html><html lang=\"en\"><head><title>Example\n  Domain</title><style>body{background:#eee}</style></head><body><h1>Example Domain</h1></body></html>";
+        assert_eq!(
+            summarize_error_body(example_html),
+            "HTML page: Example Domain"
+        );
+
+        let no_title_html = "<html><body><h1>405 Method Not Allowed</h1></body></html>";
+        assert_eq!(
+            summarize_error_body(no_title_html),
+            "[HTML response omitted]"
+        );
+
+        assert_eq!(summarize_error_body("   \n\t  "), "");
+
+        let long_plain = "word ".repeat(60);
+        let summarized = summarize_error_body(&long_plain);
+        assert!(summarized.ends_with("..."));
+        assert_eq!(summarized.chars().count(), 183);
     }
 }

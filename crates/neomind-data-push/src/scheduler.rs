@@ -429,7 +429,7 @@ impl PushScheduler {
                                                             ts,
                                                             Some(&cancel),
                                                         ).await {
-                                                            tracing::warn!(target_id = %target.id, error = %e, "Delivery failed after retries");
+                                                            tracing::warn!(target_id = %target.id, error = %e, "Delivery failed");
                                                         }
                                                     });
                                                 }
@@ -1056,22 +1056,25 @@ async fn deliver_with_retry(
             }
             Err(e) => {
                 // Rate-limiting (429/503) gets a long, fixed backoff honoring
-                // Retry-After; other failures use the configured exponential
-                // backoff. Without this, 429s reused the aggressive retry pace
-                // and hammered an already-throttled endpoint into a cascade.
-                let (effective_backoff, rate_limited) = match &e {
+                // Retry-After; permanent client errors (non-408/429 4xx) fail
+                // fast without burning backoff/permits; other transient failures
+                // use the configured exponential backoff.
+                let (effective_backoff, rate_limited, is_permanent) = match &e {
                     crate::targets::DeliveryError::RateLimited { retry_after } => {
                         let secs = retry_after
                             .map(|d| d.as_secs())
                             .unwrap_or(DEFAULT_429_BACKOFF_SECS);
-                        (secs, true)
+                        (secs, true, false)
                     }
-                    crate::targets::DeliveryError::Other(_) => {
-                        (backoff.min(target.retry_config.max_backoff_secs), false)
-                    }
+                    crate::targets::DeliveryError::Permanent(_) => (0, false, true),
+                    crate::targets::DeliveryError::Other(_) => (
+                        backoff.min(target.retry_config.max_backoff_secs),
+                        false,
+                        false,
+                    ),
                 };
                 log.error = Some(scrub_credentials(&e.to_string()));
-                if attempt < max_retries {
+                if !is_permanent && attempt < max_retries {
                     log.status = DeliveryStatus::Retrying;
                     record_delivery_outcome(log.status.clone());
                     if let Err(e) = store.save_delivery_log(&log) {
@@ -1348,22 +1351,25 @@ async fn flush_batch(
                 return;
             }
             Err(e) => {
-                // Rate-limiting (429/503) backs off long (Retry-After / default)
-                // without the exponential ramp; other failures use the configured
-                // exponential backoff.
-                let (effective_backoff, rate_limited) = match &e {
+                // Rate-limiting (429/503) backs off long (Retry-After / default);
+                // permanent client errors fail fast without burning backoff/permits;
+                // other transient failures use the configured exponential backoff.
+                let (effective_backoff, rate_limited, is_permanent) = match &e {
                     crate::targets::DeliveryError::RateLimited { retry_after } => {
                         let secs = retry_after
                             .map(|d| d.as_secs())
                             .unwrap_or(DEFAULT_429_BACKOFF_SECS);
-                        (secs, true)
+                        (secs, true, false)
                     }
-                    crate::targets::DeliveryError::Other(_) => {
-                        (backoff.min(target.retry_config.max_backoff_secs), false)
-                    }
+                    crate::targets::DeliveryError::Permanent(_) => (0, false, true),
+                    crate::targets::DeliveryError::Other(_) => (
+                        backoff.min(target.retry_config.max_backoff_secs),
+                        false,
+                        false,
+                    ),
                 };
                 log.error = Some(scrub_credentials(&e.to_string()));
-                if attempt < max_retries {
+                if !is_permanent && attempt < max_retries {
                     log.status = DeliveryStatus::Retrying;
                     record_delivery_outcome(log.status.clone());
                     if let Err(e) = store.save_delivery_log(&log) {
@@ -1413,8 +1419,10 @@ async fn flush_batch(
                     tracing::warn!(
                         target_id = %target.id,
                         batch_count = count,
+                        attempts = log.attempts,
+                        non_retryable = is_permanent,
                         error = %e,
-                        "Batch delivery failed after retries"
+                        "Batch delivery failed"
                     );
                     buffer.clear();
                     return;
@@ -2018,5 +2026,161 @@ mod tests {
             scrubbed_email,
             "https://example.com/hook?email=alice@example.com&token=***"
         );
+    }
+
+    struct SequenceMockDestination {
+        calls: std::sync::atomic::AtomicUsize,
+        permanent_on_first: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::targets::PushDestination for SequenceMockDestination {
+        async fn send(
+            &self,
+            _payload: &str,
+        ) -> std::result::Result<(), crate::targets::DeliveryError> {
+            let idx = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if idx == 0 {
+                let err = anyhow::anyhow!(
+                    "Webhook returned status 405 Method Not Allowed: HTML page: Example Domain"
+                );
+                if self.permanent_on_first {
+                    return Err(crate::targets::DeliveryError::Permanent(err));
+                }
+                return Err(crate::targets::DeliveryError::Other(err));
+            }
+            Ok(())
+        }
+
+        fn validate_config(&self, _config: &serde_json::Value) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn test_push_target(id: &str, retry_config: RetryConfig) -> PushTarget {
+        PushTarget {
+            id: id.to_string(),
+            name: id.to_string(),
+            enabled: true,
+            target_type: PushTargetType::Webhook,
+            config: serde_json::json!({"url": "https://example.com/telemetry"}),
+            schedule: PushSchedule::EventDriven {
+                event_types: vec!["device_metric".to_string()],
+            },
+            data_filter: DataSourceFilter {
+                source_patterns: vec![],
+                only_changes: false,
+            },
+            template: None,
+            retry_config,
+            batch_config: BatchConfig::default(),
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn deliver_with_retry_fails_fast_on_permanent_error_and_recovers_on_next_delivery() {
+        let store = Arc::new(DataPushStore::memory().unwrap());
+        let renderer = TemplateRenderer::new();
+        let target = test_push_target(
+            "perm-test",
+            RetryConfig {
+                max_retries: 3,
+                backoff_secs: 30,
+                max_backoff_secs: 60,
+            },
+        );
+        store.save_target(&target).unwrap();
+
+        let dest = SequenceMockDestination {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            permanent_on_first: true,
+        };
+
+        let start = std::time::Instant::now();
+        let err = deliver_with_retry(
+            &target,
+            &store,
+            &renderer,
+            &dest,
+            "device:th1:temp",
+            &json!(23.5),
+            1_700_000_000,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("405 Method Not Allowed"));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "permanent error must fail fast without backoff sleep"
+        );
+        assert_eq!(dest.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Next incoming event after endpoint recovery succeeds immediately
+        deliver_with_retry(
+            &target,
+            &store,
+            &renderer,
+            &dest,
+            "device:th1:temp",
+            &json!(24.0),
+            1_700_000_010,
+            None,
+        )
+        .await
+        .expect("subsequent delivery after permanent error must still run and succeed");
+        assert_eq!(dest.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (logs, _) = store.list_delivery_logs(&target.id, 10, 0).unwrap();
+        assert_eq!(logs.len(), 2);
+        assert!(
+            logs.iter()
+                .any(|l| matches!(l.status, DeliveryStatus::Failed) && l.attempts == 1)
+        );
+        assert!(
+            logs.iter()
+                .any(|l| matches!(l.status, DeliveryStatus::Success) && l.attempts == 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn deliver_with_retry_still_retries_transient_errors() {
+        let store = Arc::new(DataPushStore::memory().unwrap());
+        let renderer = TemplateRenderer::new();
+        let target = test_push_target(
+            "transient-test",
+            RetryConfig {
+                max_retries: 2,
+                backoff_secs: 0,
+                max_backoff_secs: 5,
+            },
+        );
+        store.save_target(&target).unwrap();
+
+        let dest = SequenceMockDestination {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            permanent_on_first: false,
+        };
+
+        deliver_with_retry(
+            &target,
+            &store,
+            &renderer,
+            &dest,
+            "device:th1:temp",
+            &json!(25.0),
+            1_700_000_020,
+            None,
+        )
+        .await
+        .expect("transient error must retry and recover");
+        assert_eq!(dest.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (logs, _) = store.list_delivery_logs(&target.id, 10, 0).unwrap();
+        assert_eq!(logs.len(), 1);
+        assert!(matches!(logs[0].status, DeliveryStatus::Success));
+        assert_eq!(logs[0].attempts, 2);
     }
 }

@@ -19,7 +19,13 @@ pub enum DeliveryError {
     /// The scheduler waits for `retry_after` (or a long default) instead of the
     /// normal exponential backoff.
     RateLimited { retry_after: Option<Duration> },
-    /// Any other failure — non-2xx, network, timeout, MQTT publish, etc.
+    /// Non-retryable client or configuration error (e.g. HTTP 4xx other than
+    /// 408/429). Fails the current delivery immediately without sleeping through
+    /// retry backoff or pinning a concurrency permit, while keeping the target
+    /// active so future events automatically recover once the endpoint/config
+    /// is fixed.
+    Permanent(anyhow::Error),
+    /// Any other failure — transient 5xx/408, network, timeout, MQTT publish, etc.
     Other(anyhow::Error),
 }
 
@@ -32,7 +38,7 @@ impl std::fmt::Display for DeliveryError {
                     .as_secs();
                 write!(f, "endpoint rate-limited (retry after {}s)", secs)
             }
-            DeliveryError::Other(e) => write!(f, "{}", e),
+            DeliveryError::Permanent(e) | DeliveryError::Other(e) => write!(f, "{}", e),
         }
     }
 }
