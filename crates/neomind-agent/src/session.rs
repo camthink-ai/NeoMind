@@ -626,6 +626,22 @@ struct ImageDelegation {
     paths: Vec<Option<String>>,
 }
 
+fn select_companion_instance(
+    manager: &crate::llm_backends::LlmBackendInstanceManager,
+) -> Option<neomind_storage::LlmBackendInstance> {
+    let active_id = manager.get_active_instance().map(|i| i.id);
+    let instances = manager.list_instances();
+    instances
+        .iter()
+        .find(|i| i.id.starts_with("builtin-vlm-") && i.capabilities.supports_multimodal)
+        .or_else(|| {
+            instances
+                .iter()
+                .find(|i| i.capabilities.supports_multimodal && Some(&i.id) != active_id.as_ref())
+        })
+        .cloned()
+}
+
 async fn delegate_images_to_companion(message: &str, images: &[String]) -> Option<ImageDelegation> {
     if let Ok(v) = std::env::var("NEOMIND_BUILTIN_VLM_DELEGATE")
         && v.trim().eq_ignore_ascii_case("off")
@@ -633,10 +649,7 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
         return None;
     }
     let manager = get_instance_manager().ok()?;
-    let companion = manager
-        .list_instances()
-        .into_iter()
-        .find(|i| i.id.starts_with("builtin-vlm-") && i.capabilities.supports_multimodal)?;
+    let companion = select_companion_instance(&manager)?;
     let runtime = manager.get_runtime(&companion.id).await.ok()?;
 
     use neomind_core::llm::backend::{GenerationParams, LlmInput};
@@ -5835,6 +5848,53 @@ mod companion_delegation_tests {
         assert!(
             r.is_none(),
             "kill switch must short-circuit before any call"
+        );
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn companion_selection_prefers_builtin_vlm_and_falls_back_to_non_active_multimodal() {
+        use super::select_companion_instance;
+
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("fallback")));
+        let mut active_text = LlmBackendInstance::new(
+            "llamacpp-spark".into(),
+            "Spark".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        active_text.is_active = true;
+        active_text.capabilities.supports_multimodal = false;
+        manager.upsert_instance(active_text).await.unwrap();
+
+        let mut ext_vlm = LlmBackendInstance::new(
+            "llamacpp-minicpm".into(),
+            "MiniCPM".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        ext_vlm.model = "minicpm-v-4.7-1b".into();
+        ext_vlm.endpoint = Some("http://127.0.0.1:1".into());
+        ext_vlm.capabilities.supports_multimodal = true;
+        ext_vlm.capabilities.multimodal_user_override = Some(true);
+        manager.upsert_instance(ext_vlm).await.unwrap();
+
+        let pick_fallback = select_companion_instance(&manager).map(|i| i.id);
+        assert_eq!(pick_fallback.as_deref(), Some("llamacpp-minicpm"));
+
+        let mut builtin_vlm = LlmBackendInstance::new(
+            "builtin-vlm-minicpm-v-4.7-1b".into(),
+            "Builtin VLM".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        builtin_vlm.model = "minicpm-v-4.7-1b".into();
+        builtin_vlm.endpoint = Some("http://127.0.0.1:1".into());
+        builtin_vlm.capabilities.supports_multimodal = true;
+        builtin_vlm.capabilities.multimodal_source = Some("runtime_api".to_string());
+        manager.upsert_instance(builtin_vlm).await.unwrap();
+
+        let pick_builtin = select_companion_instance(&manager).map(|i| i.id);
+        assert_eq!(
+            pick_builtin.as_deref(),
+            Some("builtin-vlm-minicpm-v-4.7-1b")
         );
     }
 }

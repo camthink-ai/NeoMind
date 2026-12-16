@@ -394,6 +394,34 @@ class TestServer:
             raise RuntimeError(
                 f"activate backend -> {r2.status_code}: {r2.text}"
             )
+
+        vlm_endpoint = os.environ.get("AGENT_VLM_ENDPOINT", "").strip()
+        vlm_model = os.environ.get("AGENT_VLM_MODEL", "").strip()
+        if vlm_endpoint and vlm_model:
+            vlm_body = {
+                "name": "eval-vlm-companion",
+                "backend_type": os.environ.get("AGENT_VLM_BACKEND_TYPE", "llamacpp"),
+                "endpoint": vlm_endpoint,
+                "model": vlm_model,
+                "api_key": os.environ.get("AGENT_VLM_API_KEY", "none"),
+                "temperature": float(os.environ.get("AGENT_VLM_TEMPERATURE", "0.1")),
+                "top_p": float(os.environ.get("AGENT_VLM_TOP_P", "0.95")),
+                "thinking_enabled": False,
+                "capabilities": {
+                    "supports_streaming": True,
+                    "supports_multimodal": True,
+                    "multimodal_user_override": True,
+                    "supports_thinking": False,
+                    "supports_tools": False,
+                    "max_context": int(os.environ.get("AGENT_VLM_MAX_CONTEXT", "8192")),
+                },
+            }
+            if os.environ.get("AGENT_VLM_TOP_K"):
+                vlm_body["top_k"] = int(os.environ["AGENT_VLM_TOP_K"])
+            rv = self.post("/llm-backends", vlm_body)
+            if not rv.ok:
+                raise RuntimeError(f"create vlm companion -> {rv.status_code}: {rv.text}")
+
         self._llm_configured = True
 
     def create_chat_session(self) -> str:
