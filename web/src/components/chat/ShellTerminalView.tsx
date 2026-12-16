@@ -171,7 +171,7 @@ export function ShellTerminalView({
     : exitCode === 0 || (exitCode == null && status === "running" && matchedPattern === true)
       ? "text-success"
       : exitCode == null && status === "running"
-        ? "text-warning"
+        ? "text-info"
         : exitCode == null && status === "stopped"
           ? "text-muted-foreground"
           : "text-error"

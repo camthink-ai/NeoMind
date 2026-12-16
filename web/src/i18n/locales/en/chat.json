@@ -128,7 +128,7 @@
     "pendingConclusion": "Background task {{ids}} running — conclusion will update automatically on exit",
     "runningAutoWakePaused": "Background task {{ids}} running (auto-resume paused)",
     "stopDisconnected": "Connection lost — unable to stop background task",
-    "waitingOutput": "Waiting for output...",
+    "waitingOutput": "Waiting for output…",
     "toggleOutput": "Toggle live output"
   },
   "timeline": {

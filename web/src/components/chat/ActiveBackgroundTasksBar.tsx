@@ -63,7 +63,7 @@ function ActiveBackgroundTaskRow({
         {latestLine && (
           <div
             data-testid={`active-bg-task-tail-${task.id}`}
-            className="mt-1 truncate pl-3.5 font-mono text-[11px] leading-4 text-muted-foreground/80"
+            className="mt-1 truncate pl-3.5 font-mono text-[11px] leading-4 text-muted-foreground"
             title={latestLine}
           >
             {latestLine}
@@ -132,7 +132,7 @@ export function ActiveBackgroundTasksBar({
             type="button"
             disabled={continueDisabled}
             onClick={onContinueDeferred}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/15 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary-light px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary-lightHover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <span>{t("backgroundTask.continueNow")}</span>
             <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />

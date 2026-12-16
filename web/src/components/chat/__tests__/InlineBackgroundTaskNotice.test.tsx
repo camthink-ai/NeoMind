@@ -1,7 +1,9 @@
-import { describe, it, expect, vi, afterEach } from "vitest"
-import { render, screen, fireEvent, cleanup } from "@testing-library/react"
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest"
+import { render, screen, fireEvent, cleanup, act } from "@testing-library/react"
 import { InlineBackgroundTaskNotice } from "../InlineBackgroundTaskNotice"
 import type { BackgroundTaskInfo } from "@/types"
+
+const mockCopyToClipboard = vi.fn<() => Promise<void>>()
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -10,8 +12,18 @@ vi.mock("react-i18next", () => ({
   }),
 }))
 
+vi.mock("@/lib/clipboard", () => ({
+  copyToClipboard: (...args: unknown[]) => mockCopyToClipboard(...(args as [])),
+}))
+
+beforeEach(() => {
+  mockCopyToClipboard.mockReset()
+  mockCopyToClipboard.mockResolvedValue()
+})
+
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
 })
 
 describe("InlineBackgroundTaskNotice", () => {
@@ -29,8 +41,8 @@ describe("InlineBackgroundTaskNotice", () => {
     const onStop = vi.fn()
     render(<InlineBackgroundTaskNotice task={baseTask} onStop={onStop} />)
 
-    const stopBtn = screen.getByRole("button", { name: /t1/i })
-    expect(stopBtn.className).toContain("border")
+    const stopBtn = screen.getByRole("button", { name: /^chat:backgroundTask\.stop t1$/i })
+    expect(stopBtn.className).toContain("border-border")
     expect(stopBtn.className).toContain("cursor-pointer")
 
     fireEvent.click(stopBtn)
@@ -39,16 +51,24 @@ describe("InlineBackgroundTaskNotice", () => {
     expect(screen.queryByTestId("inline-bg-task-output-t1")).toBeNull()
   })
 
-  it("renders collapsed single-line latest output preview and expands on click with live updates", () => {
+  it("exposes distinct accessible names while collapsed, toggles aria-expanded, and expands cleanly", () => {
     const { rerender } = render(
       <InlineBackgroundTaskNotice task={baseTask} onStop={vi.fn()} />,
     )
 
+    const headerToggle = screen.getByRole("button", {
+      name: /chat:backgroundTask\.pendingConclusion:t1/i,
+    })
+    expect(headerToggle).toHaveAttribute("aria-expanded", "false")
+
     const preview = screen.getByTestId("inline-bg-task-preview-t1")
     expect(preview).toHaveTextContent("step 3: 2")
+    expect(preview).toHaveAttribute("aria-expanded", "false")
+    expect(preview.getAttribute("aria-label")).toContain("step 3: 2")
 
     // Clicking preview expands full output panel
     fireEvent.click(preview)
+    expect(headerToggle).toHaveAttribute("aria-expanded", "true")
     const panel = screen.getByTestId("inline-bg-task-output-t1")
     expect(panel).toHaveTextContent("$ python3 timer.py")
     expect(panel).toHaveTextContent("step 1: 0")
@@ -65,28 +85,52 @@ describe("InlineBackgroundTaskNotice", () => {
     expect(screen.getByTestId("inline-bg-task-output-t1")).toHaveTextContent("step 4: 3")
 
     // Header toggle collapses back
-    const headerToggle = screen.getByRole("button", {
-      name: "chat:backgroundTask.toggleOutput",
-    })
     fireEvent.click(headerToggle)
+    expect(headerToggle).toHaveAttribute("aria-expanded", "false")
     expect(screen.queryByTestId("inline-bg-task-output-t1")).toBeNull()
     expect(screen.getByTestId("inline-bg-task-preview-t1")).toHaveTextContent("step 4: 3")
   })
 
-  it("shows waitingOutput placeholder when expanded with empty outputTail", () => {
+  it("shows waitingOutput placeholder without Copy button when outputTail is empty", () => {
     render(
       <InlineBackgroundTaskNotice
         task={{ ...baseTask, outputTail: "" }}
-        onStop={vi.fn()}
       />,
     )
 
+    expect(screen.queryByRole("button", { name: /chat:backgroundTask\.stop/i })).toBeNull()
     expect(screen.queryByTestId("inline-bg-task-preview-t1")).toBeNull()
     fireEvent.click(
-      screen.getByRole("button", { name: "chat:backgroundTask.toggleOutput" }),
+      screen.getByRole("button", { name: /chat:backgroundTask\.pendingConclusion:t1/i }),
     )
-    expect(screen.getByTestId("inline-bg-task-output-t1")).toHaveTextContent(
-      "chat:backgroundTask.waitingOutput",
+    const panel = screen.getByTestId("inline-bg-task-output-t1")
+    expect(panel).toHaveTextContent("chat:backgroundTask.waitingOutput")
+    expect(screen.queryByRole("button", { name: /chat:code\.copy/i })).toBeNull()
+  })
+
+  it("handles autoWakeSuppressed copy and Copy button state reset cleanly", async () => {
+    vi.useFakeTimers()
+    render(
+      <InlineBackgroundTaskNotice task={baseTask} autoWakeSuppressed onStop={vi.fn()} />,
     )
+
+    const headerToggle = screen.getByRole("button", {
+      name: /chat:backgroundTask\.runningAutoWakePaused:t1/i,
+    })
+    const labelSpan = screen.getByText("chat:backgroundTask.runningAutoWakePaused:t1")
+    expect(labelSpan.className).not.toContain("chat-shimmer-text")
+
+    fireEvent.click(headerToggle)
+    const copyBtn = screen.getByRole("button", { name: /chat:code\.copy/i })
+    await act(async () => {
+      fireEvent.click(copyBtn)
+    })
+    expect(mockCopyToClipboard).toHaveBeenCalledWith("step 1: 0\nstep 2: 1\nstep 3: 2")
+    expect(screen.getByText("chat:code.copied")).toBeInTheDocument()
+
+    act(() => {
+      vi.advanceTimersByTime(1700)
+    })
+    expect(screen.getByText("chat:code.copy")).toBeInTheDocument()
   })
 })
