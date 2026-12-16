@@ -354,6 +354,24 @@ pub struct ImageEditParams {
     pub include_base64: bool,
 }
 
+/// Deferred-deserialization form used inside [`ImageEditTool::execute`] so
+/// per-operation `0..1` normalized coordinates can be scaled against the live
+/// canvas dimensions (including post-crop / post-rotate / post-resize steps)
+/// before strict integer deserialization into [`Operation`].
+#[derive(Debug, serde::Deserialize)]
+struct RawImageEditParams {
+    image: String,
+    operations: Vec<Value>,
+    #[serde(default)]
+    output_format: Option<OutputFormat>,
+    #[serde(default)]
+    quality: Option<u8>,
+    #[serde(default)]
+    output_filename: Option<String>,
+    #[serde(default)]
+    include_base64: bool,
+}
+
 /// Maximum number of operations in a single `image_edit` call.
 const MAX_OPERATIONS: usize = 50;
 /// Maximum decoded image dimension (width or height) in pixels.
@@ -431,6 +449,10 @@ pub enum OpError {
     InvalidResizeDims(String),
     #[error("circle radius must be >= 1")]
     CircleRadiusZero,
+    #[error(
+        "{op} width and height must both be >= 1 (canvas is {iw}x{ih}; pass pixel dimensions or 0..1 normalized floats)"
+    )]
+    ZeroSizeRect { op: &'static str, iw: u32, ih: u32 },
     #[error("no font available")]
     NoFont,
     #[error("invalid text (empty or too long)")]
@@ -468,7 +490,7 @@ impl Tool for ImageEditTool {
     }
 
     fn description(&self) -> &str {
-        "Edit image via ops. Source: [ORIGINAL] /api/images/…, $cached:user_image, URL, path. Call vision(locate=...) first for box coords, then draw_rect. Ops: crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction; resize: width/height,fit?; adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,position?. Color: hex/rgba/name."
+        "Edit image via ops (coords: px or 0..1). Source: [ORIGINAL] /api/images/…, $cached:user_image, URL, path. Call vision(locate=...) first for box coords, then draw_rect. Ops: crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction; resize: width/height,fit?; adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,position?. Color: hex/rgba/name."
     }
 
     fn parameters(&self) -> Value {
@@ -482,10 +504,10 @@ impl Tool for ImageEditTool {
                     "draw_polygon", "draw_text", "blur_rect"
                 ]
             },
-            "x": { "type": "integer" },
-            "y": { "type": "integer" },
-            "width": { "type": "integer" },
-            "height": { "type": "integer" },
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number" },
+            "height": { "type": "number" },
             "angle": { "type": "integer" },
             "direction": { "type": "string" },
             "fit": { "type": "string" },
@@ -494,13 +516,13 @@ impl Tool for ImageEditTool {
             "saturation": { "type": "integer" }
         });
         let draw_props = serde_json::json!({
-            "cx": { "type": "integer" },
-            "cy": { "type": "integer" },
-            "radius": { "type": "integer" },
-            "x1": { "type": "integer" },
-            "y1": { "type": "integer" },
-            "x2": { "type": "integer" },
-            "y2": { "type": "integer" },
+            "cx": { "type": "number" },
+            "cy": { "type": "number" },
+            "radius": { "type": "number" },
+            "x1": { "type": "number" },
+            "y1": { "type": "number" },
+            "x2": { "type": "number" },
+            "y2": { "type": "number" },
             "points": { "type": "array", "items": { "type": "object" } },
             "text": { "type": "string" },
             "position": { "type": "string" },
@@ -545,7 +567,7 @@ impl Tool for ImageEditTool {
     async fn execute(&self, mut args: Value) -> Result<ToolOutput> {
         normalize_image_edit_args(&mut args);
         validate_operations(&args)?;
-        let params: ImageEditParams = serde_json::from_value(args)
+        let params: RawImageEditParams = serde_json::from_value(args)
             .map_err(|e| ToolError::InvalidArguments(format!("invalid image_edit args: {}", e)))?;
 
         if params.operations.is_empty() {
@@ -588,34 +610,49 @@ impl Tool for ImageEditTool {
         // surfaces only when the user complains.
         let mut warnings: Vec<String> = Vec::new();
         let mut operations_detail: Vec<Value> = Vec::new();
-        for (idx, op) in params.operations.iter().enumerate() {
+        let ops_applied = params.operations.len();
+        for (idx, mut raw_op) in params.operations.into_iter().enumerate() {
+            let normalized_coords =
+                resolve_operation_coordinates(&mut raw_op, img.width(), img.height());
+            let op: Operation = serde_json::from_value(raw_op).map_err(|e| {
+                ToolError::InvalidArguments(format!(
+                    "invalid image_edit operations[{}]: {}",
+                    idx, e
+                ))
+            })?;
             let before: Option<(Vec<u8>, usize)> = {
                 let bytes = img.as_bytes();
                 (bytes.len() <= PIXEL_DIFF_MAX_BUFFER)
                     .then(|| (bytes.to_vec(), img.color().channel_count() as usize))
             };
-            apply_operation(&mut img, op, &mut warnings, idx)
-                .map_err(|e| ToolError::Execution(format!("operation failed: {:?}", e)))?;
+            apply_operation(&mut img, &op, &mut warnings, idx).map_err(|e| match e {
+                OpError::ZeroSizeRect { .. } => ToolError::InvalidArguments(e.to_string()),
+                other => ToolError::Execution(format!("operation failed: {:?}", other)),
+            })?;
             let pixels_changed =
                 before.and_then(|(buf, ch)| count_changed_pixels(&buf, img.as_bytes(), ch));
             if let Some(0) = pixels_changed
-                && is_positional_draw_op(op)
+                && is_positional_draw_op(&op)
             {
                 // For draw ops, 0 changed pixels almost always means the edit
                 // landed outside the canvas or was fully occluded.
                 warnings.push(format!(
                         "operations[{}] ({}): changed 0 pixels — verify coordinates land inside the {}x{} canvas",
                         idx,
-                        operation_type_name(op),
+                        operation_type_name(&op),
                         img.width(),
                         img.height()
                     ));
             }
-            operations_detail.push(serde_json::json!({
+            let mut detail = serde_json::json!({
                 "index": idx,
-                "type": operation_type_name(op),
+                "type": operation_type_name(&op),
                 "pixels_changed": pixels_changed,
-            }));
+            });
+            if normalized_coords {
+                detail["normalized_coords"] = Value::Bool(true);
+            }
+            operations_detail.push(detail);
         }
 
         // 4. Encode result (preserve input format when caller omitted output_format).
@@ -636,7 +673,7 @@ impl Tool for ImageEditTool {
             "height": img.height(),
             "size_bytes": out_bytes.len(),
             "image_type": mime,
-            "operations_applied": params.operations.len(),
+            "operations_applied": ops_applied,
             "operations_detail": Value::Array(operations_detail),
             "status": "success",
         });
@@ -869,7 +906,9 @@ fn count_changed_pixels(before: &[u8], after: &[u8], channels: usize) -> Option<
 }
 
 /// Normalize common schema slips emitted by small models (`fill: true/"true"`
-/// using the op's `color`, and `fill: false/"false"/"none"` omitting fill).
+/// using the op's `color`, `fill: false/"false"/"none"` omitting fill, and
+/// `x1/y1/x2/y2` corner bounds on `draw_rect`/`blur_rect`/`crop` converted to
+/// `x/y/width/height`).
 fn normalize_image_edit_args(args: &mut Value) {
     let Some(ops) = args.get_mut("operations").and_then(Value::as_array_mut) else {
         return;
@@ -878,6 +917,35 @@ fn normalize_image_edit_args(args: &mut Value) {
         let Some(obj) = op.as_object_mut() else {
             continue;
         };
+        if matches!(
+            obj.get("type").and_then(Value::as_str),
+            Some("draw_rect" | "blur_rect" | "crop")
+        ) && !obj.contains_key("width")
+            && !obj.contains_key("height")
+            && let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                obj.get("x1")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite()),
+                obj.get("y1")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite()),
+                obj.get("x2")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite()),
+                obj.get("y2")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite()),
+            )
+        {
+            obj.remove("x1");
+            obj.remove("y1");
+            obj.remove("x2");
+            obj.remove("y2");
+            obj.insert("x".to_string(), serde_json::json!(x1.min(x2)));
+            obj.insert("y".to_string(), serde_json::json!(y1.min(y2)));
+            obj.insert("width".to_string(), serde_json::json!((x2 - x1).abs()));
+            obj.insert("height".to_string(), serde_json::json!((y2 - y1).abs()));
+        }
         let fill_action = match obj.get("fill") {
             Some(Value::Bool(true)) => Some(true),
             Some(Value::Bool(false)) => Some(false),
@@ -909,6 +977,272 @@ fn normalize_image_edit_args(args: &mut Value) {
     }
 }
 
+fn is_supported_operation_type(op_type: &str) -> bool {
+    matches!(
+        op_type,
+        "crop"
+            | "rotate"
+            | "flip"
+            | "resize"
+            | "adjust"
+            | "grayscale"
+            | "draw_rect"
+            | "draw_circle"
+            | "draw_line"
+            | "draw_arrow"
+            | "draw_polygon"
+            | "draw_text"
+            | "blur_rect"
+    )
+}
+
+/// Returns `true` when every coordinate in `vals` is finite within `0.0..=1.0`
+/// and at least one is strictly fractional (`0.0 < v < 1.0`).
+fn is_unit_normalized(vals: &[f64]) -> bool {
+    !vals.is_empty()
+        && vals
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        && vals.iter().any(|&v| v > 0.0 && v < 1.0)
+}
+
+/// Round any finite float JSON number under `obj[key]` to an integer JSON value
+/// so `serde_json::from_value::<Operation>` accepts rounded pixel floats like
+/// `150.4` or `10.0`. Leaves negative numbers untouched when `!allow_negative`.
+fn round_json_number_to_int(val: &mut Value, allow_negative: bool) {
+    let Some(n) = val.as_number() else {
+        return;
+    };
+    if n.is_i64() || n.is_u64() {
+        return;
+    }
+    let Some(f) = n.as_f64().filter(|v| v.is_finite()) else {
+        return;
+    };
+    let rounded = f.round();
+    if allow_negative {
+        if rounded >= i64::MIN as f64 && rounded <= i64::MAX as f64 {
+            *val = Value::from(rounded as i64);
+        }
+    } else if rounded >= 0.0 && rounded <= u64::MAX as f64 {
+        *val = Value::from(rounded as u64);
+    }
+}
+
+fn round_obj_int_field(obj: &mut serde_json::Map<String, Value>, key: &str, allow_negative: bool) {
+    if let Some(val) = obj.get_mut(key) {
+        round_json_number_to_int(val, allow_negative);
+    }
+}
+
+/// Scale `0..1` normalized coordinates for one operation against live `(img_w, img_h)`
+/// canvas dimensions, or round non-normalized float pixels to integers.
+/// Returns `true` iff `0..1` normalized scaling was applied.
+fn resolve_operation_coordinates(op: &mut Value, img_w: u32, img_h: u32) -> bool {
+    let Some(obj) = op.as_object_mut() else {
+        return false;
+    };
+    let Some(op_type) = obj.get("type").and_then(Value::as_str).map(str::to_string) else {
+        return false;
+    };
+
+    for style_key in [
+        "stroke_width",
+        "font_size",
+        "padding",
+        "head_length",
+        "intensity",
+    ] {
+        round_obj_int_field(obj, style_key, false);
+    }
+
+    match op_type.as_str() {
+        "crop" | "draw_rect" | "blur_rect" => {
+            let signed_origin = op_type != "crop";
+            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                obj.get("x").and_then(Value::as_f64),
+                obj.get("y").and_then(Value::as_f64),
+                obj.get("width").and_then(Value::as_f64),
+                obj.get("height").and_then(Value::as_f64),
+            ) && is_unit_normalized(&[x, y, w, h])
+            {
+                let x_px = (x * img_w as f64).round() as u64;
+                let y_px = (y * img_h as f64).round() as u64;
+                let mut w_px = if w > 0.0 {
+                    ((w * img_w as f64).round() as u64).max(1)
+                } else {
+                    0
+                };
+                let mut h_px = if h > 0.0 {
+                    ((h * img_h as f64).round() as u64).max(1)
+                } else {
+                    0
+                };
+                if op_type == "crop" {
+                    if x + w <= 1.0 + 1e-6 {
+                        w_px = w_px.min((img_w as u64).saturating_sub(x_px));
+                    }
+                    if y + h <= 1.0 + 1e-6 {
+                        h_px = h_px.min((img_h as u64).saturating_sub(y_px));
+                    }
+                }
+                obj.insert("x".to_string(), Value::from(x_px));
+                obj.insert("y".to_string(), Value::from(y_px));
+                obj.insert("width".to_string(), Value::from(w_px));
+                obj.insert("height".to_string(), Value::from(h_px));
+                return true;
+            }
+            round_obj_int_field(obj, "x", signed_origin);
+            round_obj_int_field(obj, "y", signed_origin);
+            round_obj_int_field(obj, "width", false);
+            round_obj_int_field(obj, "height", false);
+            false
+        }
+        "draw_circle" => {
+            let cx_key = if obj.contains_key("cx") { "cx" } else { "x" };
+            let cy_key = if obj.contains_key("cy") { "cy" } else { "y" };
+            if let (Some(cx), Some(cy), Some(r)) = (
+                obj.get(cx_key).and_then(Value::as_f64),
+                obj.get(cy_key).and_then(Value::as_f64),
+                obj.get("radius").and_then(Value::as_f64),
+            ) && is_unit_normalized(&[cx, cy, r])
+            {
+                let cx_px = (cx * img_w as f64).round() as i64;
+                let cy_px = (cy * img_h as f64).round() as i64;
+                let r_px = if r > 0.0 {
+                    ((r * img_w.min(img_h) as f64).round() as u64).max(1)
+                } else {
+                    0
+                };
+                obj.insert(cx_key.to_string(), Value::from(cx_px));
+                obj.insert(cy_key.to_string(), Value::from(cy_px));
+                obj.insert("radius".to_string(), Value::from(r_px));
+                return true;
+            }
+            round_obj_int_field(obj, cx_key, true);
+            round_obj_int_field(obj, cy_key, true);
+            round_obj_int_field(obj, "radius", false);
+            false
+        }
+        "draw_line" | "draw_arrow" => {
+            if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                obj.get("x1").and_then(Value::as_f64),
+                obj.get("y1").and_then(Value::as_f64),
+                obj.get("x2").and_then(Value::as_f64),
+                obj.get("y2").and_then(Value::as_f64),
+            ) && is_unit_normalized(&[x1, y1, x2, y2])
+            {
+                obj.insert(
+                    "x1".to_string(),
+                    Value::from((x1 * img_w as f64).round() as i64),
+                );
+                obj.insert(
+                    "y1".to_string(),
+                    Value::from((y1 * img_h as f64).round() as i64),
+                );
+                obj.insert(
+                    "x2".to_string(),
+                    Value::from((x2 * img_w as f64).round() as i64),
+                );
+                obj.insert(
+                    "y2".to_string(),
+                    Value::from((y2 * img_h as f64).round() as i64),
+                );
+                return true;
+            }
+            round_obj_int_field(obj, "x1", true);
+            round_obj_int_field(obj, "y1", true);
+            round_obj_int_field(obj, "x2", true);
+            round_obj_int_field(obj, "y2", true);
+            false
+        }
+        "draw_polygon" => {
+            let Some(pts) = obj.get_mut("points").and_then(Value::as_array_mut) else {
+                return false;
+            };
+            let coords: Option<Vec<(f64, f64)>> = pts
+                .iter()
+                .map(|p| {
+                    let po = p.as_object()?;
+                    Some((po.get("x")?.as_f64()?, po.get("y")?.as_f64()?))
+                })
+                .collect();
+            if let Some(pairs) = coords {
+                let flat: Vec<f64> = pairs.iter().flat_map(|&(x, y)| [x, y]).collect();
+                if is_unit_normalized(&flat) {
+                    for (pt, (x, y)) in pts.iter_mut().zip(pairs) {
+                        if let Some(po) = pt.as_object_mut() {
+                            po.insert(
+                                "x".to_string(),
+                                Value::from((x * img_w as f64).round() as i64),
+                            );
+                            po.insert(
+                                "y".to_string(),
+                                Value::from((y * img_h as f64).round() as i64),
+                            );
+                        }
+                    }
+                    return true;
+                }
+            }
+            for pt in pts {
+                if let Some(po) = pt.as_object_mut() {
+                    round_obj_int_field(po, "x", true);
+                    round_obj_int_field(po, "y", true);
+                }
+            }
+            false
+        }
+        "draw_text" => {
+            let mut present_vals = Vec::with_capacity(2);
+            let mut all_present_numeric = true;
+            for key in ["x", "y"] {
+                if let Some(val) = obj.get(key) {
+                    if let Some(f) = val.as_f64() {
+                        present_vals.push(f);
+                    } else {
+                        all_present_numeric = false;
+                    }
+                }
+            }
+            if all_present_numeric && is_unit_normalized(&present_vals) {
+                if let Some(x) = obj.get("x").and_then(Value::as_f64) {
+                    obj.insert(
+                        "x".to_string(),
+                        Value::from((x * img_w as f64).round() as i64),
+                    );
+                }
+                if let Some(y) = obj.get("y").and_then(Value::as_f64) {
+                    obj.insert(
+                        "y".to_string(),
+                        Value::from((y * img_h as f64).round() as i64),
+                    );
+                }
+                return true;
+            }
+            round_obj_int_field(obj, "x", true);
+            round_obj_int_field(obj, "y", true);
+            false
+        }
+        "resize" => {
+            round_obj_int_field(obj, "width", false);
+            round_obj_int_field(obj, "height", false);
+            false
+        }
+        "rotate" => {
+            round_obj_int_field(obj, "angle", true);
+            false
+        }
+        "adjust" => {
+            round_obj_int_field(obj, "brightness", true);
+            round_obj_int_field(obj, "contrast", true);
+            round_obj_int_field(obj, "saturation", true);
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Pre-scan raw `operations` JSON for missing required fields before serde
 /// rejects the whole call with an opaque "missing field `x`". Emits an error
 /// that names the failing operation index and exactly what to add.
@@ -926,6 +1260,12 @@ fn validate_operations(args: &Value) -> Result<()> {
                 i, OPERATIONS_CHEAT_SHEET
             )));
         };
+        if !is_supported_operation_type(op_type) {
+            return Err(ToolError::InvalidArguments(format!(
+                "operations[{}] has unknown `type` \"{}\". Valid types: crop, rotate, flip, resize, adjust, grayscale, draw_rect, draw_circle, draw_line, draw_arrow, draw_polygon, draw_text, blur_rect",
+                i, op_type
+            )));
+        }
         if op_type == "resize" && !obj.contains_key("width") && !obj.contains_key("height") {
             return Err(ToolError::InvalidArguments(format!(
                 "operations[{}] (type \"resize\") requires at least one of: width, height. Required fields per type: {}",
@@ -1071,19 +1411,16 @@ fn apply_operation(
             color,
             stroke_width,
             fill,
-        } => {
-            apply_draw_rect(
-                img,
-                *x,
-                *y,
-                *width,
-                *height,
-                color.0,
-                *stroke_width,
-                fill.clone().map(|c| c.0),
-            );
-            Ok(())
-        }
+        } => apply_draw_rect(
+            img,
+            *x,
+            *y,
+            *width,
+            *height,
+            color.0,
+            *stroke_width,
+            fill.clone().map(|c| c.0),
+        ),
         Operation::DrawCircle {
             cx,
             cy,
@@ -1964,9 +2301,13 @@ fn apply_draw_rect(
     color: image::Rgba<u8>,
     stroke_width: u32,
     fill: Option<image::Rgba<u8>>,
-) {
+) -> std::result::Result<(), OpError> {
     if w == 0 || h == 0 {
-        return;
+        return Err(OpError::ZeroSizeRect {
+            op: "draw_rect",
+            iw: img.width(),
+            ih: img.height(),
+        });
     }
     let mut rgba = img.to_rgba8();
     if let Some(fill_color) = fill {
@@ -1996,6 +2337,7 @@ fn apply_draw_rect(
         }
     }
     *img = image::DynamicImage::ImageRgba8(rgba);
+    Ok(())
 }
 
 fn apply_draw_circle(
@@ -2286,11 +2628,15 @@ fn apply_blur_rect(
     mode: Option<BlurMode>,
     intensity: Option<u32>,
 ) -> std::result::Result<(), OpError> {
+    if w == 0 || h == 0 {
+        return Err(OpError::ZeroSizeRect {
+            op: "blur_rect",
+            iw: img.width(),
+            ih: img.height(),
+        });
+    }
     let (x, y) = (x.max(0), y.max(0));
     let (w, h) = (w, h);
-    if w == 0 || h == 0 {
-        return Ok(());
-    }
     let (iw, ih) = (img.width(), img.height());
     if x as u32 >= iw || y as u32 >= ih {
         return Ok(());
@@ -2860,7 +3206,8 @@ mod op_tests {
             image::Rgba([255, 0, 0, 255]),
             2,
             None,
-        );
+        )
+        .unwrap();
         // The rect's TOP-LEFT CORNER (10,10) is unambiguously on the outline.
         assert_eq!(img.get_pixel(10, 10), image::Rgba([255, 0, 0, 255]));
     }
@@ -2990,7 +3337,8 @@ mod op_tests {
             image::Rgba([255, 0, 0, 255]), // red outline
             2,
             Some(image::Rgba([0, 255, 0, 255])), // green fill
-        );
+        )
+        .unwrap();
         // Interior pixel (not on the 1px outline) should be green.
         let interior = img.get_pixel(50, 50);
         assert_eq!(interior, image::Rgba([0, 255, 0, 255]));
@@ -3247,7 +3595,7 @@ mod op_tests {
     fn stroke_width_and_alpha_blend_are_honored() {
         // Thick 6px red border on black canvas: pixel at (13, 13) (3px inward) must be red!
         let mut img = solid(100, 100, [0, 0, 0, 255]);
-        apply_draw_rect(&mut img, 10, 10, 60, 60, Rgba([255, 0, 0, 255]), 6, None);
+        apply_draw_rect(&mut img, 10, 10, 60, 60, Rgba([255, 0, 0, 255]), 6, None).unwrap();
         assert_eq!(img.get_pixel(13, 13), Rgba([255, 0, 0, 255]));
         // Interior beyond 6px stays black
         assert_eq!(img.get_pixel(30, 30), Rgba([0, 0, 0, 255]));
@@ -3263,7 +3611,8 @@ mod op_tests {
             Rgba([0, 0, 255, 255]),
             1,
             Some(Rgba([0, 0, 255, 128])),
-        );
+        )
+        .unwrap();
         let mid = blend_img.get_pixel(30, 30);
         assert!(
             mid[0] > 100 && mid[0] < 150 && mid[2] == 255 && mid[3] == 255,
@@ -3558,6 +3907,151 @@ mod color_tests {
             .unwrap_or_default();
         assert!(warn_joined.contains("emoji"), "{warn_joined}");
         assert!(!warn_joined.contains("fonts-noto-cjk"), "{warn_joined}");
+
+        let _ = std::fs::remove_dir_all(&test_root);
+    }
+
+    #[tokio::test]
+    async fn zero_size_rect_and_blur_rejected_without_writing_output() {
+        let test_root = scratch_dir("test-tmp-image-edit-zerosize");
+        let tool = ImageEditTool::new(&test_root);
+        for op in [
+            serde_json::json!({ "type": "draw_rect", "x": 10, "y": 10, "width": 0, "height": 20 }),
+            serde_json::json!({ "type": "draw_rect", "x": 10, "y": 10, "width": 20, "height": 0 }),
+            serde_json::json!({ "type": "blur_rect", "x": 10, "y": 10, "width": 0, "height": 10 }),
+            serde_json::json!({ "type": "draw_rect", "x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0 }),
+        ] {
+            let err = tool
+                .execute(serde_json::json!({
+                    "image": make_test_png_data_url(100, 80),
+                    "operations": [op]
+                }))
+                .await
+                .expect_err("zero-size rect/blur must return InvalidArguments");
+            match err {
+                ToolError::InvalidArguments(msg) => {
+                    assert!(
+                        msg.contains("100x80"),
+                        "expected canvas size in error: {msg}"
+                    );
+                    assert!(msg.contains("0..1"), "expected 0..1 hint in error: {msg}");
+                }
+                other => panic!("expected InvalidArguments, got {other:?}"),
+            }
+        }
+        let images_dir = test_root.join("images");
+        assert!(
+            !images_dir.exists() || std::fs::read_dir(&images_dir).unwrap().next().is_none(),
+            "zero-size rect rejection must not write any output file"
+        );
+        let _ = std::fs::remove_dir_all(&test_root);
+    }
+
+    #[tokio::test]
+    async fn unit_normalized_0_to_1_coordinates_render_across_ops_and_pipelines() {
+        let test_root = scratch_dir("test-tmp-image-edit-norm01");
+        let tool = ImageEditTool::new(&test_root);
+
+        // 1. MiniCPM-V corner form and x/y/width/height on 521x383 canvas.
+        let out = tool
+            .execute(serde_json::json!({
+                "image": make_test_png_data_url(521, 383),
+                "operations": [
+                    { "type": "draw_rect", "x": 0.1, "y": 0.2, "width": 0.4, "height": 0.5, "color": "red", "stroke_width": 2 },
+                    { "type": "draw_rect", "x1": 0.5, "y1": 0.1, "x2": 0.9, "y2": 0.4, "color": "lime", "stroke_width": 2 },
+                    { "type": "draw_circle", "cx": 0.5, "cy": 0.5, "radius": 0.1, "color": "blue" },
+                    { "type": "draw_line", "x1": 0.0, "y1": 0.5, "x2": 0.25, "y2": 0.5, "color": "white" },
+                    { "type": "draw_polygon", "points": [
+                        {"x": 0.6, "y": 0.6}, {"x": 0.8, "y": 0.6}, {"x": 0.7, "y": 0.8}
+                    ], "color": "yellow" },
+                    { "type": "blur_rect", "x": 0.8, "y": 0.8, "width": 0.15, "height": 0.15 }
+                ]
+            }))
+            .await
+            .expect("0..1 normalized ops should succeed");
+        for i in 0..5 {
+            assert_eq!(
+                out.data["operations_detail"][i]["normalized_coords"].as_bool(),
+                Some(true),
+                "op {i} should report normalized_coords: true"
+            );
+            assert!(
+                out.data["operations_detail"][i]["pixels_changed"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    > 0,
+                "op {i} must modify real pixels"
+            );
+        }
+        let img = image::open(out.data["path"].as_str().unwrap())
+            .unwrap()
+            .to_rgba8();
+        // Rect 1 top-left border sits at round(0.1 * 521) = 52, round(0.2 * 383) = 77.
+        let p = img.get_pixel(52, 77);
+        assert!(
+            p[0] > 200 && p[1] < 50,
+            "expected red border at (52,77), got {p:?}"
+        );
+
+        // 2. Odd-width normalized crop + subsequent normalized draw_rect uses post-crop dims!
+        let piped = tool
+            .execute(serde_json::json!({
+                "image": make_test_png_data_url(521, 383),
+                "operations": [
+                    { "type": "crop", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5 },
+                    { "type": "draw_rect", "x": 0.1, "y": 0.2, "width": 0.5, "height": 0.5, "color": "red", "stroke_width": 2 }
+                ]
+            }))
+            .await
+            .expect("odd-width 0.5 crop + post-crop 0..1 rect must succeed");
+        let cw = piped.data["width"].as_u64().unwrap() as u32;
+        let ch = piped.data["height"].as_u64().unwrap() as u32;
+        assert_eq!((cw, ch), (260, 191));
+        assert!(
+            piped.data["operations_detail"][1]["pixels_changed"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0
+        );
+
+        // 3. Non-normalized pixel floats round cleanly, and integer 1x1 pixel rect stays 1px (no ambiguity).
+        let exact_1px = tool
+            .execute(serde_json::json!({
+                "image": make_test_png_data_url(50, 50),
+                "operations": [
+                    { "type": "draw_rect", "x": 0, "y": 0, "width": 1, "height": 1, "color": "red" },
+                    { "type": "draw_rect", "x": 10.4, "y": 10.6, "width": 15.2, "height": 15.8, "color": "lime" }
+                ]
+            }))
+            .await
+            .expect("integer 1x1 and float pixel coords should succeed");
+        assert!(
+            exact_1px.data["operations_detail"][0]
+                .get("normalized_coords")
+                .is_none()
+        );
+        assert_eq!(
+            exact_1px.data["operations_detail"][0]["pixels_changed"].as_u64(),
+            Some(1)
+        );
+        assert!(
+            exact_1px.data["operations_detail"][1]
+                .get("normalized_coords")
+                .is_none()
+        );
+        assert!(
+            exact_1px.data["operations_detail"][1]["pixels_changed"]
+                .as_u64()
+                .unwrap()
+                > 10
+        );
+
+        // 4. schema declares numeric coord fields.
+        let schema = tool.parameters();
+        assert_eq!(
+            schema["properties"]["operations"]["items"]["properties"]["x"]["type"].as_str(),
+            Some("number")
+        );
 
         let _ = std::fs::remove_dir_all(&test_root);
     }

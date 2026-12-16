@@ -571,6 +571,17 @@ pub(crate) fn wants_localization(prompt: &str, locate: Option<&str>) -> bool {
     KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
+/// Returns `true` when all values are finite within `0.0..=1.0` and at least one
+/// value is strictly fractional (`0.0 < v < 1.0`), unambiguously distinguishing
+/// `0..1` normalized coordinates from integer `0`/`1` pixel or `0..1000` values.
+fn is_unit_normalized(vals: &[f64]) -> bool {
+    !vals.is_empty()
+        && vals
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        && vals.iter().any(|&v| v > 0.0 && v < 1.0)
+}
+
 fn norm1000_to_pixel_box(
     label: &str,
     ymin: f64,
@@ -589,6 +600,12 @@ fn norm1000_to_pixel_box(
     {
         return None;
     }
+    let scale = if is_unit_normalized(&[ymin, xmin, ymax, xmax]) {
+        1000.0
+    } else {
+        1.0
+    };
+    let (ymin, xmin, ymax, xmax) = (ymin * scale, xmin * scale, ymax * scale, xmax * scale);
     let (y1, y2) = if ymin <= ymax {
         (ymin, ymax)
     } else {
@@ -743,9 +760,10 @@ pub(crate) fn extract_detected_boxes_scaled(
     }
     let mut out = Vec::new();
 
-    // 1. Structured JSON `{"boxes": [...]}` (box_1000 / box_2d or pixel x/y/width/height).
+    // 1. Structured JSON `{"boxes": [...]}` (box_1000 / box_2d / bbox / box,
+    //    corner x1/y1/x2/y2 or xmin/ymin/xmax/ymax, or x/y/width/height).
     if let Some(arr) = find_json_boxes_array(analysis) {
-        let mut raw_pixel_boxes: Vec<(&str, f64, f64, f64, f64)> = Vec::new();
+        let mut raw_xywh_boxes: Vec<(&str, f64, f64, f64, f64)> = Vec::new();
         for item in &arr {
             let Some(obj) = item.as_object() else {
                 continue;
@@ -761,6 +779,8 @@ pub(crate) fn extract_detected_boxes_scaled(
             if let Some(coords) = obj
                 .get("box_1000")
                 .or_else(|| obj.get("box_2d"))
+                .or_else(|| obj.get("bbox"))
+                .or_else(|| obj.get("box"))
                 .and_then(Value::as_array)
                 .filter(|a| a.len() == 4)
             {
@@ -774,30 +794,62 @@ pub(crate) fn extract_detected_boxes_scaled(
                 continue;
             }
 
+            if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                obj.get("x1")
+                    .or_else(|| obj.get("xmin"))
+                    .and_then(Value::as_f64),
+                obj.get("y1")
+                    .or_else(|| obj.get("ymin"))
+                    .and_then(Value::as_f64),
+                obj.get("x2")
+                    .or_else(|| obj.get("xmax"))
+                    .and_then(Value::as_f64),
+                obj.get("y2")
+                    .or_else(|| obj.get("ymax"))
+                    .and_then(Value::as_f64),
+            ) {
+                raw_xywh_boxes.push((
+                    label,
+                    x1.min(x2),
+                    y1.min(y2),
+                    (x2 - x1).abs(),
+                    (y2 - y1).abs(),
+                ));
+                continue;
+            }
+
             if let (Some(x), Some(y), Some(w), Some(h)) = (
                 obj.get("x").and_then(Value::as_f64),
                 obj.get("y").and_then(Value::as_f64),
                 obj.get("width").and_then(Value::as_f64),
                 obj.get("height").and_then(Value::as_f64),
             ) {
-                raw_pixel_boxes.push((label, x, y, w, h));
+                raw_xywh_boxes.push((label, x, y, w, h));
             }
         }
-        if !raw_pixel_boxes.is_empty() {
-            let was_downscaled = sent_w > 0 && sent_h > 0 && (sent_w < img_w || sent_h < img_h);
-            let all_within_sent = was_downscaled
-                && raw_pixel_boxes.iter().all(|&(_, x, y, w, h)| {
-                    x >= 0.0
-                        && y >= 0.0
-                        && x + w <= sent_w as f64 + 1.0
-                        && y + h <= sent_h as f64 + 1.0
-                });
-            let (sx, sy) = if all_within_sent {
-                (img_w as f64 / sent_w as f64, img_h as f64 / sent_h as f64)
+        if !raw_xywh_boxes.is_empty() {
+            let all_coords: Vec<f64> = raw_xywh_boxes
+                .iter()
+                .flat_map(|&(_, x, y, w, h)| [x, y, w, h])
+                .collect();
+            let (sx, sy) = if is_unit_normalized(&all_coords) {
+                (img_w as f64, img_h as f64)
             } else {
-                (1.0, 1.0)
+                let was_downscaled = sent_w > 0 && sent_h > 0 && (sent_w < img_w || sent_h < img_h);
+                let all_within_sent = was_downscaled
+                    && raw_xywh_boxes.iter().all(|&(_, x, y, w, h)| {
+                        x >= 0.0
+                            && y >= 0.0
+                            && x + w <= sent_w as f64 + 1.0
+                            && y + h <= sent_h as f64 + 1.0
+                    });
+                if all_within_sent {
+                    (img_w as f64 / sent_w as f64, img_h as f64 / sent_h as f64)
+                } else {
+                    (1.0, 1.0)
+                }
             };
-            for (label, x, y, w, h) in raw_pixel_boxes {
+            for (label, x, y, w, h) in raw_xywh_boxes {
                 if let Some(b) =
                     clamp_pixel_box(label, x * sx, y * sy, w * sx, h * sy, img_w, img_h)
                 {
@@ -1473,5 +1525,72 @@ mod candidate_tests {
         );
         assert_eq!(scaled.len(), 1);
         assert!(scaled[0]["width"].as_u64().unwrap() > 400);
+    }
+
+    #[test]
+    fn extract_detected_boxes_supports_unit_normalized_0_to_1_formats() {
+        // Exact MiniCPM-V output from live log on a 521x383 image: [ymin, xmin, ymax, xmax] in 0..1.
+        let minicpm_tag = "<ref>fighter</ref><box>0.021 0.051 0.225 0.299</box>";
+        let tag_boxes = extract_detected_boxes(minicpm_tag, 521, 383);
+        assert_eq!(tag_boxes.len(), 1);
+        assert_eq!(tag_boxes[0]["label"], serde_json::json!("fighter"));
+        assert_eq!(tag_boxes[0]["x"], serde_json::json!(27)); // round(0.051 * 521) = 27
+        assert_eq!(tag_boxes[0]["y"], serde_json::json!(8)); // round(0.021 * 383) = 8
+        assert_eq!(tag_boxes[0]["width"], serde_json::json!(129)); // round(0.299 * 521) - 27 = 156 - 27
+        assert_eq!(tag_boxes[0]["height"], serde_json::json!(78)); // round(0.225 * 383) - 8 = 86 - 8
+
+        // Same 0..1 coordinates inside JSON `box_1000`, `box_2d`, `bbox`, and `box` keys.
+        for key in ["box_1000", "box_2d", "bbox", "box"] {
+            let payload =
+                format!(r#"{{"boxes":[{{"label":"p1","{key}":[0.021, 0.051, 0.225, 0.299]}}]}}"#);
+            let boxes = extract_detected_boxes(&payload, 521, 383);
+            assert_eq!(boxes.len(), 1, "key={key}");
+            assert_eq!(boxes[0]["x"], serde_json::json!(27), "key={key}");
+            assert_eq!(boxes[0]["y"], serde_json::json!(8), "key={key}");
+            assert_eq!(boxes[0]["width"], serde_json::json!(129), "key={key}");
+            assert_eq!(boxes[0]["height"], serde_json::json!(78), "key={key}");
+        }
+
+        // 0..1 floats in {x, y, width, height}.
+        let xywh_unit = extract_detected_boxes(
+            r#"{"boxes":[{"label":"left","x":0.1,"y":0.2,"width":0.5,"height":0.4}]}"#,
+            1000,
+            500,
+        );
+        assert_eq!(xywh_unit.len(), 1);
+        assert_eq!(xywh_unit[0]["x"], serde_json::json!(100));
+        assert_eq!(xywh_unit[0]["y"], serde_json::json!(100));
+        assert_eq!(xywh_unit[0]["width"], serde_json::json!(500));
+        assert_eq!(xywh_unit[0]["height"], serde_json::json!(200));
+
+        // 0..1 floats in {x1, y1, x2, y2} and {xmin, ymin, xmax, ymax}.
+        let corner_unit = extract_detected_boxes(
+            r#"{"boxes":[{"label":"c1","x1":0.1,"y1":0.2,"x2":0.6,"y2":0.8},{"label":"c2","xmin":0.25,"ymin":0.5,"xmax":0.75,"ymax":1.0}]}"#,
+            400,
+            200,
+        );
+        assert_eq!(corner_unit.len(), 2);
+        assert_eq!(corner_unit[0]["x"], serde_json::json!(40));
+        assert_eq!(corner_unit[0]["y"], serde_json::json!(40));
+        assert_eq!(corner_unit[0]["width"], serde_json::json!(200));
+        assert_eq!(corner_unit[0]["height"], serde_json::json!(120));
+        assert_eq!(corner_unit[1]["x"], serde_json::json!(100));
+        assert_eq!(corner_unit[1]["y"], serde_json::json!(100));
+        assert_eq!(corner_unit[1]["width"], serde_json::json!(200));
+        assert_eq!(corner_unit[1]["height"], serde_json::json!(100));
+
+        // Pixel {x1, y1, x2, y2} (including downscaled sent_dims) stays in pixel space.
+        let corner_px = extract_detected_boxes_scaled(
+            r#"{"boxes":[{"label":"px","x1":100,"y1":50,"x2":300,"y2":150}]}"#,
+            3000,
+            2000,
+            1500,
+            1000,
+        );
+        assert_eq!(corner_px.len(), 1);
+        assert_eq!(corner_px[0]["x"], serde_json::json!(200));
+        assert_eq!(corner_px[0]["y"], serde_json::json!(100));
+        assert_eq!(corner_px[0]["width"], serde_json::json!(400));
+        assert_eq!(corner_px[0]["height"], serde_json::json!(200));
     }
 }
