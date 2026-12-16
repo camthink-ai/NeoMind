@@ -23,7 +23,7 @@ import {
 } from "@/lib/chat/contentProtocol"
 import { seedSlashSkillsCatalog } from "@/lib/chat/slashSkillCatalog"
 import type { RestoreExtras } from "@/hooks/useChatStream"
-import type { ChatContentNode, ChatImage, ChatReference, Message } from "@/types"
+import type { BackgroundTaskInfo, ChatContentNode, ChatImage, ChatReference, Message } from "@/types"
 import type { SkillSummary } from "@/types/skill"
 import {
   panelSessionKey,
@@ -75,6 +75,7 @@ interface UsePanelSessionOptions {
   setContextAction: Dispatch<SetStateAction<ContextActionState | null>>
   setContextTokens: Dispatch<SetStateAction<ContextTokenUsage | null>>
   setResumedPendingPanel: Dispatch<SetStateAction<string | null>>
+  syncBackgroundTasks: (tasks?: BackgroundTaskInfo[]) => void
 }
 
 export function usePanelSession({
@@ -111,6 +112,7 @@ export function usePanelSession({
   setContextAction,
   setContextTokens,
   setResumedPendingPanel,
+  syncBackgroundTasks,
 }: UsePanelSessionOptions) {
   const { i18n } = useTranslation(["chat", "common"])
   const location = useLocation()
@@ -209,6 +211,7 @@ export function usePanelSession({
     setSelectedSkill,
     setIsHistoryLoading,
     setResumedPendingPanel,
+    syncBackgroundTasks,
   })
   initDepsRef.current = {
     loadBackends,
@@ -236,6 +239,7 @@ export function usePanelSession({
     setSelectedSkill,
     setIsHistoryLoading,
     setResumedPendingPanel,
+    syncBackgroundTasks,
   }
 
   useEffect(() => {
@@ -301,11 +305,13 @@ export function usePanelSession({
         d.setIsHistoryLoading(false)
         api.getPendingStream(persistedId).then((p) => {
           if (initCancelled) return
+          d.syncBackgroundTasks(p?.runningBackgroundTasks)
           if (p?.hasPending) {
             d.restore(p.content || "", p.thinking || "", {
               toolCalls: p.toolCalls,
               roundContents: p.roundContents,
               currentRound: p.currentRound,
+              isAutoContinue: p.isAutoContinue,
             })
             d.setResumedPendingPanel(persistedId)
           }

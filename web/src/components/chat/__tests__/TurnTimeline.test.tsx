@@ -192,4 +192,254 @@ describe('TurnTimeline', () => {
     expect(screen.queryByText(/最终回答/)).toBeNull()
     expect(screen.queryByTestId('round-intermediate')).toBeNull()
   })
+
+  it('formats sub-50ms duration in ms instead of rounding to 0 s and renders ShellTerminalView on timeout', () => {
+    render(
+      <TurnTimeline
+        toolCalls={[
+          {
+            id: 'tc-fast',
+            name: 'shell',
+            arguments: { command: 'ip -br addr' },
+            result: { exit_code: 0, stdout: 'eth0 UP 192.168.93.6/24', stderr: '', timed_out: false },
+            round: 1,
+            durationMs: 24,
+          },
+          {
+            id: 'tc-timeout',
+            name: 'shell',
+            arguments: { command: 'python3 tmp/scan_lan.py' },
+            result: {
+              exit_code: null,
+              stdout: '192.168.93.14 -> 80, 8123 OPEN',
+              stderr: 'Command timed out after 20s',
+              timed_out: true,
+            },
+            round: 1,
+            durationMs: 20000,
+          },
+        ]}
+      />
+    )
+    expect(screen.queryByText(/0 s/)).toBeNull()
+    expect(screen.getByText(/20\.0s/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /chat:timeline\.title/ }))
+    expect(screen.getByText('24ms')).toBeTruthy()
+    const timeoutBtn = screen
+      .getByText('python3 tmp/scan_lan.py')
+      .closest('button')!
+    fireEvent.click(timeoutBtn)
+    expect(screen.getByTestId('shell-terminal-view')).toBeTruthy()
+    expect(screen.getByText(/192\.168\.93\.14 -> 80, 8123 OPEN/)).toBeTruthy()
+  })
+
+  it('renders live output tail while streaming shell call', () => {
+    render(
+      <TurnTimeline
+        isStreaming
+        currentRound={1}
+        toolCalls={[
+          {
+            id: 'tc-live',
+            name: 'shell',
+            arguments: { command: 'python3 tmp/scan_lan.py' },
+            result: null,
+            round: 1,
+            startedAt: Date.now() - 2500,
+            liveOutput: { stdout: '[00:01] eth0 up\n', stderr: '' },
+          },
+        ]}
+      />
+    )
+    expect(screen.getByTestId('shell-live-tail')).toBeTruthy()
+    expect(screen.getByText(/\[00:01\] eth0 up/)).toBeTruthy()
+  })
+
+  it('places shell failure reason on a clean subtitle line and expands plain-string errors in ShellTerminalView', () => {
+    render(
+      <TurnTimeline
+        toolCalls={[
+          {
+            id: 'tc-loop',
+            name: 'shell',
+            arguments: { command: 'python3 /tmp/port22_listener.py --listen 22' },
+            success: false,
+            result: 'Tool execution failed: Execution error: LOOP BREAK: repeated failing command',
+            round: 1,
+          },
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /chat:timeline\.title/ }))
+    const rowButton = screen
+      .getByText('python3 /tmp/port22_listener.py --lis...')
+      .closest('button')!
+    expect(rowButton.textContent).not.toContain('LOOP BREAK')
+    expect(rowButton.textContent).toContain('toolCall.status.failed')
+    const subtitle = screen.getByTestId('tool-failure-subtitle')
+    expect(subtitle.textContent).toBe('LOOP BREAK: repeated failing command')
+
+    fireEvent.click(rowButton)
+    expect(screen.queryByTestId('tool-failure-subtitle')).toBeNull()
+    const term = screen.getByTestId('shell-terminal-view')
+    expect(term.textContent).toContain('$ python3 /tmp/port22_listener.py --listen 22')
+    expect(term.textContent).toContain('Tool execution failed: Execution error: LOOP BREAK: repeated failing command')
+  })
+
+  it('renders non-shell arguments and result without duplicating the Result header', () => {
+    render(
+      <TurnTimeline
+        toolCalls={[
+          {
+            id: 'tc-non-shell',
+            name: 'device.query_temperature',
+            arguments: { device: 'sensor-01' },
+            result: { temperature: 22.5 },
+            round: 1,
+          },
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /chat:timeline\.title/ }))
+    const btn = screen.getByText('device.query_temperature').closest('button')!
+    fireEvent.click(btn)
+    expect(screen.queryByTestId('shell-terminal-view')).toBeNull()
+    expect(screen.getAllByText('toolCall.arguments')).toHaveLength(1)
+    expect(screen.getAllByText('toolCall.result')).toHaveLength(1)
+  })
+
+  it('places pre-tool RoundContent above ToolCallItem in DOM order and collapses blank lines', () => {
+    render(
+      <TurnTimeline
+        toolCalls={[toolCalls[0]]}
+        roundThinking={{ 1: '思考一下参数' }}
+        roundContents={{ 1: '\n\n第一段诊断结论。\n\n\n我来编写脚本。\n\n' }}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /chat:timeline\.title/ }))
+    const roundGroup = screen.getByTestId('turn-round-1')
+    const note = screen.getByTestId('round-intermediate')
+    expect(note.textContent).toBe('第一段诊断结论。\n我来编写脚本。')
+
+    const htmlOrder = Array.from(roundGroup.children)
+    const noteIdx = htmlOrder.findIndex((el) => el.contains(note))
+    const toolEl = screen.getByText('读取 INK 的设备信息')
+    const toolIdx = htmlOrder.findIndex((el) => el.contains(toolEl))
+    expect(noteIdx).toBeGreaterThanOrEqual(0)
+    expect(toolIdx).toBeGreaterThan(noteIdx)
+  })
+
+  it('stops ThinkingBlock live seconds once finalContent begins streaming in the active round', () => {
+    const { rerender } = render(
+      <TurnTimeline
+        toolCalls={[{ ...toolCalls[0], round: 1, result: 'ok' }]}
+        roundThinking={{ 2: '第二轮深度思考' }}
+        isStreaming
+        currentRound={2}
+      />
+    )
+    const round2 = screen.getByTestId('turn-round-2')
+    expect(round2.textContent).toContain('1s')
+
+    rerender(
+      <TurnTimeline
+        toolCalls={[{ ...toolCalls[0], round: 1, result: 'ok' }]}
+        roundThinking={{ 2: '第二轮深度思考' }}
+        isStreaming
+        currentRound={2}
+        finalContent="正在写入脚本..."
+      />
+    )
+    expect(round2.textContent).toContain('chat:thinking.characters')
+    expect(round2.textContent).not.toContain('1s')
+  })
+
+  it('uses concise background task header when persisted timeline only holds background completions or stops', () => {
+    const { rerender } = render(
+      <TurnTimeline
+        toolCalls={[
+          {
+            id: 'bg_t1_1700000000',
+            name: 'shell',
+            arguments: { task_id: 't1', task_action: 'result', command: 'scan.py' },
+            result: { task_id: 't1', status: 'completed', exit_code: 0, stdout: 'ok' },
+            round: 1,
+            durationMs: 12000,
+          },
+        ]}
+      />
+    )
+    expect(screen.getByText(/chat:backgroundTask\.completedOnlyTitle/)).toBeTruthy()
+    expect(screen.queryByText(/chat:timeline\.title/)).toBeNull()
+
+    rerender(
+      <TurnTimeline
+        toolCalls={[
+          {
+            id: 'bg_t2_1700000001',
+            name: 'task',
+            arguments: { action: 'status', task_id: 't2' },
+            result: { task_id: 't2', command: 'sleep 60', status: 'stopped', exit_code: null, background_result: true },
+            round: 1,
+            durationMs: 3000,
+          },
+        ]}
+      />
+    )
+    expect(screen.getByText(/chat:backgroundTask\.stoppedOnlyTitle/)).toBeTruthy()
+  })
+
+  it('shows task status badge and note inside expanded ShellTerminalView for lost/matched/stopped states', () => {
+    const { rerender } = render(
+      <TurnTimeline
+        toolCalls={[
+          {
+            id: 'call-lost',
+            name: 'task',
+            arguments: { action: 'status', task_id: 't99' },
+            result: {
+              task_id: 't99',
+              status: 'lost',
+              exit_code: null,
+              stdout: '',
+              stderr: '',
+              timed_out: false,
+              note: 'Task t99 expired after restart.',
+            },
+            round: 1,
+          },
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /chat:timeline\.title/i }))
+    fireEvent.click(screen.getByRole('button', { name: /toolCall\.toggleDetails/i }))
+    expect(screen.getByTestId('shell-terminal-note').textContent).toContain('Task t99 expired after restart.')
+    expect(screen.getByText('backgroundTask.lost')).toBeTruthy()
+
+    rerender(
+      <TurnTimeline
+        toolCalls={[
+          {
+            id: 'call-matched',
+            name: 'task',
+            arguments: { action: 'wait', task_id: 't1', until: 'READY' },
+            result: {
+              task_id: 't1',
+              command: 'python3 srv.py',
+              status: 'running',
+              exit_code: null,
+              stdout: 'READY port=9000',
+              stderr: '',
+              timed_out: false,
+              matched_pattern: true,
+              until: 'READY',
+            },
+            round: 1,
+          },
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /toolCall\.toggleDetails/i }))
+    expect(screen.getByText('backgroundTask.patternMatched')).toBeTruthy()
+  })
 })

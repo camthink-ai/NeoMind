@@ -23,12 +23,10 @@ import { useReuseUserMessage } from "@/hooks/useReuseUserMessage"
 import { selectLlmBackendState, selectChatActions } from "@/store/selectors"
 import { composerReplaceTextOnly } from "@/lib/chat/contentProtocol"
 import { ChatMessages } from "./ChatMessages"
-import { ChatComposer } from "./ChatComposer"
-import { ContextActionStatus, type ContextActionState } from "./ContextActionStatus"
-import { AuthorizeConfirmBar } from "./AuthorizeConfirmBar"
-import { BulkDeleteConfirmCard } from "./BulkDeleteConfirmCard"
+import type { ContextActionState } from "./ContextActionStatus"
 import { ChatScrollPill } from "./ChatScrollPill"
 import { PanelHeader } from "./panel/PanelHeader"
+import { PanelComposerFooter } from "./panel/PanelComposerFooter"
 import {
   PanelHistoryLoadingSkeleton,
   PanelNotConfiguredState,
@@ -89,6 +87,8 @@ export function PanelChatView({
     setPanelMessages((prev) => [...prev, msg])
   }, [])
 
+  const onStreamResyncRef = useRef<() => void>(() => {})
+
   const {
     isStreaming,
     hasReceivedEvent,
@@ -102,12 +102,19 @@ export function PanelChatView({
     roundContents,
     streamingRoundThinking,
     currentRound,
+    isAutoContinuing,
+    streamStartedAt,
+    activeBackgroundTasks,
+    deferredBackgroundTaskIds,
     beginTurn,
     hardReset,
     restore,
     restoreIfBehind,
     dismissAuthorizeConfirm,
     dismissBulkDeleteConfirm,
+    stopBackgroundTask,
+    syncBackgroundTasks,
+    clearDeferredBackgroundTasks,
   } = useChatStream({
     onContextCompacting: () => {
       setIsCompacting(true)
@@ -172,6 +179,7 @@ export function PanelChatView({
       })
       hardReset()
     },
+    onStreamResync: () => onStreamResyncRef.current(),
   })
 
   const [input, setInput] = useState("")
@@ -289,6 +297,7 @@ export function PanelChatView({
     setContextAction,
     setContextTokens,
     setResumedPendingPanel,
+    syncBackgroundTasks,
   })
 
   const {
@@ -331,7 +340,9 @@ export function PanelChatView({
     setResumedPendingPanel,
     panelSessionIdRef,
     isStreamingRef,
+    restore,
     restoreIfBehind,
+    syncBackgroundTasks,
     hardReset,
     setPanelMessages,
     addPanelMessage,
@@ -339,6 +350,7 @@ export function PanelChatView({
     isCompactingRef,
     setIsCompacting,
     setContextAction,
+    onStreamResyncRef,
     supportsMultimodal,
   })
 
@@ -445,12 +457,14 @@ export function PanelChatView({
               messages={filteredMessages}
               user={user}
               isStreaming={(isStreaming || sendPhase !== "idle") && !(streamingMessageId && filteredMessages.some((m) => m.id === streamingMessageId))}
+              isAutoContinuing={isAutoContinuing}
               streamingContent={streamingContent}
               streamingThinking={streamingThinking}
               streamingRoundThinking={streamingRoundThinking}
               streamingToolCalls={streamingToolCalls}
               roundContents={roundContents}
               currentRound={currentRound}
+              streamStartedAt={streamStartedAt}
               streamingMessageId={pendingAssistantMessageIdRef.current || streamingMessageId}
               streamingPlaceholder={sendPhase === "preparing" ? t("panelStatus.preparing") : undefined}
               endRef={messagesEndRef}
@@ -468,62 +482,49 @@ export function PanelChatView({
         />
       </div>
 
-      <div className="px-3 pt-3 pb-4 flex-shrink-0">
-        <ContextActionStatus action={contextAction} />
-        <AuthorizeConfirmBar
-          pending={pendingAuthorizeConfirms}
-          disabled={isStreaming || isHistoryLoading || sendPhase !== "idle"}
-          onConfirm={handleConfirmAuthorize}
-        />
-        {pendingBulkDeleteConfirm && !isStreaming && !isHistoryLoading && sendPhase === "idle" && (
-          <BulkDeleteConfirmCard
-            pending={pendingBulkDeleteConfirm}
-            onConfirm={handleConfirmBulkDelete}
-            onCancel={handleCancelBulkDelete}
-          />
-        )}
-        <ChatComposer
-          value={input}
-          onChange={setInput}
-          onSend={() => {
-            void handleSend()
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault()
-              void handleSend()
-            }
-            if (e.key === "Escape") onClose()
-          }}
-          textareaRef={inputRef}
-          editorHostRef={editorHostRef}
-          placeholder={t("input.placeholder")}
-          isStreaming={isStreaming}
-          disabled={isHistoryLoading || sendPhase !== "idle"}
-          onCancel={handleCancelRequest}
-          attachments={attachedImages}
-          onAttachmentsChange={setAttachedImages}
-          references={panelReferences}
-          onReferencesChange={setPanelReferences}
-          contentNodes={panelContentNodes}
-          onContentNodesChange={setPanelContentNodes}
-          supportsMultimodal={imagesAllowed}
-          visionDelegate={visionDelegate}
-          backends={llmBackends}
-          activeBackendId={activeBackendId}
-          onActivateBackend={activateBackend}
-          onRefreshBackends={() => {
-            void loadBackends({ minIntervalMs: 2_000, silent: true })
-          }}
-          contextUsage={contextUsage}
-          onCompact={handleCompact}
-          onClearContext={handleClearContext}
-          compacting={isCompacting}
-          selectedSkill={selectedSkill}
-          onSelectedSkillChange={setSelectedSkill}
-          maxHeight={128}
-        />
-      </div>
+      <PanelComposerFooter
+        contextAction={contextAction}
+        pendingAuthorizeConfirms={pendingAuthorizeConfirms}
+        onConfirmAuthorize={handleConfirmAuthorize}
+        pendingBulkDeleteConfirm={pendingBulkDeleteConfirm}
+        onConfirmBulkDelete={handleConfirmBulkDelete}
+        onCancelBulkDelete={handleCancelBulkDelete}
+        activeBackgroundTasks={activeBackgroundTasks}
+        onStopBackgroundTask={stopBackgroundTask}
+        deferredBackgroundTaskIds={deferredBackgroundTaskIds}
+        clearDeferredBackgroundTasks={clearDeferredBackgroundTasks}
+        isHistoryLoading={isHistoryLoading}
+        isCompacting={isCompacting}
+        sendPhase={sendPhase}
+        onSendMessage={handleSend}
+        onClose={onClose}
+        value={input}
+        onChange={setInput}
+        textareaRef={inputRef}
+        editorHostRef={editorHostRef}
+        isStreaming={isStreaming}
+        onCancel={handleCancelRequest}
+        attachments={attachedImages}
+        onAttachmentsChange={setAttachedImages}
+        references={panelReferences}
+        onReferencesChange={setPanelReferences}
+        contentNodes={panelContentNodes}
+        onContentNodesChange={setPanelContentNodes}
+        supportsMultimodal={imagesAllowed}
+        visionDelegate={visionDelegate}
+        backends={llmBackends}
+        activeBackendId={activeBackendId}
+        onActivateBackend={activateBackend}
+        onRefreshBackends={() => {
+          void loadBackends({ minIntervalMs: 2_000, silent: true })
+        }}
+        contextUsage={contextUsage}
+        onCompact={handleCompact}
+        onClearContext={handleClearContext}
+        compacting={isCompacting}
+        selectedSkill={selectedSkill}
+        onSelectedSkillChange={setSelectedSkill}
+      />
     </div>
   )
 }

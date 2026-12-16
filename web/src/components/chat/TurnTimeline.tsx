@@ -18,9 +18,9 @@ import { useTranslation } from "react-i18next"
 import {
   AlertCircle,
   ChevronDown,
-  Loader2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { formatElapsedMs } from "@/lib/utils/format"
 import type { ToolCall } from "@/types"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { ThinkingBlock } from "./ThinkingBlock"
@@ -40,6 +40,8 @@ interface TurnTimelineProps {
   currentRound?: number
   /** Cleaned final answer — used to avoid echoing it as an intermediate output. */
   finalContent?: string
+  /** Turn-level start timestamp (ms) forwarded to inline ThinkingBlock while streaming. */
+  streamStartedAt?: number
 }
 
 interface RoundGroup {
@@ -95,6 +97,27 @@ function buildRounds({
   return [...groups.values()].sort((a, b) => a.round - b.round)
 }
 
+/** Compute authoritative total duration for the turn header, preferring true
+ * wall span across start/end intervals when available (handles concurrency
+ * accurately) and falling back to summing tool durations. */
+function computeTimelineDurationMs(toolCalls: ToolCall[]): number {
+  const withIntervals = toolCalls.filter(
+    (c): c is ToolCall & { startedAt: number; durationMs: number } =>
+      c.startedAt != null && c.durationMs != null && c.durationMs >= 0
+  )
+  if (withIntervals.length === toolCalls.length && withIntervals.length > 0) {
+    let minStart = Infinity
+    let maxEnd = 0
+    for (const c of withIntervals) {
+      minStart = Math.min(minStart, c.startedAt)
+      maxEnd = Math.max(maxEnd, c.startedAt + c.durationMs)
+    }
+    const wall = maxEnd - minStart
+    if (wall > 0) return wall
+  }
+  return toolCalls.reduce((sum, call) => sum + (call.durationMs ?? 0), 0)
+}
+
 export function TurnTimeline({
   toolCalls,
   roundThinking,
@@ -103,6 +126,7 @@ export function TurnTimeline({
   isStreaming = false,
   currentRound,
   finalContent,
+  streamStartedAt,
 }: TurnTimelineProps) {
   const { t } = useTranslation("chat")
   const rounds = buildRounds({
@@ -128,30 +152,82 @@ export function TurnTimeline({
     t("chat:toolCall.roundsCount", { count: rounds.length }),
     ...(totalTools > 0 ? [t("chat:toolCall.callsCount", { count: totalTools })] : []),
   ].join(" · ")
-  const duration = toolCalls.reduce((sum, call) => sum + (call.durationMs ?? 0), 0)
+  const durationMs = computeTimelineDurationMs(toolCalls)
+
+  const isBgResultOnly =
+    !isStreaming &&
+    !finalContent?.trim() &&
+    totalTools > 0 &&
+    toolCalls.every((tc) => {
+      const args = tc.arguments as Record<string, unknown> | undefined
+      return (
+        (typeof tc.id === "string" && tc.id.startsWith("bg_")) ||
+        args?.task_action === "result"
+      )
+    })
+
+  const bgSummaryLabel = (() => {
+    if (!isBgResultOnly) return null
+    const ids = toolCalls
+      .map((tc) => {
+        const args = tc.arguments as Record<string, unknown> | undefined
+        if (typeof args?.task_id === "string" && args.task_id.trim()) {
+          return args.task_id.trim()
+        }
+        if (typeof tc.id === "string" && tc.id.startsWith("bg_")) {
+          const rest = tc.id.slice(3)
+          return rest.split("_")[0] || rest
+        }
+        return ""
+      })
+      .filter(Boolean)
+    const allStopped = toolCalls.every((tc) => {
+      if (tc.result && typeof tc.result === "object" && !Array.isArray(tc.result)) {
+        return (tc.result as Record<string, unknown>).status === "stopped"
+      }
+      if (typeof tc.result === "string") {
+        try {
+          const parsed = JSON.parse(tc.result) as Record<string, unknown>
+          return parsed?.status === "stopped"
+        } catch {
+          return false
+        }
+      }
+      return false
+    })
+    return t(
+      allStopped
+        ? "chat:backgroundTask.stoppedOnlyTitle"
+        : "chat:backgroundTask.completedOnlyTitle",
+      { ids: ids.join(", ") || `${totalTools}` },
+    )
+  })()
 
   return (
     <Collapsible
       open={isExpanded}
       onOpenChange={setIsExpanded}
       data-testid="turn-timeline"
-      className="mb-4 min-w-0 overflow-hidden"
+      className="mb-3 min-w-0 overflow-hidden"
     >
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className="flex min-h-10 w-full items-center gap-2 rounded-md py-1.5 text-left text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
+          className="flex w-fit max-w-full items-center gap-1.5 min-h-[24px] p-0 text-left text-chat-body sm:text-chat-body-lg font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
         >
-          <span className="min-w-0 truncate text-base font-medium">
-            {t("chat:timeline.title")} · {counts}
-            {!isStreaming && duration > 0 ? ` · ${Math.round(duration / 100) / 10} s` : ""}
+          {isStreaming && (
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning chat-breath-dot"
+              aria-hidden="true"
+            />
+          )}
+          <span className={cn("min-w-0 truncate", isStreaming && "chat-shimmer-text")}>
+            {bgSummaryLabel ?? `${t("chat:timeline.title")} · ${counts}`}
+            {!isStreaming && durationMs > 0 ? ` · ${formatElapsedMs(durationMs)}` : ""}
           </span>
-          <div className="flex-1" />
-          {isStreaming ? (
-            <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin text-muted-foreground" aria-hidden="true" />
-          ) : hasError ? (
+          {!isStreaming && hasError && (
             <AlertCircle className="h-4 w-4 shrink-0 text-error" aria-hidden="true" />
-          ) : null}
+          )}
           <ChevronDown
             className={cn(
               "h-4 w-4 shrink-0 text-current transition-transform duration-normal",
@@ -163,8 +239,7 @@ export function TurnTimeline({
       </CollapsibleTrigger>
 
       <CollapsibleContent className="overflow-hidden motion-safe:data-[state=open]:animate-collapsible-down">
-        {/* Flat stack: inter-round gap matches intra-round row padding (no space-y). */}
-        <div className="mb-1">
+        <div className="pt-2.5 flex flex-col gap-2.5">
           {rounds.map(group => {
             const isActive = activeRound === group.round
             const rows: ReactNode[] = []
@@ -176,19 +251,9 @@ export function TurnTimeline({
                   thinking={group.thinking}
                   inline
                   defaultExpanded={false}
-                  // Spin on the thinking row itself while this round has no tools yet.
-                  isStreaming={isActive && group.calls.length === 0}
-                />
-              )
-            }
-            for (let index = 0; index < group.calls.length; index++) {
-              const call = group.calls[index]
-              rows.push(
-                <ToolCallItem
-                  key={`call-${group.round}-${index}`}
-                  toolCall={call}
-                  isStreaming={!!isActive && call.result == null}
-                  t={t}
+                  startedAt={streamStartedAt}
+                  // Shimmer on the thinking row itself while this round has no tools or output yet.
+                  isStreaming={isActive && group.calls.length === 0 && !group.content?.trim() && !finalContent?.trim()}
                 />
               )
             }
@@ -197,11 +262,26 @@ export function TurnTimeline({
                 <RoundContent key={`content-${group.round}`} content={group.content} />
               )
             }
+            for (let index = 0; index < group.calls.length; index++) {
+              const call = group.calls[index]
+              rows.push(
+                <ToolCallItem
+                  key={call.id || `call-${group.round}-${index}`}
+                  toolCall={call}
+                  isStreaming={!!isActive && call.result == null}
+                  t={t}
+                />
+              )
+            }
 
             if (rows.length === 0) return null
 
             return (
-              <div key={group.round} data-testid={`turn-round-${group.round}`}>
+              <div
+                key={group.round}
+                data-testid={`turn-round-${group.round}`}
+                className="flex flex-col gap-2.5"
+              >
                 {rows}
               </div>
             )

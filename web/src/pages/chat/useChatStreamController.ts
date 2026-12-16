@@ -57,6 +57,9 @@ export function useChatStreamController({
 
   const [resumedPendingStream, setResumedPendingStream] = useState<string | null>(null)
   const [connectionState, setConnectionState] = useState<ConnectionState>({ status: "disconnected" })
+  const onStreamResyncRef = useRef<() => void>(() => {})
+  const activeSessionIdRef = useRef(sessionId)
+  activeSessionIdRef.current = sessionId
 
   useEffect(() => {
     if (contextAction?.phase !== "done" && contextAction?.phase !== "failed") return
@@ -196,9 +199,10 @@ export function useChatStreamController({
         void switchSession(data.sessionId)
       }
     },
+    onStreamResync: () => onStreamResyncRef.current(),
   })
 
-  const { hardReset, restore, restoreIfBehind, isStreaming, streamingToolCalls } = stream
+  const { hardReset, restore, restoreIfBehind, isStreaming, streamingToolCalls, syncBackgroundTasks } = stream
 
   const resumePending = useCallback(
     (
@@ -219,6 +223,48 @@ export function useChatStreamController({
       ? (streamingToolCalls[streamingToolCalls.length - 1].round ?? null)
       : null
 
+  useEffect(() => {
+    let cancelled = false
+    onStreamResyncRef.current = () => {
+      if (!sessionId || !urlSessionId) return
+      const targetSid = sessionId
+      api.getPendingStream(targetSid).then((result) => {
+        if (cancelled || activeSessionIdRef.current !== targetSid) return
+        syncBackgroundTasks(result?.runningBackgroundTasks)
+        if (result?.hasPending) {
+          const extras: RestoreExtras = {
+            toolCalls: result.toolCalls,
+            roundContents: result.roundContents,
+            currentRound: result.currentRound,
+            isAutoContinue: result.isAutoContinue,
+          }
+          if (stream.isStreamingRef.current) {
+            restoreIfBehind(result.content || "", result.thinking || "", extras)
+            setResumedPendingStream(targetSid)
+          } else {
+            resumePending(targetSid, result.content || "", result.thinking || "", extras)
+          }
+        } else if (stream.isStreamingRef.current) {
+          setResumedPendingStream(null)
+          hardReset()
+          void refreshCurrentSession()
+        }
+      }).catch(() => {})
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [
+    sessionId,
+    urlSessionId,
+    resumePending,
+    restoreIfBehind,
+    syncBackgroundTasks,
+    hardReset,
+    refreshCurrentSession,
+    stream.isStreamingRef,
+  ])
+
   // Pending-stream recovery, path 1: reconnect while viewing a session
   useEffect(() => {
     let cancelled = false
@@ -226,12 +272,23 @@ export function useChatStreamController({
       if (connected && isReconnect && sessionId && urlSessionId) {
         api.getPendingStream(sessionId).then((result) => {
           if (cancelled) return
+          syncBackgroundTasks(result?.runningBackgroundTasks)
           if (result?.hasPending) {
-            resumePending(sessionId, result.content || "", result.thinking || "", {
+            const extras: RestoreExtras = {
               toolCalls: result.toolCalls,
               roundContents: result.roundContents,
               currentRound: result.currentRound,
-            })
+              isAutoContinue: result.isAutoContinue,
+            }
+            if (stream.isStreamingRef.current) {
+              restoreIfBehind(result.content || "", result.thinking || "", extras)
+              setResumedPendingStream(sessionId)
+            } else {
+              resumePending(sessionId, result.content || "", result.thinking || "", extras)
+            }
+          } else if (!stream.isStreamingRef.current) {
+            // An idle auto-continuation may have finished while disconnected.
+            void refreshCurrentSession()
           }
         }).catch(() => {})
       }
@@ -240,7 +297,7 @@ export function useChatStreamController({
       cancelled = true
       void unsubscribe()
     }
-  }, [sessionId, urlSessionId, resumePending])
+  }, [sessionId, urlSessionId, resumePending, restoreIfBehind, syncBackgroundTasks, refreshCurrentSession, stream.isStreamingRef])
 
   // Pending-stream recovery, path 2: session enter / mount / switch
   useEffect(() => {
@@ -264,11 +321,13 @@ export function useChatStreamController({
     const checkPending = () => {
       api.getPendingStream(sessionId).then((result) => {
         if (cancelled) return
+        syncBackgroundTasks(result?.runningBackgroundTasks)
         if (result?.hasPending) {
           resumePending(sessionId, result.content || "", result.thinking || "", {
             toolCalls: result.toolCalls,
             roundContents: result.roundContents,
             currentRound: result.currentRound,
+            isAutoContinue: result.isAutoContinue,
           })
           return
         }
@@ -293,7 +352,7 @@ export function useChatStreamController({
       cancelled = true
       if (retryTimer) clearTimeout(retryTimer)
     }
-  }, [sessionId, urlSessionId, resumePending, restore, hardReset, refreshCurrentSession])
+  }, [sessionId, urlSessionId, resumePending, restore, hardReset, refreshCurrentSession, syncBackgroundTasks])
 
   // Detached-turn poll (3s interval, 60s stall cap)
   useEffect(() => {
@@ -305,6 +364,7 @@ export function useChatStreamController({
       if (stopped) return
       api.getPendingStream(resumedPendingStream).then((result) => {
         if (stopped) return
+        syncBackgroundTasks(result?.runningBackgroundTasks)
         if (result?.hasPending) {
           const len =
             (result.content || "").length +
@@ -314,6 +374,8 @@ export function useChatStreamController({
           if (len > lastLen) {
             lastLen = len
             stallTicks = 0
+          } else if (result.isActive === true) {
+            stallTicks = 0
           } else {
             stallTicks += 1
           }
@@ -321,6 +383,7 @@ export function useChatStreamController({
             toolCalls: result.toolCalls,
             roundContents: result.roundContents,
             currentRound: result.currentRound,
+            isAutoContinue: result.isAutoContinue,
           })
           if (stallTicks >= 20) {
             setResumedPendingStream(null)
@@ -346,7 +409,7 @@ export function useChatStreamController({
       stopped = true
       clearInterval(timer)
     }
-  }, [resumedPendingStream, sessionId, restoreIfBehind, hardReset, refreshCurrentSession])
+  }, [resumedPendingStream, sessionId, restoreIfBehind, hardReset, refreshCurrentSession, syncBackgroundTasks])
 
   useEffect(() => {
     const unsubscribe = ws.onStateChange(setConnectionState)

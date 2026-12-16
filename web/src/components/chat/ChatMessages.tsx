@@ -17,10 +17,7 @@ import type {
   ChatAttachment,
   ChatImage,
   ChatReference,
-  GoalEvidenceLevel,
   Message,
-  StreamEndReason,
-  SystemGoalStatus,
   ToolCall,
   UserInfo,
 } from "@/types"
@@ -31,7 +28,7 @@ import {
 import { cn } from "@/lib/utils"
 import { textMini } from "@/design-system/tokens/typography"
 import { formatTimestamp, formatElapsedMs } from "@/lib/utils/format"
-import { cleanToolCallJson, mergeMessagesForDisplay, dropInFlightTurn } from "@/lib/messageUtils"
+import { cleanToolCallJson, mergeMessagesForDisplay, dropInFlightTurn, dropInFlightAutoContinue } from "@/lib/messageUtils"
 import { contentNodesHaveReferences } from "@/lib/chat/contentProtocol"
 import { getServerOrigin } from "@/lib/api"
 import { isThinkingDuplicate } from "./toolCallUtils"
@@ -41,6 +38,7 @@ import { ThinkingBlock } from "./ThinkingBlock"
 import { TurnTimeline } from "./TurnTimeline"
 import { CopyMessageButton } from "./CopyMessageButton"
 import { MessageAttachments } from "./attachments"
+import { GoalStatusCallout } from "./GoalStatusCallout"
 import { ZoomableImage } from "@/components/shared/ZoomableImage"
 
 interface ChatMessagesProps {
@@ -50,6 +48,7 @@ interface ChatMessagesProps {
   // Streaming state — when isStreaming is true a synthetic assistant message
   // is appended to the same render loop.
   isStreaming: boolean
+  isAutoContinuing?: boolean
   streamingContent: string
   streamingThinking: string
   /** Completed rounds' thinking, keyed by round number. */
@@ -57,6 +56,8 @@ interface ChatMessagesProps {
   streamingToolCalls: ToolCall[]
   roundContents: Record<number, string>
   currentRound: number
+  /** Shared turn start timestamp (ms) so ThinkingBlock counters survive remounts. */
+  streamStartedAt?: number | null
   /** Id the streaming message will keep once persisted (smooth transition). */
   streamingMessageId?: string | null
   /** Optional local status shown before the first server event arrives. */
@@ -116,12 +117,14 @@ function MessageImages({ images }: { images: ChatImage[] }) {
 export function ChatMessages({
   messages,
   isStreaming,
+  isAutoContinuing = false,
   streamingContent,
   streamingThinking,
   streamingRoundThinking,
   streamingToolCalls,
   roundContents,
   currentRound,
+  streamStartedAt,
   streamingMessageId,
   streamingPlaceholder,
   endRef,
@@ -149,16 +152,29 @@ export function ChatMessages({
     wasStreamingRef.current = isStreaming
   }, [isStreaming, t])
 
+  const mergedMessages = useMemo(() => mergeMessagesForDisplay(messages), [messages])
+  const autoContinueToolIdsKey =
+    isStreaming && isAutoContinuing
+      ? streamingToolCalls
+          .map((tc) => tc.id)
+          .filter(Boolean)
+          .join("|")
+      : ""
+
   const displayMessages = useMemo(() => {
-    const merged = mergeMessagesForDisplay(messages)
     // While a turn streams (fresh, or restored after switching back), the
     // history already contains the in-flight turn's fragments (the history
     // endpoint serves the LIVE agent history). Rendering them alongside the
     // streaming bubble double-displays the same turn — an extra Thinking
     // block whose content then "restarts" in the bubble below. The bubble
     // owns the in-flight display; the completed turn replaces it on end.
-    return isStreaming ? dropInFlightTurn(merged) : merged
-  }, [messages, isStreaming])
+    if (!isStreaming) return mergedMessages
+    if (!isAutoContinuing) return dropInFlightTurn(mergedMessages)
+    const idStubs = autoContinueToolIdsKey
+      ? autoContinueToolIdsKey.split("|").map((id) => ({ id }) as ToolCall)
+      : []
+    return dropInFlightAutoContinue(mergedMessages, idStubs)
+  }, [mergedMessages, isStreaming, isAutoContinuing, autoContinueToolIdsKey])
 
   type DisplayMessage = Message & { _isStreaming?: boolean }
 
@@ -355,6 +371,7 @@ export function ChatMessages({
                             isStreaming={isCurrentlyStreaming}
                             currentRound={currentRound}
                             finalContent={displayContent}
+                            streamStartedAt={isCurrentlyStreaming ? (streamStartedAt ?? undefined) : undefined}
                           />
                           {displayContent ? (
                             <MarkdownMessage content={displayContent} variant="assistant" isStreaming={isCurrentlyStreaming} />
@@ -376,7 +393,8 @@ export function ChatMessages({
                           <ThinkingBlock
                             thinking={message.thinking}
                             roundThinking={filteredRoundThinking}
-                            isStreaming={isCurrentlyStreaming}
+                            isStreaming={isCurrentlyStreaming && !displayContent.trim()}
+                            startedAt={isCurrentlyStreaming ? (streamStartedAt ?? undefined) : undefined}
                           />
                         )}
                         {displayContent ? (
@@ -478,103 +496,6 @@ export function ChatMessages({
       })}
 
       <div ref={endRef} />
-    </div>
-  )
-}
-
-const LEVEL_KEYS: Record<GoalEvidenceLevel, string> = {
-  none: "chat:goalStatus.level.none",
-  config_success: "chat:goalStatus.level.config_success",
-  command_dispatched: "chat:goalStatus.level.command_dispatched",
-  device_acknowledged: "chat:goalStatus.level.device_acknowledged",
-  physical_effect_verified: "chat:goalStatus.level.physical_effect_verified",
-}
-
-const END_REASON_KEYS: Record<StreamEndReason, string> = {
-  normal: "chat:goalStatus.endReason.normal",
-  interrupted: "chat:goalStatus.endReason.interrupted",
-  timeout: "chat:goalStatus.endReason.timeout",
-  error: "chat:goalStatus.endReason.error",
-  cancelled: "chat:goalStatus.endReason.cancelled",
-  cannot_continue: "chat:goalStatus.endReason.cannot_continue",
-}
-
-/** Display-only system goal status; never rewrites assistant content. */
-function GoalStatusCallout({
-  status,
-  endReason,
-  showDebugChrome,
-}: {
-  status: SystemGoalStatus
-  endReason?: StreamEndReason
-  showDebugChrome: boolean
-}) {
-  const { t } = useTranslation("chat")
-  let body: string | null = null
-  // Tone: not_applicable / incomplete stay muted — never success styling.
-  let tone: "muted" | "warn" | "ok" = "muted"
-  switch (status.status) {
-    case "not_applicable":
-      // Default N/A line is debug chrome; abnormal endReason still shows.
-      body = showDebugChrome ? t("chat:goalStatus.notApplicable") : null
-      tone = "muted"
-      break
-    case "incomplete":
-      body = t("chat:goalStatus.incomplete", {
-        level: t(LEVEL_KEYS[status.level]),
-        reason: status.reason,
-      })
-      tone = "warn"
-      break
-    case "complete_eligible":
-      body = t("chat:goalStatus.completeEligible", {
-        level: t(LEVEL_KEYS[status.level]),
-        physical: status.physical_ok
-          ? t("chat:goalStatus.completeEligiblePhysical")
-          : t("chat:goalStatus.completeEligibleNoPhysical"),
-      })
-      tone = status.physical_ok ? "ok" : "muted"
-      break
-    case "completed":
-      body = t("chat:goalStatus.completed", { id: status.evidence_id })
-      tone = "ok"
-      break
-    case "halted":
-      body = t("chat:goalStatus.halted", { reason: status.reason })
-      tone = "warn"
-      break
-    case "cancelled":
-      body = t("chat:goalStatus.cancelled")
-      tone = "muted"
-      break
-    default:
-      body = t("chat:goalStatus.label")
-  }
-  // "ended normally" is default turn chrome — only abnormal ends for users.
-  const showReasonLine =
-    !!endReason && (endReason !== "normal" || showDebugChrome)
-  const reasonLine = showReasonLine && endReason ? t(END_REASON_KEYS[endReason]) : null
-  if (!body && !reasonLine) return null
-  return (
-    <div
-      className={cn(
-        "mt-2 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed",
-        tone === "ok" && "border-success-light bg-success-light text-foreground",
-        tone === "warn" && "border-warning-light bg-warning-light text-foreground",
-        tone === "muted" && "border-dashed border-border bg-muted-20 text-muted-foreground",
-      )}
-      role="status"
-      aria-label={t("chat:goalStatus.label")}
-      data-goal-status={status.status}
-      data-end-reason={endReason || undefined}
-    >
-      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <div className="flex flex-col gap-0.5">
-        {body && <span>{body}</span>}
-        {reasonLine && (
-          <span className="text-muted-foreground opacity-80">{reasonLine}</span>
-        )}
-      </div>
     </div>
   )
 }

@@ -31,32 +31,16 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import {
-  filterActivePendingConfirms,
-  removePendingConfirm,
-  upsertPendingConfirm,
-  type AuthorizeNewOperationConfirm,
-} from "@/lib/chat/authorizeNewOperation"
-import type { PendingBulkDeleteConfirm } from "@/components/chat/BulkDeleteConfirmCard"
 import { generateId } from "@/lib/id"
 import { ws } from "@/lib/websocket"
 import type { ServerMessage, ToolCall } from "@/types"
 import {
-  appendToolCallStart,
-  applyToolCallEnd,
-  buildStreamEndResult,
-  ERROR_GRACE_MS,
-  extractPlausibleEndUsage,
-  isSnapshotAhead,
-  shouldEmitStreamEndResult,
-  STREAM_IDLE_MS,
-  STREAM_TOTAL_MS,
-  tipUsageRatioFromTruncation,
-  type RestoreExtras,
-  type StreamEndResult,
-  type StreamTokenUsage,
-  type UseChatStreamOptions,
+  appendToolCallStart, appendToolOutputDelta, applyToolCallEnd, buildStreamEndResult,
+  extractPlausibleEndUsage, isSnapshotAhead, shouldEmitStreamEndResult, tipUsageRatioFromTruncation,
+  type RestoreExtras, type StreamEndResult, type StreamTokenUsage, type UseChatStreamOptions,
 } from "./chatStreamHelpers"
+import { useChatStreamWatchdog } from "./useChatStreamWatchdog"
+import { useChatStreamTasks } from "./useChatStreamTasks"
 
 export {
   tipUsageRatioFromTruncation,
@@ -67,32 +51,24 @@ export {
 }
 
 export function useChatStream(options: UseChatStreamOptions) {
-  // Keep callbacks in refs so the ws subscription never resubscribes on a
-  // view re-render (a resubscribe gap mid-stream drops events).
+  // Keep callbacks & sessionId in refs so ws subscription never resubscribes
   const optionsRef = useRef(options)
   useEffect(() => { optionsRef.current = options })
+  const sessionIdRef = useRef(options.sessionId)
+  sessionIdRef.current = options.sessionId
 
   const [isStreaming, setIsStreaming] = useState(false)
-  // True after the first server event for the active turn. The panel uses
-  // this to distinguish local/session setup from waiting on the backend.
   const [hasReceivedEvent, setHasReceivedEvent] = useState(false)
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null)
-  // Flushed at most once per frame (see scheduleFlush)
   const [streamingContent, setStreamingContent] = useState("")
   const [streamingThinking, setStreamingThinking] = useState("")
-  // Immediate — tool events are rare
   const [streamingToolCalls, setStreamingToolCalls] = useState<ToolCall[]>([])
-  // Pending Unknown re-run confirms from WS events (not history text scan).
-  const [pendingAuthorizeConfirms, setPendingAuthorizeConfirms] = useState<
-    AuthorizeNewOperationConfirm[]
-  >([])
-  const [pendingBulkDeleteConfirm, setPendingBulkDeleteConfirm] =
-    useState<PendingBulkDeleteConfirm | null>(null)
   const [roundContents, setRoundContents] = useState<Record<number, string>>({})
   const [streamingRoundThinking, setStreamingRoundThinking] = useState<Record<number, string>>({})
   const [currentRound, setCurrentRound] = useState(1)
+  const [isAutoContinuing, setIsAutoContinuing] = useState(false)
+  const [streamStartedAt, setStreamStartedAt] = useState<number | null>(null)
 
-  // -- Synchronous accumulators (the truth; states are projections) --
   const accRef = useRef({ content: "", thinking: "", toolCalls: [] as ToolCall[] })
   const currentRoundRef = useRef(1)
   const roundContentsAccRef = useRef<Record<number, string>>({})
@@ -102,24 +78,20 @@ export function useChatStream(options: UseChatStreamOptions) {
   const streamStartRef = useRef<number | null>(null)
   const streamingMessageIdRef = useRef<string | null>(null)
   const isStreamingRef = useRef(false)
+  const isAutoContinuingRef = useRef(false)
+  const toolCallsDirtyRef = useRef(false)
   const roundHadToolCallRef = useRef(false)
   const restoredThinkingFloorRef = useRef(0)
   const hadLiveDeltaSinceRestoreRef = useRef(false)
-  // Accumulator-continuity flag: set by every hardReset/restore, cleared by
-  // beginTurn. When an `end` arrives with this set, the assembled result is
-  // missing whatever streamed before the reset — the view must take the
-  // server's persisted message instead.
   const interruptedRef = useRef(false)
-
-  // -- Throttled flush machinery --
   const epochRef = useRef(0)
   const flushScheduledRef = useRef(false)
 
-  // -- Terminal-frame watchdog --
-  const watchdogRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const lastEventAtRef = useRef(0)
-  const turnStartAtRef = useRef(0)
-  const errorAtRef = useRef<number | null>(null)
+  const {
+    pendingAuthorizeConfirms, pendingBulkDeleteConfirm, activeBackgroundTasks, deferredBackgroundTaskIds,
+    dismissAuthorizeConfirm, dismissBulkDeleteConfirm, clearBulkDeleteConfirm, clearDeferredBackgroundTasks,
+    resetAllTaskState, stopBackgroundTask, syncBackgroundTasks, handleTaskControlEvent,
+  } = useChatStreamTasks(sessionIdRef)
 
   /** Completed-round thinking + current round's live thinking. */
   const liveThinking = () =>
@@ -129,6 +101,10 @@ export function useChatStream(options: UseChatStreamOptions) {
     if (epoch !== epochRef.current) return
     setStreamingContent(accRef.current.content)
     setStreamingThinking(liveThinking())
+    if (toolCallsDirtyRef.current) {
+      toolCallsDirtyRef.current = false
+      setStreamingToolCalls(accRef.current.toolCalls)
+    }
   }, [])
 
   const scheduleFlush = useCallback(() => {
@@ -155,10 +131,13 @@ export function useChatStream(options: UseChatStreamOptions) {
     streamStartRef.current = null
     streamingMessageIdRef.current = null
     isStreamingRef.current = false
+    isAutoContinuingRef.current = false
+    toolCallsDirtyRef.current = false
     roundHadToolCallRef.current = false
     restoredThinkingFloorRef.current = 0
     hadLiveDeltaSinceRestoreRef.current = false
     setIsStreaming(false)
+    setStreamStartedAt(null)
     setHasReceivedEvent(false)
     setStreamingMessageId(null)
     setStreamingContent("")
@@ -167,67 +146,36 @@ export function useChatStream(options: UseChatStreamOptions) {
     setRoundContents({})
     setStreamingRoundThinking({})
     setCurrentRound(1)
+    setIsAutoContinuing(false)
   }, [])
 
-  const stopWatchdog = useCallback(() => {
-    if (watchdogRef.current !== null) {
-      clearInterval(watchdogRef.current)
-      watchdogRef.current = null
-    }
-    errorAtRef.current = null
-  }, [])
-
-  /** Start the terminal-frame watchdog for a turn. Every event refreshes
-   *  lastEventAtRef; the interval settles the view if the server goes silent
-   *  (restart mid-turn) or sends Error without ever following with end —
-   *  the spinner that used to require a page refresh/session switch. */
-  const startWatchdog = useCallback(() => {
-    stopWatchdog()
-    turnStartAtRef.current = Date.now()
-    lastEventAtRef.current = Date.now()
-    watchdogRef.current = setInterval(() => {
-      if (!isStreamingRef.current) {
-        stopWatchdog()
-        return
-      }
-      const now = Date.now()
-      if (errorAtRef.current !== null && now - errorAtRef.current > ERROR_GRACE_MS) {
-        stopWatchdog()
-        setPendingBulkDeleteConfirm(null)
-        hardReset()
-        optionsRef.current.onStalled?.("error without terminal event")
-        return
-      }
-      if (now - lastEventAtRef.current > STREAM_IDLE_MS) {
-        stopWatchdog()
-        setPendingBulkDeleteConfirm(null)
-        hardReset()
-        optionsRef.current.onStalled?.("stream idle")
-        return
-      }
-      if (now - turnStartAtRef.current > STREAM_TOTAL_MS) {
-        stopWatchdog()
-        setPendingBulkDeleteConfirm(null)
-        hardReset()
-        optionsRef.current.onStalled?.("stream total timeout")
-      }
-    }, 5000)
-  }, [hardReset, stopWatchdog])
+  const { stopWatchdog, startWatchdog, recordWatchdogEvent, markWatchdogError, armWatchdogOnRestore } = useChatStreamWatchdog({
+    isStreamingRef,
+    onStallReset: () => {
+      clearBulkDeleteConfirm()
+      hardReset()
+    },
+    onStalled: (reason) => optionsRef.current.onStalled?.(reason),
+  })
 
   /** Start a turn — call right before ws.sendMessage. Returns the id the
    *  finished message will keep (pass to nothing; it rides the result). */
   const beginTurn = useCallback((messageId?: string): string => {
     hardReset()
-    setPendingBulkDeleteConfirm(null)
+    clearBulkDeleteConfirm()
     interruptedRef.current = false // fresh turn — accumulator is continuous
+    clearDeferredBackgroundTasks()
     const id = messageId || generateId()
+    const now = Date.now()
+    streamStartRef.current = now
+    setStreamStartedAt(now)
     streamingMessageIdRef.current = id
     isStreamingRef.current = true
     setIsStreaming(true)
     setStreamingMessageId(id)
     startWatchdog()
     return id
-  }, [hardReset, startWatchdog])
+  }, [hardReset, startWatchdog, clearBulkDeleteConfirm, clearDeferredBackgroundTasks])
 
   /** Restore a detached turn after reconnect (pending-stream recovery).
    *  `extras` carries the snapshot's tool calls and per-round narration —
@@ -256,6 +204,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     restoredThinkingFloorRef.current = thinking.length
     hadLiveDeltaSinceRestoreRef.current = false
     if (extras?.toolCalls) {
+      toolCallsDirtyRef.current = false
       accRef.current.toolCalls = [...extras.toolCalls]
       setStreamingToolCalls([...extras.toolCalls])
     }
@@ -277,50 +226,52 @@ export function useChatStream(options: UseChatStreamOptions) {
       currentRoundRef.current = extras.currentRound
       setCurrentRound(extras.currentRound)
     }
-    streamStartRef.current = Date.now()
+    if (extras?.isAutoContinue !== undefined) {
+      const nextAuto = Boolean(extras.isAutoContinue)
+      isAutoContinuingRef.current = nextAuto
+      setIsAutoContinuing(nextAuto)
+    }
+    const restoredStart = streamStartRef.current ?? Date.now()
+    streamStartRef.current = restoredStart
+    setStreamStartedAt(restoredStart)
     flushNow(epochRef.current)
     // A restored detached turn needs the same terminal-frame guarantee.
     // Don't restart a running watchdog: restoreIfBehind re-adopts the
     // snapshot on every poll, and resetting the clocks would let a dead
     // turn poll forever.
-    if (watchdogRef.current === null) startWatchdog()
-  }, [flushNow, startWatchdog])
+    armWatchdogOnRestore()
+  }, [flushNow, armWatchdogOnRestore])
 
-  /** Pending-stream poll helper: adopt the server snapshot only when it is
-   *  AHEAD of the local accumulator. In the re-attached (live) case local
-   *  events are fresher than the ≤2s-lagged server snapshot; in the
-   *  detached case (hard refresh) local never grows and the snapshot is the
-   *  only progress source. Length comparison is safe: both sides are plain
-   *  delta concatenations that share the same prefix. Tool-call COUNT is
-   *  part of "ahead": during a slow tool execution text does not grow, and
-   *  a detached page's only signal that the turn is alive is a new call. */
-  const restoreIfBehind = useCallback((
-    content: string,
-    thinking: string,
-    extras?: RestoreExtras,
-  ) => {
-    const localThinkingLen =
-      thinkingAccRef.current.length + accRef.current.thinking.length
-    if (
-      isSnapshotAhead({
-        content,
-        thinking,
-        extras,
-        localContent: accRef.current.content,
-        localThinkingLen,
-        localCalls: accRef.current.toolCalls.length,
-        localRound: currentRoundRef.current,
-        localRoundCount: Object.keys(roundContentsAccRef.current).length,
-        interrupted: interruptedRef.current,
-        hadLiveDeltaSinceRestore: hadLiveDeltaSinceRestoreRef.current,
-      })
-    ) {
-      restore(content, thinking, extras)
-    }
-  }, [restore])
+  /** Pending-stream poll helper: adopt the server snapshot only when AHEAD of local accumulators. */
+  const restoreIfBehind = useCallback(
+    (content: string, thinking: string, extras?: RestoreExtras) => {
+      const localThinkingLen = thinkingAccRef.current.length + accRef.current.thinking.length
+      if (
+        isSnapshotAhead({
+          content,
+          thinking,
+          extras,
+          localContent: accRef.current.content,
+          localThinkingLen,
+          localCalls: accRef.current.toolCalls.length,
+          localRound: currentRoundRef.current,
+          localRoundCount: Object.keys(roundContentsAccRef.current).length,
+          interrupted: interruptedRef.current,
+          hadLiveDeltaSinceRestore: hadLiveDeltaSinceRestoreRef.current,
+        })
+      ) {
+        restore(content, thinking, extras)
+      }
+    },
+    [restore],
+  )
 
   const markStreamStart = () => {
-    if (streamStartRef.current === null) streamStartRef.current = Date.now()
+    if (streamStartRef.current === null) {
+      const now = Date.now()
+      streamStartRef.current = now
+      setStreamStartedAt(now)
+    }
     setHasReceivedEvent(true)
     if (!isStreamingRef.current) {
       isStreamingRef.current = true
@@ -344,14 +295,12 @@ export function useChatStream(options: UseChatStreamOptions) {
       if (isStreamingRef.current || streamingMessageIdRef.current) {
         hardReset()
       }
-      // Session-scoped: drop confirm chips on every switch (streaming or idle).
-      setPendingAuthorizeConfirms([])
-      setPendingBulkDeleteConfirm(null)
+      // Session-scoped: drop confirm chips and background task bar on every switch.
+      resetAllTaskState()
       prevSessionRef.current = current
     }
-    // hardReset is a stable useCallback (empty deps) — listing it satisfies
-    // exhaustive-deps without changing when this effect fires.
-  }, [options.sessionId, hardReset])
+    // hardReset & resetAllTaskState are stable useCallbacks (empty deps).
+  }, [options.sessionId, hardReset, resetAllTaskState])
 
   const handleEvent = useCallback((data: ServerMessage) => {
     // Session filter: one WS connection serves both chat surfaces; each
@@ -366,13 +315,12 @@ export function useChatStream(options: UseChatStreamOptions) {
       data.type !== "session_created" && data.type !== "session_switched"
     ) return
 
-    lastEventAtRef.current = Date.now()
-    // Heartbeats prove connectivity, not recovery from an error. Only real
-    // generation/tool progress may disarm the missing-terminal watchdog.
-    if (
-      ((data.type === "Content" || data.type === "Thinking") && data.content) ||
-      data.type === "ToolCallStart" || data.type === "ToolCallEnd"
-    ) errorAtRef.current = null
+    const isProgress =
+      ((data.type === "Content" || data.type === "Thinking") && Boolean(data.content)) ||
+      data.type === "ToolCallStart" ||
+      data.type === "ToolOutputDelta" ||
+      data.type === "ToolCallEnd"
+    recordWatchdogEvent(isProgress)
 
     switch (data.type) {
       case "ContextCompacting":
@@ -421,14 +369,40 @@ export function useChatStream(options: UseChatStreamOptions) {
         markStreamStart()
         hadLiveDeltaSinceRestoreRef.current = true
         roundHadToolCallRef.current = true
+        const toolRound = data.round ?? currentRoundRef.current
+        if (toolRound > currentRoundRef.current) {
+          currentRoundRef.current = toolRound
+          setCurrentRound(toolRound)
+        }
         const nextCalls = appendToolCallStart(
           accRef.current.toolCalls,
           data.tool,
           data.arguments,
-          data.round ?? currentRoundRef.current,
+          toolRound,
+          data.callId,
+          data.startedAtMs,
         )
+        toolCallsDirtyRef.current = false
         accRef.current.toolCalls = nextCalls
         setStreamingToolCalls(nextCalls)
+        break
+      }
+
+      case "ToolOutputDelta": {
+        hadLiveDeltaSinceRestoreRef.current = true
+        const updated = appendToolOutputDelta(
+          accRef.current.toolCalls,
+          data.callId,
+          data.tool,
+          data.stream,
+          data.chunk,
+          data.round,
+        )
+        if (updated) {
+          accRef.current.toolCalls = updated
+          toolCallsDirtyRef.current = true
+          scheduleFlush()
+        }
         break
       }
 
@@ -441,8 +415,11 @@ export function useChatStream(options: UseChatStreamOptions) {
           data.result,
           data.success,
           data.round,
+          data.callId,
+          data.durationMs,
         )
         if (updated) {
+          toolCallsDirtyRef.current = false
           accRef.current.toolCalls = updated
           setStreamingToolCalls(updated)
         }
@@ -537,16 +514,13 @@ export function useChatStream(options: UseChatStreamOptions) {
         // composer stays locked and the bubble spins forever. Also discard any
         // deferred bulk-delete confirmation queued during the aborted turn.
         stopWatchdog()
-        setPendingBulkDeleteConfirm(null)
+        clearBulkDeleteConfirm()
         hardReset()
         optionsRef.current.onCancelled?.()
         break
 
       case "Error":
-        // Do NOT reset — the backend may send a fallback summary after the
-        // error; `end` finalizes. The watchdog gives that fallback a bounded
-        // grace period so a missing end cannot spin forever.
-        errorAtRef.current = Date.now()
+        markWatchdogError()
         optionsRef.current.onError?.(data.message || "An error occurred during processing")
         break
 
@@ -561,47 +535,26 @@ export function useChatStream(options: UseChatStreamOptions) {
         systemNotesAccRef.current.push(data.note || "")
         break
 
-      case "AuthorizeConfirmRequest": {
-        // Structured JSON fields from the server — fingerprints may contain
-        // spaces; never reconstruct from tool-result prose.
-        const incoming: AuthorizeNewOperationConfirm = {
-          requestId: data.requestId,
-          priorOperationId: data.priorOperationId,
-          writeFingerprint: data.writeFingerprint,
-          toolName: data.toolName,
-          target: data.target ?? null,
-          validUntilMs: data.validUntilMs,
+      case "auto_continue_start":
+        if (!isStreamingRef.current || !isAutoContinuingRef.current) {
+          beginTurn(generateId())
         }
-        setPendingAuthorizeConfirms((prev) => upsertPendingConfirm(prev, incoming))
-        break
-      }
-
-      case "AuthorizeConfirmRemoved":
-        setPendingAuthorizeConfirms((prev) =>
-          removePendingConfirm(prev, data.requestId),
-        )
+        isAutoContinuingRef.current = true
+        clearDeferredBackgroundTasks()
+        setIsAutoContinuing(true)
         break
 
-      case "BulkDeleteConfirmRequest":
-        setPendingBulkDeleteConfirm({
-          actionId: data.actionId,
-          domain: data.domain,
-          targets: Array.isArray(data.targets) ? data.targets : [],
-          message: data.message || "",
-        })
-        break
-
-      case "BulkDeleteConfirmCleared":
-        setPendingBulkDeleteConfirm((prev) =>
-          prev && prev.actionId === data.actionId ? null : prev,
-        )
+      case "stream_resync":
+        optionsRef.current.onStreamResync?.()
         break
 
       default:
-        optionsRef.current.onRawEvent?.(data)
+        if (!handleTaskControlEvent(data)) {
+          optionsRef.current.onRawEvent?.(data)
+        }
         break
     }
-  }, [hardReset, scheduleFlush, flushNow, stopWatchdog])
+  }, [beginTurn, hardReset, scheduleFlush, flushNow, stopWatchdog, clearBulkDeleteConfirm, clearDeferredBackgroundTasks, handleTaskControlEvent, recordWatchdogEvent, markWatchdogError])
 
   // Subscribe for the hook's lifetime; the handler is stable.
   useEffect(() => {
@@ -613,18 +566,6 @@ export function useChatStream(options: UseChatStreamOptions) {
     }
   }, [handleEvent, stopWatchdog])
 
-  const dismissAuthorizeConfirm = useCallback((requestId: string) => {
-    setPendingAuthorizeConfirms((prev) => removePendingConfirm(prev, requestId))
-  }, [])
-
-  const dismissBulkDeleteConfirm = useCallback(() => {
-    setPendingBulkDeleteConfirm(null)
-  }, [])
-
-  const activePendingAuthorizeConfirms = filterActivePendingConfirms(
-    pendingAuthorizeConfirms,
-  )
-
   return {
     // state
     isStreaming,
@@ -634,7 +575,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     streamingContent,
     streamingThinking,
     streamingToolCalls,
-    pendingAuthorizeConfirms: isStreaming ? [] : activePendingAuthorizeConfirms,
+    pendingAuthorizeConfirms: isStreaming ? [] : pendingAuthorizeConfirms,
     // Defer surfacing the bulk-delete confirmation card until the current turn
     // finishes streaming so users never see a premature disabled button while
     // the assistant is still writing its explanation.
@@ -642,6 +583,10 @@ export function useChatStream(options: UseChatStreamOptions) {
     roundContents,
     streamingRoundThinking,
     currentRound,
+    isAutoContinuing,
+    streamStartedAt,
+    activeBackgroundTasks,
+    deferredBackgroundTaskIds,
     // actions
     beginTurn,
     hardReset,
@@ -649,5 +594,8 @@ export function useChatStream(options: UseChatStreamOptions) {
     restoreIfBehind,
     dismissAuthorizeConfirm,
     dismissBulkDeleteConfirm,
+    stopBackgroundTask,
+    syncBackgroundTasks,
+    clearDeferredBackgroundTasks,
   }
 }

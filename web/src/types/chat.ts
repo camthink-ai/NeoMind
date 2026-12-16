@@ -155,6 +155,8 @@ export interface ToolCall {
   /** Client-measured wall time for this turn only (absent after reload). */
   startedAt?: number
   durationMs?: number
+  /** Ephemeral live output chunks while tool is running (stripped on completion). */
+  liveOutput?: { stdout: string; stderr: string }
 }
 
 // Session Types
@@ -204,9 +206,11 @@ export type ServerMessage =
   // Actual response content
   | { type: 'Content'; content: string; sessionId: string }
   // Tool call starting
-  | { type: 'ToolCallStart'; tool: string; arguments: Record<string, unknown>; sessionId: string; round?: number }
+  | { type: 'ToolCallStart'; tool: string; arguments: Record<string, unknown>; sessionId: string; round?: number; callId?: string; startedAtMs?: number }
+  // Streaming incremental tool output while command runs
+  | { type: 'ToolOutputDelta'; callId: string; tool: string; stream: 'stdout' | 'stderr'; chunk: string; round?: number; sessionId: string }
   // Tool call completed - result is a string (JSON or plain text)
-  | { type: 'ToolCallEnd'; tool: string; result: string; sessionId: string; success?: boolean; round?: number }
+  | { type: 'ToolCallEnd'; tool: string; result: string; sessionId: string; success?: boolean; round?: number; callId?: string; durationMs?: number }
   // Intermediate end for multi-round tool calling
   | { type: 'IntermediateEnd'; sessionId: string; transient?: boolean }
   // Progress event during long-running operations
@@ -306,6 +310,26 @@ export type ServerMessage =
   | { type: 'intermediate_end'; sessionId: string; transient?: boolean }
   // Non-streaming response (fallback)
   | { type: 'response'; content: string; sessionId: string; toolsUsed?: string[]; processingTimeMs?: number }
+  // Session-scoped background shell tasks & idle auto-continuation
+  | { type: 'bg_tasks_snapshot'; sessionId: string; tasks: BackgroundTaskInfo[] }
+  | { type: 'bg_task_update'; sessionId: string; task: BackgroundTaskInfo }
+  | { type: 'auto_continue_start'; sessionId: string; taskIds: string[] }
+  | { type: 'auto_continue_deferred'; sessionId: string; taskIds: string[] }
+  | { type: 'stream_resync'; sessionId?: string; skipped?: number }
+
+export interface BackgroundTaskInfo {
+  id: string
+  sessionId: string
+  command: string
+  status: 'running' | 'completed' | 'failed' | 'timed_out' | 'stopped'
+  startedAtMs: number
+  finishedAtMs?: number | null
+  elapsedMs: number
+  exitCode?: number | null
+  outputTail?: string
+  manuallyStopped?: boolean
+  ttlRemainingSecs?: number | null
+}
 
 // Stream configuration types (matching backend StreamConfig)
 export interface StreamConfig {

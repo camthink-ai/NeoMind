@@ -10,17 +10,20 @@ import {
   type StreamEndResult,
   type UseChatStreamOptions,
 } from '../useChatStream'
+import { useLiveElapsed } from '../useLiveElapsed'
 import type { ServerMessage } from '@/types'
 
 // ── ws singleton mock: capture the subscriber the hook registers ──
 type Listener = (data: ServerMessage) => void
 const listeners = new Set<Listener>()
+const mockStopTask = vi.fn()
 vi.mock('@/lib/websocket', () => ({
   ws: {
     onMessage: (fn: Listener) => {
       listeners.add(fn)
       return () => listeners.delete(fn)
     },
+    stopTask: (...args: unknown[]) => mockStopTask(...args),
   },
 }))
 const emit = (data: Partial<ServerMessage> & { type: string }) => {
@@ -815,5 +818,464 @@ describe('useChatStream', () => {
     expect(result.toolCalls).toHaveLength(2)
     expect(result.toolCalls[0].result).toBeNull()
     expect(result.toolCalls[1]).toMatchObject({ result: 'round2-ok', success: true, round: 2 })
+  })
+
+  it('accumulates ToolOutputDelta by callId, clears liveOutput on ToolCallEnd, and uses authoritative durationMs', async () => {
+    const onEnd = vi.fn()
+    render(<Harness onEnd={onEnd} />)
+
+    act(() => latest.beginTurn())
+    await act(async () => {
+      emit({
+        type: 'ToolCallStart',
+        tool: 'shell',
+        arguments: { command: 'python3 tmp/scan.py' },
+        round: 1,
+        callId: 'tc-1-0',
+        startedAtMs: 1000,
+        sessionId: 's1',
+      })
+      emit({
+        type: 'ToolOutputDelta',
+        callId: 'tc-1-0',
+        tool: 'shell',
+        stream: 'stdout',
+        chunk: 'line 1\n',
+        round: 1,
+        sessionId: 's1',
+      })
+      emit({
+        type: 'ToolOutputDelta',
+        callId: 'tc-1-0',
+        tool: 'shell',
+        stream: 'stderr',
+        chunk: 'warn 1\n',
+        round: 1,
+        sessionId: 's1',
+      })
+      await nextFrame()
+    })
+
+    expect(latest.streamingToolCalls).toHaveLength(1)
+    expect(latest.streamingToolCalls[0].liveOutput).toEqual({
+      stdout: 'line 1\n',
+      stderr: 'warn 1\n',
+    })
+
+    await act(async () => {
+      emit({
+        type: 'ToolCallEnd',
+        tool: 'shell',
+        result: '{"exit_code":0,"stdout":"line 1\\n"}',
+        success: true,
+        round: 1,
+        callId: 'tc-1-0',
+        durationMs: 1234,
+        sessionId: 's1',
+      })
+      emit({ type: 'end', sessionId: 's1' })
+    })
+
+    const result = onEnd.mock.calls[0][0] as StreamEndResult
+    expect(result.toolCalls[0]).toMatchObject({
+      id: 'tc-1-0',
+      durationMs: 1234,
+      success: true,
+    })
+    expect(result.toolCalls[0].liveOutput).toBeUndefined()
+  })
+
+  it('tracks running-only background tasks, vanishes on finish, and handles auto_continue_start', () => {
+    mockStopTask.mockClear()
+    const onEnd = vi.fn()
+    const { rerender } = render(<Harness sessionId="s1" onEnd={onEnd} />)
+
+    act(() => {
+      emit({
+        type: 'bg_tasks_snapshot',
+        sessionId: 's1',
+        tasks: [
+          {
+            id: 't1',
+            sessionId: 's1',
+            command: 'python3 tmp/scan.py',
+            status: 'running',
+            startedAtMs: 1000,
+            elapsedMs: 20000,
+          },
+          {
+            id: 't0',
+            sessionId: 's1',
+            command: 'echo old',
+            status: 'completed',
+            startedAtMs: 500,
+            elapsedMs: 1000,
+          },
+        ],
+      })
+    })
+
+    expect(latest.activeBackgroundTasks).toHaveLength(1)
+    expect(latest.activeBackgroundTasks[0].id).toBe('t1')
+
+    act(() => {
+      latest.stopBackgroundTask('t1')
+    })
+    expect(mockStopTask).toHaveBeenCalledWith('t1', 's1')
+
+    // Terminal update immediately removes task from bar
+    act(() => {
+      emit({
+        type: 'bg_task_update',
+        sessionId: 's1',
+        task: {
+          id: 't1',
+          sessionId: 's1',
+          command: 'python3 tmp/scan.py',
+          status: 'completed',
+          startedAtMs: 1000,
+          elapsedMs: 26200,
+          exitCode: 0,
+        },
+      })
+    })
+    expect(latest.activeBackgroundTasks).toHaveLength(0)
+
+    // auto_continue_start wakes UI stream cleanly without fake user turn
+    act(() => {
+      emit({ type: 'auto_continue_start', sessionId: 's1', taskIds: ['t1'] })
+    })
+    expect(latest.isStreaming).toBe(true)
+
+    // Session switch clears active tasks
+    act(() => {
+      emit({
+        type: 'bg_task_update',
+        sessionId: 's1',
+        task: {
+          id: 't2',
+          sessionId: 's1',
+          command: 'sleep 5',
+          status: 'running',
+          startedAtMs: 2000,
+          elapsedMs: 500,
+        },
+      })
+    })
+    expect(latest.activeBackgroundTasks).toHaveLength(1)
+    rerender(<Harness sessionId="s2" onEnd={onEnd} />)
+    expect(latest.activeBackgroundTasks).toHaveLength(0)
+
+    // Side-panel / second session syncBackgroundTasks + sessionId routing
+    act(() => {
+      latest.syncBackgroundTasks([
+        {
+          id: 't3',
+          sessionId: 's2',
+          command: 'python3 tmp/probe.py',
+          status: 'running',
+          startedAtMs: 3000,
+          elapsedMs: 5000,
+        },
+      ])
+    })
+    expect(latest.activeBackgroundTasks).toHaveLength(1)
+    expect(latest.activeBackgroundTasks[0].id).toBe('t3')
+
+    // Events for s1 must be ignored while subscribed to s2
+    act(() => {
+      emit({
+        type: 'bg_task_update',
+        sessionId: 's1',
+        task: {
+          id: 't3',
+          sessionId: 's1',
+          command: 'other',
+          status: 'completed',
+          startedAtMs: 3000,
+          elapsedMs: 5000,
+        },
+      })
+    })
+    expect(latest.activeBackgroundTasks).toHaveLength(1)
+
+    // Sentinel sessionId (__welcome_detached__) must not be passed to ws.stopTask
+    mockStopTask.mockClear()
+    rerender(<Harness sessionId="__welcome_detached__" onEnd={onEnd} />)
+    act(() => {
+      latest.stopBackgroundTask('t9')
+    })
+    expect(mockStopTask).toHaveBeenCalledWith('t9', undefined)
+  })
+
+  it('invokes onStreamResync when stream_resync arrives', () => {
+    const onEnd = vi.fn()
+    const onStreamResync = vi.fn()
+    render(<Harness sessionId="s1" onEnd={onEnd} onStreamResync={onStreamResync} />)
+    act(() => {
+      emit({ type: 'stream_resync', skipped: 12 })
+    })
+    expect(onStreamResync).toHaveBeenCalledTimes(1)
+  })
+
+  it('tracks isAutoContinuing across auto_continue_start, end, and restore', () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+    expect(latest.isAutoContinuing).toBe(false)
+
+    act(() => {
+      emit({ type: 'auto_continue_start', sessionId: 's1', taskIds: ['t1'] })
+    })
+    expect(latest.isStreaming).toBe(true)
+    expect(latest.isAutoContinuing).toBe(true)
+
+    act(() => {
+      emit({ type: 'Content', sessionId: 's1', content: 'done' })
+      emit({ type: 'end', sessionId: 's1' })
+    })
+    expect(latest.isStreaming).toBe(false)
+    expect(latest.isAutoContinuing).toBe(false)
+
+    act(() => {
+      latest.restore('partial', '', { isAutoContinue: true })
+    })
+    expect(latest.isStreaming).toBe(true)
+    expect(latest.isAutoContinuing).toBe(true)
+
+    act(() => {
+      latest.hardReset()
+    })
+    expect(latest.isAutoContinuing).toBe(false)
+  })
+
+  it('syncs currentRound up to ToolCallStart.round after transient retries so subsequent thinking never inverts', async () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+    act(() => latest.beginTurn())
+
+    // Simulate transient foreshadow retries where server tool_iteration_count climbed ahead
+    await act(async () => {
+      emit({ type: 'Content', sessionId: 's1', content: '我先查一下。' })
+      emit({ type: 'intermediate_end', sessionId: 's1', transient: true })
+    })
+    expect(latest.currentRound).toBe(1)
+
+    // Tool arrives labeled round=7: hook must advance currentRound to 7, then rotate to 8
+    await act(async () => {
+      emit({ type: 'Content', sessionId: 's1', content: '运行脚本校验。' })
+      emit({
+        type: 'ToolCallStart',
+        sessionId: 's1',
+        tool: 'shell',
+        arguments: { command: 'python3 check.py' },
+        callId: 'call_r7',
+        round: 7,
+      })
+      emit({
+        type: 'ToolCallEnd',
+        sessionId: 's1',
+        tool: 'shell',
+        result: '{"exit_code":0}',
+        success: true,
+        callId: 'call_r7',
+        round: 7,
+      })
+      emit({ type: 'intermediate_end', sessionId: 's1' })
+    })
+
+    expect(latest.roundContents[7]).toBe('运行脚本校验。')
+    expect(latest.currentRound).toBe(8)
+  })
+
+  it('refreshes watchdog idle clock when restore/restoreIfBehind receives detached progress', () => {
+    vi.useFakeTimers()
+    try {
+      const onStalled = vi.fn()
+      render(<Harness sessionId="s1" onStalled={onStalled} />)
+
+      act(() => {
+        latest.restore('step 1', '', { currentRound: 1 })
+      })
+
+      // Progress every 4 minutes across 12 minutes (> 10-minute STREAM_IDLE_MS):
+      // restoreIfBehind -> restore refreshes lastEventAtRef so idle watchdog stays quiet.
+      for (const len of [20, 40, 60]) {
+        act(() => {
+          vi.advanceTimersByTime(4 * 60_000)
+          latest.restoreIfBehind('x'.repeat(len), '', { currentRound: 1 })
+        })
+      }
+
+      expect(onStalled).not.toHaveBeenCalled()
+      expect(latest.isStreaming).toBe(true)
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it('tracks and clears deferredBackgroundTaskIds on auto_continue_deferred', () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+    expect(latest.deferredBackgroundTaskIds).toEqual([])
+
+    act(() => {
+      emit({ type: 'auto_continue_deferred', sessionId: 's1', taskIds: ['t4'] })
+    })
+    expect(latest.deferredBackgroundTaskIds).toEqual(['t4'])
+    expect(latest.isStreaming).toBe(false)
+
+    act(() => {
+      latest.clearDeferredBackgroundTasks()
+    })
+    expect(latest.deferredBackgroundTaskIds).toEqual([])
+  })
+
+  it('deduplicates reconnected live ToolCallStart matching restored callId and finishes interrupted turn', async () => {
+    const onEnd = vi.fn()
+    render(<Harness sessionId="s1" onEnd={onEnd} />)
+
+    // Client refreshed and restored an in-flight tool call snapshot from /pending
+    act(() => {
+      latest.restore('正在执行工具', '', {
+        currentRound: 2,
+        toolCalls: [
+          {
+            id: 'tc-2-0',
+            name: 'shell',
+            arguments: { command: 'python3 timer.py' },
+            result: null,
+            round: 2,
+          },
+        ],
+      })
+    })
+    expect(latest.streamingToolCalls).toHaveLength(1)
+
+    // Reconnected WS forwards live ToolCallStart with same callId (race with /pending) + End/Content/end
+    await act(async () => {
+      emit({
+        type: 'ToolCallStart',
+        sessionId: 's1',
+        tool: 'shell',
+        arguments: { command: 'python3 timer.py' },
+        callId: 'tc-2-0',
+        round: 2,
+      })
+      emit({
+        type: 'ToolCallEnd',
+        sessionId: 's1',
+        tool: 'shell',
+        result: '{"status":"running","task_id":"t1"}',
+        success: true,
+        callId: 'tc-2-0',
+        round: 2,
+      })
+      emit({ type: 'Content', sessionId: 's1', content: '已进入后台运行。' })
+      await nextFrame()
+      emit({ type: 'end', sessionId: 's1' })
+    })
+
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    const result = onEnd.mock.calls[0][0] as StreamEndResult
+    expect(result.toolCalls).toHaveLength(1)
+    expect(result.toolCalls[0].id).toBe('tc-2-0')
+    expect(result.toolCalls[0].result).toContain('t1')
+    expect(result.content).toContain('已进入后台运行')
+    expect(result.interrupted).toBe(true)
+  })
+
+  it('resets stale non-auto turn when auto_continue_start arrives while streaming so fresh tc-1-0 is accepted', async () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+    act(() => {
+      latest.beginTurn('stale-turn')
+    })
+
+    await act(async () => {
+      emit({
+        type: 'ToolCallStart',
+        sessionId: 's1',
+        tool: 'shell',
+        arguments: { command: 'python3 old.py' },
+        callId: 'tc-1-0',
+        round: 1,
+      })
+    })
+    expect(latest.streamingToolCalls).toHaveLength(1)
+    expect(latest.streamingToolCalls[0].arguments.command).toBe('python3 old.py')
+
+    // Client still considers itself streaming (e.g. missed `end`), then auto_continue_start arrives.
+    await act(async () => {
+      emit({ type: 'auto_continue_start', sessionId: 's1', taskIds: ['t1'] })
+      emit({
+        type: 'ToolCallStart',
+        sessionId: 's1',
+        tool: 'shell',
+        arguments: { command: 'python3 new.py' },
+        callId: 'tc-1-0',
+        round: 1,
+      })
+    })
+
+    expect(latest.isAutoContinuing).toBe(true)
+    expect(latest.streamingToolCalls).toHaveLength(1)
+    expect(latest.streamingToolCalls[0].arguments.command).toBe('python3 new.py')
+  })
+
+  it('batches ToolOutputDelta updates until animation frame flush', async () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+    act(() => {
+      latest.beginTurn()
+    })
+
+    await act(async () => {
+      emit({
+        type: 'ToolCallStart',
+        sessionId: 's1',
+        tool: 'shell',
+        arguments: { command: 'python3 log.py' },
+        callId: 'tc-1-0',
+        round: 1,
+      })
+      emit({
+        type: 'ToolOutputDelta',
+        sessionId: 's1',
+        callId: 'tc-1-0',
+        tool: 'shell',
+        stream: 'stdout',
+        chunk: 'line 1\n',
+        round: 1,
+      })
+      emit({
+        type: 'ToolOutputDelta',
+        sessionId: 's1',
+        callId: 'tc-1-0',
+        tool: 'shell',
+        stream: 'stdout',
+        chunk: 'line 2\n',
+        round: 1,
+      })
+    })
+    // Before RAF flush, React state should still hold pre-delta call without liveOutput.
+    expect(latest.streamingToolCalls[0].liveOutput).toBeUndefined()
+
+    await act(async () => {
+      await nextFrame()
+    })
+    expect(latest.streamingToolCalls[0].liveOutput?.stdout).toBe('line 1\nline 2\n')
+  })
+
+  it('useLiveElapsed clears its interval timer on unmount', () => {
+    vi.useFakeTimers()
+    const clearSpy = vi.spyOn(window, 'clearInterval')
+    try {
+      const TimerHarness = () => {
+        const val = useLiveElapsed(Date.now() - 2000, true)
+        return <span>{val}</span>
+      }
+      const { unmount } = render(<TimerHarness />)
+      unmount()
+      expect(clearSpy).toHaveBeenCalled()
+    } finally {
+      clearSpy.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

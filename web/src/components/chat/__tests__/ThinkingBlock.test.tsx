@@ -1,8 +1,8 @@
 /// Rendering tests for ThinkingBlock — the collapsible reasoning surface.
 /// The global i18n mock returns raw keys, so assertions target keys rather
 /// than translated copy.
-import { describe, it, expect } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi } from 'vitest'
+import { render, screen, fireEvent, act } from '@testing-library/react'
 import { ThinkingBlock } from '../ThinkingBlock'
 
 describe('ThinkingBlock', () => {
@@ -28,10 +28,21 @@ describe('ThinkingBlock', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('shows the live thinking label while streaming', () => {
-    render(<ThinkingBlock thinking="分析设备状态" isStreaming />)
-    expect(screen.getByText('thinking.thinking')).toBeTruthy()
-    expect(screen.queryByText('chat:thinking.characters')).toBeNull()
+  it('shows live ticking seconds while streaming instead of static thinking label', () => {
+    vi.useFakeTimers()
+    try {
+      render(<ThinkingBlock thinking="分析设备状态" isStreaming />)
+      expect(screen.getByText('1s')).toBeTruthy()
+      expect(screen.queryByText('thinking.thinking')).toBeNull()
+      expect(screen.queryByText('chat:thinking.characters')).toBeNull()
+
+      act(() => {
+        vi.advanceTimersByTime(3000)
+      })
+      expect(screen.getByText('3s')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('renders stacked per-round thinking without R labels', () => {

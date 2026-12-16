@@ -70,7 +70,7 @@ export const sessionsApi = {
   // Pending stream recovery (for WebSocket reconnection). Silent: the 3s
   // poll would fire an error toast per tick against a struggling backend.
   getPendingStream: (id: string) =>
-    fetchAPI<{ hasPending: boolean; sessionId: string; userMessage?: string; content?: string; thinking?: string; toolCalls?: ToolCall[]; roundContents?: Record<number, string>; currentRound?: number; stage?: string; elapsed?: number; startedAt?: number }>(`/sessions/${id}/pending`, { skipErrorToast: true }),
+    fetchAPI<{ hasPending: boolean; isActive?: boolean; sessionId: string; userMessage?: string; isAutoContinue?: boolean; content?: string; thinking?: string; toolCalls?: ToolCall[]; roundContents?: Record<number, string>; currentRound?: number; stage?: string; elapsed?: number; startedAt?: number; runningBackgroundTasks?: import('@/types').BackgroundTaskInfo[] }>(`/sessions/${id}/pending`, { skipErrorToast: true }),
 
   /** Read-only preview of a workspace file touched by file_write / file_edit. */
   previewChatFile: (path: string, options?: FetchOptions) =>

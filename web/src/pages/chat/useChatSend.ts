@@ -129,16 +129,16 @@ export function useChatSend({
       message?: string
       authorizeNewOperation?: AuthorizeNewOperationRequest
     },
-  ) => {
+  ): Promise<boolean> => {
     const trimmedInput = (overrides?.message ?? input).trim()
     const isOverrideSend = overrides?.message !== undefined
     const activeSkill = !isOverrideSend ? selectedSkill : null
-    if ((!trimmedInput && attachedImages.length === 0 && !activeSkill) || isStreaming || isLoadingSession || isCompacting) return
+    if ((!trimmedInput && attachedImages.length === 0 && !activeSkill) || isStreaming || isLoadingSession || isCompacting) return false
     const draftSession = urlSessionId ?? "new"
 
     if (!isOverrideSend && attachedImages.length > 0 && !imagesAllowed) {
       toast({ title: t("chat:model.visionError"), variant: "destructive" })
-      return
+      return false
     }
 
     const hasInlineRefs = !isOverrideSend && chatContentNodes.some((n) => n.kind === "reference")
@@ -162,7 +162,7 @@ export function useChatSend({
           updatedAt: Date.now(),
         })
         toast({ title: t("chat:mention.contentOverLimit"), variant: "destructive" })
-        return
+        return false
       }
     }
 
@@ -170,7 +170,7 @@ export function useChatSend({
       try {
         const resolved = await resolveMentions(chatReferences)
         if (!sessionUnchangedAfterAwait(draftSession, urlSessionIdRef.current)) {
-          return
+          return false
         }
         if (!resolved.ok) {
           const next: Record<string, string> = {}
@@ -190,12 +190,12 @@ export function useChatSend({
             title: t("chat:mention.invalidSend", "部分引用无效，请修正后重发"),
             variant: "destructive",
           })
-          return
+          return false
         }
         setInvalidRefs({})
       } catch {
         if (!sessionUnchangedAfterAwait(draftSession, urlSessionIdRef.current)) {
-          return
+          return false
         }
         setInvalidRefs({})
       }
@@ -207,11 +207,11 @@ export function useChatSend({
     if (isWelcomeMode) {
       const newSessionId = await createSession()
       if (!sessionUnchangedAfterAwait(draftSession, urlSessionIdRef.current)) {
-        return
+        return false
       }
       if (!newSessionId) {
         handleError(new Error("Failed to create session"), { operation: "Create session", showToast: false })
-        return
+        return false
       }
       targetSessionId = newSessionId
       clearSessionDraft("new")
@@ -284,7 +284,7 @@ export function useChatSend({
         })
       }
       handleError(new Error("No valid session ID"), { operation: "Send message", showToast: false })
-      return
+      return false
     }
 
     ws.setSessionId(targetSessionId)
@@ -323,6 +323,8 @@ export function useChatSend({
         setSelectedSkill(draftStash.selectedSkill)
       }
       toast({ title: t("chat:errors.sendMessage"), variant: "destructive" })
+      focusChatComposer(editorHostRef, inputRef)
+      return false
     } else {
       void ws.waitForReceiveAck(requestId).then((ack) => {
         if (ack.status === "accepted") {
@@ -371,6 +373,7 @@ export function useChatSend({
     }
 
     focusChatComposer(editorHostRef, inputRef)
+    return true
   }, [
     input,
     selectedSkill,

@@ -5,9 +5,11 @@
 import { describe, expect, it } from "vitest"
 import {
   extractToolDelivery,
+  getToolCategory,
   getToolDisplayName,
   getToolFailureReason,
   isToolError,
+  parseShellResult,
 } from "../toolCallUtils"
 import type { ToolCall } from "@/types"
 
@@ -26,6 +28,33 @@ describe("isToolError — shell envelope (effective_success mirror)", () => {
 
   it("exit_code=0 with clean output is a success", () => {
     expect(isToolError(tc({ success: true, result: { exit_code: 0, stdout: "ok", stderr: "" } }))).toBe(false)
+  })
+
+  it("background handoff, running wait/status, and stopped tasks are NOT errors even if outer success=false", () => {
+    expect(
+      isToolError(
+        tc({
+          success: false,
+          result: { background: true, status: "running", task_id: "t1", exit_code: null, timed_out: false },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      isToolError(
+        tc({
+          success: false,
+          result: { status: "running", task_id: "t1", exit_code: null, timed_out: false },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      isToolError(
+        tc({
+          success: false,
+          result: { status: "stopped", task_id: "t1", exit_code: null, timed_out: false },
+        }),
+      ),
+    ).toBe(false)
   })
 
   it("pipeline masking: exit 0 + 'command not found' only (or banners only) is a failure (backend parity)", () => {
@@ -248,6 +277,53 @@ describe("getToolDisplayName", () => {
       getToolDisplayName("shell", { command: "neomind device list --json --yes" }),
     ).toBe("device list")
   })
+
+  it("formats file_write / file_edit / file_read paths cleanly with English defaults and localized t", () => {
+    expect(getToolDisplayName("file_write", { path: "tmp/scan_lan.py" })).toBe("Write tmp/scan_lan.py")
+    expect(getToolDisplayName("file_edit", { file_path: "src/app.ts" })).toBe("Edit src/app.ts")
+    expect(getToolDisplayName("file_read", { path: "Cargo.toml" })).toBe("Read Cargo.toml")
+    const zhT = (key: string) =>
+      ({
+        "chat:toolCall.fileAction.write": "写入",
+        "chat:toolCall.fileAction.edit": "编辑",
+        "chat:toolCall.fileAction.read": "读取",
+      })[key] ?? key
+    expect(getToolDisplayName("file_write", { path: "tmp/scan_lan.py" }, undefined, zhT)).toBe(
+      "写入 tmp/scan_lan.py",
+    )
+  })
+})
+
+describe("getToolCategory and parseShellResult", () => {
+  it("distinguishes platform CLI, host shell, file ops, and domain tools", () => {
+    expect(getToolCategory("shell", { command: "neomind device list" })).toBe("platform")
+    expect(getToolCategory("shell", { command: "ip -br addr" })).toBe("shell")
+    expect(getToolCategory("file_write", { path: "tmp/a.py" })).toBe("file")
+    expect(getToolCategory("web_search", { query: "abc" })).toBe("tool")
+  })
+
+  it("parses JSON-string and object shell results including resume wrapper", () => {
+    expect(parseShellResult('{"exit_code":0,"stdout":"ok\\n","stderr":"","timed_out":false}')).toEqual({
+      exitCode: 0,
+      stdout: "ok\n",
+      stderr: "",
+      timedOut: false,
+      command: undefined,
+    })
+    expect(
+      parseShellResult({
+        _operation_resume: true,
+        data: { exit_code: null, stdout: "partial", stderr: "Command timed out", timed_out: true },
+      }),
+    ).toEqual({
+      exitCode: null,
+      stdout: "partial",
+      stderr: "Command timed out",
+      timedOut: true,
+      command: undefined,
+    })
+    expect(parseShellResult({ devices: [] })).toBeNull()
+  })
 })
 
 describe("getToolFailureReason", () => {
@@ -257,12 +333,21 @@ describe("getToolFailureReason", () => {
     ).toBe("device offline")
   })
 
-  it("falls back to plain-text string result for live Err(e) tool failures", () => {
+  it("falls back to plain-text string result and strips wrapper prefixes for live Err(e) tool failures", () => {
     expect(
       getToolFailureReason(
         tc({ name: "web_search", success: false, result: "Tool execution failed: timeout" }),
       ),
-    ).toBe("Tool execution failed: timeout")
+    ).toBe("timeout")
+    expect(
+      getToolFailureReason(
+        tc({
+          name: "shell",
+          success: false,
+          result: "Tool execution failed: Execution error: LOOP BREAK: this exact call has already FAILED 2x",
+        }),
+      ),
+    ).toBe("LOOP BREAK: this exact call has already FAILED 2x")
   })
 
   it("reads error from 2>&1 stdout without blaming an earlier optional command-not-found probe", () => {
@@ -327,5 +412,92 @@ describe("extractToolDelivery", () => {
     expect(
       extractToolDelivery(tc({ result: { exit_code: 0, stdout: "[]" } })),
     ).toBeNull()
+  })
+})
+
+describe("task tool support & bg_* completion parity", () => {
+  it("formats display names for task actions, wait+until, list, and bg_* completion via result.command", () => {
+    expect(getToolDisplayName("task", { action: "list" })).toBe("task list")
+    expect(getToolDisplayName("task", { action: "status", task_id: "t1" })).toBe("t1 (status)")
+    expect(getToolDisplayName("task", { action: "wait", task_id: "t1", until: "READY port=\\d+" })).toBe(
+      "t1 (wait: READY port=\\d+)",
+    )
+    expect(
+      getToolDisplayName(
+        "task",
+        { action: "status", task_id: "t1" },
+        { task_id: "t1", command: "python3 timer.py", background_result: true, exit_code: 0 },
+      ),
+    ).toBe("t1 · python3 timer.py")
+    expect(
+      getToolDisplayName("shell", {
+        task_id: "t1",
+        task_action: "result",
+        command: "python3 legacy.py",
+      }),
+    ).toBe("t1 · python3 legacy.py")
+  })
+
+  it("classifies task tool under shell category and mirrors backend error semantics", () => {
+    expect(getToolCategory("task", { action: "list" })).toBe("shell")
+    expect(isToolError(tc({ name: "task", result: { tasks: [], running_count: 0, total: 0 } }))).toBe(false)
+    expect(
+      isToolError(
+        tc({
+          name: "task",
+          result: { task_id: "t1", status: "running", exit_code: null, timed_out: false },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      isToolError(
+        tc({
+          name: "task",
+          result: { task_id: "t1", status: "stopped", exit_code: null, timed_out: false },
+        }),
+      ),
+    ).toBe(false)
+    const lost = tc({
+      name: "task",
+      result: {
+        task_id: "t99",
+        status: "lost",
+        exit_code: null,
+        timed_out: false,
+        note: "Background task `t99` is no longer available.",
+      },
+    })
+    expect(isToolError(lost)).toBe(true)
+    expect(getToolFailureReason(lost)).toBe("Background task `t99` is no longer available.")
+    expect(parseShellResult(lost.result)).toMatchObject({
+      taskId: "t99",
+      status: "lost",
+      note: "Background task `t99` is no longer available.",
+      exitCode: null,
+      timedOut: false,
+    })
+    expect(
+      parseShellResult({
+        task_id: "t1",
+        status: "running",
+        exit_code: null,
+        stdout: "READY",
+        stderr: "",
+        timed_out: false,
+        matched_pattern: true,
+        until: "READY",
+        full_output_path: "/tmp/out.log",
+        dropped_bytes: 128,
+        ttl_remaining_secs: 240,
+      }),
+    ).toMatchObject({
+      taskId: "t1",
+      status: "running",
+      matchedPattern: true,
+      until: "READY",
+      fullOutputPath: "/tmp/out.log",
+      droppedBytes: 128,
+      ttlRemainingSecs: 240,
+    })
   })
 })

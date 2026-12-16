@@ -88,7 +88,38 @@
     "runningWith": "正在执行 {{name}}…",
     "details": "查看详情",
     "hideDetails": "收起详情",
-    "toggleDetails": "展开/收起详情"
+    "toggleDetails": "展开/收起详情",
+    "liveOutput": "实时输出",
+    "showLiveOutput": "展开",
+    "hideLiveOutput": "收起",
+    "linesCount": "{{count}} 行",
+    "jumpLatest": "最新",
+    "exitCode": "exit {{code}}",
+    "outputTruncated": "输出已截断，完整内容已保存至 {{path}}",
+    "outputDroppedBytes": "缓冲区早期 {{bytes}} 字节已淘汰",
+    "taskList": "任务列表",
+    "fileAction": {
+      "write": "写入",
+      "edit": "编辑",
+      "read": "读取"
+    },
+    "timedOut": "超时",
+    "timedOutDuration": "超时 {{duration}}",
+    "timedOutPartial": "已达时间上限，以上为中断前输出",
+    "emptyOutput": "(无输出)"
+  },
+  "backgroundTask": {
+    "stop": "停止",
+    "handoffTag": "后台 {{id}}",
+    "running": "后台运行中",
+    "stopped": "已停止",
+    "lost": "已失效",
+    "patternMatched": "已匹配",
+    "deferredNotice": "后台任务 {{ids}} 已完成（已达自动续写上限）",
+    "continueNow": "继续处理",
+    "continuePrompt": "继续处理已完成的后台任务",
+    "completedOnlyTitle": "后台任务 {{ids}} 已完成",
+    "stoppedOnlyTitle": "后台任务 {{ids}} 已停止"
   },
   "timeline": {
     "title": "执行过程",
@@ -224,6 +255,9 @@
     "completeEligibleNoPhysical": "；物理效果未核验",
     "completed": "目标已完成（证据 {{id}}）。",
     "halted": "目标已中止：{{reason}}",
+    "unknownWriteHalted": "已暂停：有一项平台写操作结果未确认，请先核对状态后再决定是否重跑",
+    "details": "详情",
+    "hideDetails": "收起",
     "cancelled": "目标已取消。",
     "level": {
       "none": "无",

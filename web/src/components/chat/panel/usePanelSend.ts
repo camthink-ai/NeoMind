@@ -145,15 +145,15 @@ export function usePanelSend({
   const handleSend = useCallback(async (overrides?: {
     message?: string
     authorizeNewOperation?: AuthorizeNewOperationRequest
-  }) => {
+  }): Promise<boolean> => {
     const text = (overrides?.message ?? input).trim()
     const isOverrideSend = overrides?.message !== undefined
     const activeSkill = !isOverrideSend ? selectedSkill : null
-    if ((!text && attachedImages.length === 0 && !activeSkill) || isStreaming || isCompacting || sendInProgressRef.current || isHistoryLoading) return
+    if ((!text && attachedImages.length === 0 && !activeSkill) || isStreaming || isCompacting || sendInProgressRef.current || isHistoryLoading) return false
 
     if (!isOverrideSend && attachedImages.length > 0 && !imagesAllowed) {
       toast({ title: t("model.visionError"), variant: "destructive" })
-      return
+      return false
     }
 
     const hasInlineRefs = !isOverrideSend && panelContentNodes.some((n) => n.kind === "reference")
@@ -179,7 +179,7 @@ export function usePanelSend({
           })
         }
         toast({ title: t("mention.contentOverLimit"), variant: "destructive" })
-        return
+        return false
       }
     }
 
@@ -233,7 +233,7 @@ export function usePanelSend({
 
     let sessionId = panelSessionIdRef.current
     if (!sessionId) sessionId = await createPanelSession()
-    if (sendEpoch !== sendEpochRef.current) return
+    if (sendEpoch !== sendEpochRef.current) return false
     if (!sessionId) {
       setPanelMessages((prev) => prev.filter((message) => message.id !== pendingUserMessageId))
       if (draftStash) {
@@ -254,7 +254,7 @@ export function usePanelSend({
       setSendPhase("idle")
       sendInProgressRef.current = false
       toast({ title: t("errors.sendMessage"), variant: "destructive" })
-      return
+      return false
     }
 
     beginTurn(pendingAssistantMessageId)
@@ -298,7 +298,8 @@ export function usePanelSend({
       setSendPhase("idle")
       sendInProgressRef.current = false
       toast({ title: t("errors.sendMessage"), variant: "destructive" })
-      return
+      focusChatComposer(editorHostRef, inputRef)
+      return false
     }
     void ws.waitForReceiveAck(requestId).then((ack) => {
       if (ack.status === "accepted") {
@@ -345,6 +346,7 @@ export function usePanelSend({
       }
     })
     focusChatComposer(editorHostRef, inputRef)
+    return true
   }, [
     input,
     attachedImages,
@@ -451,6 +453,7 @@ export function usePanelSend({
       })
     }
     focusChatComposer(editorHostRef, inputRef)
+    return true
   }, [editorHostRef, inputRef, panelComposerRef, panelSessionIdRef, setInput, setPanelContentNodes, setPanelReferences])
 
   return {

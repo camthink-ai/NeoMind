@@ -93,7 +93,38 @@
     "runningWith": "Running {{name}}…",
     "details": "Details",
     "hideDetails": "Hide details",
-    "toggleDetails": "Toggle details"
+    "toggleDetails": "Toggle details",
+    "liveOutput": "Live output",
+    "showLiveOutput": "Show",
+    "hideLiveOutput": "Hide",
+    "linesCount": "{{count}} lines",
+    "jumpLatest": "Latest",
+    "exitCode": "exit {{code}}",
+    "outputTruncated": "Output truncated — full output saved to {{path}}",
+    "outputDroppedBytes": "{{bytes}} earliest bytes evicted from buffer",
+    "taskList": "task list",
+    "fileAction": {
+      "write": "Write",
+      "edit": "Edit",
+      "read": "Read"
+    },
+    "timedOut": "Timed out",
+    "timedOutDuration": "Timed out {{duration}}",
+    "timedOutPartial": "Time limit reached — partial output captured before interruption",
+    "emptyOutput": "(no output)"
+  },
+  "backgroundTask": {
+    "stop": "Stop",
+    "handoffTag": "bg {{id}}",
+    "running": "Running in background",
+    "stopped": "Stopped",
+    "lost": "Unavailable",
+    "patternMatched": "Matched",
+    "deferredNotice": "Background task {{ids}} finished (auto-continue limit reached)",
+    "continueNow": "Continue",
+    "continuePrompt": "Continue with the completed background task results",
+    "completedOnlyTitle": "Background task {{ids}} finished",
+    "stoppedOnlyTitle": "Background task {{ids}} stopped"
   },
   "timeline": {
     "title": "Execution process",
@@ -229,6 +260,9 @@
     "completeEligibleNoPhysical": "; physical effect not verified",
     "completed": "Goal completed (evidence {{id}}).",
     "halted": "Goal halted: {{reason}}",
+    "unknownWriteHalted": "Paused: a platform write outcome could not be confirmed — verify state before re-running",
+    "details": "Details",
+    "hideDetails": "Hide",
     "cancelled": "Goal cancelled.",
     "level": {
       "none": "none",

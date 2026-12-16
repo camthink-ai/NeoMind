@@ -52,6 +52,8 @@ export interface RestoreExtras {
   /** Server-side round the snapshot is in (1-based) — adopted so a mid-round
    *  restore doesn't write round N narration into the round-1 slot. */
   currentRound?: number
+  /** True when the pending stream is a headless idle auto-continuation. */
+  isAutoContinue?: boolean
 }
 
 /** What the view needs to persist the finished assistant turn. */
@@ -114,6 +116,8 @@ export interface UseChatStreamOptions {
   onCancelled?: () => void
   /** Events the machine does not interpret. */
   onRawEvent?: (data: ServerMessage) => void
+  /** Server push broadcast lagged; resync stream/task state from REST. */
+  onStreamResync?: () => void
   /** The turn ended without a terminal frame. */
   onStalled?: (reason: string) => void
 }
@@ -122,21 +126,72 @@ export const STREAM_IDLE_MS = 10 * 60_000
 export const STREAM_TOTAL_MS = 21 * 60_000
 export const ERROR_GRACE_MS = 30_000
 
+const MAX_LIVE_OUTPUT_CHARS = 32_768
+
 export function appendToolCallStart(
   existing: ToolCall[],
   tool: string,
   args: Record<string, unknown>,
   round: number,
+  callId?: string,
+  _startedAtMs?: number,
 ): ToolCall[] {
+  if (callId && existing.some(tc => tc.id === callId)) {
+    return existing
+  }
   const toolCall: ToolCall = {
-    id: generateId(),
+    id: callId || generateId(),
     name: tool,
     arguments: args,
     result: null,
     round,
+    // Anchor live ticking elapsed time to the browser clock so edge-device RTC skew
+    // never renders negative or inflated durations.
     startedAt: Date.now(),
   }
   return [...existing, toolCall]
+}
+
+export function appendToolOutputDelta(
+  existing: ToolCall[],
+  callId: string,
+  tool: string,
+  stream: "stdout" | "stderr",
+  chunk: string,
+  round?: number,
+): ToolCall[] | null {
+  if (!chunk) return null
+  const updated = [...existing]
+  let idx = callId
+    ? updated.findIndex(tc => tc.id === callId && tc.result == null)
+    : -1
+  if (idx === -1) {
+    for (let i = updated.length - 1; i >= 0; i--) {
+      const tc = updated[i]
+      if (
+        tc.name === tool &&
+        tc.result == null &&
+        (round == null || tc.round == null || tc.round === round)
+      ) {
+        idx = i
+        break
+      }
+    }
+  }
+  if (idx === -1) return null
+  const prev = updated[idx].liveOutput ?? { stdout: "", stderr: "" }
+  const nextRaw = prev[stream] + chunk
+  const capped = nextRaw.length > MAX_LIVE_OUTPUT_CHARS
+    ? nextRaw.slice(nextRaw.length - MAX_LIVE_OUTPUT_CHARS)
+    : nextRaw
+  updated[idx] = {
+    ...updated[idx],
+    liveOutput: {
+      ...prev,
+      [stream]: capped,
+    },
+  }
+  return updated
 }
 
 export function applyToolCallEnd(
@@ -145,14 +200,21 @@ export function applyToolCallEnd(
   result: string,
   success: boolean | undefined,
   round: number | undefined,
+  callId?: string,
+  durationMs?: number,
 ): ToolCall[] | null {
   const updated = [...existing]
-  let idx = updated.findIndex(
-    tc =>
-      tc.name === tool &&
-      tc.result === null &&
-      (round == null || tc.round == null || tc.round === round),
-  )
+  let idx = callId
+    ? updated.findIndex(tc => tc.id === callId && tc.result === null)
+    : -1
+  if (idx === -1) {
+    idx = updated.findIndex(
+      tc =>
+        tc.name === tool &&
+        tc.result === null &&
+        (round == null || tc.round == null || tc.round === round),
+    )
+  }
   if (idx === -1) {
     idx = updated.findIndex(tc => tc.name === tool && tc.result === null)
   }
@@ -162,7 +224,8 @@ export function applyToolCallEnd(
     ...updated[idx],
     result,
     success,
-    durationMs: startedAt != null ? Date.now() - startedAt : undefined,
+    durationMs: durationMs ?? (startedAt != null ? Math.max(0, Date.now() - startedAt) : undefined),
+    liveOutput: undefined,
   }
   return updated
 }

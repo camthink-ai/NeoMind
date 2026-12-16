@@ -30,12 +30,14 @@ interface ChatViewportContentProps {
   filteredMessages: Message[]
   user: UserInfo | null
   isStreaming: boolean
+  isAutoContinuing?: boolean
   streamingContent: string
   streamingThinking: string
   streamingRoundThinking: Record<number, string>
   streamingToolCalls: ToolCall[]
   roundContents: Record<number, string>
   currentRound: number
+  streamStartedAt?: number | null
   streamingMessageId: string | null
   hasEarlierHistory: boolean
   loadingEarlier: boolean
@@ -74,12 +76,14 @@ export function ChatViewportContent({
   filteredMessages,
   user,
   isStreaming,
+  isAutoContinuing,
   streamingContent,
   streamingThinking,
   streamingRoundThinking,
   streamingToolCalls,
   roundContents,
   currentRound,
+  streamStartedAt,
   streamingMessageId,
   hasEarlierHistory,
   loadingEarlier,
@@ -182,12 +186,14 @@ export function ChatViewportContent({
               messages={filteredMessages}
               user={user}
               isStreaming={isStreaming}
+              isAutoContinuing={isAutoContinuing}
               streamingContent={streamingContent}
               streamingThinking={streamingThinking}
               streamingRoundThinking={streamingRoundThinking}
               streamingToolCalls={streamingToolCalls}
               roundContents={roundContents}
               currentRound={currentRound}
+              streamStartedAt={streamStartedAt}
               streamingMessageId={streamingMessageId}
               hasEarlierHistory={hasEarlierHistory}
               loadingEarlier={loadingEarlier}

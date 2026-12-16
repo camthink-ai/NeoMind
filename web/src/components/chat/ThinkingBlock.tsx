@@ -8,10 +8,11 @@
  * Inline mode (inside TurnTimeline): one-line `思考 · N 字`, default collapsed.
  */
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { ChevronDown, Loader2 } from "lucide-react"
+import { ChevronDown, Sparkles } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useLiveElapsed } from "@/hooks/useLiveElapsed"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 
 interface ThinkingBlockProps {
@@ -23,6 +24,8 @@ interface ThinkingBlockProps {
   /** Inline mode: no outer card chrome or internal divider, for embedding
    *  inside a round of the execution timeline. */
   inline?: boolean
+  /** Shared turn-level start timestamp (ms) so standalone->timeline transition does not reset elapsed seconds. */
+  startedAt?: number
 }
 
 export function ThinkingBlock({
@@ -31,9 +34,23 @@ export function ThinkingBlock({
   isStreaming = false,
   defaultExpanded = false,
   inline = false,
+  startedAt,
 }: ThinkingBlockProps) {
   const { t } = useTranslation("chat")
   const [isExpanded, setIsExpanded] = useState(defaultExpanded)
+  const [streamStartedAt, setStreamStartedAt] = useState<number | undefined>(() =>
+    isStreaming ? (startedAt ?? Date.now()) : undefined
+  )
+
+  useEffect(() => {
+    if (isStreaming) {
+      setStreamStartedAt((prev) => startedAt ?? prev ?? Date.now())
+    } else {
+      setStreamStartedAt(undefined)
+    }
+  }, [isStreaming, startedAt])
+
+  const liveElapsed = useLiveElapsed(startedAt ?? streamStartedAt, isStreaming)
 
   // Determine what to render
   const hasRoundThinking = roundThinking && Object.keys(roundThinking).length > 0
@@ -54,22 +71,25 @@ export function ThinkingBlock({
       onOpenChange={setIsExpanded}
       className={cn(
         inline
-          ? ""
+          ? "min-w-0"
           : "mb-3 min-w-0"
       )}
     >
       <CollapsibleTrigger asChild>
         <button
           type="button"
-          className={cn(
-            "w-full flex items-center gap-2 text-left transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
-            inline ? "items-center gap-2 py-2" : "py-2.5 gap-3"
-          )}
+          className="flex w-fit max-w-full items-center gap-1.5 min-h-[24px] p-0 text-left text-chat-body sm:text-chat-body-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
         >
+          <Sparkles className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           {inline ? (
-            <span className="min-w-0 truncate text-base leading-5 text-muted-foreground">
+            <span className={cn("min-w-0 truncate", isStreaming && "chat-shimmer-text")}>
               {t("thinking.inlineTitle")}
-              {!isStreaming && (
+              {isStreaming ? (
+                <>
+                  {" · "}
+                  <span className="tabular-nums">{liveElapsed || "1s"}</span>
+                </>
+              ) : (
                 <>
                   {" · "}
                   <span className="tabular-nums">
@@ -79,38 +99,22 @@ export function ThinkingBlock({
               )}
             </span>
           ) : (
-            <>
-              <span className="text-base font-medium">
-                {t("thinking.title")}
-              </span>
-
+            <span className={cn("min-w-0 truncate", isStreaming && "chat-shimmer-text")}>
+              <span className="font-medium">{t("thinking.title")}</span>
               {roundCount > 1 && (
-                <span className="text-base text-muted-foreground">
+                <span>
+                  {" · "}
                   {t("chat:thinking.rounds", { count: roundCount })}
                 </span>
               )}
-
-              <div className="flex-1" />
-
+              {" · "}
               {isStreaming ? (
-                <span className="inline-flex items-center gap-1.5 text-base text-muted-foreground">
-                  <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />
-                  {t("thinking.thinking")}
-                </span>
+                <span className="tabular-nums">{liveElapsed || "1s"}</span>
               ) : (
-                <span className="text-base tabular-nums text-muted-foreground">
+                <span className="tabular-nums">
                   {t("chat:thinking.characters", { count: totalLength })}
                 </span>
               )}
-            </>
-          )}
-
-          {inline && <div className="flex-1" />}
-
-          {inline && isStreaming && (
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-base leading-5 text-muted-foreground">
-              <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
-              {t("thinking.thinking")}
             </span>
           )}
 
@@ -125,11 +129,11 @@ export function ThinkingBlock({
       </CollapsibleTrigger>
 
       <CollapsibleContent className="overflow-hidden motion-safe:data-[state=open]:animate-collapsible-down">
-        <div className={inline ? "pb-2" : "pb-3"}>
+        <div className="pt-2">
           {hasRoundThinking ? (
             <PerRoundThinking rounds={roundThinking!} isStreaming={isStreaming} />
           ) : (
-            <div className="text-base leading-relaxed text-foreground whitespace-pre-wrap break-words">
+            <div className="text-chat-body sm:text-chat-body-lg leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
               {thinking}
               {isStreaming && (
                 <span className="inline-block w-1 h-3.5 bg-current motion-safe:animate-pulse ml-0.5 align-middle" />
@@ -160,7 +164,7 @@ function PerRoundThinking({
   if (sortedRounds.length === 1) {
     const [, text] = sortedRounds[0]
     return (
-      <div className="leading-relaxed text-foreground whitespace-pre-wrap break-words text-base">
+      <div className="text-chat-body sm:text-chat-body-lg leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
         {text}
         {isStreaming && (
           <span className="bg-current motion-safe:animate-pulse align-middle ml-0.5 inline-block w-1 h-3.5" />
@@ -171,11 +175,11 @@ function PerRoundThinking({
 
   // Multiple rounds — stacked paragraphs, no R1/Rn chrome.
   return (
-    <div className="space-y-2">
+    <div className="flex flex-col gap-2">
       {sortedRounds.map(([round, text], idx) => (
         <div
           key={round}
-          className="leading-relaxed text-foreground whitespace-pre-wrap break-words text-base"
+          className="text-chat-body sm:text-chat-body-lg leading-relaxed text-muted-foreground whitespace-pre-wrap break-words"
         >
           {text}
           {idx === sortedRounds.length - 1 && isStreaming && (

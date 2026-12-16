@@ -40,7 +40,29 @@ export function dedupeContentConcat(a: string, b: string): string {
   if (x.endsWith(y)) return a
   if (y.startsWith(x)) return b
   if (x.includes(y)) return a
-  return (a || '') + (b || '')
+  return `${(a || '').trimEnd()}\n\n${(b || '').trimStart()}`
+}
+
+function isBackgroundResultToolCall(tc: ToolCall): boolean {
+  const args = tc.arguments as Record<string, unknown> | undefined
+  return (
+    (typeof tc.id === "string" && tc.id.startsWith("bg_")) ||
+    args?.task_action === "result"
+  )
+}
+
+function startsWithBackgroundResult(msg: Message): boolean {
+  return (
+    msg.role === "assistant" &&
+    Array.isArray(msg.tool_calls) &&
+    msg.tool_calls.length > 0 &&
+    isBackgroundResultToolCall(msg.tool_calls[0])
+  )
+}
+
+function hasTerminalMetadata(msg: Message): boolean {
+  const raw = msg as Message & { goal_status?: unknown; end_reason?: unknown }
+  return Boolean(msg.goalStatus || msg.endReason || raw.goal_status || raw.end_reason)
 }
 
 /**
@@ -72,12 +94,46 @@ export function mergeMessagesForDisplay(rawMessages: Message[]): Message[] {
 
     // Collect all assistant messages in this turn
     const turnMessages: Message[] = [msg]
+    let turnHasCompletedReply =
+      !(msg.tool_calls && msg.tool_calls.length > 0) && !!(msg.content && msg.content.trim())
+    let turnHasAssembledToolReply =
+      !!(msg.tool_calls && msg.tool_calls.length > 0) && !!(msg.content && msg.content.trim())
+    let turnHasTerminalStatus = hasTerminalMetadata(msg)
     let j = i + 1
     while (j < messages.length) {
       const nextMsg = messages[j]
       if (nextMsg.role === "tool") { j++; continue }
       if (nextMsg.role !== "assistant") break
+      // An auto-continuation starts with a synthetic background-result batch AFTER
+      // the prior turn already finished (persisted trailing reply, live-assembled
+      // tool+reply bubble starting round 1, or terminal goalStatus/endReason).
+      // Mid-turn Path C injections have round >= 2 without a finished prior turn.
+      if (startsWithBackgroundResult(nextMsg)) {
+        const nextFirstRound = nextMsg.tool_calls![0]?.round ?? 1
+        if (
+          turnHasCompletedReply ||
+          turnHasTerminalStatus ||
+          (turnHasAssembledToolReply && nextFirstRound === 1)
+        ) {
+          break
+        }
+      }
       turnMessages.push(nextMsg)
+      if (
+        !(nextMsg.tool_calls && nextMsg.tool_calls.length > 0) &&
+        !!(nextMsg.content && nextMsg.content.trim())
+      ) {
+        turnHasCompletedReply = true
+      }
+      if (
+        !!(nextMsg.tool_calls && nextMsg.tool_calls.length > 0) &&
+        !!(nextMsg.content && nextMsg.content.trim())
+      ) {
+        turnHasAssembledToolReply = true
+      }
+      if (hasTerminalMetadata(nextMsg)) {
+        turnHasTerminalStatus = true
+      }
       j++
     }
 
@@ -207,6 +263,37 @@ export function dropInFlightTurn(messages: Message[]): Message[] {
   }
   if (lastUser === -1) return messages
   return messages.slice(0, lastUser + 1)
+}
+
+/**
+ * During an idle auto-continuation, preserve the completed assistant reply that
+ * preceded it and drop only the in-flight background-continuation fragment
+ * (if already recorded in live backend history before its final reply lands).
+ */
+export function dropInFlightAutoContinue(
+  messages: Message[],
+  streamingToolCalls?: ToolCall[],
+): Message[] {
+  if (messages.length === 0) return messages
+  const last = messages[messages.length - 1]
+  if (!startsWithBackgroundResult(last)) return messages
+
+  const streamingIds = new Set(
+    (streamingToolCalls ?? [])
+      .map(tc => tc.id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0),
+  )
+  const overlapsStreaming =
+    streamingIds.size > 0 &&
+    last.tool_calls!.some(tc => Boolean(tc.id) && streamingIds.has(tc.id!))
+
+  if (
+    overlapsStreaming ||
+    (!last.goalStatus && !last.endReason && !(last.content && last.content.trim()))
+  ) {
+    return messages.slice(0, -1)
+  }
+  return messages
 }
 
 /**

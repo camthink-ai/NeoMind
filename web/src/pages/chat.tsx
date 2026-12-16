@@ -18,6 +18,7 @@ import { ConnectionStatus } from "@/components/chat/ConnectionStatus"
 import { ContextActionStatus, type ContextActionState } from "@/components/chat/ContextActionStatus"
 import { AuthorizeConfirmBar } from "@/components/chat/AuthorizeConfirmBar"
 import { BulkDeleteConfirmCard } from "@/components/chat/BulkDeleteConfirmCard"
+import { ActiveBackgroundTasksBar } from "@/components/chat/ActiveBackgroundTasksBar"
 import { LoadingState } from "@/components/shared"
 import { LlmSetupGuide } from "@/components/llm/LlmSetupGuide"
 import type { ChatAttachment, ChatContentNode, ChatImage, ChatReference } from "@/types"
@@ -123,10 +124,16 @@ export function ChatPage() {
     roundContents,
     streamingRoundThinking,
     currentRound,
+    isAutoContinuing,
+    streamStartedAt,
+    activeBackgroundTasks,
+    deferredBackgroundTaskIds,
     beginTurn,
     hardReset,
     dismissAuthorizeConfirm,
     dismissBulkDeleteConfirm,
+    stopBackgroundTask,
+    clearDeferredBackgroundTasks,
     activeToolRound,
     connectionState,
     setResumedPendingStream,
@@ -429,12 +436,14 @@ export function ChatPage() {
             filteredMessages={filteredMessages}
             user={user}
             isStreaming={isStreaming}
+            isAutoContinuing={isAutoContinuing}
             streamingContent={streamingContent}
             streamingThinking={streamingThinking}
             streamingRoundThinking={streamingRoundThinking}
             streamingToolCalls={streamingToolCalls}
             roundContents={roundContents}
             currentRound={currentRound}
+            streamStartedAt={streamStartedAt}
             streamingMessageId={streamingMessageId}
             hasEarlierHistory={hasEarlierHistory}
             loadingEarlier={loadingEarlier}
@@ -488,6 +497,20 @@ export function ChatPage() {
                   pending={pendingAuthorizeConfirms}
                   disabled={isStreaming || isLoadingSession}
                   onConfirm={handleConfirmAuthorize}
+                />
+
+                <ActiveBackgroundTasksBar
+                  tasks={activeBackgroundTasks}
+                  onStop={stopBackgroundTask}
+                  deferredTaskIds={deferredBackgroundTaskIds}
+                  continueDisabled={isStreaming || isLoadingSession || isCompacting}
+                  onContinueDeferred={() => {
+                    void handleSend(undefined, {
+                      message: t("chat:backgroundTask.continuePrompt"),
+                    }).then((ok) => {
+                      if (ok) clearDeferredBackgroundTasks()
+                    })
+                  }}
                 />
 
                 {composerEl}

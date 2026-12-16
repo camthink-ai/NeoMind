@@ -480,6 +480,28 @@ export class ChatWebSocket {
     return this.sessionId
   }
 
+  /**
+   * Stop a running background shell task (`t1`, `t2`, ...) in the given or active session.
+   */
+  stopTask(taskId: string, sessionId?: string): boolean {
+    if (!taskId || this.ws?.readyState !== WebSocket.OPEN) {
+      return false
+    }
+    try {
+      this.ws.send(
+        JSON.stringify({
+          type: 'stop_task',
+          taskId,
+          sessionId: sessionId || this.sessionId || undefined,
+        }),
+      )
+      return true
+    } catch (err) {
+      console.warn('[WebSocket] stopTask failed:', err)
+      return false
+    }
+  }
+
   private scheduleReconnect() {
     // 如果是用户主动断开，不重连
     if (this.isManualDisconnect) {

@@ -24,6 +24,7 @@ vi.mock('@/lib/websocket', () => ({
   ws: {
     setActiveBackend: vi.fn(),
     setSessionId: vi.fn(),
+    stopTask: vi.fn(),
     onStateChange: () => () => {},
   },
 }))
@@ -42,12 +43,16 @@ vi.mock('@/hooks/useChatStream', () => ({
     roundContents: {},
     streamingRoundThinking: '',
     currentRound: 0,
+    isAutoContinuing: false,
+    activeBackgroundTasks: [],
     beginTurn: vi.fn(),
     hardReset: vi.fn(),
     restore: vi.fn(),
     restoreIfBehind: vi.fn(),
     dismissAuthorizeConfirm: vi.fn(),
     dismissBulkDeleteConfirm: vi.fn(),
+    stopBackgroundTask: vi.fn(),
+    syncBackgroundTasks: vi.fn(),
   }),
 }))
 

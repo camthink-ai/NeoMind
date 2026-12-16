@@ -72,7 +72,18 @@ function isMaskedCommandNotFound(stdout: string, stderr: string): boolean {
   return hasNotFound && !hasSubstantive
 }
 
+function isBackgroundRunningOrStopped(r: Record<string, unknown>): boolean {
+  return (
+    r.background === true ||
+    (typeof r.task_id === "string" &&
+      (r.status === "running" || r.status === "stopped"))
+  )
+}
+
 function isShellEnvelopeError(r: Record<string, unknown>): boolean {
+  if (isBackgroundRunningOrStopped(r) && r.timed_out !== true) {
+    return false
+  }
   if (r.timed_out === true) return true
   if ("exit_code" in r && r.exit_code === null) return true
   if (typeof r.exit_code === "number" && r.exit_code !== 0) return true
@@ -97,8 +108,11 @@ function isShellEnvelopeError(r: Record<string, unknown>): boolean {
  * `ToolCall.success` flag at all, so envelope checks are the only signal
  * after reload. */
 export function isToolError(toolCall: ToolCall): boolean {
-  if (toolCall.success === false) return true
   const r = asResultObject(toolCall.result)
+  if (r && isBackgroundRunningOrStopped(r) && r.timed_out !== true) {
+    return false
+  }
+  if (toolCall.success === false) return true
   if (!r) return false
   if (r._operation_in_progress === true) return true
   if (r._operation_resume === true) {
@@ -106,14 +120,14 @@ export function isToolError(toolCall: ToolCall): boolean {
     const inner = asResultObject(r.data)
     if (
       inner &&
-      (toolCall.name === "shell" || "exit_code" in inner || "timed_out" in inner) &&
+      (toolCall.name === "shell" || toolCall.name === "task" || "exit_code" in inner || "timed_out" in inner) &&
       isShellEnvelopeError(inner)
     ) {
       return true
     }
   }
   if (r.success === false) return true
-  const isShell = toolCall.name === "shell" || "exit_code" in r || "timed_out" in r
+  const isShell = toolCall.name === "shell" || toolCall.name === "task" || "exit_code" in r || "timed_out" in r
   if (isShell && isShellEnvelopeError(r)) {
     return true
   }
@@ -126,11 +140,65 @@ export function isToolError(toolCall: ToolCall): boolean {
 
 /** Prefer the LLM's brief audit `description` when present; otherwise derive
  * a scannable label from the shell command / action args. */
-export function getToolDisplayName(name: string, args?: unknown): string {
+export function getToolDisplayName(
+  name: string,
+  args?: unknown,
+  result?: unknown,
+  t?: (key: string, defaultValue?: string) => string,
+): string {
   if (args && typeof args === "object") {
     const a = args as Record<string, unknown>
     if (typeof a.description === "string" && a.description.trim()) {
       return a.description.trim()
+    }
+
+    // File operations: file_write / file_edit / file_read
+    if (name === "file_write" || name === "file_edit" || name === "file_read") {
+      const rawPath =
+        (typeof a.path === "string" && a.path.trim()) ||
+        (typeof a.file_path === "string" && a.file_path.trim()) ||
+        ""
+      if (rawPath) {
+        const shortPath = rawPath.length > 48 ? `...${rawPath.slice(-45)}` : rawPath
+        const verb =
+          name === "file_write"
+            ? (t ? t("chat:toolCall.fileAction.write", "Write") : "Write")
+            : name === "file_edit"
+              ? (t ? t("chat:toolCall.fileAction.edit", "Edit") : "Edit")
+              : (t ? t("chat:toolCall.fileAction.read", "Read") : "Read")
+        return `${verb} ${shortPath}`
+      }
+    }
+
+    // Background task tool (`task`) and legacy `shell` calls with task_id
+    const tid = typeof a.task_id === "string" && a.task_id.trim()
+      ? a.task_id.trim()
+      : typeof a.id === "string" && a.id.trim() && name === "task"
+        ? a.id.trim()
+        : ""
+    if (name === "task" && (a.action === "list" || !tid)) {
+      return t ? t("chat:toolCall.taskList", "task list") : "task list"
+    }
+    if (tid) {
+      const resObj = asResultObject(result)
+      const bgCmd =
+        (typeof a.command === "string" && a.command.trim()) ||
+        (typeof resObj?.command === "string" && resObj.command.trim()) ||
+        ""
+      if ((a.task_action === "result" || resObj?.background_result === true) && bgCmd) {
+        const shortCmd = bgCmd.length > 36 ? bgCmd.slice(0, 33) + "..." : bgCmd
+        return `${tid} · ${shortCmd}`
+      }
+      const action =
+        (typeof a.action === "string" && a.action.trim()) ||
+        (typeof a.task_action === "string" && a.task_action.trim()) ||
+        (name === "task" ? "status" : "wait")
+      if (action === "wait" && typeof a.until === "string" && a.until.trim()) {
+        const pat = a.until.trim()
+        const shortUntil = pat.length > 24 ? pat.slice(0, 21) + "..." : pat
+        return `${tid} (wait: ${shortUntil})`
+      }
+      return `${tid} (${action})`
     }
 
     // Shell tool: parse "neomind device list" → "device list"
@@ -162,15 +230,18 @@ export function getToolDisplayName(name: string, args?: unknown): string {
 const STDOUT_FAILURE_CUE_RE =
   /error|failed|cannot|denied|refused|unreachable|not found|timed out|timeout|unknown host|could not resolve|100(?:\.0+)?% packet loss|invalid|missing/i
 
-/** Short failure reason for the tool row (right side). Prefer envelope
+const FAILURE_WRAPPER_PREFIX_RE = /^(?:Tool execution failed:\s*|Execution error:\s*)+/i
+
+/** Short failure reason for the tool row. Prefer envelope
  * error / stderr first line; fall back to null so the caller can show the
  * generic "failed" label. */
 export function getToolFailureReason(toolCall: ToolCall): string | null {
   const pick = (raw: unknown): string | null => {
     if (typeof raw !== "string") return null
-    const line = raw.trim().split("\n").find((l) => l.trim())?.trim()
-    if (!line) return null
-    return line.length > 48 ? `${line.slice(0, 45)}…` : line
+    const rawLine = raw.trim().split("\n").find((l) => l.trim())?.trim()
+    if (!rawLine) return null
+    const line = rawLine.replace(FAILURE_WRAPPER_PREFIX_RE, "").trim() || rawLine
+    return line.length > 96 ? `${line.slice(0, 93)}…` : line
   }
 
   const r = asResultObject(toolCall.result)
@@ -185,6 +256,11 @@ export function getToolFailureReason(toolCall: ToolCall): string | null {
     pick(r.message) ||
     pick(r.summary)
   if (direct) return direct
+
+  if (r.status === "lost") {
+    const lostNote = pick(r.note)
+    if (lostNote) return lostNote
+  }
 
   if (r._operation_resume === true) {
     const inner = asResultObject(r.data)
@@ -260,6 +336,77 @@ export function extractToolDelivery(
     }
   }
   return null
+}
+
+/** Classify a tool call into a semantic icon category. */
+export function getToolCategory(
+  name: string,
+  args?: unknown,
+): "shell" | "platform" | "file" | "tool" {
+  if (name === "shell") {
+    if (args && typeof args === "object") {
+      const cmd = (args as Record<string, unknown>).command
+      if (typeof cmd === "string" && cmd.trimStart().startsWith("neomind ")) {
+        return "platform"
+      }
+    }
+    return "shell"
+  }
+  if (name === "task") {
+    return "shell"
+  }
+  if (name === "file_write" || name === "file_edit" || name === "file_read") {
+    return "file"
+  }
+  return "tool"
+}
+
+export interface ParsedShellResult {
+  exitCode: number | null
+  stdout: string
+  stderr: string
+  timedOut: boolean
+  command?: string
+  background?: boolean
+  taskId?: string
+  backgroundResult?: boolean
+  status?: string
+  note?: string
+  matchedPattern?: boolean
+  until?: string
+  fullOutputPath?: string
+  droppedBytes?: number
+  ttlRemainingSecs?: number
+}
+
+/** Extract a structured shell result envelope when present, whether the result
+ * arrived as an object (persisted history) or JSON string (live event). */
+export function parseShellResult(result: unknown): ParsedShellResult | null {
+  let obj = asResultObject(result)
+  if (!obj) return null
+  if (obj._operation_resume === true && asResultObject(obj.data)) {
+    obj = asResultObject(obj.data)!
+  }
+  const hasShellShape =
+    "stdout" in obj || "stderr" in obj || "exit_code" in obj || "timed_out" in obj
+  if (!hasShellShape) return null
+  return {
+    exitCode: typeof obj.exit_code === "number" ? obj.exit_code : null,
+    stdout: typeof obj.stdout === "string" ? obj.stdout : "",
+    stderr: typeof obj.stderr === "string" ? obj.stderr : "",
+    timedOut: obj.timed_out === true,
+    command: typeof obj.command === "string" ? obj.command : undefined,
+    ...(obj.background === true ? { background: true } : {}),
+    ...(typeof obj.task_id === "string" ? { taskId: obj.task_id } : {}),
+    ...(obj.background_result === true ? { backgroundResult: true } : {}),
+    ...(typeof obj.status === "string" ? { status: obj.status } : {}),
+    ...(typeof obj.note === "string" ? { note: obj.note } : {}),
+    ...(typeof obj.matched_pattern === "boolean" ? { matchedPattern: obj.matched_pattern } : {}),
+    ...(typeof obj.until === "string" ? { until: obj.until } : {}),
+    ...(typeof obj.full_output_path === "string" ? { fullOutputPath: obj.full_output_path } : {}),
+    ...(typeof obj.dropped_bytes === "number" ? { droppedBytes: obj.dropped_bytes } : {}),
+    ...(typeof obj.ttl_remaining_secs === "number" ? { ttlRemainingSecs: obj.ttl_remaining_secs } : {}),
+  }
 }
 
 /** Check if thinking duplicates the content (Phase 2 LLM may echo response as "thinking") */

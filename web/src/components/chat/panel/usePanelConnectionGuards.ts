@@ -5,7 +5,7 @@ import { ws } from "@/lib/websocket"
 import { api } from "@/lib/api"
 import { mergeMessagesForDisplay as mergeAssistantMessages } from "@/lib/messageUtils"
 import type { RestoreExtras } from "@/hooks/useChatStream"
-import type { Message } from "@/types"
+import type { BackgroundTaskInfo, Message } from "@/types"
 import type { ContextActionState } from "../ContextActionStatus"
 
 interface UsePanelConnectionGuardsOptions {
@@ -13,7 +13,9 @@ interface UsePanelConnectionGuardsOptions {
   setResumedPendingPanel: Dispatch<SetStateAction<string | null>>
   panelSessionIdRef: MutableRefObject<string | null>
   isStreamingRef: MutableRefObject<boolean>
+  restore: (content: string, thinking: string, extras?: RestoreExtras) => void
   restoreIfBehind: (content: string, thinking: string, extras?: RestoreExtras) => void
+  syncBackgroundTasks: (tasks?: BackgroundTaskInfo[]) => void
   hardReset: () => void
   setPanelMessages: Dispatch<SetStateAction<Message[]>>
   addPanelMessage: (msg: Message) => void
@@ -21,6 +23,7 @@ interface UsePanelConnectionGuardsOptions {
   isCompactingRef: MutableRefObject<boolean>
   setIsCompacting: Dispatch<SetStateAction<boolean>>
   setContextAction: Dispatch<SetStateAction<ContextActionState | null>>
+  onStreamResyncRef: MutableRefObject<() => void>
   supportsMultimodal: boolean
 }
 
@@ -29,7 +32,9 @@ export function usePanelConnectionGuards({
   setResumedPendingPanel,
   panelSessionIdRef,
   isStreamingRef,
+  restore,
   restoreIfBehind,
+  syncBackgroundTasks,
   hardReset,
   setPanelMessages,
   addPanelMessage,
@@ -37,9 +42,58 @@ export function usePanelConnectionGuards({
   isCompactingRef,
   setIsCompacting,
   setContextAction,
+  onStreamResyncRef,
   supportsMultimodal,
 }: UsePanelConnectionGuardsOptions) {
   const { t } = useTranslation(["chat", "common"])
+
+  useEffect(() => {
+    onStreamResyncRef.current = () => {
+      const sid = panelSessionIdRef.current
+      if (!sid) return
+      api
+        .getPendingStream(sid)
+        .then((result) => {
+          if (panelSessionIdRef.current !== sid) return
+          syncBackgroundTasks(result?.runningBackgroundTasks)
+          if (result?.hasPending) {
+            const extras = {
+              toolCalls: result.toolCalls,
+              roundContents: result.roundContents,
+              currentRound: result.currentRound,
+              isAutoContinue: result.isAutoContinue,
+            }
+            if (isStreamingRef.current) {
+              restoreIfBehind(result.content || "", result.thinking || "", extras)
+            } else {
+              restore(result.content || "", result.thinking || "", extras)
+            }
+            setResumedPendingPanel(sid)
+          } else if (isStreamingRef.current) {
+            setResumedPendingPanel(null)
+            hardReset()
+            api
+              .getSessionHistory(sid, undefined, { skipErrorToast: true })
+              .then((r) => {
+                if (panelSessionIdRef.current !== sid || isStreamingRef.current) return
+                setPanelMessages(mergeAssistantMessages(r.messages || []))
+              })
+              .catch(() => {})
+          }
+        })
+        .catch(() => {})
+    }
+  }, [
+    onStreamResyncRef,
+    panelSessionIdRef,
+    setResumedPendingPanel,
+    restore,
+    restoreIfBehind,
+    hardReset,
+    syncBackgroundTasks,
+    isStreamingRef,
+    setPanelMessages,
+  ])
 
   // Detached-turn poll for a resumed panel turn
   useEffect(() => {
@@ -55,6 +109,7 @@ export function usePanelConnectionGuards({
       if (stopped) return
       api.getPendingStream(resumedPendingPanel).then((result) => {
         if (stopped || panelSessionIdRef.current !== resumedPendingPanel) return
+        syncBackgroundTasks(result?.runningBackgroundTasks)
         if (result?.hasPending) {
           const len =
             (result.content || "").length +
@@ -64,6 +119,8 @@ export function usePanelConnectionGuards({
           if (len > lastLen) {
             lastLen = len
             stallTicks = 0
+          } else if (result.isActive === true) {
+            stallTicks = 0
           } else {
             stallTicks += 1
           }
@@ -71,6 +128,7 @@ export function usePanelConnectionGuards({
             toolCalls: result.toolCalls,
             roundContents: result.roundContents,
             currentRound: result.currentRound,
+            isAutoContinue: result.isAutoContinue,
           })
           if (stallTicks >= 20) {
             setResumedPendingPanel(null)
@@ -105,6 +163,7 @@ export function usePanelConnectionGuards({
     setResumedPendingPanel,
     panelSessionIdRef,
     restoreIfBehind,
+    syncBackgroundTasks,
     hardReset,
     isStreamingRef,
     setPanelMessages,
