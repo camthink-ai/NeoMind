@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use neomind_core::llm::backend::{LlmInput, LlmRuntime};
+use neomind_core::llm::backend::{FinishReason, LlmInput, LlmRuntime, ThinkingEffort};
 use neomind_core::message::{Content, ContentPart, Message, MessageRole};
 use neomind_core::tools::ToolCategory;
 use serde_json::Value;
@@ -19,6 +19,12 @@ use crate::llm_backends::LlmBackendInstanceManager;
 /// Maximum image size in bytes (10 MB). VLMs typically downsample to
 /// ~448-672px anyway, so 10 MB is more than sufficient.
 const MAX_IMAGE_SIZE: usize = 10 * 1024 * 1024;
+/// Maximum number of images supported in a single multi-image `vision` call.
+const MAX_VISION_IMAGES: usize = 6;
+/// Tighter max dimension when sending multiple images in one VLM request.
+const MULTI_IMAGE_MAX_DIM: u32 = 896;
+/// Floor on `max_tokens` for multi-image comparison responses.
+const MULTI_IMAGE_MIN_MAX_TOKENS: usize = 1536;
 
 /// Configuration for the vision tool.
 #[derive(Debug, Clone)]
@@ -71,17 +77,21 @@ struct VlmHealthTable {
     /// actually see images. Stable per model, but shorter than hard so a
     /// future model swap / re-check still gets a chance.
     cant_see: HashMap<String, Instant>,
-    /// Transient: 429 rate limit / network. Recovers quickly.
+    /// Transient: 429 rate limit. Recovers quickly.
     rate_limited: HashMap<String, Instant>,
+    /// Transient: connection refused / network unreachable / timeout.
+    unreachable: HashMap<String, Instant>,
 }
 
 impl VlmHealthTable {
     const HARD_TTL: Duration = Duration::from_secs(600);
     const CANT_SEE_TTL: Duration = Duration::from_secs(300);
     const RATE_TTL: Duration = Duration::from_secs(60);
+    const UNREACHABLE_TTL: Duration = Duration::from_secs(60);
 
     /// Record a runtime error from a candidate. Classifies by content:
     /// 404 / model-not-found / 403 / quota → hard; 429 / rate-limit → rate;
+    /// connection / network / timeout errors → unreachable;
     /// anything else is ignored (don't penalize one-off unknown errors).
     fn record_failure(&mut self, id: &str, err: &str) {
         let e = err.to_lowercase();
@@ -97,11 +107,21 @@ impl VlmHealthTable {
             self.hard.insert(id.to_string(), now);
         } else if e.contains("429") || e.contains("rate limit") || e.contains("rate_limit") {
             self.rate_limited.insert(id.to_string(), now);
+        } else if e.contains("error sending request")
+            || e.contains("connection refused")
+            || e.contains("failed to connect")
+            || e.contains("connect error")
+            || e.contains("timed out")
+            || e.contains("timeout")
+            || e.contains("dns error")
+            || e.contains("network error")
+        {
+            self.unreachable.insert(id.to_string(), now);
         }
         // Unknown error → don't penalize (could be a one-off transient).
     }
 
-    /// Record a "produced no usable analysis" (empty or can't-see reply).
+    /// Record a "produced no usable analysis" (explicit can't-see reply).
     fn record_cant_see(&mut self, id: &str) {
         self.cant_see.insert(id.to_string(), Instant::now());
     }
@@ -111,6 +131,7 @@ impl VlmHealthTable {
         self.hard.remove(id);
         self.cant_see.remove(id);
         self.rate_limited.remove(id);
+        self.unreachable.remove(id);
     }
 
     /// True if `id` is still inside any failure cool-down window.
@@ -119,6 +140,7 @@ impl VlmHealthTable {
         Self::within(self.hard.get(id), Self::HARD_TTL, now)
             || Self::within(self.cant_see.get(id), Self::CANT_SEE_TTL, now)
             || Self::within(self.rate_limited.get(id), Self::RATE_TTL, now)
+            || Self::within(self.unreachable.get(id), Self::UNREACHABLE_TTL, now)
     }
 
     fn within(ts: Option<&Instant>, ttl: Duration, now: Instant) -> bool {
@@ -137,6 +159,17 @@ const LOCAL_COMPANION_PREFIX: &str = "builtin-vlm-";
 
 fn is_local_companion(id: &str) -> bool {
     id.starts_with(LOCAL_COMPANION_PREFIX)
+}
+
+/// True when `inst` has verified multimodal support (via runtime `/props`,
+/// model capability registry, or explicit user override) rather than a fuzzy
+/// name heuristic that might falsely mark a text-only model as multimodal.
+fn is_verified_multimodal(inst: &neomind_storage::LlmBackendInstance) -> bool {
+    inst.capabilities.supports_multimodal
+        && matches!(
+            inst.capabilities.multimodal_source.as_deref(),
+            Some("runtime_api" | "registry" | "user_override")
+        )
 }
 
 pub struct VisionTool {
@@ -196,12 +229,15 @@ impl VisionTool {
     /// multimodal backend, instead of failing the whole tool on one bad backend.
     ///
     /// Priority order (de-duplicated):
-    /// 1. Explicit `vlm_backend_id` in config (and `model` param, handled above)
-    /// 2. Other multimodal-capable instances (dedicated VLMs)
-    /// 3. Current active backend (fallback) — tried last because a backend's
-    ///    `supports_multimodal` flag can be wrong (a text model wrongly marked
-    ///    multimodal); preferring a dedicated VLM avoids burning a round on the
-    ///    active backend's false claim before health-tracking demotes it.
+    /// 0. Explicit `model` parameter
+    /// 1. Explicit `vlm_backend_id` in config
+    /// 2. Active multimodal backend when verified (`runtime_api`, `registry`,
+    ///    or `user_override`) — so a strong multimodal chat model handles its
+    ///    own `vision` calls instead of being downgraded to a small companion
+    /// 3. Dedicated multimodal instances (`builtin-vlm-*` local companions
+    ///    first, then other VLMs)
+    /// 4. Active backend with unverified/heuristic `supports_multimodal` flag
+    ///    as last-resort fallback (demoted by `VlmHealthTable` on failure)
     async fn resolve_vlm_candidates(
         &self,
         model: Option<&str>,
@@ -234,22 +270,24 @@ impl VisionTool {
             candidates.push((id.clone(), rt));
         }
 
-        // 2. Other multimodal-capable instances (dedicated VLMs) — preferred
-        //    over the active backend. A backend's `supports_multimodal` flag
-        //    can be wrong (text model wrongly marked multimodal), and the
-        //    active chat backend is the most common offender, so trying a
-        //    dedicated VLM first avoids a wasted failed round before
-        //    health-tracking demotes the fake-multimodal active backend.
-        //    Within this tier, LOCAL companions (`builtin-vlm-*`) come before
-        //    cloud VLMs — same-or-better quality for describe-the-image calls
-        //    at zero cost and LAN latency (the local-companion feature made
-        //    this tier routinely non-empty; keep the prefix literal in sync
-        //    with builtin_llm::handlers::companion_instance_id in
-        //    neomind-api).
-        // The active backend is EXCLUDED here even when it claims
-        // multimodal — tier 3 owns it, keeping "active last" deterministic
-        // (list_instances order is a DashMap artifact, not a priority).
-        let active_id = self.llm_manager.get_active_instance().map(|i| i.id);
+        let active_inst = self.llm_manager.get_active_instance();
+        let active_id = active_inst.as_ref().map(|i| i.id.clone());
+
+        // 2a. Verified active multimodal primary (runtime_api / registry / user_override):
+        //     keep strong multimodal primaries ahead of tiny local companions so
+        //     multi-image comparisons use the active model's full capability,
+        //     falling back to companions below if it fails or rate-limits.
+        if let Some(ref active) = active_inst
+            && is_verified_multimodal(active)
+            && !seen.contains(&active.id)
+            && let Ok(rt) = self.llm_manager.get_runtime(&active.id).await
+        {
+            seen.insert(active.id.clone());
+            candidates.push((active.id.clone(), rt));
+        }
+
+        // 2b. Dedicated multimodal-capable instances — LOCAL companions
+        //     (`builtin-vlm-*`) come before other cloud/local VLMs.
         let mut multimodal: Vec<_> = self
             .llm_manager
             .list_instances()
@@ -268,10 +306,10 @@ impl VisionTool {
             }
         }
 
-        // 3. Active backend (fallback) — only reached if no dedicated VLM was
-        //    found above. Gated on supports_multimodal; if that flag is a false
-        //    positive, health-tracking demotes it after one failure.
-        if let Some(active) = self.llm_manager.get_active_instance()
+        // 3. Unverified active backend fallback (e.g. heuristic/unspecified
+        //    `supports_multimodal`): tried last so false positives never
+        //    preempt dedicated VLMs, and demoted after one failure.
+        if let Some(active) = active_inst
             && active.capabilities.supports_multimodal
             && !seen.contains(&active.id)
             && let Ok(rt) = self.llm_manager.get_runtime(&active.id).await
@@ -309,31 +347,37 @@ impl VisionTool {
         Ok(candidates)
     }
 
-    /// Resolve image input to (base64_data, mime_type).
-    ///
-    /// Wraps the free `image_utils::resolve_image` (raw bytes) and applies
-    /// vision's resize-on-input behavior via `process_image_bytes`. The free
-    /// function returns raw bytes; vision base64-encodes (after optional
-    /// Lanczos3 downscale per `config.max_image_dim`) for VLM dispatch.
+    /// Resolve image input to (base64_data, mime_type) using configured max dimension.
     async fn resolve_image(
         &self,
         image: &str,
+    ) -> Result<(String, String, Option<(u32, u32)>, Option<(u32, u32)>)> {
+        self.resolve_image_with_max_dim(image, self.config.max_image_dim)
+            .await
+    }
+
+    /// Resolve image input to `(base64_data, mime_type, orig_dims, sent_dims)`,
+    /// downscaling if `max_dim > 0`.
+    async fn resolve_image_with_max_dim(
+        &self,
+        image: &str,
+        max_dim: u32,
     ) -> Result<(String, String, Option<(u32, u32)>, Option<(u32, u32)>)> {
         let (bytes, mime): (Vec<u8>, String) =
             resolve_image(image, &self.http_client, MAX_IMAGE_SIZE)
                 .await
                 .map_err(ToolError::from)?;
-        Ok(self.process_image_bytes(bytes, &mime).await)
+        Ok(self.process_image_bytes(bytes, &mime, max_dim).await)
     }
 
-    /// Process raw image bytes: optionally resize to `max_image_dim`, extract
+    /// Process raw image bytes: optionally resize to `max_dim`, extract
     /// original and dispatched pixel dimensions, then base64-encode. Runs on `spawn_blocking`.
     async fn process_image_bytes(
         &self,
         bytes: Vec<u8>,
         detected_mime: &str,
+        max_dim: u32,
     ) -> (String, String, Option<(u32, u32)>, Option<(u32, u32)>) {
-        let max_dim = self.config.max_image_dim;
         let mime_owned = detected_mime.to_string();
         match tokio::task::spawn_blocking(move || {
             let orig_dims = image::ImageReader::new(std::io::Cursor::new(&bytes))
@@ -364,13 +408,8 @@ impl VisionTool {
         }
     }
 
-    /// Run VLM analysis on the resolved image.
-    ///
-    /// Tries each candidate VLM backend in priority order. A failure on one
-    /// (404 model-not-found, empty response, etc.) falls through to the next
-    /// — a backend can be marked multimodal yet have its model uninstalled,
-    /// and that shouldn't kill the whole tool. Only when ALL candidates fail
-    /// is a clear error returned naming every backend tried.
+    /// Compatibility wrapper used by existing single-image unit tests.
+    #[cfg(test)]
     async fn analyze(
         &self,
         data: &str,
@@ -378,62 +417,149 @@ impl VisionTool {
         prompt: &str,
         model: Option<&str>,
     ) -> Result<String> {
+        let single = [(data.to_string(), mime.to_string(), None)];
+        self.analyze_images(&single, prompt, model).await
+    }
+
+    /// Run VLM analysis on one or more resolved images.
+    async fn analyze_images(
+        &self,
+        images: &[(String, String, Option<String>)],
+        prompt: &str,
+        model: Option<&str>,
+    ) -> Result<String> {
         let candidates = self.resolve_vlm_candidates(model).await?;
         let mut errors: Vec<String> = Vec::new();
+        let is_single_plain =
+            images.len() == 1 && images[0].2.as_deref().is_none_or(|s| s.trim().is_empty());
+
+        let parts = if is_single_plain {
+            let (data, mime, _) = &images[0];
+            vec![
+                ContentPart::text(prompt),
+                ContentPart::image_base64(data, mime),
+            ]
+        } else {
+            let mut manifest = format!("Images provided in order ({} total):\n", images.len());
+            for (idx, (_, _, label)) in images.iter().enumerate() {
+                let tag = label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unlabeled");
+                manifest.push_str(&format!("- [Image {}] {}\n", idx + 1, tag));
+            }
+            manifest.push_str(
+                "\nCompare the images together using their labels/numbers to identify cross-camera relationships, temporal changes, and a concrete conclusion.\n\n",
+            );
+            manifest.push_str(prompt);
+
+            let mut out = Vec::with_capacity(1 + images.len() * 2);
+            out.push(ContentPart::text(manifest));
+            for (idx, (data, mime, label)) in images.iter().enumerate() {
+                let label_suffix = label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|l| format!(" {l}"))
+                    .unwrap_or_default();
+                out.push(ContentPart::text(format!(
+                    "[Image {}]{}",
+                    idx + 1,
+                    label_suffix
+                )));
+                out.push(ContentPart::image_base64(data, mime));
+            }
+            out
+        };
+
+        let max_tokens = if images.len() > 1 {
+            (self.config.max_tokens as usize).max(MULTI_IMAGE_MIN_MAX_TOKENS)
+        } else {
+            self.config.max_tokens as usize
+        };
 
         for (id, runtime) in &candidates {
-            let msg = Message::new(
-                MessageRole::User,
-                Content::Parts(vec![
-                    ContentPart::text(prompt),
-                    ContentPart::image_base64(data, mime),
-                ]),
-            );
-            let input = LlmInput {
-                messages: vec![msg],
-                params: neomind_core::llm::GenerationParams {
-                    max_tokens: Some(self.config.max_tokens as usize),
-                    cache_prompt: Some(false),
-                    ..Default::default()
-                },
-                model: None,
-                stream: false,
-                tools: None,
-                tool_choice: None,
-            };
-            match runtime.generate(input).await {
-                Ok(output)
-                    if !output.text.trim().is_empty()
-                        && !looks_like_vision_failure(&output.text) =>
-                {
-                    // Recovered: clear any stale failure record so this
-                    // backend is preferred again next time.
-                    self.health.write().await.clear(id);
-                    return Ok(output.text);
-                }
-                Ok(output) => {
-                    // Empty, OR a non-empty "I can't see the image" reply —
-                    // typically a text-only model that silently ignored the
-                    // image bytes. Treat as failure so we fall through to the
-                    // next (hopefully truly multimodal) candidate, and cool
-                    // this backend down so we don't keep asking a blind model.
-                    self.health.write().await.record_cant_see(id);
-                    tracing::warn!(
-                        backend_id = %id,
-                        analysis_preview = %output.text.chars().take(80).collect::<String>(),
-                        "VLM candidate produced no usable analysis, trying next"
-                    );
-                    errors.push(format!(
-                        "{}: {}",
-                        id,
-                        output.text.chars().take(120).collect::<String>()
-                    ));
+            match runtime.generate(build_vlm_input(&parts, max_tokens)).await {
+                Ok(mut output) => {
+                    if is_usable_analysis(&output.text) {
+                        self.health.write().await.clear(id);
+                        return Ok(output.text);
+                    }
+
+                    // Empty output caused by thinking/length exhaustion gets one
+                    // direct retry with a larger output budget and thinking off.
+                    let had_thinking = output
+                        .thinking
+                        .as_deref()
+                        .is_some_and(|t| !t.trim().is_empty());
+                    if output.text.trim().is_empty()
+                        && (output.finish_reason == FinishReason::Length || had_thinking)
+                    {
+                        let retry_max_tokens = (max_tokens.saturating_mul(2)).max(2048);
+                        tracing::warn!(
+                            backend_id = %id,
+                            finish_reason = ?output.finish_reason,
+                            thinking_chars = output.thinking.as_deref().map_or(0, str::len),
+                            retry_max_tokens,
+                            "VLM candidate returned empty text after thinking/length limit; retrying once"
+                        );
+                        match runtime
+                            .generate(build_vlm_input(&parts, retry_max_tokens))
+                            .await
+                        {
+                            Ok(retry_output) => {
+                                if is_usable_analysis(&retry_output.text) {
+                                    self.health.write().await.clear(id);
+                                    return Ok(retry_output.text);
+                                }
+                                output = retry_output;
+                            }
+                            Err(e) => {
+                                let m = e.to_string();
+                                self.health.write().await.record_failure(id, &m);
+                                tracing::warn!(backend_id = %id, error = %m, "VLM candidate retry failed, trying next");
+                                errors.push(format!("{id}: {m}"));
+                                continue;
+                            }
+                        }
+                    }
+
+                    let thinking_chars = output.thinking.as_deref().map_or(0, str::len);
+                    let completion_tokens = output.usage.as_ref().map(|u| u.completion_tokens);
+                    if output.text.trim().is_empty() {
+                        // A transient/occasional empty reply is NOT proof that the model
+                        // cannot see images — fall through without poisoning healthy VLMs.
+                        tracing::warn!(
+                            backend_id = %id,
+                            finish_reason = ?output.finish_reason,
+                            thinking_chars,
+                            completion_tokens = ?completion_tokens,
+                            "VLM candidate returned empty analysis, trying next"
+                        );
+                        errors.push(format!(
+                            "{id}: empty response (finish_reason={:?}, thinking_chars={thinking_chars})",
+                            output.finish_reason
+                        ));
+                    } else {
+                        // Explicit "I can't see the image" reply — cool down this backend
+                        // so subsequent calls skip a text-only model marked multimodal.
+                        self.health.write().await.record_cant_see(id);
+                        let preview: String = output.text.chars().take(120).collect();
+                        tracing::warn!(
+                            backend_id = %id,
+                            finish_reason = ?output.finish_reason,
+                            analysis_preview = %preview,
+                            "VLM candidate produced cant-see reply, trying next"
+                        );
+                        errors.push(format!("{id}: cant-see reply ({preview})"));
+                    }
                 }
                 Err(e) => {
                     let m = e.to_string();
                     self.health.write().await.record_failure(id, &m);
                     tracing::warn!(backend_id = %id, error = %m, "VLM candidate failed, trying next");
-                    errors.push(format!("{}: {}", id, m));
+                    errors.push(format!("{id}: {m}"));
                 }
             }
         }
@@ -457,22 +583,44 @@ impl Tool for VisionTool {
         crate::toolkit::tool::ReplaySafety::Safe
     }
 
+    fn execution_timeout(&self, _args: &Value) -> Result<Duration> {
+        Ok(crate::toolkit::timeouts::vision_execution())
+    }
+
     fn description(&self) -> &str {
-        "Analyze image via VLM (width/height + optional locate pixel boxes for image_edit). Accepts /api/images/…, $cached:…, URL, path, base64."
+        "Analyze 1 image (`image`) or compare 2-6 images together (`images: [{image, label}]` for multi-camera / time-series analysis) via VLM. Accepts /api/images/…, $cached:…, URL, path, base64."
     }
 
     fn parameters(&self) -> Value {
         object_schema(
             serde_json::json!({
-                "image": string_property("Image ref (/api/images/…, $cached:…, URL, path, base64)."),
+                "image": string_property("Single image ref (/api/images/…, $cached:…, URL, path, base64)."),
+                "images": serde_json::json!({
+                    "type": "array",
+                    "description": "Compare 2-6 images together (multi-camera or temporal). Each item is {\"image\": \"<ref>\", \"label\": \"<camera/time label>\"} (bare image ref strings also accepted).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "image": {
+                                "type": "string",
+                                "description": "Image ref (/api/images/…, $cached:…, URL, path, base64)."
+                            },
+                            "label": {
+                                "type": "string",
+                                "description": "Optional label such as camera name and timestamp."
+                            }
+                        },
+                        "required": ["image"]
+                    }
+                }),
                 "prompt": string_property("Analysis instructions."),
                 "locate": serde_json::json!({
                     "type": "string",
-                    "description": "Target to locate (returns pixel boxes)."
+                    "description": "Target to locate (returns pixel boxes; single-image mode)."
                 }),
                 "model": serde_json::json!({"type": "string", "description": "Optional VLM model name."})
             }),
-            vec!["image".to_string(), "prompt".to_string()],
+            vec!["prompt".to_string()],
         )
     }
 
@@ -481,9 +629,7 @@ impl Tool for VisionTool {
     }
 
     async fn execute(&self, args: Value) -> Result<ToolOutput> {
-        let image = args["image"]
-            .as_str()
-            .ok_or_else(|| ToolError::InvalidArguments("image is required".into()))?;
+        let items = parse_vision_image_inputs(&args)?;
         let prompt = args["prompt"]
             .as_str()
             .ok_or_else(|| ToolError::InvalidArguments("prompt is required".into()))?;
@@ -494,50 +640,123 @@ impl Tool for VisionTool {
             .filter(|s| !s.is_empty());
         let model = args.get("model").and_then(|v| v.as_str());
 
-        if image.trim().is_empty() {
-            return Err(ToolError::InvalidArguments("image cannot be empty".into()));
-        }
         if prompt.trim().is_empty() {
             return Err(ToolError::InvalidArguments("prompt cannot be empty".into()));
         }
 
-        tracing::info!(image_len = image.len(), "Vision tool: resolving image");
+        // Single-image mode (`image` string only, or 1-element `images` array).
+        if items.len() == 1 {
+            let (image, label) = &items[0];
+            let has_images_array = args.get("images").is_some();
+            tracing::info!(image_len = image.len(), "Vision tool: resolving image");
 
-        let (data, mime, dims, sent_dims) = self.resolve_image(image).await?;
-        let localize = wants_localization(prompt, locate);
-        let vlm_prompt = if localize {
-            if let Some((w, h)) = dims {
-                let mut p = prompt.to_string();
-                if let Some(target) = locate {
-                    p.push_str(&format!("\nTarget to locate: {target}."));
-                }
-                p.push_str(&format!(
-                    "\nImage dimensions: {w}x{h} pixels. Include a JSON block with bounding boxes using normalized 0-1000 coordinates [ymin, xmin, ymax, xmax] (top-left origin): {{\"boxes\":[{{\"label\":\"<name>\",\"box_1000\":[ymin,xmin,ymax,xmax]}}]}}."
-                ));
-                p
+            let (data, mime, dims, sent_dims) = self.resolve_image(image).await?;
+            let localize = wants_localization(prompt, locate);
+            let vlm_prompt = if localize {
+                build_localization_prompt(prompt, locate, dims)
             } else {
                 prompt.to_string()
+            };
+            let single_input = [(data, mime.clone(), label.clone())];
+            let analysis = self
+                .analyze_images(&single_input, &vlm_prompt, model)
+                .await?;
+
+            let mut payload = serde_json::json!({
+                "analysis": analysis,
+                "image_type": mime,
+            });
+            if let Some((w, h)) = dims {
+                payload["width"] = serde_json::json!(w);
+                payload["height"] = serde_json::json!(h);
+                if localize {
+                    payload["coordinate_space"] =
+                        serde_json::json!(format!("0..{w} x 0..{h} pixels"));
+                    let (sw, sh) = sent_dims.unwrap_or((w, h));
+                    let boxes = extract_detected_boxes_scaled(&analysis, w, h, sw, sh);
+                    if !boxes.is_empty() {
+                        payload["boxes"] = Value::Array(boxes);
+                    }
+                }
             }
+            if has_images_array {
+                let mut meta = serde_json::json!({
+                    "index": 1,
+                    "image_type": mime,
+                });
+                if let Some(l) = label {
+                    meta["label"] = serde_json::json!(l);
+                }
+                if let Some((w, h)) = dims {
+                    meta["width"] = serde_json::json!(w);
+                    meta["height"] = serde_json::json!(h);
+                }
+                payload["image_count"] = serde_json::json!(1);
+                payload["images"] = Value::Array(vec![meta]);
+            }
+            return Ok(ToolOutput::success(payload));
+        }
+
+        tracing::info!(
+            image_count = items.len(),
+            "Vision tool: resolving multi-image batch"
+        );
+        let multi_dim = if self.config.max_image_dim == 0 {
+            0
         } else {
-            prompt.to_string()
+            self.config.max_image_dim.min(MULTI_IMAGE_MAX_DIM)
         };
-        let analysis = self.analyze(&data, &mime, &vlm_prompt, model).await?;
+        let resolved_futs = items.iter().enumerate().map(|(idx, (img_ref, label))| {
+            let label = label.clone();
+            let err_tag = label
+                .as_deref()
+                .map(|l| format!(" ({l})"))
+                .unwrap_or_default();
+            async move {
+                self.resolve_image_with_max_dim(img_ref, multi_dim)
+                    .await
+                    .map(|(data, mime, dims, _)| (data, mime, dims, label))
+                    .map_err(|e| {
+                        ToolError::Execution(format!("Image #{}{} failed: {}", idx + 1, err_tag, e))
+                    })
+            }
+        });
+        let resolved = futures::future::try_join_all(resolved_futs).await?;
+
+        let analyze_inputs: Vec<(String, String, Option<String>)> = resolved
+            .iter()
+            .map(|(data, mime, _, label)| (data.clone(), mime.clone(), label.clone()))
+            .collect();
+        let analysis = self.analyze_images(&analyze_inputs, prompt, model).await?;
+
+        let images_meta: Vec<Value> = resolved
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, mime, dims, label))| {
+                let mut meta = serde_json::json!({
+                    "index": idx + 1,
+                    "image_type": mime,
+                });
+                if let Some(l) = label {
+                    meta["label"] = serde_json::json!(l);
+                }
+                if let Some((w, h)) = dims {
+                    meta["width"] = serde_json::json!(w);
+                    meta["height"] = serde_json::json!(h);
+                }
+                meta
+            })
+            .collect();
 
         let mut payload = serde_json::json!({
             "analysis": analysis,
-            "image_type": mime,
+            "image_count": images_meta.len(),
+            "images": Value::Array(images_meta),
         });
-        if let Some((w, h)) = dims {
-            payload["width"] = serde_json::json!(w);
-            payload["height"] = serde_json::json!(h);
-            if localize {
-                payload["coordinate_space"] = serde_json::json!(format!("0..{w} x 0..{h} pixels"));
-                let (sw, sh) = sent_dims.unwrap_or((w, h));
-                let boxes = extract_detected_boxes_scaled(&analysis, w, h, sw, sh);
-                if !boxes.is_empty() {
-                    payload["boxes"] = Value::Array(boxes);
-                }
-            }
+        if locate.is_some() {
+            payload["note"] = serde_json::json!(
+                "Bounding-box localization (`locate`) applies to single-image calls; pass one image at a time to locate pixel boxes."
+            );
         }
         Ok(ToolOutput::success(payload))
     }
@@ -546,6 +765,130 @@ impl Tool for VisionTool {
 // ---------------------------------------------------------------------------
 // Vision-only helpers
 // ---------------------------------------------------------------------------
+
+/// Build a non-streaming VLM `LlmInput` with thinking explicitly disabled.
+fn build_vlm_input(parts: &[ContentPart], max_tokens: usize) -> LlmInput {
+    let msg = Message::new(MessageRole::User, Content::Parts(parts.to_vec()));
+    LlmInput {
+        messages: vec![msg],
+        params: neomind_core::llm::GenerationParams {
+            max_tokens: Some(max_tokens),
+            cache_prompt: Some(false),
+            thinking_enabled: Some(false),
+            thinking_effort: Some(ThinkingEffort::None),
+            ..Default::default()
+        },
+        model: None,
+        stream: false,
+        tools: None,
+        tool_choice: None,
+    }
+}
+
+fn is_usable_analysis(text: &str) -> bool {
+    !text.trim().is_empty() && !looks_like_vision_failure(text)
+}
+
+/// Build an unambiguous localization prompt that overrides conflicting pixel
+/// coordinate format hints from the caller's prompt.
+fn build_localization_prompt(
+    prompt: &str,
+    locate: Option<&str>,
+    dims: Option<(u32, u32)>,
+) -> String {
+    let mut p = prompt.to_string();
+    if let Some(target) = locate.map(str::trim).filter(|s| !s.is_empty()) {
+        p.push_str(&format!("\nTarget to locate: {target}."));
+    }
+    if let Some((w, h)) = dims {
+        p.push_str(&format!(
+            "\nOutput format requirement (overrides any pixel-coordinate format requested above — the caller automatically converts 0-1000 to {w}x{h} pixels): include a JSON block using normalized 0-1000 coordinates [ymin, xmin, ymax, xmax] with top-left origin: {{\"boxes\":[{{\"label\":\"<name>\",\"box_1000\":[ymin,xmin,ymax,xmax]}}]}}."
+        ));
+    }
+    p
+}
+
+/// Parse `image` and/or `images` arguments into ordered `(image_ref, optional_label)` pairs.
+fn parse_vision_image_inputs(args: &Value) -> Result<Vec<(String, Option<String>)>> {
+    let mut items: Vec<(String, Option<String>)> = Vec::new();
+
+    if let Some(images_val) = args.get("images")
+        && !images_val.is_null()
+    {
+        let arr = images_val.as_array().ok_or_else(|| {
+            ToolError::InvalidArguments(
+                "'images' must be an array of image references or {image, label} objects".into(),
+            )
+        })?;
+        for (idx, entry) in arr.iter().enumerate() {
+            let (raw_ref, label) = if let Some(s) = entry.as_str() {
+                (s.trim().to_string(), None)
+            } else if let Some(obj) = entry.as_object() {
+                let img_ref = obj
+                    .get("image")
+                    .or_else(|| obj.get("url"))
+                    .or_else(|| obj.get("path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+                let label = obj
+                    .get("label")
+                    .or_else(|| obj.get("name"))
+                    .or_else(|| obj.get("title"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                (img_ref, label)
+            } else {
+                return Err(ToolError::InvalidArguments(format!(
+                    "images[{}] must be a string or {{\"image\", \"label\"}} object",
+                    idx
+                )));
+            };
+            if raw_ref.is_empty() {
+                return Err(ToolError::InvalidArguments(format!(
+                    "Image #{} has an empty 'image' reference",
+                    idx + 1
+                )));
+            }
+            items.push((raw_ref, label));
+        }
+    }
+
+    if let Some(single_val) = args.get("image")
+        && !single_val.is_null()
+    {
+        let s = single_val
+            .as_str()
+            .ok_or_else(|| ToolError::InvalidArguments("image must be a string".into()))?;
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            if items.is_empty() {
+                return Err(ToolError::InvalidArguments("image cannot be empty".into()));
+            }
+        } else if items.is_empty() {
+            items.push((trimmed.to_string(), None));
+        } else if items[0].0 != trimmed {
+            items.insert(0, (trimmed.to_string(), None));
+        }
+    }
+
+    if items.is_empty() {
+        return Err(ToolError::InvalidArguments(
+            "Either 'image' or a non-empty 'images' array is required".into(),
+        ));
+    }
+    if items.len() > MAX_VISION_IMAGES {
+        return Err(ToolError::InvalidArguments(format!(
+            "At most {} images are supported per vision call (got {}); split into smaller batches.",
+            MAX_VISION_IMAGES,
+            items.len()
+        )));
+    }
+    Ok(items)
+}
 
 /// True when the caller explicitly requested localization via `locate` or
 /// bounding-box/coordinate keywords in `prompt`.
@@ -1081,6 +1424,10 @@ mod tests {
         assert!(config.vlm_backend_id.is_none());
         assert_eq!(config.max_tokens, 1024);
         assert_eq!(config.capture_timeout_secs, 10);
+        assert_eq!(
+            crate::toolkit::timeouts::vision_execution(),
+            Duration::from_secs(120)
+        );
     }
 
     #[test]
@@ -1201,6 +1548,21 @@ mod tests {
     }
 
     #[test]
+    fn health_network_unreachable_blocks_and_clear_releases() {
+        let mut h = super::VlmHealthTable::default();
+        h.record_failure(
+            "ollama_af0fa8c8",
+            "Network error: error sending request for url (http://localhost:11434/api/chat)",
+        );
+        assert!(
+            h.is_blocked("ollama_af0fa8c8"),
+            "unreachable/connection-refused backend must cool down"
+        );
+        h.clear("ollama_af0fa8c8");
+        assert!(!h.is_blocked("ollama_af0fa8c8"));
+    }
+
+    #[test]
     fn health_clear_after_success_releases_all_kinds() {
         let mut h = super::VlmHealthTable::default();
         h.record_failure("a", "404 not found");
@@ -1296,12 +1658,12 @@ mod candidate_tests {
 
     #[serial_test::serial]
     #[tokio::test]
-    async fn candidate_order_local_companion_first_then_cloud_then_active() {
+    async fn candidate_order_verified_active_multimodal_leads_then_local_companion_then_cloud() {
         let (ep_cloud, _h1) = fake_vlm("\"cloud says hi\"").await;
         let (ep_local, _h2) = fake_vlm("\"local says hi\"").await;
         let (ep_active, _h3) = fake_vlm("\"active says hi\"").await;
-        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("order")));
-        // Registration order deliberately hostile: cloud first, local last.
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("order-verified")));
+        // Registration order deliberately hostile: cloud first, local second, active last.
         manager
             .upsert_instance(vlm_instance("openai-cloud", "gpt-4o", &ep_cloud))
             .await
@@ -1317,8 +1679,6 @@ mod candidate_tests {
         let mut active = vlm_instance("active-main", "main-model", &ep_active);
         active.is_active = true;
         manager.upsert_instance(active).await.unwrap();
-        // The candidates resolver reads the manager's ACTIVE POINTER (not the
-        // stored is_active flag) — set it the way the platform does.
         manager.set_active("active-main").await.unwrap();
         set_instance_manager(manager.clone());
 
@@ -1327,9 +1687,100 @@ mod candidate_tests {
         let ids: Vec<&str> = cands.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["builtin-vlm-x", "openai-cloud", "active-main"],
-            "local companion outranks cloud; the active backend is the last resort"
+            vec!["active-main", "builtin-vlm-x", "openai-cloud"],
+            "verified active multimodal primary must lead ahead of local companion and cloud"
         );
+
+        // If the verified active primary replies with a cant-see message,
+        // `analyze` falls through to local companion and demotes active-main.
+        let (ep_blind, _hb) = fake_vlm("\"Sorry, I cannot see the image.\"").await;
+        let (ep_fallback, _hf) = fake_vlm("\"fallback companion saw it\"").await;
+        let mgr2 = Arc::new(LlmBackendInstanceManager::new(test_store("order-fallback")));
+        let mut blind_active = vlm_instance("active-main", "main-model", &ep_blind);
+        blind_active.is_active = true;
+        mgr2.upsert_instance(blind_active).await.unwrap();
+        mgr2.upsert_instance(vlm_instance(
+            &(LOCAL_COMPANION_PREFIX.to_string() + "x"),
+            "minicpm-v",
+            &ep_fallback,
+        ))
+        .await
+        .unwrap();
+        mgr2.set_active("active-main").await.unwrap();
+        set_instance_manager(mgr2.clone());
+
+        let tool2 = VisionTool::new(VisionConfig::default(), mgr2);
+        let analysis = tool2
+            .analyze("aGVsbG8=", "image/png", "describe", None)
+            .await
+            .expect("must fall through from blind verified active to companion");
+        assert_eq!(analysis, "fallback companion saw it");
+        assert!(tool2.health.read().await.is_blocked("active-main"));
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn candidate_order_heuristic_or_text_active_prefers_local_companion_then_cloud() {
+        let (ep_cloud, _h1) = fake_vlm("\"cloud\"").await;
+        let (ep_local, _h2) = fake_vlm("\"local\"").await;
+        let (ep_active, _h3) = fake_vlm("\"heuristic\"").await;
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("order-heur")));
+        manager
+            .upsert_instance(vlm_instance("openai-cloud", "gpt-4o", &ep_cloud))
+            .await
+            .unwrap();
+        manager
+            .upsert_instance(vlm_instance(
+                &(LOCAL_COMPANION_PREFIX.to_string() + "x"),
+                "minicpm-v",
+                &ep_local,
+            ))
+            .await
+            .unwrap();
+        let mut heuristic_active = vlm_instance("active-heuristic", "guess-vl", &ep_active);
+        heuristic_active.capabilities.multimodal_source = Some("heuristic".into());
+        heuristic_active.is_active = true;
+        manager.upsert_instance(heuristic_active).await.unwrap();
+        manager.set_active("active-heuristic").await.unwrap();
+        set_instance_manager(manager.clone());
+
+        let tool = VisionTool::new(VisionConfig::default(), manager);
+        let cands = tool.resolve_vlm_candidates(None).await.expect("candidates");
+        let ids: Vec<&str> = cands.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["builtin-vlm-x", "openai-cloud", "active-heuristic"],
+            "unverified heuristic active model stays fallback behind local companion and cloud"
+        );
+
+        // Text-only active primary: excluded completely, local companion -> cloud.
+        let mgr_text = Arc::new(LlmBackendInstanceManager::new(test_store("order-text")));
+        mgr_text
+            .upsert_instance(vlm_instance("openai-cloud", "gpt-4o", &ep_cloud))
+            .await
+            .unwrap();
+        mgr_text
+            .upsert_instance(vlm_instance(
+                &(LOCAL_COMPANION_PREFIX.to_string() + "x"),
+                "minicpm-v",
+                &ep_local,
+            ))
+            .await
+            .unwrap();
+        let mut text_active = vlm_instance("active-text", "spark-text", &ep_active);
+        text_active.capabilities.supports_multimodal = false;
+        text_active.is_active = true;
+        mgr_text.upsert_instance(text_active).await.unwrap();
+        mgr_text.set_active("active-text").await.unwrap();
+        set_instance_manager(mgr_text.clone());
+
+        let tool_text = VisionTool::new(VisionConfig::default(), mgr_text);
+        let text_cands = tool_text
+            .resolve_vlm_candidates(None)
+            .await
+            .expect("candidates");
+        let text_ids: Vec<&str> = text_cands.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(text_ids, vec!["builtin-vlm-x", "openai-cloud"]);
     }
 
     #[serial_test::serial]
@@ -1697,5 +2148,359 @@ mod candidate_tests {
         assert_eq!(fallback_xywh.len(), 1);
         assert_eq!(fallback_xywh[0]["x"], serde_json::json!(10));
         assert_eq!(fallback_xywh[0]["width"], serde_json::json!(30));
+    }
+
+    #[test]
+    fn parse_vision_image_inputs_validates_single_multi_aliases_and_cap() {
+        assert_eq!(
+            parse_vision_image_inputs(&serde_json::json!({"image": "/api/images/a.jpg"})).unwrap(),
+            vec![("/api/images/a.jpg".to_string(), None)]
+        );
+        assert_eq!(
+            parse_vision_image_inputs(&serde_json::json!({
+                "images": [
+                    {"image": "/api/images/cam1.jpg", "label": "East Gate"},
+                    {"url": "https://example.com/cam2.jpg", "name": "West Gate"},
+                    "/tmp/cam3.png"
+                ]
+            }))
+            .unwrap(),
+            vec![
+                (
+                    "/api/images/cam1.jpg".to_string(),
+                    Some("East Gate".to_string())
+                ),
+                (
+                    "https://example.com/cam2.jpg".to_string(),
+                    Some("West Gate".to_string())
+                ),
+                ("/tmp/cam3.png".to_string(), None),
+            ]
+        );
+        assert!(parse_vision_image_inputs(&serde_json::json!({})).is_err());
+        assert!(parse_vision_image_inputs(&serde_json::json!({"images": []})).is_err());
+        assert!(
+            parse_vision_image_inputs(&serde_json::json!({"images": [{"image": "   "}]})).is_err()
+        );
+        let too_many: Vec<Value> = (0..=MAX_VISION_IMAGES)
+            .map(|i| serde_json::json!({"image": format!("/api/images/{i}.jpg")}))
+            .collect();
+        let err = parse_vision_image_inputs(&serde_json::json!({"images": too_many})).unwrap_err();
+        assert!(err.to_string().contains("At most"));
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn execute_multi_image_sends_labeled_parts_downscales_and_returns_metadata() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let captured = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let captured_srv = Arc::clone(&captured);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let captured_req = Arc::clone(&captured_srv);
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let mut expected_body_len: Option<usize> = None;
+                let mut header_end: Option<usize> = None;
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&raw[..pos]);
+                        for line in headers.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                expected_body_len = v.trim().parse::<usize>().ok();
+                            }
+                        }
+                    }
+                    if let (Some(hend), Some(blen)) = (header_end, expected_body_len)
+                        && raw.len() >= hend + blen
+                    {
+                        break;
+                    }
+                }
+                if let Some(hend) = header_end {
+                    let body = String::from_utf8_lossy(&raw[hend..]).to_string();
+                    captured_req.lock().await.push(body);
+                }
+                let resp_json = r#"{"choices":[{"message":{"role":"assistant","content":"Person walked from East Gate to West Lobby."},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18},"created":0,"model":"fake","id":"x","object":"chat.completion"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let endpoint = format!("http://127.0.0.1:{}", addr.port());
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("multi-image")));
+        manager
+            .upsert_instance(vlm_instance("vlm-multi", "good-multi-model", &endpoint))
+            .await
+            .unwrap();
+        set_instance_manager(manager.clone());
+
+        let make_data_url = |w: u32, h: u32, rgb: [u8; 3]| -> String {
+            let img =
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(w, h, image::Rgb(rgb)));
+            let mut png_bytes = Vec::new();
+            img.write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png_bytes)
+            )
+        };
+        let path1 = make_data_url(1600, 1200, [80, 140, 220]);
+        let path2 = make_data_url(640, 480, [200, 120, 60]);
+
+        let tool = VisionTool::new(VisionConfig::default(), manager);
+        let out = tool
+            .execute(serde_json::json!({
+                "images": [
+                    {"image": path1, "label": "East Gate 14:00"},
+                    {"image": path2, "label": "West Lobby 14:01"}
+                ],
+                "prompt": "Did the person move between cameras?",
+                "locate": "person"
+            }))
+            .await
+            .expect("multi-image vision execute");
+
+        assert!(out.success);
+        assert_eq!(out.data["image_count"], 2);
+        assert_eq!(
+            out.data["analysis"],
+            "Person walked from East Gate to West Lobby."
+        );
+        let imgs = out.data["images"].as_array().unwrap();
+        assert_eq!(imgs.len(), 2);
+        assert_eq!(imgs[0]["label"], "East Gate 14:00");
+        assert_eq!(imgs[0]["width"], 1600);
+        assert_eq!(imgs[0]["height"], 1200);
+        assert_eq!(imgs[1]["label"], "West Lobby 14:01");
+        assert_eq!(imgs[1]["width"], 640);
+        assert!(out.data["note"].as_str().unwrap().contains("single-image"));
+
+        let reqs = captured.lock().await;
+        assert_eq!(reqs.len(), 1);
+        let parsed: Value = serde_json::from_str(&reqs[0]).unwrap();
+        assert!(parsed["max_tokens"].as_u64().unwrap() >= MULTI_IMAGE_MIN_MAX_TOKENS as u64);
+        let content = parsed["messages"][0]["content"].as_array().unwrap();
+        let text_joined: String = content
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text_joined.contains("[Image 1] East Gate 14:00"));
+        assert!(text_joined.contains("[Image 2] West Lobby 14:01"));
+        assert!(text_joined.contains("Did the person move between cameras?"));
+
+        let image_parts: Vec<&str> = content
+            .iter()
+            .filter_map(|p| p.pointer("/image_url/url").and_then(Value::as_str))
+            .collect();
+        assert_eq!(image_parts.len(), 2);
+        let first_b64 = image_parts[0].split_once("base64,").unwrap().1;
+        let first_bytes =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, first_b64).unwrap();
+        let decoded = image::load_from_memory(&first_bytes).unwrap();
+        assert!(
+            decoded.width() <= MULTI_IMAGE_MAX_DIM && decoded.height() <= MULTI_IMAGE_MAX_DIM,
+            "multi-image dispatch must downscale to <= {}px, got {}x{}",
+            MULTI_IMAGE_MAX_DIM,
+            decoded.width(),
+            decoded.height()
+        );
+    }
+
+    async fn read_http_request_with_body(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if header_end.is_none()
+                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let hend = pos + 4;
+                header_end = Some(hend);
+                let headers = String::from_utf8_lossy(&raw[..hend]);
+                for line in headers.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            if let Some(hend) = header_end
+                && raw.len() >= hend + content_len
+            {
+                break;
+            }
+        }
+        if let Some(hend) = header_end {
+            String::from_utf8_lossy(&raw[hend..]).to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn empty_response_does_not_ban_candidate_and_formats_reason() {
+        let (ep_empty, _h1) = fake_vlm("\"\"").await;
+        let (ep_good, _h2) = fake_vlm("\"a tabby cat\"").await;
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("empty-noban")));
+        let mut first = vlm_instance("vlm-empty", "empty-model", &ep_empty);
+        first.is_active = true;
+        manager.upsert_instance(first).await.unwrap();
+        manager
+            .upsert_instance(vlm_instance(
+                &(LOCAL_COMPANION_PREFIX.to_string() + "ok"),
+                "minicpm-v",
+                &ep_good,
+            ))
+            .await
+            .unwrap();
+        manager.set_active("vlm-empty").await.unwrap();
+        set_instance_manager(manager.clone());
+
+        let tool = VisionTool::new(VisionConfig::default(), manager);
+        let out = tool
+            .analyze("aGVsbG8=", "image/png", "describe", None)
+            .await
+            .expect("empty first candidate must fall through to second");
+        assert_eq!(out, "a tabby cat");
+        assert!(
+            !tool.health.read().await.is_blocked("vlm-empty"),
+            "single empty response must NOT ban candidate in VlmHealthTable"
+        );
+
+        // When all candidates return empty, the surfaced error must include structured reason.
+        let (ep_empty_only, _h3) = fake_vlm("\"\"").await;
+        let mgr_all_empty = Arc::new(LlmBackendInstanceManager::new(test_store("all-empty")));
+        mgr_all_empty
+            .upsert_instance(vlm_instance("vlm-only", "empty-only", &ep_empty_only))
+            .await
+            .unwrap();
+        set_instance_manager(mgr_all_empty.clone());
+        let tool_err = VisionTool::new(VisionConfig::default(), mgr_all_empty);
+        let err = tool_err
+            .analyze("aGVsbG8=", "image/png", "describe", None)
+            .await
+            .expect_err("all-empty candidates must return an error");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("empty response") && msg.contains("finish_reason="),
+            "error must report structured empty-response diagnostics, got: {msg}"
+        );
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn empty_length_truncated_response_retries_with_larger_max_tokens() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let captured_srv = captured.clone();
+
+        tokio::spawn(async move {
+            for idx in 0..2 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let body = read_http_request_with_body(&mut socket).await;
+                captured_srv.lock().await.push(body);
+                let resp_json = if idx == 0 {
+                    r#"{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"analyzing eyes..."},"finish_reason":"length"}],"usage":{"prompt_tokens":20,"completion_tokens":1024,"total_tokens":1044},"created":0,"model":"fake","id":"x","object":"chat.completion"}"#
+                } else {
+                    r#"{"choices":[{"message":{"role":"assistant","content":"cat eyes located"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":6,"total_tokens":26},"created":0,"model":"fake","id":"x","object":"chat.completion"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let endpoint = format!("http://127.0.0.1:{}", addr.port());
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("retry-length")));
+        manager
+            .upsert_instance(vlm_instance("vlm-retry", "thinking-vl", &endpoint))
+            .await
+            .unwrap();
+        set_instance_manager(manager.clone());
+
+        let tool = VisionTool::new(VisionConfig::default(), manager);
+        let out = tool
+            .analyze("aGVsbG8=", "image/png", "describe cat eyes", None)
+            .await
+            .expect("empty length-truncated reply must retry and succeed on same backend");
+        assert_eq!(out, "cat eyes located");
+
+        let reqs = captured.lock().await;
+        assert_eq!(
+            reqs.len(),
+            2,
+            "must perform exactly one retry on empty length truncation"
+        );
+        let first_req: Value = serde_json::from_str(&reqs[0]).unwrap();
+        let second_req: Value = serde_json::from_str(&reqs[1]).unwrap();
+        let first_max = first_req["max_tokens"].as_u64().unwrap();
+        let second_max = second_req["max_tokens"].as_u64().unwrap();
+        assert!(
+            second_max > first_max && second_max >= 2048,
+            "retry max_tokens ({second_max}) must exceed initial ({first_max}) and be >= 2048"
+        );
+        assert!(
+            first_req["reasoning_effort"] == "none" || first_req["enable_thinking"] == false,
+            "VLM calls must disable thinking on OpenAI-compatible backends: {first_req}"
+        );
+        assert!(
+            !tool.health.read().await.is_blocked("vlm-retry"),
+            "recovered candidate must stay unblocked"
+        );
+    }
+
+    #[test]
+    fn build_localization_prompt_clarifies_format_precedence() {
+        let out = build_localization_prompt(
+            "Return pixel bounding boxes (x, y, width, height) in 1600x1598.",
+            Some("cat eyes"),
+            Some((1600, 1598)),
+        );
+        assert!(out.contains("Target to locate: cat eyes."));
+        assert!(out.contains("1600x1598 pixels"));
+        assert!(out.contains("box_1000"));
+        assert!(out.contains("overrides any pixel-coordinate format requested above"));
     }
 }

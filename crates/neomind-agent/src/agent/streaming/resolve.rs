@@ -112,8 +112,14 @@ fn resolve_cached_arguments_inner(
             // Defense-in-depth: if the LLM entirely OMITTED an image argument at
             // the top level (common when chat-uploaded or device images are cached
             // in context), inject it under the canonical root `image` key ONLY.
+            // Skip when a non-empty `images` array is already present (multi-image vision).
+            let has_images_array = resolved
+                .get("images")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| !arr.is_empty());
             if is_root
                 && IMAGE_AWARE_TOOLS.contains(&tool_name)
+                && !has_images_array
                 && !resolved
                     .keys()
                     .any(|k| IMAGE_ARG_NAMES.contains(&k.as_str()))
@@ -778,5 +784,54 @@ mod tests {
             vision_omitted["image"],
             serde_json::json!("/api/images/edit1.jpg")
         );
+    }
+
+    #[test]
+    fn resolve_cached_arguments_preserves_vision_images_array_without_injecting_root_image() {
+        let mut cache = LargeDataCache::new();
+        cache.store_user_image("user_upload", "data:image/png;base64,USER_LATEST");
+        let cam2_data = format!("data:image/jpeg;base64,{}", "A".repeat(40_000));
+        cache.store("cam2", &cam2_data);
+
+        let obj_args = serde_json::json!({
+            "images": [
+                {"image": "/api/images/cam1/image/1.jpg", "label": "Cam 1"},
+                {"image": "$cached:cam2", "label": "Cam 2"}
+            ],
+            "prompt": "Compare"
+        });
+        let resolved_obj = resolve_cached_arguments(&obj_args, &cache, "vision");
+        assert!(
+            resolved_obj.get("image").is_none(),
+            "root image must not be auto-injected when images array is present: {resolved_obj}"
+        );
+        assert_eq!(
+            resolved_obj["images"][0]["image"],
+            serde_json::json!("/api/images/cam1/image/1.jpg")
+        );
+        assert_eq!(
+            resolved_obj["images"][0]["label"],
+            serde_json::json!("Cam 1")
+        );
+        assert_eq!(
+            resolved_obj["images"][1]["image"],
+            serde_json::json!(cam2_data)
+        );
+        assert_eq!(
+            resolved_obj["images"][1]["label"],
+            serde_json::json!("Cam 2")
+        );
+
+        let str_args = serde_json::json!({
+            "images": ["/api/images/cam1/1.jpg", "$cached:cam2"],
+            "prompt": "Compare"
+        });
+        let resolved_str = resolve_cached_arguments(&str_args, &cache, "vision");
+        assert!(resolved_str.get("image").is_none());
+        assert_eq!(
+            resolved_str["images"][0],
+            serde_json::json!("/api/images/cam1/1.jpg")
+        );
+        assert_eq!(resolved_str["images"][1], serde_json::json!(cam2_data));
     }
 }

@@ -1383,3 +1383,32 @@ fn build_anthropic_request_merges_consecutive_same_role_messages() {
     assert!(merged_user.contains("[Tool: shell returned]"));
     assert!(merged_user.contains("后台任务已完成"));
 }
+
+#[test]
+fn build_anthropic_request_preserves_explicit_image_base64_mime_type() {
+    let rt =
+        CloudRuntime::new(CloudConfig::anthropic("sk-test").with_model("claude-3-7-sonnet-latest"))
+            .expect("anthropic runtime builds");
+    let input = LlmInput {
+        model: None,
+        messages: vec![Message::from_parts(
+            MessageRole::User,
+            vec![
+                ContentPart::text("Compare both frames"),
+                ContentPart::image_base64("ZmFrZS13ZWJw", "image/webp"),
+                ContentPart::image_base64("data:image/jpeg;base64,ZmFrZS1qcGVn", "image/jpeg"),
+            ],
+        )],
+        tools: None,
+        tool_choice: None,
+        params: GenerationParams::default(),
+        stream: false,
+    };
+    let (req, _) = rt.build_anthropic_request(&input, false);
+    let parts = req.messages[0].content.as_array().expect("parts array");
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[1]["source"]["media_type"], "image/webp");
+    assert_eq!(parts[1]["source"]["data"], "ZmFrZS13ZWJw");
+    assert_eq!(parts[2]["source"]["media_type"], "image/jpeg");
+    assert_eq!(parts[2]["source"]["data"], "ZmFrZS1qcGVn");
+}

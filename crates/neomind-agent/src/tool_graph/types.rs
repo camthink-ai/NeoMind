@@ -419,6 +419,24 @@ impl EntityBlackboard {
                         {
                             self.analyzed_image_urls.insert(valid.to_string());
                         }
+                        if let Some(arr) = arguments.get("images").and_then(|v| v.as_array()) {
+                            for entry in arr {
+                                let url_opt = entry.as_str().or_else(|| {
+                                    entry
+                                        .get("image")
+                                        .or_else(|| entry.get("image_url"))
+                                        .or_else(|| entry.get("url"))
+                                        .or_else(|| entry.get("path"))
+                                        .and_then(|v| v.as_str())
+                                });
+                                if let Some(url) = url_opt
+                                    && let Some(valid) =
+                                        crate::agent::session_album::durable_image_path(url)
+                                {
+                                    self.analyzed_image_urls.insert(valid.to_string());
+                                }
+                            }
+                        }
                     }
                     _ => {}
                 }

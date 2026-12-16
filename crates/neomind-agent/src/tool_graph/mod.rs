@@ -1442,6 +1442,38 @@ mod tests {
                 .is_none_or(|h| !h.contains("vision")),
             "already-analyzed image URL must not re-emit vision_next"
         );
+
+        // Multi-image `vision(images=[...])` records all analyzed URLs (objects and strings).
+        let mut multi_analyzed_bb = EntityBlackboard::default();
+        multi_analyzed_bb.known.insert(
+            EntityKind::ImageUrl,
+            vec![
+                "/api/images/cam1/image/1.jpg".into(),
+                "/api/images/cam2/image/2.jpg".into(),
+            ],
+        );
+        multi_analyzed_bb.observe_tool_result(
+            "vision",
+            &serde_json::json!({
+                "images": [
+                    {"image": "/api/images/cam1/image/1.jpg", "label": "Cam 1"},
+                    "/api/images/cam2/image/2.jpg"
+                ],
+                "prompt": "Compare"
+            }),
+            true,
+            r#"{"success":true}"#,
+        );
+        assert!(
+            multi_analyzed_bb
+                .analyzed_image_urls
+                .contains("/api/images/cam1/image/1.jpg")
+        );
+        assert!(
+            multi_analyzed_bb
+                .analyzed_image_urls
+                .contains("/api/images/cam2/image/2.jpg")
+        );
     }
 
     #[test]

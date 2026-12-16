@@ -3319,21 +3319,22 @@ impl LlmInterface {
             );
         }
 
-        // Get tool definitions — filter out "vision" when the user message
-        // already contains images.  The model is multimodal and can analyse
-        // them directly; the vision tool is only needed for fetching images
-        // from URLs/files.  Mirrors chat_stream_internal_message.  The session
-        // layer guarantees the model is multimodal whenever images are present.
-        //
-        // `messages.last()` is the current user message (system msg + history
-        // are pushed before it); it is `None` only when the user message is
-        // empty, in which case there are no images anyway.
+        // Filter out `"vision"` when no VLM is available, or on `Light`
+        // small-context models when the user message already carries inline images.
         let has_user_images = messages.last().is_some_and(|m| m.has_images());
+        let hide_vision = if attach_tools {
+            let vlm_available = self.any_vlm_available().await;
+            let is_light = crate::agent::tool_profile::select_tool_profile(max_ctx)
+                == crate::agent::tool_profile::ToolProfile::Light;
+            !vlm_available || (has_user_images && is_light)
+        } else {
+            false
+        };
         let tools_input = if attach_tools {
             let tools = self.tool_definitions.read().await;
             let result = if tools.is_empty() {
                 None
-            } else if has_user_images {
+            } else if hide_vision {
                 let filtered: Vec<_> = tools
                     .iter()
                     .filter(|t| t.name != "vision")

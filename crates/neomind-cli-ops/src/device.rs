@@ -1296,6 +1296,7 @@ fn summarize_image_history(data: &serde_json::Value, device_id: &str) -> serde_j
         let mut earliest_ts: Option<i64> = None;
         let mut latest_ts: Option<i64> = None;
         let mut latest_value: Option<serde_json::Value> = None;
+        let mut url_points: Vec<(i64, String)> = Vec::new();
         for point in points.iter() {
             if let Some(ts) = point.get("timestamp").and_then(|v| v.as_i64()) {
                 if earliest_ts.is_none_or(|e| ts < e) {
@@ -1305,8 +1306,15 @@ fn summarize_image_history(data: &serde_json::Value, device_id: &str) -> serde_j
                     latest_ts = Some(ts);
                     latest_value = point.get("value").cloned();
                 }
+                if let Some(url) = point.get("value").and_then(|v| v.as_str())
+                    && is_url_image_value(url)
+                {
+                    url_points.push((ts, url.to_string()));
+                }
             }
         }
+        url_points.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        url_points.dedup();
 
         // Page-level truncation. An attributable total is authoritative:
         // a cursor on an exactly-full last page must not override
@@ -1371,10 +1379,46 @@ fn summarize_image_history(data: &serde_json::Value, device_id: &str) -> serde_j
         if let Some(v) = latest_value {
             summary.insert("latest_value".to_string(), v);
         }
+        let frames_suffix = if !url_points.is_empty() {
+            let total_url_points = url_points.len();
+            let sampled: Vec<(i64, String)> = if total_url_points <= MAX_IMAGE_HISTORY_FRAMES {
+                url_points
+            } else {
+                let mut picked_indices = Vec::with_capacity(MAX_IMAGE_HISTORY_FRAMES);
+                for i in 0..MAX_IMAGE_HISTORY_FRAMES {
+                    let idx = (i * (total_url_points - 1)) / (MAX_IMAGE_HISTORY_FRAMES - 1);
+                    if picked_indices.last().copied() != Some(idx) {
+                        picked_indices.push(idx);
+                    }
+                }
+                picked_indices
+                    .into_iter()
+                    .map(|idx| url_points[idx].clone())
+                    .collect()
+            };
+            let frames_sampled = total_url_points > sampled.len();
+            summary.insert(
+                "frames".to_string(),
+                json!(
+                    sampled
+                        .iter()
+                        .map(|(ts, url)| json!({
+                            "timestamp": ts,
+                            "time": format_ts(*ts),
+                            "url": url,
+                        }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+            summary.insert("frames_sampled".to_string(), json!(frames_sampled));
+            " Historical frame URLs (oldest to newest) are listed in `frames`."
+        } else {
+            ""
+        };
         summary.insert(
             "note".to_string(),
             json!(format!(
-                "{page_count} telemetry point(s){window}{more}. Points are deduplicated per second: a camera bursting several frames in one second leaves ONE point, so point counts undercount saved images — the image file store keeps one file per frame (data/images/<device_id>/<metric>/, filename timestamp = platform ingest time in seconds). The newest frame is in `latest_value`.",
+                "{page_count} telemetry point(s){window}{more}. Points are deduplicated per second: a camera bursting several frames in one second leaves ONE point, so point counts undercount saved images — the image file store keeps one file per frame (data/images/<device_id>/<metric>/, filename timestamp = platform ingest time in seconds). The newest frame is in `latest_value`.{frames_suffix}",
                 page_count = page_count,
                 window = time_window,
                 more = match truncated {
@@ -1382,6 +1426,7 @@ fn summarize_image_history(data: &serde_json::Value, device_id: &str) -> serde_j
                     Some(false) => "",
                     None => " (truncation unknown — more pages may follow)",
                 },
+                frames_suffix = frames_suffix,
             )),
         );
 
@@ -1389,6 +1434,14 @@ fn summarize_image_history(data: &serde_json::Value, device_id: &str) -> serde_j
     }
 
     result
+}
+
+const MAX_IMAGE_HISTORY_FRAMES: usize = 12;
+
+/// True when `s` is a URL-backed image reference (`/api/images/...` or
+/// `http(s)://...<ext>`), excluding inline `data:image/...` base64 blobs.
+fn is_url_image_value(s: &str) -> bool {
+    !s.starts_with("data:image/") && is_image_value(s)
 }
 
 /// Heuristic: is this string value an image payload (data URL or URL
@@ -3557,5 +3610,92 @@ mod tests {
             all_missing["_note"].as_str().unwrap(),
             "metric(s) not found: nope; showing all current metrics"
         );
+    }
+
+    #[test]
+    fn summarize_image_history_preserves_chronological_url_frames() {
+        let device_id = "cam-east";
+        let metric = "values.image";
+        let response = wrap_telemetry(
+            device_id,
+            json!({
+                metric: [
+                    {"timestamp": 1700000400, "value": "/api/images/cam-east/values.image/4.jpg"},
+                    {"timestamp": 1700000300, "value": "/api/images/cam-east/values.image/3.jpg"},
+                    {"timestamp": 1700000200, "value": "/api/images/cam-east/values.image/2.jpg"},
+                    {"timestamp": 1700000100, "value": "/api/images/cam-east/values.image/1.jpg"}
+                ]
+            }),
+        );
+
+        let out = summarize_image_history(&response, device_id);
+        let summary = &out["data"]["data"][metric];
+        assert_eq!(summary["frames_sampled"], false);
+        assert_eq!(
+            summary["latest_value"],
+            "/api/images/cam-east/values.image/4.jpg"
+        );
+        let frames = summary["frames"].as_array().expect("frames array expected");
+        assert_eq!(frames.len(), 4);
+        assert_eq!(frames[0]["timestamp"], 1700000100);
+        assert_eq!(frames[0]["time"], format_ts(1700000100));
+        assert_eq!(frames[0]["url"], "/api/images/cam-east/values.image/1.jpg");
+        assert_eq!(frames[3]["timestamp"], 1700000400);
+        assert_eq!(frames[3]["url"], "/api/images/cam-east/values.image/4.jpg");
+        let note = summary["note"].as_str().unwrap();
+        assert!(note.contains("frames"));
+        assert!(!note.contains("vision"));
+    }
+
+    #[test]
+    fn summarize_image_history_uniformly_samples_many_url_frames() {
+        let device_id = "cam-west";
+        let metric = "values.image";
+        let points: Vec<serde_json::Value> = (0..30)
+            .rev()
+            .map(|i| {
+                json!({
+                    "timestamp": 1700000000 + i * 60,
+                    "value": format!("/api/images/cam-west/values.image/{i}.jpg"),
+                })
+            })
+            .collect();
+        let response = wrap_telemetry(device_id, json!({ metric: points }));
+
+        let out = summarize_image_history(&response, device_id);
+        let summary = &out["data"]["data"][metric];
+        assert_eq!(summary["frames_sampled"], true);
+        let frames = summary["frames"].as_array().expect("frames array expected");
+        assert_eq!(frames.len(), MAX_IMAGE_HISTORY_FRAMES);
+        assert_eq!(frames[0]["timestamp"], 1700000000);
+        assert_eq!(frames[11]["timestamp"], 1700000000 + 29 * 60);
+        for pair in frames.windows(2) {
+            assert!(
+                pair[0]["timestamp"].as_i64().unwrap() < pair[1]["timestamp"].as_i64().unwrap(),
+                "sampled timestamps must be strictly ascending"
+            );
+        }
+    }
+
+    #[test]
+    fn summarize_image_history_omits_frames_for_inline_base64() {
+        let device_id = "cam-b64";
+        let metric = "values.image";
+        let response = wrap_telemetry(
+            device_id,
+            json!({
+                metric: [
+                    {"timestamp": 1000, "value": fake_data_url(40_000, "image/jpeg")},
+                    {"timestamp": 2000, "value": fake_data_url(40_000, "image/jpeg")}
+                ]
+            }),
+        );
+        let out = summarize_image_history(&response, device_id);
+        let summary = &out["data"]["data"][metric];
+        assert!(
+            summary.get("frames").is_none(),
+            "inline base64 must not populate frames array"
+        );
+        assert!(summary.get("frames_sampled").is_none());
     }
 }

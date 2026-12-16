@@ -56,8 +56,14 @@ pub fn tool_exposed_in_profile_with_session_images(
     has_session_images: bool,
     vlm_available: bool,
 ) -> bool {
-    // Vision: omit when the user already attached images (inline) OR no VLM.
-    if tool_name == "vision" && (has_user_images || !vlm_available) {
+    // Vision: always omit when no VLM is configured. When the user already
+    // attached images inline, only hide `vision` on `Light` (<=16K small-window
+    // VLMs) so Balanced/Standard multimodal models keep a KV-stable tool list
+    // across rounds and can still compare inline uploads with `/api/images/...`
+    // camera frames or request `locate` coordinates on Round 1.
+    if tool_name == "vision"
+        && (!vlm_available || (has_user_images && profile == ToolProfile::Light))
+    {
         return false;
     }
 
@@ -285,6 +291,34 @@ mod tests {
             false,
             true,
             true
+        ));
+    }
+
+    #[test]
+    fn balanced_and_standard_keep_vision_exposed_with_inline_user_images() {
+        assert!(tool_exposed_in_profile(
+            "vision",
+            ToolProfile::Balanced,
+            true,
+            true
+        ));
+        assert!(tool_exposed_in_profile(
+            "vision",
+            ToolProfile::Standard,
+            true,
+            true
+        ));
+        assert!(!tool_exposed_in_profile(
+            "vision",
+            ToolProfile::Balanced,
+            true,
+            false
+        ));
+        assert!(!tool_exposed_in_profile(
+            "vision",
+            ToolProfile::Standard,
+            true,
+            false
         ));
     }
 }

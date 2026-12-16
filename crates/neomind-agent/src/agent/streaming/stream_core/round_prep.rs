@@ -163,9 +163,14 @@ pub(super) fn run_round_prep<'a>(
                         Some(block) => format!("\n\n{block}"),
                         None => String::new(),
                     };
+                    // Round 2+ requests always pass `has_user_images = false` into
+                    // `build_request_tools_input` (`llm.rs:chat_stream_internal_with_opts`),
+                    // so match that flag here — otherwise Tool Graph thinks `vision` is
+                    // unavailable for freshly fetched `/api/images/...` camera URLs when
+                    // Round 1 had inline user images.
                     let vision_available = rt.llm_interface
                         .is_vision_tool_exposed(
-                            rt.has_user_images,
+                            false,
                             rt.tool_graph_bb.has_entity(crate::tool_graph::EntityKind::ImageUrl),
                         )
                         .await;

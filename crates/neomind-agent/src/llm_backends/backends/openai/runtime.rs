@@ -417,8 +417,7 @@ impl CloudRuntime {
                                     ContentPart::Text { text } => {
                                         serde_json::json!({"type": "text", "text": text})
                                     }
-                                    ContentPart::ImageUrl { url, .. }
-                                    | ContentPart::ImageBase64 { data: url, .. } => {
+                                    ContentPart::ImageUrl { url, .. } => {
                                         let (media_type, data) = extract_data_url(url);
                                         serde_json::json!({
                                             "type": "image",
@@ -426,6 +425,29 @@ impl CloudRuntime {
                                                 "type": "base64",
                                                 "media_type": media_type,
                                                 "data": data
+                                            }
+                                        })
+                                    }
+                                    ContentPart::ImageBase64 {
+                                        data, mime_type, ..
+                                    } => {
+                                        let (media_type, raw_b64) = if mime_type.trim().is_empty() {
+                                            extract_data_url(data)
+                                        } else {
+                                            let stripped = data
+                                                .strip_prefix("data:")
+                                                .and_then(|rest| {
+                                                    rest.split_once(";base64,").map(|(_, b)| b)
+                                                })
+                                                .unwrap_or(data.as_str());
+                                            (mime_type.clone(), stripped.to_string())
+                                        };
+                                        serde_json::json!({
+                                            "type": "image",
+                                            "source": {
+                                                "type": "base64",
+                                                "media_type": media_type,
+                                                "data": raw_b64
                                             }
                                         })
                                     }
