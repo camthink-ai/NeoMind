@@ -14,7 +14,7 @@
 //! is error messages.
 //!
 //! Run (self-contained — no external env needed beyond the LLM backend):
-//!   cargo test -p neomind-agent --test comprehensive_agent_eval -- --ignored --nocapture
+//!   cargo test -p neomind-agent --features live-eval --test comprehensive_agent_eval -- --ignored --nocapture
 //! Requires target/release/neomind (cargo build -p neomind-cli --release).
 
 use std::sync::Arc;
@@ -2268,7 +2268,7 @@ static SCENARIO_NAMES: &[&str] = &[
 // ── Main test ─────────────────────────────────────────────────────────
 
 #[tokio::test]
-#[ignore = "Requires Ollama. cargo test -p neomind-agent --test comprehensive_agent_eval -- --ignored --nocapture"]
+#[ignore = "Requires Ollama. cargo test -p neomind-agent --features live-eval --test comprehensive_agent_eval -- --ignored --nocapture"]
 async fn comprehensive_20round_evaluation() -> anyhow::Result<()> {
     if !ollama_up()
         && std::env::var("LLM_API_KEY").is_err()
@@ -2523,7 +2523,7 @@ async fn comprehensive_20round_evaluation() -> anyhow::Result<()> {
 //
 //   LLAMACPP_ENDPOINT=http://127.0.0.1:29375 MODEL=minicpm5-2b \
 //   RUST_LOG=neomind_agent=info EVAL_TRACE=1 \
-//   cargo test -p neomind-agent --test comprehensive_agent_eval \
+//   cargo test -p neomind-agent --features live-eval --test comprehensive_agent_eval \
 //     --features llamacpp incident_dashboard_of_device_images -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "Live model + sandbox. See the doc comment above for the run command."]
@@ -2601,7 +2601,7 @@ async fn incident_dashboard_of_device_images() -> anyhow::Result<()> {
 //
 //   LLAMACPP_ENDPOINT=http://127.0.0.1:29375 MODEL=minicpm5-2b \
 //   RUST_LOG=neomind_agent=info EVAL_TRACE=1 \
-//   cargo test -p neomind-agent --test comprehensive_agent_eval \
+//   cargo test -p neomind-agent --features live-eval --test comprehensive_agent_eval \
 //     --features llamacpp incident_conversation_replay -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "Live model + sandbox. See the doc comment above for the run command."]
@@ -2780,7 +2780,7 @@ async fn incident_conversation_replay() -> anyhow::Result<()> {
 //
 //   NEOMIND_TEST_VLM_ENDPOINT=http://127.0.0.1:29385/v1 \
 //   NEOMIND_TEST_VLM_MODEL=minicpm-v-4.7-1b \
-//   cargo test -p neomind-agent --test comprehensive_agent_eval vision_tool_eval -- --ignored --nocapture
+//   cargo test -p neomind-agent --features live-eval --test comprehensive_agent_eval vision_tool_eval -- --ignored --nocapture
 
 /// 96×96 solid red PNG as a data URL — no image crate needed in tests.
 const RED_SQUARE_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAA1klEQVR4nO3SMREAIAADMUAJ/oWgCwXwBpK121/n2Xvwtj4bAjUPCgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaAgUBAoCBQECgIFgYJAQaDxdwECIgHGcdR4PQAAAABJRU5ErkJggg==";

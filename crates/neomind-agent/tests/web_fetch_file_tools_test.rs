@@ -675,7 +675,7 @@ async fn web_fetch_allows_public_ip() {
 /// Large HTML page (Wikipedia ~1.1MB Content-Length) must return a text
 /// window with `download_truncated`, not fail with "Response too large".
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live internet access (external HTTP fetch)"]
 async fn web_fetch_large_wikipedia_prefix_ok() {
     let tool = WebFetchTool::new();
     let result = tool
@@ -706,7 +706,7 @@ async fn web_fetch_large_wikipedia_prefix_ok() {
 
 /// Real network test — fetches example.com
 #[tokio::test]
-#[ignore] // Run with --ignored to hit real network
+#[ignore = "requires live internet access (external HTTP fetch)"] // Run with --ignored to hit real network
 async fn web_fetch_real_example_com() {
     let tool = WebFetchTool::new();
     let result = tool
@@ -727,7 +727,7 @@ async fn web_fetch_real_example_com() {
 
 /// Real network test — raw format preserves HTML
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live internet access (external HTTP fetch)"]
 async fn web_fetch_raw_format() {
     let tool = WebFetchTool::new();
     let result = tool
@@ -749,7 +749,7 @@ async fn web_fetch_raw_format() {
 
 /// Real network test — max_length truncation
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live internet access (external HTTP fetch)"]
 async fn web_fetch_truncation() {
     let tool = WebFetchTool::new();
     let result = tool
@@ -768,7 +768,7 @@ async fn web_fetch_truncation() {
 
 /// Real network test — JSON API
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live internet access (external HTTP fetch)"]
 async fn web_fetch_json_api() {
     let tool = WebFetchTool::new();
     let result = tool
@@ -786,7 +786,7 @@ async fn web_fetch_json_api() {
 
 /// Real network test — 404 error handling
 #[tokio::test]
-#[ignore]
+#[ignore = "requires live internet access (external HTTP fetch)"]
 async fn web_fetch_404() {
     let tool = WebFetchTool::new();
     let result = tool

@@ -929,11 +929,25 @@ impl Tool for MemoryTool {
                     match target {
                         "user" | "knowledge" | "procedures" => {
                             let content = store.read_file(target).await?;
-                            serde_json::json!({
+                            let custom_files = if let Some(ref aid) = agent_id {
+                                store.list_agent_custom_files(aid).unwrap_or_default()
+                            } else {
+                                store.list_custom_files().unwrap_or_default()
+                            };
+                            let mut obj = serde_json::json!({
                                 "target": target,
                                 "content": content,
                                 "chars": content.chars().count()
-                            })
+                            });
+                            if !custom_files.is_empty() {
+                                obj["available_custom_notes"] = serde_json::json!(
+                                    custom_files
+                                        .iter()
+                                        .map(|(n, _)| format!("custom:{n}"))
+                                        .collect::<Vec<_>>()
+                                );
+                            }
+                            obj
                         }
                         "session" => {
                             let session_id = self.require_session_id().await?;
@@ -1316,5 +1330,36 @@ mod tests {
             .to_string();
         assert!(user_err.contains("Text 'missing' not found in content"));
         assert!(!user_err.contains("sensitive"), "{user_err}");
+    }
+
+    #[tokio::test]
+    async fn test_read_user_exposes_available_custom_notes() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let store = neomind_storage::MarkdownMemoryStore::new(temp.path());
+        store.init().unwrap();
+        let tool = MemoryTool::new(std::sync::Arc::new(tokio::sync::RwLock::new(store)));
+
+        let r0 = tool
+            .execute(serde_json::json!({"action": "read", "target": "user"}))
+            .await
+            .unwrap();
+        assert!(r0.data.get("available_custom_notes").is_none());
+
+        tool.execute(serde_json::json!({
+            "action": "create",
+            "target": "custom:handover_2026",
+            "content": "# Handover\nCheck ahu-floor3.\n"
+        }))
+        .await
+        .unwrap();
+
+        let r1 = tool
+            .execute(serde_json::json!({"action": "read", "target": "user"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            r1.data["available_custom_notes"],
+            serde_json::json!(["custom:handover_2026"])
+        );
     }
 }

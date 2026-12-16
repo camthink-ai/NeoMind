@@ -27,6 +27,58 @@ pub(super) fn should_treat_bg_tasks_as_active_for_no_tool_turn(
         && (tool_iteration_count > 0 || !all_round_tool_results_empty || synthetic_continuation)
 }
 
+/// Conservative multi-turn live-verification guard (0% single-turn Q&A tax):
+/// fires only when prior turns in this conversation already used tools AND
+/// the current prompt asks to verify/check/confirm/audit concrete artifacts
+/// while the model tried to reply with zero tool calls.
+pub(super) fn needs_live_verification_tool_round(
+    user_message: &str,
+    had_prior_history_tools: bool,
+    tool_iteration_count: usize,
+    all_round_tool_results_empty: bool,
+    is_clarifying_q: bool,
+    round_is_nudge: bool,
+    no_execution_requested: bool,
+    greeting_input: bool,
+) -> bool {
+    if !had_prior_history_tools
+        || tool_iteration_count > 0
+        || !all_round_tool_results_empty
+        || is_clarifying_q
+        || round_is_nudge
+        || no_execution_requested
+        || greeting_input
+    {
+        return false;
+    }
+    let lower = user_message.to_ascii_lowercase();
+    let asks_verify = lower.contains("verify")
+        || lower.contains("re-check")
+        || lower.contains("recheck")
+        || lower.contains("audit")
+        || lower.contains("confirm")
+        || user_message.contains("核验")
+        || user_message.contains("核查")
+        || user_message.contains("校验")
+        || user_message.contains("验证")
+        || user_message.contains("确认");
+    if !asks_verify {
+        return false;
+    }
+    user_message.contains('`')
+        || lower.contains("rule")
+        || lower.contains("dashboard")
+        || lower.contains("device")
+        || lower.contains("channel")
+        || lower.contains("transform")
+        || lower.contains("agent")
+        || user_message.contains("规则")
+        || user_message.contains("看板")
+        || user_message.contains("设备")
+        || user_message.contains("渠道")
+        || user_message.contains("文件")
+}
+
 pub(super) fn run_no_tool_reply<'a>(
     rt: &'a mut ReactTurnState,
 ) -> Pin<Box<dyn Stream<Item = PhaseItem<NoToolOutcome>> + Send + 'a>> {
@@ -91,8 +143,11 @@ pub(super) fn run_no_tool_reply<'a>(
                     task_state_primary_signal: true,
                 };
                 let trimmed_reply = raw_response.trim();
-                let (ts_active_unfinished, clear_stale_progress_loop) = {
+                let (ts_active_unfinished, clear_stale_progress_loop, had_prior_history_tools) = {
                     let st = rt.internal_state.read().await;
+                    let had_prior_tools = st.memory.iter().any(|m| {
+                        m.role == "tool" || m.tool_calls.as_ref().is_some_and(|tcs| !tcs.is_empty())
+                    });
                     let has_active_op_in_turn = st.task_state.operations.iter().any(|op| {
                         op.origin_turn_id == rt.current_turn_id
                             && matches!(
@@ -119,7 +174,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     });
                     let active = st.task_state.status == crate::agent::task_continuity::TaskStatus::Active
                         && (next_action_unfinished || has_active_op_in_turn);
-                    (active, stale)
+                    (active, stale, had_prior_tools)
                 };
                 if clear_stale_progress_loop {
                     let mut st = rt.internal_state.write().await;
@@ -172,12 +227,24 @@ pub(super) fn run_no_tool_reply<'a>(
                     && !finalize_pause_allowed
                     && !rt.last_round_had_failed_tool_call
                     && !rt.round_is_nudge;
+                let needs_live_verification = !rt.guards_disabled
+                    && rt.foreshadow_continues == 0
+                    && needs_live_verification_tool_round(
+                        &rt.user_message,
+                        had_prior_history_tools,
+                        rt.tool_iteration_count,
+                        rt.all_round_tool_results.is_empty(),
+                        is_clarifying_q,
+                        rt.round_is_nudge,
+                        rt.no_execution_requested,
+                        rt.greeting_input,
+                    );
                 let task_view = super::super::turn_policy::TaskStateView {
                     has_active_unfinished_op: !rt.no_execution_requested
                         && !rt.greeting_input
                         && !is_clarifying_q
                         && !finalize_pause_allowed
-                        && (ts_active_unfinished || undelivered_action),
+                        && (ts_active_unfinished || undelivered_action || needs_live_verification),
                     has_successful_mutations: !rt.successful_mutations.is_empty(),
                     any_failed_tool_call: rt.has_unrecovered_tool_failure,
                     failed_tool_calls: rt.recent_failed_tool_calls,
@@ -245,6 +312,8 @@ pub(super) fn run_no_tool_reply<'a>(
                             if let Some(ref edited_path) = rt.unverified_edited_file {
                                 directive = format!("[Unverified edit: {edited_path}] {directive}");
                             }
+                        } else if needs_live_verification {
+                            directive = "You must verify the live platform/workspace state directly with a tool call (e.g. `shell` or `file_read`) in this turn before stating verification results.".to_string();
                         }
                         rt.foreshadow_continues += 1;
                         if rt.has_unrecovered_tool_failure || rt.recent_failed_tool_calls > 0 {
@@ -790,4 +859,46 @@ pub(super) fn run_no_tool_reply<'a>(
 
         yield PhaseItem::Done(NoToolOutcome::BreakLoop);
     })
+}
+
+#[cfg(test)]
+mod verification_guard_tests {
+    use super::needs_live_verification_tool_round;
+
+    #[test]
+    fn verification_guard_skips_single_turn_and_fires_on_multiturn_zero_tool_verify() {
+        // Standalone Q&A (no prior tools in conversation) -> never fires.
+        assert!(!needs_live_verification_tool_round(
+            "Verify what rule syntax is valid.",
+            false,
+            0,
+            true,
+            false,
+            false,
+            false,
+            false,
+        ));
+        // Multi-turn operational verification with 0 tools -> fires.
+        assert!(needs_live_verification_tool_round(
+            "Verify `failover_handover.md` and rule `coldroom-a06-failover-guard`.",
+            true,
+            0,
+            true,
+            false,
+            false,
+            false,
+            false,
+        ));
+        // Already executed at least 1 tool in this turn -> never fires.
+        assert!(!needs_live_verification_tool_round(
+            "Verify `failover_handover.md` and rule `coldroom-a06-failover-guard`.",
+            true,
+            1,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+    }
 }

@@ -50,6 +50,13 @@ pub fn vision_capture() -> Duration {
     FAST
 }
 
+/// Execution budget for `VisionTool`: full VLM inference (image encoding +
+/// token generation, especially across concurrent tool calls or edge GPUs).
+#[inline]
+pub fn vision_execution() -> Duration {
+    Duration::from_secs(120)
+}
+
 #[inline]
 pub fn web_fetch() -> Duration {
     NETWORK
@@ -90,6 +97,7 @@ mod tests {
             shell_default(),
             shell_max(),
             vision_capture(),
+            vision_execution(),
             web_fetch(),
             web_search(),
             extension_invoke(),

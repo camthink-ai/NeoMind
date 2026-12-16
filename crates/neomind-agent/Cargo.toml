@@ -23,6 +23,11 @@ all = ["ollama", "cloud", "llamacpp", "openai", "anthropic", "google", "xai"]
 # Also enables `neomind-storage/test-utils` for cross-crate storage test seams
 # (e.g. op-ledger corrupt-table helper).
 test-utils = ["neomind-storage/test-utils"]
+# Live-model evaluation suites (require running Ollama / llama-server / VLM).
+# Off by default so `cargo test --workspace` and `cargo clippy --all-targets`
+# skip compiling and linking manual live-eval binaries.
+# Run with: cargo test -p neomind-agent --features live-eval --test <name> -- --ignored --nocapture
+live-eval = []
 
 [dependencies]
 neomind-core = { path = "../neomind-core" }
@@ -92,4 +97,14 @@ serial_test = "3"
 [dependencies.utoipa]
 version = "4"
 features = ["chrono", "uuid"]
+
+# Live-LLM integration eval suites — gated behind `live-eval` so default
+# `cargo test --workspace` and `cargo clippy --all-targets` do not compile them.
+[[test]]
+name = "comprehensive_agent_eval"
+required-features = ["live-eval"]
+
+[[test]]
+name = "language_adaptation_test"
+required-features = ["live-eval"]
 

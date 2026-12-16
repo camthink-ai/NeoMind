@@ -6,9 +6,10 @@ use neomind_llm_loop::result_sanitizer::sanitize_tool_result_for_prompt;
 use std::pin::Pin;
 
 use super::loop_guards::{
-    extract_last_device_image_url, failing_or_similar_shell_streak, file_rewrite_loop_hint,
-    image_failure_progress, is_bulk_shell_list_command, shell_loop_hint_for_command,
-    synthesize_device_control_mutation, total_file_rewrite_loop_hint,
+    SHELL_FILE_WRITE_BLOCK_PREFIX, extract_last_device_image_url, extract_shell_file_write_target,
+    failing_or_similar_shell_streak, file_rewrite_loop_hint, image_failure_progress,
+    is_bulk_shell_list_command, shell_loop_hint_for_command, synthesize_device_control_mutation,
+    total_file_rewrite_loop_hint, unexecuted_shell_file_write_hint, windowed_churn_loop_hint,
 };
 use super::state::*;
 use super::tool_batch::ToolBatchExecuted;
@@ -53,6 +54,11 @@ pub(super) fn run_tool_commit<'a>(
                 let mut round_last_effective_file_write: Option<String> = None;
                 let mut round_had_shell_success = false;
                 let mut round_had_shell_failure = false;
+                let mut round_had_real_shell_exec = false;
+                let mut round_had_non_neomind_shell_exec = false;
+                let mut round_shell_file_writes: Vec<String> = Vec::new();
+                let mut round_had_consec_rewrite_block = false;
+                let mut round_had_total_rewrite_block = false;
                 let round_had_task_stop = tool_results_executed.iter().any(|(_, name, exec)| {
                     let real_name = crate::tools::resolve_tool_name(name);
                     super::tool_batch::is_task_stop_call(&real_name, &exec.arguments)
@@ -361,6 +367,19 @@ pub(super) fn run_tool_commit<'a>(
                             &real_name, output,
                         )
                     );
+                    if let Err(err) = &execution.result
+                        && matches!(real_name.as_str(), "file_write" | "shell")
+                    {
+                        let err_msg = err.to_string();
+                        if err_msg.contains(super::loop_guards::FILE_REWRITE_BLOCK_PREFIX) {
+                            round_had_consec_rewrite_block = true;
+                        }
+                        if err_msg.contains(super::loop_guards::TOTAL_FILE_REWRITE_BLOCK_PREFIX)
+                            || err_msg.contains(SHELL_FILE_WRITE_BLOCK_PREFIX)
+                        {
+                            round_had_total_rewrite_block = true;
+                        }
+                    }
                     let is_skill_mutation = real_name == "skill"
                         && matches!(
                             exec_arguments.get("action").and_then(|v| v.as_str()),
@@ -376,6 +395,24 @@ pub(super) fn run_tool_commit<'a>(
                             round_had_shell_success = true;
                         } else {
                             round_had_shell_failure = true;
+                        }
+                        let cmd = exec_arguments
+                            .get("command")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if let Some(target) = extract_shell_file_write_target(cmd) {
+                            if succeeded {
+                                round_effective_file_writes.push(target.clone());
+                                round_last_effective_file_write = Some(target.clone());
+                                round_shell_file_writes.push(target);
+                            }
+                        } else if execution.result.is_ok()
+                            && !super::loop_guards::is_trivial_non_exec_shell_cmd(cmd)
+                        {
+                            round_had_real_shell_exec = true;
+                            if !super::super::dedup::is_neomind_cli_command(cmd) {
+                                round_had_non_neomind_shell_exec = true;
+                            }
                         }
                     } else if succeeded
                         && !is_identical_noop_write
@@ -776,7 +813,7 @@ pub(super) fn run_tool_commit<'a>(
                         ) | None
                     )
                 };
-                if shell_ran_this_round {
+                if round_had_real_shell_exec {
                     rt.unverified_edited_file = None;
                     rt.unverified_edit_nudges = 0;
                     rt.had_shell_failure_before_edit =
@@ -801,6 +838,7 @@ pub(super) fn run_tool_commit<'a>(
                 // with the next prompt. Deliberately a HINT, not a stop — chat
                 // never force-aborts (by-design; hard brakes are for scheduled
                 // agents only). Fires at streak 4 and every +4 after that.
+                let mut injected_shell_hint = false;
                 if shell_ran_this_round
                     && (round_has_errors || round_had_task_stop || !round_had_fresh_bg_handoff)
                     && let Some((key, streak)) =
@@ -808,7 +846,7 @@ pub(super) fn run_tool_commit<'a>(
                     {
                         let is_neomind_cli = rt.recently_executed_commands
                             .back()
-                            .is_some_and(|c| c.trim_start().starts_with("neomind "));
+                            .is_some_and(|c| super::super::dedup::is_neomind_cli_command(c));
                         if let Some(hint) = shell_loop_hint_for_command(
                             &key,
                             streak,
@@ -818,35 +856,61 @@ pub(super) fn run_tool_commit<'a>(
                             && let Some(last_shell) = tool_call_results
                                 .iter_mut()
                                 .rev()
-                                .find(|(n, _)| n == "shell")
+                                .find(|(n, _)| crate::tools::resolve_tool_name(n) == "shell")
                             {
                                 last_shell.1.push_str(&hint);
+                                injected_shell_hint = true;
                                 tracing::info!(
                                     "[streaming] loop-steering hint injected (streak {} of '{}', errors={})",
                                     streak, key, round_has_errors
                                 );
                             }
                     }
+                if shell_ran_this_round
+                    && !injected_shell_hint
+                    && (round_has_errors || round_had_task_stop || !round_had_fresh_bg_handoff)
+                    && let Some((key, count, window)) =
+                        super::super::dedup::windowed_command_churn(&rt.recently_executed_commands)
+                    && (round_has_errors
+                        || count >= 5
+                        || !super::super::dedup::is_multi_resource_create_key(&key))
+                    {
+                        let is_neomind_cli = rt.recently_executed_commands
+                            .back()
+                            .is_some_and(|c| super::super::dedup::is_neomind_cli_command(c));
+                        if let Some(hint) =
+                            windowed_churn_loop_hint(&key, count, window, is_neomind_cli)
+                            && let Some(last_shell) = tool_call_results
+                                .iter_mut()
+                                .rev()
+                                .find(|(n, _)| crate::tools::resolve_tool_name(n) == "shell")
+                            {
+                                last_shell.1.push_str(&hint);
+                                tracing::info!(
+                                    "[streaming] windowed churn hint injected ({} of '{}' in last {})",
+                                    count, key, window
+                                );
+                            }
+                    }
 
+                if round_had_non_neomind_shell_exec {
+                    rt.unexecuted_shell_file_writes = 0;
+                } else if !round_shell_file_writes.is_empty() {
+                    rt.unexecuted_shell_file_writes = rt
+                        .unexecuted_shell_file_writes
+                        .saturating_add(round_shell_file_writes.len());
+                }
                 for raw_path in &round_effective_file_writes {
                     let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
                     *rt.total_file_writes_by_path.entry(norm_key).or_insert(0) += 1;
                 }
-                let round_had_consec_rewrite_block = tool_call_results.iter().any(|(n, msg)| {
-                    crate::tools::resolve_tool_name(n) == "file_write"
-                        && msg.contains(super::loop_guards::FILE_REWRITE_BLOCK_PREFIX)
-                });
-                let round_had_total_rewrite_block = tool_call_results.iter().any(|(n, msg)| {
-                    crate::tools::resolve_tool_name(n) == "file_write"
-                        && msg.contains(super::loop_guards::TOTAL_FILE_REWRITE_BLOCK_PREFIX)
-                });
                 let round_had_rewrite_block =
                     round_had_consec_rewrite_block || round_had_total_rewrite_block;
                 if round_had_total_rewrite_block {
                     rt.total_file_rewrite_blocks = rt.total_file_rewrite_blocks.saturating_add(1);
                 }
                 let mut consecutive_rewrite_hint_injected = false;
-                if shell_ran_this_round || round_had_file_edit_success {
+                if round_had_real_shell_exec || round_had_file_edit_success {
                     rt.consecutive_same_file_write = None;
                     rt.file_rewrite_blocks = 0;
                 } else if round_had_consec_rewrite_block {
@@ -868,10 +932,12 @@ pub(super) fn run_tool_commit<'a>(
                         .map(|(_, s)| *s)
                         .unwrap_or(1);
                     if let Some(hint) = file_rewrite_loop_hint(raw_path, streak)
-                        && let Some(last_write) = tool_call_results
-                            .iter_mut()
-                            .rev()
-                            .find(|(n, _)| crate::tools::resolve_tool_name(n) == "file_write")
+                        && let Some(last_write) = tool_call_results.iter_mut().rev().find(|(n, _)| {
+                            matches!(
+                                crate::tools::resolve_tool_name(n).as_str(),
+                                "file_write" | "shell"
+                            )
+                        })
                     {
                         last_write.1.push_str(&hint);
                         consecutive_rewrite_hint_injected = true;
@@ -893,10 +959,12 @@ pub(super) fn run_tool_commit<'a>(
                         .copied()
                         .unwrap_or(0);
                     if let Some(hint) = total_file_rewrite_loop_hint(raw_path, total)
-                        && let Some(last_write) = tool_call_results
-                            .iter_mut()
-                            .rev()
-                            .find(|(n, _)| crate::tools::resolve_tool_name(n) == "file_write")
+                        && let Some(last_write) = tool_call_results.iter_mut().rev().find(|(n, _)| {
+                            matches!(
+                                crate::tools::resolve_tool_name(n).as_str(),
+                                "file_write" | "shell"
+                            )
+                        })
                     {
                         last_write.1.push_str(&hint);
                         tracing::info!(
@@ -905,6 +973,24 @@ pub(super) fn run_tool_commit<'a>(
                             raw_path
                         );
                     }
+                }
+                if !round_had_rewrite_block
+                    && let Some(last_shell_path) = round_shell_file_writes.last()
+                    && let Some(hint) = unexecuted_shell_file_write_hint(
+                        last_shell_path,
+                        rt.unexecuted_shell_file_writes,
+                    )
+                    && let Some(last_shell) = tool_call_results
+                        .iter_mut()
+                        .rev()
+                        .find(|(n, _)| crate::tools::resolve_tool_name(n) == "shell")
+                {
+                    last_shell.1.push_str(&hint);
+                    tracing::info!(
+                        "[streaming] unexecuted shell file-write hint injected (count {} of '{}')",
+                        rt.unexecuted_shell_file_writes,
+                        last_shell_path
+                    );
                 }
 
                 // === UNIFIED ReAct LOOP: Save results and continue ===

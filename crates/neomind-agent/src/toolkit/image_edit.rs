@@ -490,7 +490,7 @@ impl Tool for ImageEditTool {
     }
 
     fn description(&self) -> &str {
-        "Edit image via ops (coords: px or 0..1). Source: [ORIGINAL] /api/images/…, $cached:user_image, URL, path. Call vision(locate=...) first for box coords, then draw_rect. Ops: crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction; resize: width/height,fit?; adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,position?. Color: hex/rgba/name."
+        "Edit image via ops (px/0..1 coords). Source: [ORIGINAL] /api/images/…, $cached:user_image, URL, path. Call vision(locate=...) before draw_rect. Ops: crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction; resize: width/height,fit?; adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,position?. Color: hex/rgba/name."
     }
 
     fn parameters(&self) -> Value {
@@ -767,7 +767,11 @@ impl ImageEditTool {
 /// so [`sanitize_filename`] rejects them cleanly.
 fn unwrap_images_dir_output_filename<'a>(images_dir: &std::path::Path, raw: &'a str) -> &'a str {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('\\') {
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.ends_with('/')
+    {
         return raw;
     }
     if let Some(rest) = trimmed.strip_prefix("/api/images/") {
@@ -789,8 +793,11 @@ fn unwrap_images_dir_output_filename<'a>(images_dir: &std::path::Path, raw: &'a 
             && let Some(rel_str) = rel.to_str()
             && !rel_str.is_empty()
             && !rel_str.contains('/')
+            && let Some(prefix_len) = trimmed.len().checked_sub(rel_str.len())
+            && trimmed.is_char_boundary(prefix_len)
+            && &trimmed[prefix_len..] == rel_str
         {
-            return &trimmed[trimmed.len() - rel_str.len()..];
+            return &trimmed[prefix_len..];
         }
     }
     raw
@@ -4018,7 +4025,13 @@ mod color_tests {
             Some("/api/images/api_named.jpg")
         );
 
-        for bad in ["../escape.jpg", "/etc/passwd", "nested/sub.jpg"] {
+        for bad in [
+            "../escape.jpg",
+            "/etc/passwd",
+            "nested/sub.jpg",
+            &format!("{}/中文.png/", images_sub.display()),
+            &format!("{}/cat.png/", images_sub.display()),
+        ] {
             assert!(
                 tool.execute(serde_json::json!({
                     "image": src_jpg.to_string_lossy(),
@@ -4030,6 +4043,11 @@ mod color_tests {
                 "expected rejection for {bad}"
             );
         }
+        let non_ascii_path = format!("{}/中文_out.png", images_sub.display());
+        assert_eq!(
+            unwrap_images_dir_output_filename(&images_sub, &non_ascii_path),
+            "中文_out.png"
+        );
 
         // 4. Emoji missing-glyph warning mentions emoji rather than CJK font install instructions.
         let emoji_out = tool

@@ -97,7 +97,8 @@ impl CapabilityIndex {
 ### Data Conventions
 - Run `neomind device list` first: read `summary`, `types[].type`, `types[].metric_fields`, and `types[].devices.list` (id/name/status); filter via `--device-type` (not `--type`) or `--status`.
 - Booleans use `=`: `--enabled=true`, `--tls=false`, `--compress=true`, `--public=false` (never bare flags).
-- Virtual device & telemetry: NEVER reuse unrelated hardware templates (e.g. camera) or `device control` for telemetry. Create custom virtual device: `neomind device create --name "<N>" --id <id> --adapter-type webhook --sample '{"temp":25}'`; push/simulate readings: `neomind device write-metric <id> --data '{"temp":25}'` (online immediately, no `curl`).
+- Virtual device & telemetry: create virtual/custom devices with `neomind device create --name "<N>" --id <id> --adapter-type webhook --sample '{"temp":25}'` (use matching templates or ad-hoc custom types rather than unrelated hardware templates). Write simulated/backfilled readings into NeoMind with `neomind device write-metric <id> --data '[{"timestamp":"-2h","temp":24},{"timestamp":"-1h","temp":25}]'` or single `neomind device write-metric <id> --data '{"temp":25}' [--timestamp -1h]`, or via real transport (HTTP POST `device webhook-url <id>` / MQTT `telemetry_topic`).
+- Role boundaries: `neomind push` is OUTBOUND only (NeoMind → external server); `neomind transform` is passive (derives metrics on incoming telemetry; `transform executions <id>` is read-only inspection); `device control` sends downlink commands, not telemetry.
 - `neomind device history <ID> --metric <field> --time-range <1h|24h|7d|30d> [--compress=true]` (no `--start/--end`; use `metric_fields` name; `--compress=true` compacts series).
 - `device get <id> [--metric <field>] [--commands]`: metadata + commands (`shell_example`) + metrics (`data.metrics`). Pass `--commands` before `device control`, `--metric <f>` for one field, or `device webhook-url <id>` (webhook only).
 - Device images: `neomind device list` → `device get <id>` (latest) or `device history <id> --metric <image_field> --time-range <R>` (chronological `frames`) gives `/api/images/...` URLs (never `find`/`ls` host). Pass 1 URL to `vision(image="/api/images/...", prompt=...)`, 2–6 URLs to `vision(images=[{"image":"/api/images/...","label":"<camera & time>"}], prompt=...)` for multi-camera/temporal comparison, or to `extension invoke` `params` (host auto-encodes; avoid manual `base64`).
@@ -194,6 +195,18 @@ mod tests {
         assert!(
             c.contains("--commands"),
             "must document device get --commands option"
+        );
+        assert!(
+            c.contains("--timestamp"),
+            "must document device write-metric --timestamp for history simulation"
+        );
+        assert!(
+            c.contains("neomind push") && c.contains("OUTBOUND only"),
+            "must clarify neomind push is OUTBOUND only"
+        );
+        assert!(
+            c.contains("neomind transform") && c.contains("read-only inspection"),
+            "must clarify neomind transform is passive and executions is read-only"
         );
     }
 

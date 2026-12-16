@@ -426,34 +426,31 @@ impl Tool for ShellTool {
 
 Quick reference (`neomind <domain> --help` or `skill`):
 - Read: `<domain> get <ID>` | `list` (positional ID, never `--id`).
-- Control/writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
-- Extensions: `extension list`, `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>`.
-- NEVER guess IDs/metrics/subcommands — read before write.
-- COMPLETE THE FULL FLOW & verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision`/`extension invoke` `params` (`$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
-- Long-running commands: run directly (no `nohup`/`&`); slow runs move to background tasks (`task` tool)."#;
+- Writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
+- Extensions: `extension list`, `extension commands --search "<task>"` (`shell_example`), `extension commands <ID>`.
+- NEVER guess IDs/metrics — read before write; COMPLETE THE FULL FLOW & verify (e.g. `connector create`, `connector enable`, `connector test`); check `suggestion`.
+- Images: `/api/images/<f>` → `vision`/`extension invoke` (`$NEOMIND_IMAGES_DIR`, `$NEOMIND_DATA_DIR`).
+- Slow commands auto-background (`task` tool; no `nohup`/`&`)."#;
         #[cfg(target_os = "windows")]
         static SLIM: &str = r#"PRIMARY tool: `neomind` CLI (JSON default; omit `--json`) + host shell (Windows).
 
 Quick reference (`neomind <domain> --help` or `skill`):
 - Read: `<domain> get <ID>` | `list` (positional ID, never `--id`).
-- Control/writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
-- Extensions: `extension list`, `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>`.
-- NEVER guess IDs/metrics/subcommands — read before write.
-- COMPLETE THE FULL FLOW & verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision`/`extension invoke` `params` (`$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
-- Long-running commands: run directly; slow runs move to background tasks (`task` tool)."#;
+- Writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
+- Extensions: `extension list`, `extension commands --search "<task>"` (`shell_example`), `extension commands <ID>`.
+- NEVER guess IDs/metrics — read before write; COMPLETE THE FULL FLOW & verify (e.g. `connector create`, `connector enable`, `connector test`); check `suggestion`.
+- Images: `/api/images/<f>` → `vision`/`extension invoke` (`$NEOMIND_IMAGES_DIR`, `$NEOMIND_DATA_DIR`).
+- Slow commands auto-background (`task` tool)."#;
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         static SLIM: &str = r#"PRIMARY tool: `neomind` CLI (JSON default; omit `--json`) + host shell (Linux).
 
 Quick reference (`neomind <domain> --help` or `skill`):
 - Read: `<domain> get <ID>` | `list` (positional ID, never `--id`).
-- Control/writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
-- Extensions: `extension list`, `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>`.
-- NEVER guess IDs/metrics/subcommands — read before write.
-- COMPLETE THE FULL FLOW & verify (e.g. `connector create`, `connector enable`, `connector test`); on error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision`/`extension invoke` `params` (`$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`).
-- Long-running commands: run directly (no `nohup`/`&`); slow runs move to background tasks (`task` tool)."#;
+- Writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
+- Extensions: `extension list`, `extension commands --search "<task>"` (`shell_example`), `extension commands <ID>`.
+- NEVER guess IDs/metrics — read before write; COMPLETE THE FULL FLOW & verify (e.g. `connector create`, `connector enable`, `connector test`); check `suggestion`.
+- Images: `/api/images/<f>` → `vision`/`extension invoke` (`$NEOMIND_IMAGES_DIR`, `$NEOMIND_DATA_DIR`).
+- Slow commands auto-background (`task` tool; no `nohup`/`&`)."#;
         SLIM
     }
 
@@ -461,26 +458,26 @@ Quick reference (`neomind <domain> --help` or `skill`):
         let props = serde_json::json!({
             "command": {
                 "type": "string",
-                "description": "Command to run. neomind runs in-process (no pipes/redirects; use built-in filter flags); pipes/redirects work only with native host commands. Pass JSON via params; never put _new_operation here."
+                "description": "Command. neomind runs in-process (no pipes/redirects; use built-in filter flags); native host commands support pipes. JSON via params; never _new_operation."
             },
             "params": {
                 "anyOf": [
                     { "type": "object" },
                     { "type": "array" }
                 ],
-                "description": "JSON payload for primary JSON flag (--params/--set/--components/--ids/--body/--input/--config); omit flag in command."
+                "description": "JSON for primary flag (--params/--set/--components/--ids/--body/--input/--config); omit flag in command."
             },
             "timeout": {
                 "type": "number",
-                "description": "Timeout in seconds (max 600)."
+                "description": "Seconds (max 600)."
             },
             "description": {
                 "type": "string",
-                "description": "Brief audit note (5-10 words)."
+                "description": "Brief note (5-10 words)."
             },
             "working_dir": {
                 "type": "string",
-                "description": "Existing working directory path."
+                "description": "Working dir."
             }
         });
         object_schema(props, vec!["command".to_string()])

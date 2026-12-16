@@ -1,23 +1,23 @@
 ---
 id: device-onboarding
-summary: Register devices, verify telemetry, send commands.
+summary: Register devices, simulate/verify telemetry, send commands.
 not_for: [reading current values (use the CLI directly), dashboard display (dashboard-management), threshold alerts (rule-management), external brokers (connector-management)]
 name: Device Onboarding Guide
 aliases: [device, onboarding]
-description: Use when the user wants to onboard or configure an IoT device, OR send a control command to a device (stop, start, set speed, alarm, reboot). Covers device provisioning, MQTT/Webhook/BLE adapters, endpoint/topic setup, and controlling devices — even if they don't explicitly say "device" or "control" (e.g. "shut down the pump", "把泵停掉", "set the fan speed", "停下来"). Also covers virtual/simulated devices — create a virtual device + custom type in one step via `neomind device create --name <N> --adapter-type webhook --sample '<JSON>'`, then feed multi-field data in one call with `neomind device write-metric <ID> --data '<JSON>'` (adapter-independent, device goes online immediately without `curl`) or HTTP POST to `webhook_url` ('建个虚拟设备', 'create a virtual device', '模拟数据', 'curl到设备'). Includes 设备接入/连接/配置/控制/停机/调速/命令下发.
+description: Use when the user wants to onboard or configure an IoT device, simulate/backfill device telemetry into NeoMind, OR send a control command to a device (stop, start, set speed, alarm, reboot). Covers device provisioning, MQTT/Webhook/BLE adapters, endpoint/topic setup, and controlling devices — even if they don't explicitly say "device" or "control" (e.g. "shut down the pump", "把泵停掉", "set the fan speed", "停下来"). Also covers virtual/simulated devices — create a virtual device + custom type via `neomind device create --name <N> --adapter-type webhook --sample '<JSON>'`, backfill multi-point historical curves in ONE call with `neomind device write-metric <ID> --data '[{"timestamp":"-2h","temperature":21.5},{"timestamp":"-1h","temperature":22.5}]'` (timestamps accept `-6h`/`-30m`, ISO-8601, or Unix ms/s; device goes online immediately), or report through real transport via HTTP POST to `webhook_url` or MQTT publish to `telemetry_topic` ('建个虚拟设备', '模拟数据上报', '回填历史数据', '测试仪表板数据'). Includes 设备接入/连接/配置/控制/停机/调速/命令下发.
 category: device
 origin: builtin
 priority: 90
 token_budget: 12000
 triggers:
-  keywords: [设备接入, 接入, onboarding, 连接设备, connect device, MQTT, mqtt, webhook, http, HTTP, HTTP 推送, HTTP POST, push data over HTTP, 传感器, sensor, 设备配置, device setup, device connect, provision, 配置设备, device provisioning, 网关, gateway, 接入方式, 订阅, subscribe, auto-discovery, 自动发现, 控制, 命令, 停机, 停止, control, command, stop, shutdown, reboot, set speed, device control, 虚拟设备, virtual device, 模拟设备, simulated device, 模拟数据, simulated data, mock device, 测试设备, test device, simulate]
+  keywords: [设备接入, 接入, onboarding, 连接设备, connect device, MQTT, mqtt, webhook, http, HTTP, HTTP 推送, HTTP POST, push data over HTTP, 传感器, sensor, 设备配置, device setup, device connect, provision, 配置设备, device provisioning, 网关, gateway, 接入方式, 订阅, subscribe, auto-discovery, 自动发现, 控制, 命令, 停机, 停止, control, command, stop, shutdown, reboot, set speed, device control, 虚拟设备, virtual device, 模拟设备, simulated device, 模拟数据, simulated data, 模拟数据上报, 模拟上报, 数据上报, 上报数据, 历史数据, 回填历史数据, backfill telemetry, simulate telemetry, report data, mock device, 测试设备, test device, simulate]
   tool_target:
     - tool: system
       actions: [info]
     - tool: device
       actions: [create, list, get, types, control, drafts, webhook-url, update, delete, history, write-metric]
 anti_triggers:
-  keywords: [rule, 规则, agent, 代理, dashboard, 仪表盘, transform, 转换, external broker, remote broker, mqtt broker, connect broker, 外部 broker, 远程 mqtt]
+  keywords: [rule, 规则, agent, 代理, transform, 转换, external broker, remote broker, mqtt broker, connect broker, 外部 broker, 远程 mqtt]
 ---
 
 # device-onboarding
@@ -30,7 +30,7 @@ anti_triggers:
    - **External MQTT Broker**: `neomind connector create ...` + `neomind connector test <conn_id>` → `neomind device create --name "<N>" --device-type <type_id> --adapter-type mqtt --connector <conn_id> --topic <uplink_topic>`
    - **Auto-discovered drafts**: `neomind device drafts list` → `neomind device drafts get <id>` / `analyze <id>` / `suggest-types <id>` → create/update custom type if needed → `neomind device drafts approve <id> --name "<N>" --type <type_id>`.
    - **Payload decoding / unit conversion**: if raw payloads need decoding or derived metrics, chain directly into `neomind transform create` + `neomind transform test-code`.
-3. **Simulate / push & verify telemetry**: push multi-field JSON in one call with `neomind device write-metric <id> --data '<raw_json>'` (brings device online immediately even if `curl` is unavailable) or single metric `neomind device write-metric <id> --metric <m> --value <v>`, then verify arrival with `neomind device get <id>`. If offline, report configuration and missing telemetry separately.
+3. **Simulate / push & verify telemetry**: inspect `neomind device get <id>` first to reuse existing device IDs and metric field names. Backfill multi-point history curves directly into NeoMind in **one call** using `neomind device write-metric <id> --data '[{"timestamp":"-2h","temperature":21.5,"humidity":52},{"timestamp":"-1h","temperature":22.5,"humidity":55}]'` (timestamps accept `-6h`/`-30m`/`-2d`, ISO-8601, or Unix ms/s; pass one scalar value per metric at each point), or push a single reading `neomind device write-metric <id> --data '<raw_json>' [--timestamp -1h]`. To exercise real adapter ingestion instead of `write-metric`, HTTP POST to `neomind device webhook-url <id>` (webhook devices) or publish JSON to `telemetry_topic` from `neomind device get <id>` on the MQTT broker from `neomind system info` (MQTT devices). Verify arrival with `neomind device get <id>` / `neomind device history <id> --metric <m> --time-range 24h`. Note: `neomind push` exports data out of NeoMind, and `neomind transform` only computes passive derived metrics when telemetry arrives. If offline, report configuration and missing telemetry separately.
 For control, inspect supported commands and parameters first (`neomind device get <id> --commands`). If a command takes NO parameters (e.g. `stop`, `reboot`, `calibrate`), run `neomind device control <ID> <CMD>` with NO `--param`/`--params` flags at all (never pass dummy `--param key=value`). Only when parameters are required, pass `{ "command": "neomind device control <ID> <CMD>", "params": {…} }` or `--param key=value`. Read delivery evidence: accepted is not physical completion.
 
 ## Commands
@@ -46,7 +46,7 @@ For control, inspect supported commands and parameters first (`neomind device ge
 | `neomind device types list [--full]` | List existing device-type templates (compact summary with `metric_fields` & `command_names` by default; `--full` for complete schema) |
 | `neomind device types create --name <N> [--id <T>] [--metric name:type:unit] [--command cmd] [--sample '<JSON>']` | Create an ad-hoc custom device type from flags or raw JSON sample |
 | `neomind device types update <type_id> [--add-metric ...] [--remove-metric ...] [--add-command ...]` | Incrementally evolve a custom device type |
-| `neomind device write-metric <ID> --data '<JSON>'` / `--metric <METRIC> --value <VALUE>` | Push multi-field JSON telemetry (`--data '{"temp":25,"humidity":60}'`) or a single metric in one call — brings virtual devices online immediately without needing `curl` |
+| `neomind device write-metric <ID> --data '<JSON>' [--timestamp -1h]` / `--metric <METRIC> --value <VALUE> [--timestamp -1h]` | Push multi-point historical JSON array (`'[{"timestamp":"-2h","temp":21},{"timestamp":"-1h","temp":22}]'`) or single snapshot (`'{"temp":25,"humidity":60}'`) in one call; `--timestamp` accepts `-6h`/`-30m`, ISO-8601, or Unix ms/s and brings devices online immediately |
 | `neomind device webhook-url <id>` | Get the webhook URL for a device |
 | `neomind device drafts list` | List auto-discovered device drafts (`get` / `analyze` / `suggest-types` / `approve` / `reject`) |
 
@@ -70,7 +70,7 @@ Use skill(action="load", id="device-onboarding", section="<exact returned title>
 | `neomind device history <id>` | Telemetry history |
 | `neomind device control <id> <COMMAND>` | Send a control command to a device |
 | `neomind device types list [--full]` | List device-type templates (compact summary by default; `--full` for complete schema) |
-| `neomind device write-metric <ID> --data '<JSON>'` / `--metric <METRIC> --value <VALUE>` | Push multi-field JSON telemetry (`--data '{"temp":25,"humidity":60}'`) or a single metric in one call — brings virtual devices online immediately without needing `curl` |
+| `neomind device write-metric <ID> --data '<JSON>' [--timestamp -1h]` / `--metric <METRIC> --value <VALUE> [--timestamp -1h]` | Push multi-point historical JSON array (`'[{"timestamp":"-2h","temp":21},{"timestamp":"-1h","temp":22}]'`) or single snapshot (`'{"temp":25,"humidity":60}'`) in one call; `--timestamp` accepts `-6h`/`-30m`, ISO-8601, or Unix ms/s and brings devices online immediately |
 | `neomind device webhook-url <id>` | Get the webhook URL for a device |
 | `neomind device drafts` | Manage auto-discovery drafts |
 
@@ -428,15 +428,17 @@ neomind device drafts approve <DRAFT_ID> --name "Pump 1" --type custom_pump
 neomind device create --name "Virtual Weather" --id virtual-weather-01 --adapter-type webhook --sample '{"temperature":23.5,"humidity":60}'
 ```
 
-2. **Feed it multi-field data in ONE call with `write-metric --data` — THE tool for simulation.** No broker, no physical connection, no `curl`, and NO `device control` command needed; each batch write lands in telemetry, fires rules/dashboards/data-push, and marks the device online immediately:
+2. **Feed it multi-field data in ONE call with `write-metric --data` — THE tool for simulation (including historical backfill with `--timestamp <unix_ms>`).** No broker, no physical connection, no `curl`, and NO `device control` / `neomind push` / `neomind transform` needed; each batch write lands in telemetry, fires rules/dashboards/data-push, and marks the device online immediately:
 ```bash
 neomind device write-metric virtual-weather-01 --data '{"temperature":23.5,"humidity":60}'
+# Backfill historical points for 24h dashboard curves (timestamp in Unix milliseconds):
+neomind device write-metric virtual-weather-01 --data '{"temperature":22.8,"humidity":62}' --timestamp 1700000000000
 # Or single metric:
 neomind device write-metric virtual-weather-01 --metric temperature --value 23.5
 ```
-`write-metric` accepts ANY metric name (not limited to the type's template). Verify: `neomind device get virtual-weather-01` (`status`/`last_seen` + latest values) and `neomind device history virtual-weather-01 --metric temperature`.
+`write-metric` accepts ANY metric name (not limited to the type's template). Verify: `neomind device get virtual-weather-01` (`status`/`last_seen` + latest values) and `neomind device history virtual-weather-01 --metric temperature --time-range 24h`.
 
-> ⚠️ Never use `neomind device control` or bridge downlink tools (e.g. `router-bridge send_frame`) to simulate telemetry — those are downlink-only and correctly reject simulation attempts. For `webhook`-adapter devices, an external HTTP `curl -X POST .../api/devices/<ID>/webhook -d '{"data":{...}}'` works too.
+> ⚠️ Never use `neomind device control`, `neomind push` (outbound export), `neomind transform` (passive derived metrics), or bridge downlink tools to simulate or backfill device telemetry — `device write-metric` is the direct ingestion tool. For `webhook`-adapter devices, an external HTTP `curl -X POST .../api/devices/<ID>/webhook -d '{"data":{...}}'` works too.
 
 ---
 

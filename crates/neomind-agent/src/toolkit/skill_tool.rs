@@ -463,12 +463,12 @@ impl Tool for SkillTool {
     fn description(&self) -> &str {
         // PURPOSE CATALOG: one line per skill matching frontmatter `summary`
         // (pinned by `description_catalog_matches_frontmatter_summaries`).
-        r#"Load workflow guides, or save Markdown workflow guides (action="create" — text guides only, NOT extensions/devices/rules/agents):
-- device-onboarding (device): Register devices, verify telemetry, send commands.
+        r#"Load or save Markdown workflow guides (action="create" — text guides only, NOT extensions/devices/rules/agents):
+- device-onboarding (device): Register devices, simulate/verify telemetry, send commands.
 - connector-management (connector): Configure and diagnose external broker connections.
-- data-push-management (push): Forward data out via webhook/mqtt (not onboarding).
+- data-push-management (push): Forward data OUT to external servers (not simulation/onboarding).
 - rule-management (rule): Create, modify, and diagnose condition-triggered automation rules.
-- transform-management (transform): Transform input data into derived metrics and verify.
+- transform-management (transform): Passive derived metrics from incoming telemetry (not simulation).
 - agent-management (agent): Create/operate recurring or scheduled AI agents.
 - message-management (notification): Create/query platform notifications and configure delivery channels.
 - dashboard-management (dashboard): Create dashboards and bind visualization widgets.
@@ -487,8 +487,7 @@ impl Tool for SkillTool {
             serde_json::json!({
                 "action": {
                     "type": "string",
-                    "enum": ["list", "search", "load", "create", "update", "delete"],
-                    "description": "list/search/load/create/update/delete"
+                    "enum": ["list", "search", "load", "create", "update", "delete"]
                 },
                 "id": {
                     "type": "string",
@@ -504,11 +503,11 @@ impl Tool for SkillTool {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Max results (1-10)"
+                    "description": "Max (1-10)"
                 },
                 "content": {
                     "type": "string",
-                    "description": "Full skill file: --- YAML frontmatter (id, name, description, triggers) --- followed by non-empty Markdown workflow steps (ASCII id)"
+                    "description": "Full skill .md: --- YAML frontmatter (id, name, description, triggers) --- + non-empty Markdown steps (ASCII id)"
                 }
             }),
             vec!["action".to_string()],

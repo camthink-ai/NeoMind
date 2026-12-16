@@ -608,6 +608,26 @@ Control."#;
             ("What are my AI agents doing?", "agent-management"),
             ("建个AI job每天检查电池", "agent-management"),
             ("make an AI task", "agent-management"),
+            (
+                "把温湿度数据推送到外部 webhook 服务器",
+                "data-push-management",
+            ),
+            ("把华氏温度转换成摄氏度", "transform-management"),
+            ("用模拟数据测试一下这个 transform", "transform-management"),
+            ("模拟数据上报", "device-onboarding"),
+            ("给温湿度传感器模拟上报24小时历史数据", "device-onboarding"),
+            (
+                "simulate telemetry data for device vth_living",
+                "device-onboarding",
+            ),
+            (
+                "现在这些传感器没数据，帮我模拟上报最近6小时的温度和湿度数据，每小时一条，让仪表板能显示趋势",
+                "device-onboarding",
+            ),
+            (
+                "帮我往客厅温湿度传感器推送模拟温湿度数据，造几条过去几小时的数据出来测试仪表盘",
+                "device-onboarding",
+            ),
             ("帮我盯着冷库的温度", "agent-management"),
         ];
         println!("=== BM25 A/B (query -> expected) ===");

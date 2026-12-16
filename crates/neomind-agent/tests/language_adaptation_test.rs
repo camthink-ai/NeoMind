@@ -5,7 +5,7 @@
 //! - User writes in English → LLM responds in English
 //! - Default: English for ambiguous input
 //!
-//! Run with: cargo test --test language_adaptation_test -- --ignored --nocapture
+//! Run with: cargo test -p neomind-agent --features live-eval --test language_adaptation_test -- --ignored --nocapture
 //!
 //! Requires: Ollama running on localhost:11434 with a model (e.g., qwen3.5:2b)
 
@@ -118,7 +118,7 @@ fn is_english(text: &str) -> bool {
 }
 
 #[tokio::test]
-#[ignore = "Requires Ollama LLM backend. Run with: cargo test --test language_adaptation_test -- --ignored --nocapture"]
+#[ignore = "Requires Ollama LLM backend. Run with: cargo test -p neomind-agent --features live-eval --test language_adaptation_test -- --ignored --nocapture"]
 async fn test_chinese_input_chinese_response() -> Result<()> {
     if !ollama_available() {
         println!("⚠️  Ollama not available, skipping test");
@@ -150,7 +150,7 @@ async fn test_chinese_input_chinese_response() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "Requires Ollama LLM backend. Run with: cargo test --test language_adaptation_test -- --ignored --nocapture"]
+#[ignore = "Requires Ollama LLM backend. Run with: cargo test -p neomind-agent --features live-eval --test language_adaptation_test -- --ignored --nocapture"]
 async fn test_english_input_english_response() -> Result<()> {
     if !ollama_available() {
         println!("⚠️  Ollama not available, skipping test");
@@ -182,7 +182,7 @@ async fn test_english_input_english_response() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "Requires Ollama LLM backend. Run with: cargo test --test language_adaptation_test -- --ignored --nocapture"]
+#[ignore = "Requires Ollama LLM backend. Run with: cargo test -p neomind-agent --features live-eval --test language_adaptation_test -- --ignored --nocapture"]
 async fn test_multilingual_conversation() -> Result<()> {
     if !ollama_available() {
         println!("⚠️  Ollama not available, skipping test");
@@ -232,7 +232,7 @@ async fn test_multilingual_conversation() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "Requires Ollama LLM backend. Run with: cargo test --test language_adaptation_test -- --ignored --nocapture"]
+#[ignore = "Requires Ollama LLM backend. Run with: cargo test -p neomind-agent --features live-eval --test language_adaptation_test -- --ignored --nocapture"]
 async fn test_mixed_language_handling() -> Result<()> {
     if !ollama_available() {
         println!("⚠️  Ollama not available, skipping test");
@@ -262,7 +262,7 @@ async fn test_mixed_language_handling() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "Requires Ollama LLM backend. Run with: cargo test --test language_adaptation_test -- --ignored --nocapture"]
+#[ignore = "Requires Ollama LLM backend. Run with: cargo test -p neomind-agent --features live-eval --test language_adaptation_test -- --ignored --nocapture"]
 async fn test_all_languages_comprehensive() -> Result<()> {
     if !ollama_available() {
         println!("⚠️  Ollama not available, skipping test");

@@ -988,7 +988,22 @@ pub(crate) async fn execute_tool_with_retry(
 }
 
 /// Inner retry logic without caching (for code reuse)
-pub(crate) async fn execute_with_retry_impl(
+pub(crate) fn is_transient_tool_error(err: &crate::toolkit::ToolError) -> bool {
+    let last_error = err.to_string();
+    // VisionTool already exhausts all candidate backends internally with per-candidate
+    // timeouts; retrying the aggregate failure re-runs already-failed/timed-out backends.
+    if last_error.contains("VLM inference failed on all ") {
+        return false;
+    }
+    matches!(err, crate::toolkit::ToolError::Timeout)
+        || last_error.contains("timed out")
+        || last_error.contains("timeout")
+        || last_error.contains("network")
+        || last_error.contains("connection")
+        || last_error.contains("unavailable")
+}
+
+async fn execute_with_retry_impl(
     tools: &crate::toolkit::ToolRegistry,
     name: &str,
     arguments: serde_json::Value,
@@ -1083,12 +1098,7 @@ pub(crate) async fn execute_with_retry_impl(
             Ok(output) if output.success => return result,
             Err(e) => {
                 let last_error = e.to_string();
-                let is_transient = matches!(e, crate::toolkit::ToolError::Timeout)
-                    || last_error.contains("timed out")
-                    || last_error.contains("timeout")
-                    || last_error.contains("network")
-                    || last_error.contains("connection")
-                    || last_error.contains("unavailable");
+                let is_transient = is_transient_tool_error(e);
 
                 if !replay_safe
                     && (is_transient || matches!(e, crate::toolkit::ToolError::Canceled))
@@ -1604,5 +1614,15 @@ mod cache_regressions {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn aggregate_vlm_failure_is_not_retried_as_transient() {
+        let agg = crate::toolkit::ToolError::Execution(
+            "VLM inference failed on all 2 candidate backend(s) — a: timed out after 55s; b: connection refused".into(),
+        );
+        assert!(!is_transient_tool_error(&agg));
+        let net = crate::toolkit::ToolError::Execution("connection reset by peer".into());
+        assert!(is_transient_tool_error(&net));
     }
 }

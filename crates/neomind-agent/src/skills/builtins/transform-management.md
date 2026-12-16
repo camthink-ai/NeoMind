@@ -1,7 +1,7 @@
 ---
 id: transform-management
-summary: Transform input data into derived metrics and verify.
-not_for: [visualization (dashboard-management), alerts (rule-management)]
+summary: Passive derived metrics from incoming telemetry (not simulation).
+not_for: [visualization (dashboard-management), alerts (rule-management), simulating/reporting/backfilling device telemetry (device-onboarding / device write-metric)]
 name: Transform Management & Data Processing
 aliases: [transform, transforms]
 description: Use when the user wants to process or transform data — computing derived/virtual metrics, unit conversion, formulas, JS scripts, averaging/summing telemetry. Covers transform create/test-code/metrics even without saying 'transform' (e.g. '温度转华氏', '算个平均值'). Includes 数据转换/计算/公式/虚拟指标.
@@ -15,10 +15,14 @@ triggers:
     - tool: transform
       actions: [list, get, create, update, delete, test-code, metrics, data-sources]
 anti_triggers:
-  keywords: [dashboard, 仪表盘, agent, 代理, extension develop, 扩展开发, device connect, 设备连接, rule, 规则]
+  keywords: [dashboard, 仪表盘, agent, 代理, extension develop, 扩展开发, device connect, 设备连接, rule, 规则, 模拟上报, 模拟数据上报, 上报数据, simulated data, mock data, 回填]
 ---
 
 # transform-management
+
+**Passive derived computation only (NOT for simulating or generating device data):**
+- Transforms are event-driven JS formulas triggered ONLY when a real or virtual device reports new telemetry. They CANNOT actively inject, simulate, or backfill device telemetry or historical time series (returning a hardcoded JS array does NOT create historical points on a chart). To simulate or backfill telemetry points, use 1-call batch `neomind device write-metric <id> --data '[{"timestamp":"-2h","temperature":21.5},{"timestamp":"-1h","temperature":22.5}]'` (or HTTP POST to `webhook_url` / MQTT `telemetry_topic`; see `device-onboarding`).
+- `neomind transform executions <id>` is **read-only inspection** of past runs; it does NOT execute or trigger a transform.
 
 Inspect actual input data and choose scope: global, device_type:<type>, or device:<id>. Preserve the user's formula and units.
 JavaScript must return a value. Any single-key input JSON (`{"value": 42}` or nested `{"values": {"battery": 75}}`) auto-unwraps that top key (`input = 42` or `input = {"battery": 75}` — use `input.battery`), while `input_raw` always holds the full un-unwrapped object (`input_raw.values.battery`); multi-key JSON keeps `input` as the full object. No imports or async/await. Discover extension commands before using extensions.invoke.
@@ -30,7 +34,7 @@ Load detailed code, output, scope, or binding examples only when needed.
 ## Commands
 | Command | Purpose |
 |---|---|
-| `neomind transform executions <id>` | Recent run records (status/error/output) — check when output is empty or failing |
+| `neomind transform executions <id>` | Read-only history of past runs (status/error/output; does NOT execute the transform) — check when output is empty or failing |
 | `neomind transform list` | List all transforms |
 | `neomind transform get <id>` | Transform details |
 | `neomind transform create` | Create a new transform |
@@ -56,7 +60,7 @@ Always RUN the command yourself and report the real output.
 
 | Command | Purpose |
 |---|---|
-| `neomind transform executions <id>` | Recent run records (status/error/output) — check when output is empty or failing |
+| `neomind transform executions <id>` | Read-only history of past runs (status/error/output; does NOT execute the transform) — check when output is empty or failing |
 | `neomind transform list` | List all transforms |
 | `neomind transform get <id>` | Transform details |
 | `neomind transform create` | Create a new transform |

@@ -425,6 +425,7 @@ pub(super) fn run_tool_batch<'a>(
                 let last_edited_snapshot = rt.last_turn_edited_url.clone();
                 let mut batch_rewrite_streak = rt.consecutive_same_file_write.clone();
                 let mut batch_total_file_writes = rt.total_file_writes_by_path.clone();
+                let mut batch_unexecuted_shell_writes = rt.unexecuted_shell_file_writes;
                 let orig_source_snapshot = rt.internal_state
                     .read()
                     .await
@@ -462,18 +463,52 @@ pub(super) fn run_tool_batch<'a>(
                     let last_edited_for_cap = last_edited_snapshot.clone();
                     let rewrite_streak_for_cap = batch_rewrite_streak.clone();
                     let total_file_writes_for_cap = batch_total_file_writes.clone();
+                    let unexecuted_shell_writes_for_cap = batch_unexecuted_shell_writes;
                     let resolved_item_name = crate::tools::resolve_tool_name(&name);
-                    if cached_read.is_none() {
-                        if matches!(resolved_item_name.as_str(), "shell" | "file_edit") {
-                            batch_rewrite_streak = None;
-                        } else if resolved_item_name == "file_write"
-                            && let Some(raw_path) = arguments
+                    let shell_write_target = if cached_read.is_none() && resolved_item_name == "shell"
+                    {
+                        arguments
+                            .get("command")
+                            .and_then(|v| v.as_str())
+                            .and_then(super::loop_guards::extract_shell_file_write_target)
+                    } else {
+                        None
+                    };
+                    let is_pure_shell_file_write = shell_write_target.is_some();
+                    let write_target_for_cap = if cached_read.is_none() {
+                        if resolved_item_name == "file_write" {
+                            arguments
                                 .get("path")
                                 .or_else(|| arguments.get("file_path"))
                                 .and_then(|v| v.as_str())
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        } else {
+                            shell_write_target
+                        }
+                    } else {
+                        None
+                    };
+                    if cached_read.is_none() {
+                        if resolved_item_name == "file_edit"
+                            || (resolved_item_name == "shell"
+                                && !is_pure_shell_file_write
+                                && !arguments
+                                    .get("command")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(super::loop_guards::is_trivial_non_exec_shell_cmd))
                         {
+                            batch_rewrite_streak = None;
+                            if resolved_item_name == "shell"
+                                && !arguments
+                                    .get("command")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(super::super::dedup::is_neomind_cli_command)
+                            {
+                                batch_unexecuted_shell_writes = 0;
+                            }
+                        } else if let Some(ref raw_path) = write_target_for_cap {
                             let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
                             let consec_blocked = batch_rewrite_streak.as_ref().is_some_and(|(k, s)| {
                                 k == &norm_key
@@ -484,7 +519,10 @@ pub(super) fn run_tool_batch<'a>(
                                 .copied()
                                 .unwrap_or(0)
                                 >= super::loop_guards::MAX_TOTAL_FULL_FILE_WRITES_PER_PATH;
-                            if !consec_blocked && !total_blocked {
+                            let shell_unexec_blocked = is_pure_shell_file_write
+                                && batch_unexecuted_shell_writes
+                                    >= super::loop_guards::MAX_UNEXECUTED_SHELL_FILE_WRITES;
+                            if !consec_blocked && !total_blocked && !shell_unexec_blocked {
                                 let next_streak = match &batch_rewrite_streak {
                                     Some((prev_key, prev_streak)) if prev_key == &norm_key => {
                                         prev_streak + 1
@@ -493,6 +531,9 @@ pub(super) fn run_tool_batch<'a>(
                                 };
                                 batch_rewrite_streak = Some((norm_key.clone(), next_streak));
                                 *batch_total_file_writes.entry(norm_key).or_insert(0) += 1;
+                                if is_pure_shell_file_write {
+                                    batch_unexecuted_shell_writes += 1;
+                                }
                             }
                         }
                     }
@@ -709,14 +750,28 @@ pub(super) fn run_tool_batch<'a>(
                             );
                         }
 
-                        if real_name == "file_write"
-                            && let Some(raw_path) = arguments
-                                .get("path")
-                                .or_else(|| arguments.get("file_path"))
-                                .and_then(|v| v.as_str())
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                        {
+                        if let Some(ref raw_path) = write_target_for_cap {
+                            if is_pure_shell_file_write
+                                && unexecuted_shell_writes_for_cap
+                                    >= super::loop_guards::MAX_UNEXECUTED_SHELL_FILE_WRITES
+                            {
+                                tracing::warn!(
+                                    path = %raw_path,
+                                    unexecuted = unexecuted_shell_writes_for_cap,
+                                    "Blocked unexecuted shell file write (#{})",
+                                    unexecuted_shell_writes_for_cap + 1
+                                );
+                                let block_msg =
+                                    super::loop_guards::unexecuted_shell_file_write_block_message(
+                                        raw_path,
+                                        unexecuted_shell_writes_for_cap,
+                                    );
+                                return finish(
+                                    arguments,
+                                    Err(crate::toolkit::error::ToolError::Execution(block_msg)),
+                                    None,
+                                );
+                            }
                             let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
                             if let Some((ref prev_key, prev_streak)) = rewrite_streak_for_cap
                                 && prev_key == &norm_key

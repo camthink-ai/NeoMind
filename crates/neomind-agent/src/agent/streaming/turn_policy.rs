@@ -242,6 +242,11 @@ pub(crate) fn decide_no_tool(
         && (!unfinished_signal || task.file_rewrite_stalled || obs.is_repetitive_loop);
     let stalled_rewrite_narration =
         task.file_rewrite_stalled && obs.is_narration_reply && !unfinished_signal;
+    let post_mutation_substantive_or_deep = task.has_successful_mutations
+        && !unfinished_signal
+        && !obs.is_repetitive_loop
+        && !obs.is_degenerate_output
+        && ((!obs.tail_promises_action && obs.reply_chars >= 240) || budget.iteration >= 8);
     let stall_gate = if policy.task_state_primary_signal {
         true
     } else {
@@ -253,6 +258,7 @@ pub(crate) fn decide_no_tool(
         && !repeated_failure_substantive_reply
         && !post_failure_retry_exhausted
         && !stalled_rewrite_narration
+        && !post_mutation_substantive_or_deep
         && should_foreshadow_continue(
             needs_action_retry,
             budget.foreshadow_continues < budget.max_foreshadow_continues && stall_gate,
@@ -274,6 +280,12 @@ pub(crate) fn decide_no_tool(
                 "repeated_tool_failures"
             } else if stalled_rewrite_narration {
                 "file_rewrite_stalled"
+            } else if post_mutation_substantive_or_deep {
+                if !obs.tail_promises_action && obs.reply_chars >= 240 {
+                    "post_mutation_substantive_reply"
+                } else {
+                    "post_mutation_deep_round"
+                }
             } else if post_failure_retry_exhausted {
                 "post_failure_budget_exhausted"
             } else if !shared_continue_budget_left {
@@ -361,8 +373,11 @@ pub(crate) fn decide_no_tool(
         && task.has_active_unfinished_op
         && !task.has_successful_mutations
         && !obs.is_degenerate_output;
+    let suppress_post_mutation_clean_reply =
+        post_mutation_substantive_or_deep && !obs.tail_promises_action && obs.reply_chars >= 240;
     let label_allowed = !policy.guards_disabled
         && !repeated_failure_substantive_reply
+        && !suppress_post_mutation_clean_reply
         && continue_or_mutation
         && should_label_narration(
             obs.is_narration_reply || unresolved_after_continue,
@@ -387,6 +402,8 @@ pub(crate) fn decide_no_tool(
                 "guard_mode_off"
             } else if repeated_failure_substantive_reply {
                 "repeated_tool_failures"
+            } else if suppress_post_mutation_clean_reply {
+                "post_mutation_substantive_reply"
             } else if policy.no_execution_requested {
                 "plan_only"
             } else if policy.greeting_input {
@@ -1168,6 +1185,81 @@ mod tests {
             ),
             "tail-promise reply must not be treated as repeated_tool_failures: {:?}",
             retried.action
+        );
+    }
+
+    #[test]
+    fn post_mutation_substantive_and_deep_round_narration_stop_foreshadow_loop() {
+        let mut pol = default_policy();
+        pol.task_state_primary_signal = true;
+        let task = TaskStateView {
+            has_successful_mutations: true,
+            ..Default::default()
+        };
+
+        // 1) Round 8 substantive post-mutation reply without tail promise completes directly.
+        let mut r8_budget = default_budget();
+        r8_budget.iteration = 7;
+        let mut r8_obs = no_tool_obs();
+        r8_obs.is_narration_reply = true;
+        r8_obs.tail_promises_action = false;
+        r8_obs.reply_chars = 793;
+        let d_r8 = decide_no_tool(&r8_obs, &r8_budget, &task, &pol, "模拟数据上报", "");
+        assert_eq!(d_r8.action, NextAction::Complete);
+        assert!(d_r8.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::ForeshadowContinue
+                && *o == GuardOutcome::Skipped
+                && *r == "post_mutation_substantive_reply"
+        }));
+
+        // 2) Round 14 deep round with trailing promise finalizes via PostMutationSummary instead
+        //    of forcing another tool round.
+        let mut r14_budget = default_budget();
+        r14_budget.iteration = 13;
+        let mut r14_obs = no_tool_obs();
+        r14_obs.is_narration_reply = true;
+        r14_obs.tail_promises_action = true;
+        r14_obs.reply_chars = 257;
+        let d_r14 = decide_no_tool(&r14_obs, &r14_budget, &task, &pol, "模拟数据上报", "");
+        assert_eq!(
+            d_r14.action,
+            NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::PostMutationSummary,
+            }
+        );
+        assert!(d_r14.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::ForeshadowContinue
+                && *o == GuardOutcome::Skipped
+                && *r == "post_mutation_deep_round"
+        }));
+
+        // 3) Round 9+ short narration stub (< 240 chars) after mutation must NOT suppress
+        //    PostMutationSummary / NarrationLabel as a substantive reply.
+        let mut r9_stub_budget = default_budget();
+        r9_stub_budget.iteration = 8;
+        let mut r9_stub_obs = no_tool_obs();
+        r9_stub_obs.is_narration_reply = true;
+        r9_stub_obs.tail_promises_action = false;
+        r9_stub_obs.reply_chars = 11;
+        let d_stub = decide_no_tool(
+            &r9_stub_obs,
+            &r9_stub_budget,
+            &task,
+            &pol,
+            "现在我来检查一下结果。",
+            "",
+        );
+        assert_eq!(
+            d_stub.action,
+            NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::PostMutationSummary,
+            }
+        );
+        assert!(
+            d_stub
+                .ledger_events
+                .iter()
+                .any(|(k, o, _)| { *k == GuardKind::NarrationLabel && *o == GuardOutcome::Fired })
         );
     }
 }

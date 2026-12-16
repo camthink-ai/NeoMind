@@ -479,9 +479,46 @@ impl VisionTool {
             self.config.max_tokens as usize
         };
 
-        for (id, runtime) in &candidates {
-            match runtime.generate(build_vlm_input(&parts, max_tokens)).await {
-                Ok(mut output) => {
+        let total_budget = crate::toolkit::timeouts::vision_execution()
+            .saturating_sub(std::time::Duration::from_secs(5))
+            .max(std::time::Duration::from_secs(10));
+        let overall_deadline = tokio::time::Instant::now() + total_budget;
+        let candidate_count = candidates.len();
+
+        for (idx, (id, runtime)) in candidates.iter().enumerate() {
+            let remaining = overall_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                errors.push(format!("{id}: skipped (total vision budget exhausted)"));
+                break;
+            }
+            let remaining_candidates = (candidate_count - idx) as u32;
+            let candidate_budget = if remaining_candidates > 1 {
+                (remaining / remaining_candidates)
+                    .max(std::time::Duration::from_secs(30))
+                    .min(remaining)
+            } else {
+                remaining
+            };
+
+            match tokio::time::timeout(
+                candidate_budget,
+                runtime.generate(build_vlm_input(&parts, max_tokens)),
+            )
+            .await
+            {
+                Err(_) => {
+                    self.health.write().await.record_failure(id, "timeout");
+                    tracing::warn!(
+                        backend_id = %id,
+                        timeout_secs = candidate_budget.as_secs(),
+                        "VLM candidate timed out, trying next"
+                    );
+                    errors.push(format!(
+                        "{id}: timed out after {}s",
+                        candidate_budget.as_secs()
+                    ));
+                }
+                Ok(Ok(mut output)) => {
                     if is_usable_analysis(&output.text) {
                         self.health.write().await.clear(id);
                         return Ok(output.text);
@@ -504,18 +541,36 @@ impl VisionTool {
                             retry_max_tokens,
                             "VLM candidate returned empty text after thinking/length limit; retrying once"
                         );
-                        match runtime
-                            .generate(build_vlm_input(&parts, retry_max_tokens))
-                            .await
+                        let retry_remaining = overall_deadline
+                            .saturating_duration_since(tokio::time::Instant::now())
+                            .min(candidate_budget);
+                        match tokio::time::timeout(
+                            retry_remaining.max(std::time::Duration::from_secs(1)),
+                            runtime.generate(build_vlm_input(&parts, retry_max_tokens)),
+                        )
+                        .await
                         {
-                            Ok(retry_output) => {
+                            Err(_) => {
+                                self.health.write().await.record_failure(id, "timeout");
+                                tracing::warn!(
+                                    backend_id = %id,
+                                    timeout_secs = retry_remaining.as_secs(),
+                                    "VLM candidate retry timed out, trying next"
+                                );
+                                errors.push(format!(
+                                    "{id}: retry timed out after {}s",
+                                    retry_remaining.as_secs()
+                                ));
+                                continue;
+                            }
+                            Ok(Ok(retry_output)) => {
                                 if is_usable_analysis(&retry_output.text) {
                                     self.health.write().await.clear(id);
                                     return Ok(retry_output.text);
                                 }
                                 output = retry_output;
                             }
-                            Err(e) => {
+                            Ok(Err(e)) => {
                                 let m = e.to_string();
                                 self.health.write().await.record_failure(id, &m);
                                 tracing::warn!(backend_id = %id, error = %m, "VLM candidate retry failed, trying next");
@@ -555,7 +610,7 @@ impl VisionTool {
                         errors.push(format!("{id}: cant-see reply ({preview})"));
                     }
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     let m = e.to_string();
                     self.health.write().await.record_failure(id, &m);
                     tracing::warn!(backend_id = %id, error = %m, "VLM candidate failed, trying next");
@@ -588,37 +643,31 @@ impl Tool for VisionTool {
     }
 
     fn description(&self) -> &str {
-        "Analyze 1 image (`image`) or compare 2-6 images together (`images: [{image, label}]` for multi-camera / time-series analysis) via VLM. Accepts /api/images/…, $cached:…, URL, path, base64."
+        "Analyze 1 image (`image`) or compare 2-6 (`images: [{image, label}]`) via VLM. Refs: /api/images/…, $cached:…, URL, path, base64."
     }
 
     fn parameters(&self) -> Value {
         object_schema(
             serde_json::json!({
-                "image": string_property("Single image ref (/api/images/…, $cached:…, URL, path, base64)."),
+                "image": string_property("Single image ref."),
                 "images": serde_json::json!({
                     "type": "array",
-                    "description": "Compare 2-6 images together (multi-camera or temporal). Each item is {\"image\": \"<ref>\", \"label\": \"<camera/time label>\"} (bare image ref strings also accepted).",
+                    "description": "2-6 images [{image, label?}] for multi-camera/temporal comparison.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "image": {
-                                "type": "string",
-                                "description": "Image ref (/api/images/…, $cached:…, URL, path, base64)."
-                            },
-                            "label": {
-                                "type": "string",
-                                "description": "Optional label such as camera name and timestamp."
-                            }
+                            "image": { "type": "string" },
+                            "label": { "type": "string" }
                         },
                         "required": ["image"]
                     }
                 }),
-                "prompt": string_property("Analysis instructions."),
+                "prompt": string_property("Instructions."),
                 "locate": serde_json::json!({
                     "type": "string",
-                    "description": "Target to locate (returns pixel boxes; single-image mode)."
+                    "description": "Locate target (pixel boxes; 1 image)."
                 }),
-                "model": serde_json::json!({"type": "string", "description": "Optional VLM model name."})
+                "model": serde_json::json!({"type": "string", "description": "VLM model."})
             }),
             vec!["prompt".to_string()],
         )
@@ -922,6 +971,14 @@ fn is_unit_normalized(vals: &[f64]) -> bool {
             .iter()
             .all(|v| v.is_finite() && (-0.02..=1.02).contains(v))
         && vals.iter().any(|&v| v > 0.0 && v < 1.0)
+}
+
+fn is_unit_normalized_or_full_frame(vals: &[f64]) -> bool {
+    is_unit_normalized(vals)
+        || (vals.len() >= 4
+            && vals
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v)))
 }
 
 fn is_box_bounds_unit_normalized(ymin: f64, xmin: f64, ymax: f64, xmax: f64) -> bool {
@@ -1230,13 +1287,16 @@ pub(crate) fn extract_detected_boxes_scaled(
                 .collect();
             let corners_allow_unit = !saw_invalid_corner_bounds
                 && (raw_corner_checks.is_empty()
-                    || is_unit_normalized(
+                    || is_unit_normalized_or_full_frame(
                         &raw_corner_checks
                             .iter()
                             .flat_map(|c| c.iter().copied())
                             .collect::<Vec<_>>(),
                     ));
-            let (sx, sy) = if corners_allow_unit && is_unit_normalized(&all_coords) {
+            let (sx, sy) = if corners_allow_unit
+                && (is_unit_normalized(&all_coords)
+                    || (img_w > 1 && img_h > 1 && is_unit_normalized_or_full_frame(&all_coords)))
+            {
                 (img_w as f64, img_h as f64)
             } else {
                 let was_downscaled = sent_w > 0 && sent_h > 0 && (sent_w < img_w || sent_h < img_h);
@@ -1303,34 +1363,80 @@ pub(crate) fn extract_detected_boxes_scaled(
 /// the image". A text-only model wrongly marked multimodal ignores the image
 /// bytes and replies with variants of "I can't view images / 我无法查看图片".
 /// Treat such replies as failure so `analyze` falls through to the next
-/// candidate instead of returning a useless "I can't see it" as the result.
+/// candidate without false-positives on genuine visual observations like
+/// "person is not visible in Image 2" or "I don't see smoke".
 fn looks_like_vision_failure(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    const MARKERS: &[&str] = &[
-        "cannot view",
-        "can't view",
-        "cannot see",
-        "can't see",
-        "unable to view",
-        "unable to see",
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    const EXPLICIT_MARKERS: &[&str] = &[
+        "cannot view images",
+        "cannot view the image",
+        "can't view images",
+        "can't view the image",
+        "cannot see images",
+        "cannot see the image",
+        "can't see images",
+        "can't see the image",
+        "unable to view images",
+        "unable to view the image",
+        "unable to see images",
+        "unable to see the image",
         "cannot process image",
-        "i don't see",
-        "i do not see",
-        "no image",
-        "image is not",
-        "not visible",
-        "cannot display",
-        "cannot access",
-        "no access to",
-        "无法查看",
-        "看不到",
-        "无法看到",
+        "cannot process images",
+        "don't have access to images",
+        "do not have access to images",
+        "don't have access to the image",
+        "do not have access to the image",
+        "no image was provided",
+        "no image provided",
+        "no image attached",
+        "didn't receive an image",
+        "did not receive an image",
+        "image was not provided",
+        "image is not provided",
+        "image is not attached",
+        "as a text-only",
+        "无法查看图片",
+        "无法查看图像",
+        "看不到图片",
+        "看不到图像",
+        "无法看到图片",
+        "无法看到图像",
         "无法识别图片",
+        "无法识别图像",
         "没有权限加载",
-        "无法直接查看",
-        "无法解析",
+        "无法直接查看图片",
+        "无法直接查看图像",
+        "无法解析图片",
+        "无法解析图像",
+        "未提供图片",
+        "没有提供图片",
+        "未收到图片",
+        "没有收到图片",
     ];
-    MARKERS.iter().any(|m| lower.contains(m))
+    if EXPLICIT_MARKERS.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+
+    if trimmed.chars().count() <= 160 {
+        const IMAGE_NOUNS: &[&str] = &["image", "photo", "picture", "图片", "图像", "照片"];
+        const REFUSAL_VERBS: &[&str] = &[
+            "cannot view",
+            "can't view",
+            "unable to view",
+            "cannot display",
+            "cannot access",
+            "no access to",
+            "无法查看",
+            "无法直接查看",
+        ];
+        return IMAGE_NOUNS.iter().any(|n| lower.contains(n))
+            && REFUSAL_VERBS.iter().any(|v| lower.contains(v));
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -2489,6 +2595,47 @@ mod candidate_tests {
             !tool.health.read().await.is_blocked("vlm-retry"),
             "recovered candidate must stay unblocked"
         );
+    }
+
+    #[test]
+    fn looks_like_vision_failure_ignores_legitimate_visual_observations() {
+        assert!(!looks_like_vision_failure(
+            "In Image 1 the person is by the door; in Image 2 the person is not visible."
+        ));
+        assert!(!looks_like_vision_failure(
+            "I don't see smoke or flames in either frame."
+        ));
+        assert!(!looks_like_vision_failure(
+            "画面太暗看不到车牌，但能看到一辆白色货车停在门口。"
+        ));
+        assert!(looks_like_vision_failure("Sorry, I cannot see the image."));
+        assert!(looks_like_vision_failure(
+            "作为纯文本模型，我无法查看图片。"
+        ));
+        assert!(looks_like_vision_failure(
+            "Unable to view this photo because no image was provided."
+        ));
+    }
+
+    #[test]
+    fn extract_detected_boxes_full_frame_corner_and_xywh_in_0_to_1() {
+        let corner_full = extract_detected_boxes(
+            r#"{"boxes":[{"label":"full","x1":0.0,"y1":0.0,"x2":1.0,"y2":1.0}]}"#,
+            1000,
+            800,
+        );
+        assert_eq!(corner_full.len(), 1);
+        assert_eq!(corner_full[0]["width"], serde_json::json!(1000));
+        assert_eq!(corner_full[0]["height"], serde_json::json!(800));
+
+        let xywh_full = extract_detected_boxes(
+            r#"{"boxes":[{"label":"full_xywh","x":0,"y":0,"width":1,"height":1}]}"#,
+            1000,
+            800,
+        );
+        assert_eq!(xywh_full.len(), 1);
+        assert_eq!(xywh_full[0]["width"], serde_json::json!(1000));
+        assert_eq!(xywh_full[0]["height"], serde_json::json!(800));
     }
 
     #[test]

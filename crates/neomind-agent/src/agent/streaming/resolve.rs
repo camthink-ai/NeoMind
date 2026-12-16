@@ -79,10 +79,17 @@ fn resolve_cached_arguments_inner(
                     if IMAGE_ARG_NAMES.contains(&k.as_str())
                         && let serde_json::Value::String(ref s) = resolved_val
                     {
-                        // Pass through valid HTTP(S) URLs and explicit file/env references
+                        // Pass through valid HTTP(S) URLs, genuine inline data URIs,
+                        // and explicit file/env references (while still replacing tiny/truncated placeholders).
                         let explicit_reference = v.as_str().is_some_and(|original| {
                             let trimmed = original.trim();
+                            let is_genuine_data_uri = trimmed.starts_with("data:image/")
+                                && trimmed.contains(";base64,")
+                                && trimmed.len() >= 128
+                                && !trimmed.contains("...")
+                                && !trimmed.contains("<base64");
                             normalize_cached_ref(trimmed).is_some()
+                                || is_genuine_data_uri
                                 || trimmed.starts_with("http://")
                                 || trimmed.starts_with("https://")
                                 || trimmed.starts_with('/')
@@ -833,5 +840,31 @@ mod tests {
             serde_json::json!("/api/images/cam1/1.jpg")
         );
         assert_eq!(resolved_str["images"][1], serde_json::json!(cam2_data));
+    }
+
+    #[test]
+    fn resolve_cached_arguments_keeps_genuine_data_uri_in_images_and_replaces_truncated() {
+        let mut cache = LargeDataCache::new();
+        cache.store_user_image("user_upload", "data:image/png;base64,USER_CACHED_LATEST");
+
+        let genuine = format!("data:image/png;base64,{}", "B".repeat(160));
+        let args = serde_json::json!({
+            "images": [
+                {"image": genuine, "label": "Inline"},
+                {"image": "data:image/png;base64,...", "label": "Truncated"},
+                {"image": "data:image/png;base64,<base64>", "label": "Placeholder"}
+            ],
+            "prompt": "Compare"
+        });
+        let resolved = resolve_cached_arguments(&args, &cache, "vision");
+        assert_eq!(resolved["images"][0]["image"], serde_json::json!(genuine));
+        assert_eq!(
+            resolved["images"][1]["image"],
+            serde_json::json!("data:image/png;base64,USER_CACHED_LATEST")
+        );
+        assert_eq!(
+            resolved["images"][2]["image"],
+            serde_json::json!("data:image/png;base64,USER_CACHED_LATEST")
+        );
     }
 }
