@@ -1618,21 +1618,36 @@ html {
   font-variant-numeric: tabular-nums;
 }
 
-/* Chat is a fullscreen surface: the bottom navigation capsule is not
-   rendered there, so the composer rests directly above the safe-area edge. */
+/* Chat is a fullscreen surface: the floating composer dock hovers over the
+   bottom edge of the message viewport on both desktop and mobile with a
+   feathered translucent blur so scrolling messages soften smoothly underneath. */
+.chat-composer-dock {
+  isolation: isolate;
+}
+
+.chat-composer-dock::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  -webkit-mask-image: linear-gradient(to top, black 0%, black 52%, transparent 100%);
+  mask-image: linear-gradient(to top, black 0%, black 52%, transparent 100%);
+  background-image: linear-gradient(
+    to top,
+    var(--background) 0%,
+    color-mix(in srgb, var(--background) 90%, transparent) 46%,
+    color-mix(in srgb, var(--background) 48%, transparent) 78%,
+    transparent 100%
+  );
+}
+
 @media (max-width: 767px) {
   .chat-composer-dock {
-    /* Compact bottom pad + short fade. Keep the dock tight to the composer —
-       tall blur bands overflow and hurt the blend more than they help. */
     padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
     overflow: visible;
-    background-image: linear-gradient(
-      to top,
-      var(--background) 0%,
-      var(--background) 55%,
-      color-mix(in srgb, var(--background) 82%, transparent) 82%,
-      transparent 100%
-    );
   }
 
   /* Soft keyboard already owns the lower inset. Drop safe-area + the large

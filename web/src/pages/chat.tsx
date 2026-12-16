@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, useMemo } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { useParams, useNavigate, useSearchParams } from "react-router-dom"
 import { shallow } from "zustand/shallow"
@@ -366,6 +366,32 @@ export function ChatPage() {
     />
   )
 
+  const chatColumnRef = useRef<HTMLDivElement>(null)
+  const composerDockRef = useRef<HTMLDivElement>(null)
+  const showComposerDock = !isWelcomeMode && !noLlmContent
+
+  useLayoutEffect(() => {
+    const col = chatColumnRef.current
+    if (!col) return
+    if (!showComposerDock) {
+      col.style.setProperty("--chat-dock-height", "0px")
+      return
+    }
+    const dock = composerDockRef.current
+    if (!dock) return
+    const syncDockHeight = () => {
+      const h = Math.ceil(dock.getBoundingClientRect().height)
+      col.style.setProperty("--chat-dock-height", `${h}px`)
+    }
+    syncDockHeight()
+    if (typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(syncDockHeight)
+    ro.observe(dock)
+    return () => {
+      ro.disconnect()
+    }
+  }, [showComposerDock])
+
   return (
     <>
       <div
@@ -389,7 +415,10 @@ export function ChatPage() {
           pageSidebarSlot={pageSidebarSlot}
         />
 
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          ref={chatColumnRef}
+          className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
           {!isDesktop && (
             <ChatMobileHeader
               sidebarOpen={sidebarOpen}
@@ -444,14 +473,12 @@ export function ChatPage() {
             onScrollToBottom={scrollToBottom}
           />
 
-          {!isWelcomeMode && !noLlmContent && (
+          {showComposerDock && (
             <div
-              className={cn(
-                "chat-composer-dock overflow-visible border-0 px-4 pt-3 sm:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:pt-3",
-                isDesktop ? "relative shrink-0" : "absolute inset-x-0 bottom-0 z-20",
-              )}
+              ref={composerDockRef}
+              className="chat-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-20 overflow-visible border-0 px-4 pt-6 sm:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:pt-7"
             >
-              <div className="max-w-3xl mx-auto">
+              <div className="max-w-3xl mx-auto pointer-events-auto">
                 {(connectionState.status === "error" || connectionState.status === "disconnected") && (
                   <div className="flex justify-center mb-2">
                     <ConnectionStatus

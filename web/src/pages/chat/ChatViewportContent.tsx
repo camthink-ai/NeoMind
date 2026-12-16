@@ -138,8 +138,8 @@ export function ChatViewportContent({
           className={cn(
             "min-h-0 flex-1 overflow-y-auto px-4 py-2 sm:py-4",
             isDesktop
-              ? "pt-12"
-              : "pt-[calc(4rem+env(safe-area-inset-top,0px)+var(--titlebar-inset,0px)+0.5rem)] pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))]",
+              ? "pt-12 pb-[calc(var(--chat-dock-height,7.5rem)+0.75rem)]"
+              : "pt-[calc(4rem+env(safe-area-inset-top,0px)+var(--titlebar-inset,0px)+0.5rem)] pb-[calc(var(--chat-dock-height,5.5rem)+0.5rem)]",
           )}
         >
           <div className="max-w-3xl mx-auto space-y-4 sm:space-y-6">
@@ -179,10 +179,10 @@ export function ChatViewportContent({
             ref={scrollContainerRef}
             onScroll={onScroll}
             className={cn(
-              "touch-scroll h-full overflow-y-auto px-4 pb-2 sm:pb-4",
+              "touch-scroll h-full overflow-y-auto px-4",
               isDesktop
-                ? "pt-6 md:pt-20"
-                : "pt-[calc(4rem+env(safe-area-inset-top,0px)+var(--titlebar-inset,0px)+0.5rem)] pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))]",
+                ? "pt-6 md:pt-20 pb-[calc(var(--chat-dock-height,7.5rem)+0.75rem)]"
+                : "pt-[calc(4rem+env(safe-area-inset-top,0px)+var(--titlebar-inset,0px)+0.5rem)] pb-[calc(var(--chat-dock-height,5.5rem)+0.5rem)]",
             )}
             onClick={(e) => {
               if (isInteractiveTarget(e.target)) return
@@ -219,7 +219,11 @@ export function ChatViewportContent({
             visible={showScrollPill}
             hasNewContent={isStreaming}
             onClick={onScrollToBottom}
-            className={!isDesktop ? "bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))]" : undefined}
+            className={
+              isDesktop
+                ? "bottom-[calc(var(--chat-dock-height,7.5rem)+0.75rem)]"
+                : "bottom-[calc(var(--chat-dock-height,5.5rem)+0.5rem)]"
+            }
           />
         </div>
       ) : (
