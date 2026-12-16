@@ -120,11 +120,29 @@ pub(super) fn shell_arg(cmd: &mut std::process::Command, command: &str, _is_logi
     cmd.arg("/C").arg(command);
 }
 
-/// Set process group isolation (Unix only — prevents orphaned child processes).
+/// Isolate the child into a new session and process group (Unix only).
+///
+/// Uses `setsid()` rather than `process_group(0)` (`setpgid`) so the child gets
+/// BOTH a fresh PGID (`PGID == PID`, needed for `killpg`) AND no inherited
+/// controlling terminal (`/dev/tty`). Without `setsid()`, reading `/dev/tty`
+/// (e.g. `head /dev/tty`, `ssh`, `sudo`) triggers `SIGTTIN` in a background
+/// process group and hangs until the task TTL kills it.
 #[cfg(unix)]
 pub(super) fn set_process_group(cmd: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
-    cmd.process_group(0);
+    // SAFETY: Only async-signal-safe syscalls (`setsid` / `setpgid`) are called
+    // between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                // Fallback if the child is already a pgrp leader in an unusual harness.
+                if libc::setpgid(0, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
 }
 
 #[cfg(windows)]
@@ -151,7 +169,7 @@ pub(super) fn kill_process_by_pid(pid: Option<u32>) -> bool {
     let Some(pid) = pid else {
         return true;
     };
-    // PID of child is also the PGID since we used process_group(0)
+    // PID of child is also the PGID since we used setsid() (with setpgid fallback)
     unsafe {
         if libc::killpg(pid as i32, libc::SIGKILL) == 0 {
             return true;
@@ -219,7 +237,7 @@ pub(super) fn verify_orphaned_pgid_matches(pid: u32, expected_started_at_ms: i64
     if pid <= 1 || pid == std::process::id() || expected_started_at_ms <= 0 {
         return false;
     }
-    // Our children are spawned with `process_group(0)`, so PGID == PID.
+    // Our children are spawned via `setsid()` (with `setpgid(0, 0)` fallback), so PGID == PID.
     let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
     if pgid != pid as libc::pid_t {
         return false;
@@ -1274,4 +1292,44 @@ pub(super) fn is_targeted_parse_hint(hint: &str) -> bool {
         || hint.contains("does not take CLI `--params`")
         || hint.starts_with("Subcommand is `neomind system info`")
         || hint.starts_with("Notification channel commands live under")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn build_command_detaches_controlling_tty_and_isolates_process_group() {
+        let tool = ShellTool::new(ShellConfig::default());
+        let out = tool
+            .execute_command(
+                "head -n 1 /dev/tty 2>&1; echo done",
+                None,
+                Duration::from_secs(3),
+            )
+            .await
+            .expect("shell execution should succeed");
+        assert!(
+            !out.timed_out,
+            "reading /dev/tty must not hang via SIGTTIN when controlling TTY is detached: stdout={:?} stderr={:?}",
+            out.stdout, out.stderr
+        );
+        assert!(
+            out.stdout.contains("done"),
+            "command should continue past detached /dev/tty failure: stdout={:?}",
+            out.stdout
+        );
+
+        let cmd = ShellTool::build_command("sleep 10");
+        let mut child = tokio::process::Command::from(cmd)
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id().expect("child pid") as libc::pid_t;
+        let pgid = unsafe { libc::getpgid(pid) };
+        let sid = unsafe { libc::getsid(pid) };
+        assert_eq!(pgid, pid, "child must lead its own process group");
+        assert_eq!(sid, pid, "child must lead its own detached session");
+        assert!(kill_process_by_pid(Some(pid as u32)));
+        let _ = child.wait().await;
+    }
 }

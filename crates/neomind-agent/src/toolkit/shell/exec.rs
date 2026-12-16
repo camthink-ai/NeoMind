@@ -636,6 +636,7 @@ impl ShellTool {
                     }
                 } else if status.code() == Some(0)
                     && stderr.is_empty()
+                    && command.contains('|')
                     && let Some(hint) = subprocess_split_path_hint(command, &stdout)
                 {
                     stdout.push_str(hint);

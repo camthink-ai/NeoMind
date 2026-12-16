@@ -969,7 +969,7 @@ impl AgentMessage {
                 // function-call syntax inside assistant replies.
                 if let Some(ref tool_calls) = self.tool_calls
                     && !tool_calls.is_empty()
-                    && content.is_empty()
+                    && content.trim().is_empty()
                 {
                     let summaries: Vec<String> = tool_calls
                         .iter()
@@ -1241,14 +1241,29 @@ pub fn agent_messages_to_core(messages: &[AgentMessage]) -> Vec<Message> {
             continue;
         };
         let call_id = msg.tool_call_id.as_deref().unwrap_or("");
+        let resolved_tool = crate::tools::resolve_tool_name(tool_name);
         let matched = (!call_id.is_empty())
             .then(|| calls.iter().find(|tc| tc.id == call_id))
             .flatten()
-            .or_else(|| calls.get(tool_pos_rev));
+            .or_else(|| {
+                calls
+                    .get(tool_pos_rev)
+                    .filter(|tc| crate::tools::resolve_tool_name(&tc.name) == resolved_tool)
+            });
         let Some(tc) = matched else {
             continue;
         };
-        let summary = summarize_tool_args(&tc.name, &tc.arguments);
+        let header_wrapper_chars = format!("[Tool: {tool_name} returned] ()").chars().count();
+        // Keep the full header line <= 190 chars so `history_select::TOOL_HEADER_MAX_CHARS` (200)
+        // never drops it as overlong and strips tools.
+        let max_summary_chars = 189usize.saturating_sub(header_wrapper_chars);
+        if max_summary_chars < 4 {
+            continue;
+        }
+        let summary = compact_inline_preview(
+            &summarize_tool_args(&tc.name, &tc.arguments),
+            max_summary_chars,
+        );
         if summary.is_empty() || summary == "?" {
             continue;
         }
@@ -1310,8 +1325,11 @@ fn compact_inline_preview(s: &str, max_chars: usize) -> String {
 pub fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
     let obj = match args.as_object() {
         Some(o) => o,
-        None => return args.to_string().chars().take(80).collect(),
+        None => return compact_inline_preview(&args.to_string(), 80),
     };
+    if obj.get("_compacted_args").and_then(|v| v.as_bool()) == Some(true) {
+        return "?".to_string();
+    }
 
     // Extract the action field if present
     let action = obj.get("action").and_then(|v| v.as_str()).unwrap_or("");
@@ -1322,24 +1340,34 @@ pub fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
             .map(|p| compact_inline_preview(p, 120))
             .unwrap_or_else(|| "?".to_string())
     };
+    let canonical_tool = crate::tools::resolve_tool_name(tool_name);
 
-    match tool_name {
+    match canonical_tool.as_str() {
         "device" => match action {
             "list" => "list".to_string(),
             "get" | "query" | "history" => {
-                let device_id = obj.get("device_id").and_then(|v| v.as_str()).unwrap_or("?");
-                let metric = obj.get("metric").and_then(|v| v.as_str()).unwrap_or("");
+                let device_id = obj
+                    .get("device_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| compact_inline_preview(s, 40))
+                    .unwrap_or_else(|| "?".to_string());
+                let metric = obj
+                    .get("metric")
+                    .and_then(|v| v.as_str())
+                    .map(|s| compact_inline_preview(s, 40))
+                    .unwrap_or_default();
+                let act = compact_inline_preview(action, 20);
                 if metric.is_empty() {
-                    format!("{} {}", action, device_id)
+                    format!("{} {}", act, device_id)
                 } else {
-                    format!("{} {}/{}", action, device_id, metric)
+                    format!("{} {}/{}", act, device_id, metric)
                 }
             }
-            _ => action.to_string(),
+            _ => compact_inline_preview(action, 40),
         },
         "agent" => match action {
             "list" => "list".to_string(),
-            _ => action.to_string(),
+            _ => compact_inline_preview(action, 40),
         },
         "shell" => {
             if let Some(cmd) = obj.get("command").and_then(|v| v.as_str()) {
@@ -1427,10 +1455,10 @@ pub fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
             }
         }
         _ => {
-            // Generic: show action + up to 2 key params
+            // Generic: show action + up to 2 key params (newline-sanitized).
             let mut parts = vec![];
             if !action.is_empty() {
-                parts.push(action.to_string());
+                parts.push(compact_inline_preview(action, 20));
             }
             for (k, v) in obj.iter() {
                 if k == "action" {
@@ -1440,7 +1468,7 @@ pub fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
                     break;
                 }
                 if let Some(s) = v.as_str() {
-                    parts.push(format!("{}={}", k, s.chars().take(20).collect::<String>()));
+                    parts.push(format!("{}={}", k, compact_inline_preview(s, 20)));
                 }
             }
             if parts.is_empty() {
@@ -6182,6 +6210,90 @@ mod image_reference_tests {
                 })
             ),
             "path: scan.py, query: get_local_ip"
+        );
+
+        // Long file_read / skill arguments must keep the full header line <= 190 chars
+        // and collapse multiline generic arguments onto one line.
+        let long_path = format!("/tmp/{}.py", "a".repeat(140));
+        let long_query = "x".repeat(60);
+        let long_narrated = AgentMessage::assistant_with_tools(
+            "Reading the long file path.",
+            vec![
+                ToolCall {
+                    id: "".to_string(),
+                    name: "file_read".to_string(),
+                    arguments: serde_json::json!({"path": long_path, "query": long_query}),
+                    result: None,
+                    round: Some(1),
+                },
+                ToolCall {
+                    id: "".to_string(),
+                    name: "vision".to_string(),
+                    arguments: serde_json::json!({"prompt": "Line 1\nLine 2\nLine 3"}),
+                    result: None,
+                    round: Some(1),
+                },
+            ],
+        );
+        let r_read = AgentMessage::tool_result("file_read", r#"{"content":"ok"}"#);
+        let r_vision = AgentMessage::tool_result("vision", r#"{"analysis":"ok"}"#);
+        let mismatched_read = AgentMessage::tool_result("shell", r#"{"exit_code":0}"#);
+        let batch_converted = agent_messages_to_core(&[long_narrated, r_read, r_vision]);
+        let long_hdr = match &batch_converted[1].content {
+            neomind_core::message::Content::Text(s) => s.lines().next().unwrap_or(""),
+            _ => panic!("expected text"),
+        };
+        assert!(
+            long_hdr.chars().count() <= 190,
+            "enriched tool header must stay <= 190 chars, got {}: {long_hdr}",
+            long_hdr.chars().count()
+        );
+        let vision_text = match &batch_converted[2].content {
+            neomind_core::message::Content::Text(s) => s.as_str(),
+            _ => panic!("expected text"),
+        };
+        assert_eq!(
+            vision_text,
+            "[Tool: vision returned] (prompt=Line 1 Line 2 Line 3)\n{\"analysis\":\"ok\"}"
+        );
+
+        // Positional fallback skips mismatched tool names; whitespace-only assistant skips enrichment.
+        let ws_assistant = AgentMessage::assistant_with_tools(
+            "  \n  ",
+            vec![ToolCall {
+                id: "".to_string(),
+                name: "file_read".to_string(),
+                arguments: serde_json::json!({"path": "a.py"}),
+                result: None,
+                round: Some(1),
+            }],
+        );
+        assert!(matches!(
+            &ws_assistant.to_core().content,
+            neomind_core::message::Content::Text(s) if s.starts_with("In a previous turn I called")
+        ));
+        let narrated_mismatch = AgentMessage::assistant_with_tools(
+            "Checking",
+            vec![ToolCall {
+                id: "".to_string(),
+                name: "file_read".to_string(),
+                arguments: serde_json::json!({"path": "a.py"}),
+                result: None,
+                round: Some(1),
+            }],
+        );
+        let mismatch_out = agent_messages_to_core(&[narrated_mismatch, mismatched_read]);
+        assert!(matches!(
+            &mismatch_out[1].content,
+            neomind_core::message::Content::Text(s) if s == "[Tool: shell returned]\n{\"exit_code\":0}"
+        ));
+        assert_eq!(
+            summarize_tool_args("bash", &serde_json::json!({"command": "echo ok"})),
+            "cmd: echo ok"
+        );
+        assert_eq!(
+            summarize_tool_args("file_write", &serde_json::json!({"_compacted_args": true})),
+            "?"
         );
     }
 }

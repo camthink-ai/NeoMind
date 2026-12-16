@@ -423,8 +423,8 @@ pub(super) fn run_tool_batch<'a>(
 
                 let unverified_edits_snapshot = rt.consecutive_unverified_image_edits;
                 let last_edited_snapshot = rt.last_turn_edited_url.clone();
-                let rewrite_streak_snapshot = rt.consecutive_same_file_write.clone();
-                let total_file_writes_snapshot = rt.total_file_writes_by_path.clone();
+                let mut batch_rewrite_streak = rt.consecutive_same_file_write.clone();
+                let mut batch_total_file_writes = rt.total_file_writes_by_path.clone();
                 let orig_source_snapshot = rt.internal_state
                     .read()
                     .await
@@ -460,8 +460,42 @@ pub(super) fn run_tool_batch<'a>(
                     let tg_bb = tg_bb_for_tools.clone();
                     let tg_user_msg = tg_user_msg_for_tools.clone();
                     let last_edited_for_cap = last_edited_snapshot.clone();
-                    let rewrite_streak_for_cap = rewrite_streak_snapshot.clone();
-                    let total_file_writes_for_cap = total_file_writes_snapshot.clone();
+                    let rewrite_streak_for_cap = batch_rewrite_streak.clone();
+                    let total_file_writes_for_cap = batch_total_file_writes.clone();
+                    let resolved_item_name = crate::tools::resolve_tool_name(&name);
+                    if cached_read.is_none() {
+                        if matches!(resolved_item_name.as_str(), "shell" | "file_edit") {
+                            batch_rewrite_streak = None;
+                        } else if resolved_item_name == "file_write"
+                            && let Some(raw_path) = arguments
+                                .get("path")
+                                .or_else(|| arguments.get("file_path"))
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        {
+                            let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
+                            let consec_blocked = batch_rewrite_streak.as_ref().is_some_and(|(k, s)| {
+                                k == &norm_key
+                                    && *s >= super::loop_guards::MAX_CONSECUTIVE_UNVERIFIED_FILE_WRITES
+                            });
+                            let total_blocked = batch_total_file_writes
+                                .get(&norm_key)
+                                .copied()
+                                .unwrap_or(0)
+                                >= super::loop_guards::MAX_TOTAL_FULL_FILE_WRITES_PER_PATH;
+                            if !consec_blocked && !total_blocked {
+                                let next_streak = match &batch_rewrite_streak {
+                                    Some((prev_key, prev_streak)) if prev_key == &norm_key => {
+                                        prev_streak + 1
+                                    }
+                                    _ => 1,
+                                };
+                                batch_rewrite_streak = Some((norm_key.clone(), next_streak));
+                                *batch_total_file_writes.entry(norm_key).or_insert(0) += 1;
+                            }
+                        }
+                    }
                     let orig_source_for_cap = orig_source_snapshot.clone();
                     let live_tx_item = live_tx.clone();
 

@@ -361,7 +361,9 @@ pub(super) fn run_round_prep<'a>(
                                             yield PhaseItem::Event(AgentEvent::content(cleaned.clone()));
                                         }
                                     }
-                                    if !cleaned.trim().is_empty() {
+                                    if !cleaned.trim().is_empty()
+                                        && !crate::agent::tool_parser::contains_pseudo_tool_call_leak(&cleaned)
+                                    {
                                         let mut state = rt.internal_state.write().await;
                                         state.register_response(&cleaned);
                                         state.push_message(AgentMessage::assistant(&cleaned));

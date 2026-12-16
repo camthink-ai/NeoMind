@@ -461,12 +461,31 @@ pub(super) const MAX_TOTAL_FULL_FILE_WRITES_PER_PATH: usize = 4;
 pub(super) const TOTAL_FILE_REWRITE_BLOCK_PREFIX: &str = "Blocked full-file rewrite";
 
 pub(super) fn normalize_file_write_key(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(path)
-        .trim()
-        .to_ascii_lowercase()
+    let mut s = path.trim().replace('\\', "/");
+    while s.contains("//") {
+        s = s.replace("//", "/");
+    }
+    let data_dir = neomind_core::paths::data_dir();
+    let mut prefixes = Vec::with_capacity(2);
+    prefixes.push(data_dir.to_string_lossy().replace('\\', "/"));
+    if let Ok(canon) = std::fs::canonicalize(&data_dir) {
+        prefixes.push(canon.to_string_lossy().replace('\\', "/"));
+    }
+    for prefix in prefixes {
+        let trimmed_prefix = prefix.trim_end_matches('/');
+        if trimmed_prefix.is_empty() {
+            continue;
+        }
+        let with_slash = format!("{trimmed_prefix}/");
+        if let Some(rest) = s.strip_prefix(&with_slash) {
+            s = rest.to_string();
+            break;
+        }
+    }
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    s.to_ascii_lowercase()
 }
 
 pub(super) fn file_rewrite_block_message(path: &str, prior_streak: usize) -> String {
@@ -590,9 +609,23 @@ mod tests {
 
     #[test]
     fn file_rewrite_block_helpers_normalize_and_format_english_guidance() {
+        let data_joined = neomind_core::paths::data_dir().join("Network_Scan.py");
         assert_eq!(
-            normalize_file_write_key("  /Users/dev/Data/Network_Scan.py  "),
+            normalize_file_write_key("  ./Network_Scan.py  "),
             "network_scan.py"
+        );
+        assert_eq!(
+            normalize_file_write_key(&data_joined.to_string_lossy()),
+            "network_scan.py"
+        );
+        // Distinct directories sharing a basename must NOT collide.
+        assert_ne!(
+            normalize_file_write_key("pkg_a/__init__.py"),
+            normalize_file_write_key("pkg_b/__init__.py")
+        );
+        assert_eq!(
+            normalize_file_write_key("src/pkg_a//mod.rs"),
+            "src/pkg_a/mod.rs"
         );
         let msg = file_rewrite_block_message("/tmp/network_scan.py", 2);
         assert!(msg.starts_with(FILE_REWRITE_BLOCK_PREFIX), "{msg}");

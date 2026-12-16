@@ -209,7 +209,11 @@ pub(super) fn run_tool_loop_end<'a>(
                                 &cleaned_raw,
                             )
                         };
-                        if cleaned_final.trim().is_empty() {
+                        if cleaned_final.trim().is_empty()
+                            || crate::agent::tool_parser::contains_pseudo_tool_call_leak(
+                                &cleaned_final,
+                            )
+                        {
                             final_content = format_tool_results(&deduped_results);
                             tracing::info!(
                                 "Summary call produced empty content, using formatted tool results ({} chars)",

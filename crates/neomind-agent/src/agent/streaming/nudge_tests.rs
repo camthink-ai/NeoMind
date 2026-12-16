@@ -3603,3 +3603,186 @@ async fn interleaved_file_write_shell_loop_hits_turn_cap_and_summarizes_instead_
         "expected PostMutationSummary answer, got: {final_reply}"
     );
 }
+
+#[tokio::test]
+async fn distinct_dir_same_basename_scaffolding_and_recovered_rewrite_block_do_not_halt() {
+    use crate::toolkit::{Tool, ToolOutput};
+
+    struct CountingPathWrite {
+        writes: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl Tool for CountingPathWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "write stub"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": { "path": {"type": "string"}, "content": {"type": "string"} },
+                "required": ["path", "content"]
+            })
+        }
+        async fn execute(&self, args: serde_json::Value) -> crate::toolkit::Result<ToolOutput> {
+            self.writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(ToolOutput::success(serde_json::json!({
+                "path": args["path"],
+                "bytes_written": 10
+            })))
+        }
+    }
+
+    struct OkShell;
+    #[async_trait::async_trait]
+    impl Tool for OkShell {
+        fn name(&self) -> &str {
+            "shell"
+        }
+        fn description(&self) -> &str {
+            "shell stub"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": { "command": {"type": "string"} },
+                "required": ["command"]
+            })
+        }
+        async fn execute(&self, _args: serde_json::Value) -> crate::toolkit::Result<ToolOutput> {
+            Ok(ToolOutput::success(
+                serde_json::json!({"exit_code": 0, "stdout": "ok", "stderr": ""}),
+            ))
+        }
+    }
+
+    // 1) Multi-directory scaffolding with same basename (`a/mod.rs`..`d/mod.rs`) must succeed without blocking/halting.
+    let writes1 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rt1 = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "a/mod.rs", "content": "1"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "b/mod.rs", "content": "2"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "c/mod.rs", "content": "3"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "d/mod.rs", "content": "4"}),
+        ),
+        MockResponse::text("All four mod.rs files created cleanly."),
+    ]);
+    let (iface1, state1, _) = harness(&rt1);
+    let mut reg1 = ToolRegistry::new();
+    reg1.register(Arc::new(CountingPathWrite {
+        writes: writes1.clone(),
+    }));
+    let events1 = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface1,
+            state1.clone(),
+            Arc::new(reg1),
+            "Create four modules",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream1"),
+    )
+    .await;
+    assert_eq!(writes1.load(std::sync::atomic::Ordering::SeqCst), 4);
+    assert!(
+        !events1.iter().any(
+            |e| matches!(e, AgentEvent::ToolCallEnd { result, .. } if result.contains("Blocked"))
+        ),
+        "distinct directories with same basename must not be blocked: {events1:?}"
+    );
+    assert_eq!(
+        state1.read().await.memory.last().unwrap().content.as_ref(),
+        "All four mod.rs files created cleanly."
+    );
+
+    // 2) Recovering after 1 consecutive rewrite block on file_a must not cause a single
+    //    consecutive rewrite block on file_b later in the turn to halt the turn.
+    let writes2 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rt2 = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/file_a.py", "content": "1"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/file_a.py", "content": "2"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/file_a.py", "content": "3"}),
+        ), // consec block #1 on file_a
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({"command": "python3 /tmp/file_a.py"}),
+        ), // recovers cleanly
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/file_b.py", "content": "1"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/file_b.py", "content": "2"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/file_b.py", "content": "3"}),
+        ), // consec block #1 on file_b -> must NOT halt
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({"command": "python3 /tmp/file_b.py"}),
+        ),
+        MockResponse::text("Both scripts built and verified."),
+    ]);
+    let (iface2, state2, _) = harness(&rt2);
+    let mut reg2 = ToolRegistry::new();
+    reg2.register(Arc::new(CountingPathWrite {
+        writes: writes2.clone(),
+    }));
+    reg2.register(Arc::new(OkShell));
+    let events2 = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface2,
+            state2.clone(),
+            Arc::new(reg2),
+            "Build and test file_a and file_b",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream2"),
+    )
+    .await;
+    assert_eq!(writes2.load(std::sync::atomic::Ordering::SeqCst), 4);
+    assert!(
+        !events2.iter().any(|e| matches!(e, AgentEvent::Progress { message, .. } if message.contains("Repeated no-progress"))),
+        "recovered rewrite block on file_a must not poison file_b into halting: {events2:?}"
+    );
+    let final_reply = state2
+        .read()
+        .await
+        .memory
+        .last()
+        .unwrap()
+        .content
+        .to_string();
+    assert_eq!(final_reply, "Both scripts built and verified.");
+}

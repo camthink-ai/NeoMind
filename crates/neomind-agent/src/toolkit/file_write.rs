@@ -166,7 +166,8 @@ impl Tool for FileWriteTool {
         apply_shell_path_hint(self.validator.data_dir(), &resolved, &mut payload);
         if let Some(msg) = payload["message"].as_str() {
             payload["message"] = serde_json::Value::String(format!(
-                "{msg} File is saved; proceed directly to run/verify without calling file_read on what you just wrote."
+                "{}. File is saved; proceed directly to run/verify without calling file_read on what you just wrote.",
+                msg.trim_end_matches('.')
             ));
         }
         Ok(ToolOutput::success(payload))

@@ -670,7 +670,7 @@ fn extract_diagnostic_error(out: &crate::toolkit::tool::ToolOutput) -> String {
             .lines()
             .rev()
             .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with("[Hint:"))
+            .find(|l| !l.is_empty() && !l.starts_with("[Hint:") && !l.starts_with("[Note:"))
             .or_else(|| {
                 stderr_str
                     .lines()

@@ -741,16 +741,41 @@ pub(super) fn run_tool_commit<'a>(
                 }
                 let shell_ran_this_round = tool_calls_to_execute
                     .iter()
-                    .any(|tc| tc.name == "shell");
+                    .any(|tc| crate::tools::resolve_tool_name(&tc.name) == "shell");
                 for tc in &tool_calls_to_execute {
-                    if tc.name == "shell"
-                        && let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str()) {
-                            rt.recently_executed_commands.push_back(cmd.to_string());
-                            if rt.recently_executed_commands.len() > 20 {
-                                rt.recently_executed_commands.pop_front();
-                            }
+                    if crate::tools::resolve_tool_name(&tc.name) == "shell"
+                        && let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str())
+                    {
+                        rt.recently_executed_commands.push_back(cmd.to_string());
+                        if rt.recently_executed_commands.len() > 20 {
+                            rt.recently_executed_commands.pop_front();
                         }
+                    }
                 }
+                let looks_like_runnable_script = |path: &str| -> bool {
+                    let ext = std::path::Path::new(path.trim())
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase());
+                    matches!(
+                        ext.as_deref(),
+                        Some(
+                            "py" | "sh"
+                                | "bash"
+                                | "zsh"
+                                | "js"
+                                | "mjs"
+                                | "ts"
+                                | "rb"
+                                | "pl"
+                                | "rs"
+                                | "go"
+                                | "c"
+                                | "cc"
+                                | "cpp"
+                        ) | None
+                    )
+                };
                 if shell_ran_this_round {
                     rt.unverified_edited_file = None;
                     rt.unverified_edit_nudges = 0;
@@ -758,7 +783,7 @@ pub(super) fn run_tool_commit<'a>(
                         round_had_shell_failure && !round_had_shell_success;
                 } else if !round_edited_paths.is_empty()
                     && let Some(edited) = round_edited_paths.iter().find(|p| {
-                        rt.had_shell_failure_before_edit
+                        (rt.had_shell_failure_before_edit && looks_like_runnable_script(p))
                             || rt.recently_executed_commands
                                 .iter()
                                 .any(|cmd| shell_cmd_references_path(cmd, p))
@@ -807,27 +832,41 @@ pub(super) fn run_tool_commit<'a>(
                     let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
                     *rt.total_file_writes_by_path.entry(norm_key).or_insert(0) += 1;
                 }
-                let round_had_rewrite_block = tool_call_results.iter().any(|(n, msg)| {
+                let round_had_consec_rewrite_block = tool_call_results.iter().any(|(n, msg)| {
                     crate::tools::resolve_tool_name(n) == "file_write"
-                        && (msg.contains(super::loop_guards::FILE_REWRITE_BLOCK_PREFIX)
-                            || msg.contains(super::loop_guards::TOTAL_FILE_REWRITE_BLOCK_PREFIX))
+                        && msg.contains(super::loop_guards::FILE_REWRITE_BLOCK_PREFIX)
                 });
-                if round_had_rewrite_block {
+                let round_had_total_rewrite_block = tool_call_results.iter().any(|(n, msg)| {
+                    crate::tools::resolve_tool_name(n) == "file_write"
+                        && msg.contains(super::loop_guards::TOTAL_FILE_REWRITE_BLOCK_PREFIX)
+                });
+                let round_had_rewrite_block =
+                    round_had_consec_rewrite_block || round_had_total_rewrite_block;
+                if round_had_total_rewrite_block {
                     rt.total_file_rewrite_blocks = rt.total_file_rewrite_blocks.saturating_add(1);
                 }
                 let mut consecutive_rewrite_hint_injected = false;
                 if shell_ran_this_round || round_had_file_edit_success {
                     rt.consecutive_same_file_write = None;
                     rt.file_rewrite_blocks = 0;
-                } else if round_had_rewrite_block {
+                } else if round_had_consec_rewrite_block {
                     rt.file_rewrite_blocks = rt.file_rewrite_blocks.saturating_add(1);
                 } else if let Some(ref raw_path) = round_last_effective_file_write {
-                    let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
-                    let streak = match &rt.consecutive_same_file_write {
-                        Some((prev_key, prev_streak)) if prev_key == &norm_key => prev_streak + 1,
-                        _ => 1,
-                    };
-                    rt.consecutive_same_file_write = Some((norm_key, streak));
+                    for write_path in &round_effective_file_writes {
+                        let norm_key = super::loop_guards::normalize_file_write_key(write_path);
+                        let streak = match &rt.consecutive_same_file_write {
+                            Some((prev_key, prev_streak)) if prev_key == &norm_key => {
+                                prev_streak + 1
+                            }
+                            _ => 1,
+                        };
+                        rt.consecutive_same_file_write = Some((norm_key, streak));
+                    }
+                    let streak = rt
+                        .consecutive_same_file_write
+                        .as_ref()
+                        .map(|(_, s)| *s)
+                        .unwrap_or(1);
                     if let Some(hint) = file_rewrite_loop_hint(raw_path, streak)
                         && let Some(last_write) = tool_call_results
                             .iter_mut()

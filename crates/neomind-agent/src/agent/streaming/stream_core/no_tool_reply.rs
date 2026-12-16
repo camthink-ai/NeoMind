@@ -234,7 +234,13 @@ pub(super) fn run_no_tool_reply<'a>(
                         mut directive,
                         reason,
                     } => {
-                        if reason == "unverified_post_run_edit" {
+                        if reason == "unverified_post_run_edit"
+                            || (has_unverified_post_run_edit
+                                && tool_choice
+                                    == Some(neomind_core::llm::backend::ToolChoice::Named(
+                                        "shell".to_string(),
+                                    )))
+                        {
                             rt.unverified_edit_nudges += 1;
                             if let Some(ref edited_path) = rt.unverified_edited_file {
                                 directive = format!("[Unverified edit: {edited_path}] {directive}");
@@ -332,7 +338,13 @@ pub(super) fn run_no_tool_reply<'a>(
                             recovered_foreshadow_via_summary = true;
                             rt.stream_loop_aborted = false;
                             rt.incomplete_tool_json = false;
-                        } else if !rt.all_round_tool_results.is_empty() {
+                        } else if !rt.all_round_tool_results.is_empty()
+                            && !rt
+                                .safeguards
+                                .interrupt_signal
+                                .as_ref()
+                                .is_some_and(|rx| *rx.borrow())
+                        {
                             let deduped = deduplicate_tool_results(&rt.all_round_tool_results);
                             let formatted = format_tool_results(&deduped);
                             if !formatted.trim().is_empty() {
@@ -464,7 +476,11 @@ pub(super) fn run_no_tool_reply<'a>(
                                         &cleaned_raw,
                                     )
                                 };
-                                if cleaned_summary.trim().is_empty() {
+                                if cleaned_summary.trim().is_empty()
+                                    || crate::agent::tool_parser::contains_pseudo_tool_call_leak(
+                                        &cleaned_summary,
+                                    )
+                                {
                                     if needs_transient_reset || emitted_transient_reset {
                                         yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
                                     }
@@ -645,7 +661,12 @@ pub(super) fn run_no_tool_reply<'a>(
                     {
                         Ok((cleaned, retry_content)) => {
                             let needs_transient_reset = orig_len > 0 || rt.yielded_up_to > 0;
-                            if !cleaned.trim().is_empty() && !is_degenerate_final_output(&cleaned) {
+                            if !cleaned.trim().is_empty()
+                                && !is_degenerate_final_output(&cleaned)
+                                && !crate::agent::tool_parser::contains_pseudo_tool_call_leak(
+                                    &cleaned,
+                                )
+                            {
                                 if needs_transient_reset {
                                     yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
                                 }
@@ -658,7 +679,13 @@ pub(super) fn run_no_tool_reply<'a>(
                                     content_len = raw_response.len(),
                                     "Tool-free no-thinking recovery succeeded"
                                 );
-                            } else if !rt.all_round_tool_results.is_empty() {
+                            } else if !rt.all_round_tool_results.is_empty()
+                            && !rt
+                                .safeguards
+                                .interrupt_signal
+                                .as_ref()
+                                .is_some_and(|rx| *rx.borrow())
+                        {
                                 if needs_transient_reset {
                                     yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
                                 }

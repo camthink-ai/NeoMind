@@ -640,6 +640,15 @@ impl LlamaCppRuntime {
                                         name: tc.name.clone(),
                                         arguments: match &tc.arguments {
                                             serde_json::Value::String(s) => s.clone(),
+                                            serde_json::Value::Object(map)
+                                                if map.contains_key("_compacted_bytes")
+                                                    || map.contains_key("_compacted_lines") =>
+                                            {
+                                                let mut cleaned = map.clone();
+                                                cleaned.remove("_compacted_bytes");
+                                                cleaned.remove("_compacted_lines");
+                                                serde_json::Value::Object(cleaned).to_string()
+                                            }
                                             other => other.to_string(),
                                         },
                                     },
@@ -657,6 +666,7 @@ impl LlamaCppRuntime {
                             *text = stripped.to_string();
                         } else if text.starts_with(&enriched_prefix)
                             && let Some(nl) = text.find('\n')
+                            && text[..nl].ends_with(')')
                         {
                             *text = text[nl + 1..].to_string();
                         }
@@ -3502,13 +3512,33 @@ mod kv_cache_hit_telemetry_tests {
         assert_eq!(rk_api[3].tool_name.as_deref(), Some("shell"));
         assert!(matches!(&rk_api[3].content, ApiContent::Text(t) if t == "{\"devices\":[]}"));
 
-        // RKNN3 also strips enriched `[Tool: shell returned] (cmd: ...)` headers cleanly.
+        // RKNN3 also strips enriched `[Tool: shell returned] (cmd: ...)` headers cleanly,
+        // strips internal `_compacted_bytes` / `_compacted_lines`, and refuses to slice non-`)` lines.
         let mut enriched_tool =
             Message::user("[Tool: shell returned] (cmd: neomind device list)\n{\"devices\":[]}");
         enriched_tool.native_tool_role_name = Some("shell".to_string());
         let rk_enriched = rk_rt.messages_to_api(&[enriched_tool]);
         assert_eq!(rk_enriched[0].role, "tool");
         assert!(matches!(&rk_enriched[0].content, ApiContent::Text(t) if t == "{\"devices\":[]}"));
+
+        let mut compacted_assistant = Message::assistant("Done");
+        compacted_assistant.native_assistant_text = Some("Done".to_string());
+        compacted_assistant.tool_calls = Some(vec![neomind_core::message::MessageToolCall {
+            id: "c1".into(),
+            name: "file_write".into(),
+            arguments: serde_json::json!({
+                "path": "a.py",
+                "content": "x",
+                "_compacted_bytes": 100,
+                "_compacted_lines": 5
+            }),
+        }]);
+        let rk_compacted = rk_rt.messages_to_api(&[compacted_assistant]);
+        let c_args = &rk_compacted[0].tool_calls.as_ref().unwrap()[0]
+            .function
+            .arguments;
+        assert!(!c_args.contains("_compacted_bytes"));
+        assert!(!c_args.contains("_compacted_lines"));
 
         // Non-RK GGUF keeps legacy text-summary + User "[Tool: ...]" even if model name has "rk1828".
         let std_rt = LlamaCppRuntime::new(LlamaCppConfig::new("qwen3-rk1828-gguf"))

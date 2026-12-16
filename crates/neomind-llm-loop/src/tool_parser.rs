@@ -1076,11 +1076,46 @@ pub fn is_degenerate_final_output(content: &str) -> bool {
 /// instead of producing a genuine user-facing answer.
 pub fn contains_pseudo_tool_call_leak(content: &str) -> bool {
     content.lines().any(|line| {
-        let t = line.trim_start();
-        t.starts_with("[Called tools:")
-            || ((t.starts_with("[call]") || t.starts_with("[tool]"))
-                && t.contains('(')
-                && t.contains(')'))
+        let mut t = line.trim_start();
+        while let Some(bullet) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            t = bullet.trim_start();
+        }
+        let lower = t.to_ascii_lowercase();
+        if lower.starts_with("[called tools:") {
+            return true;
+        }
+        if !(lower.starts_with("[call]") || lower.starts_with("[tool]")) {
+            return false;
+        }
+        // Strip stacked `[call]` / `[tool]` markers and look for `tool_ident(`
+        // with no whitespace before `(` (avoiding false positives on prose like
+        // `[tool] python3 (3.11.4) ok` or `[call] timeout (30s)`).
+        let mut rest = t;
+        loop {
+            let trimmed = rest.trim_start();
+            let low = trimmed.to_ascii_lowercase();
+            if low.starts_with("[call]") || low.starts_with("[tool]") {
+                rest = &trimmed[6..];
+            } else {
+                rest = trimmed;
+                break;
+            }
+        }
+        let Some(open_idx) = rest.find('(') else {
+            return false;
+        };
+        if open_idx == 0 {
+            return false;
+        }
+        let ident = &rest[..open_idx];
+        if !ident
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return false;
+        }
+        let after_paren = &rest[open_idx + 1..];
+        after_paren.contains(')') || after_paren.contains('=')
     })
 }
 
@@ -1657,7 +1692,13 @@ mod string_aware_tests {
             "I'll diagnose the failure.\n[call] [tool] shell(command=\"ls -la\")"
         ));
         assert!(contains_pseudo_tool_call_leak(
+            "I'll check it now.\n- [CALL] shell(command=\"a\nb\")"
+        ));
+        assert!(contains_pseudo_tool_call_leak(
             "[Called tools: shell(cmd: ls)]"
+        ));
+        assert!(!contains_pseudo_tool_call_leak(
+            "[tool] python3 (3.11.4) ok\n[call] timeout (30s)"
         ));
         assert!(!contains_pseudo_tool_call_leak(
             "扫描已完成，共发现 3 台局域网设备（192.168.1.1）。"

@@ -488,13 +488,30 @@ fn looks_like_help_tool_observation(messages: &[AgentMessage], idx: usize) -> bo
         && (body.contains("Options:") || body.contains("Commands:") || body.contains("--help"))
 }
 
+fn parse_leading_json(body: &str) -> Option<serde_json::Value> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::Deserializer::from_str(trimmed)
+        .into_iter::<serde_json::Value>()
+        .next()
+        .and_then(Result::ok)
+}
+
 fn looks_like_failed_tool_observation(body: &str) -> bool {
+    let trimmed = body.trim_start();
+    if trimmed.starts_with("Tool execution failed:")
+        || (trimmed.starts_with(MASKED_OBSERVATION_PREFIX) && trimmed.contains(", failed,"))
+    {
+        return true;
+    }
     if crate::agent::history_select::tool_outcome_honesty(body)
         == crate::agent::history_select::ToolOutcomeHonesty::Failed
     {
         return true;
     }
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body.trim()) {
+    if let Some(v) = parse_leading_json(body) {
         if v.get("exit_code")
             .and_then(|c| c.as_i64())
             .is_some_and(|c| c != 0)
@@ -544,7 +561,7 @@ fn normalize_file_path_for_mask(path: &str) -> String {
 }
 
 fn extract_path_from_tool_body(body: &str) -> Option<String> {
-    let v = serde_json::from_str::<serde_json::Value>(body.trim()).ok()?;
+    let v = parse_leading_json(body)?;
     let raw = v
         .get("data")
         .and_then(|d| d.get("path").or_else(|| d.get("file_path")))
@@ -558,18 +575,27 @@ fn tool_body_is_effective_mutation(body: &str) -> bool {
     if looks_like_failed_tool_observation(body) {
         return false;
     }
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body.trim()) {
-        let identical = v
-            .get("data")
-            .and_then(|d| d.get("identical"))
-            .or_else(|| v.get("identical"))
-            .and_then(|b| b.as_bool())
-            == Some(true);
-        if identical {
-            return false;
-        }
+    let Some(v) = parse_leading_json(body) else {
+        // Fail closed on non-JSON / plain-text tool outputs or unrecognized stubs.
+        return false;
+    };
+    if v.get("success").and_then(|s| s.as_bool()) == Some(false) {
+        return false;
     }
-    true
+    if v.get("error").is_some_and(|e| !e.is_null())
+        || v.get("data")
+            .and_then(|d| d.get("error"))
+            .is_some_and(|e| !e.is_null())
+    {
+        return false;
+    }
+    let identical = v
+        .get("data")
+        .and_then(|d| d.get("identical"))
+        .or_else(|| v.get("identical"))
+        .and_then(|b| b.as_bool())
+        == Some(true);
+    !identical
 }
 
 fn find_paired_tool_result_idx(
@@ -577,6 +603,7 @@ fn find_paired_tool_result_idx(
     assistant_idx: usize,
     call_idx: usize,
     call_id: &str,
+    expected_tool: &str,
 ) -> Option<usize> {
     let mut tool_pos = 0usize;
     let mut positional_match = None;
@@ -590,7 +617,12 @@ fn find_paired_tool_result_idx(
         if !call_id.is_empty() && msg.tool_call_id.as_deref() == Some(call_id) {
             return Some(idx);
         }
-        if tool_pos == call_idx {
+        if tool_pos == call_idx
+            && msg
+                .tool_call_name
+                .as_deref()
+                .is_none_or(|n| crate::tools::resolve_tool_name(n) == expected_tool)
+        {
             positional_match = Some(idx);
         }
         tool_pos += 1;
@@ -603,13 +635,17 @@ fn find_paired_tool_result_idx(
 /// Records `_compacted_bytes` and `_compacted_lines` so `summarize_tool_args` keeps
 /// producing identical summaries for KV-cache stability while preventing stale code
 /// versions from bloating context or distorting `assistant_tokens`.
-pub(crate) fn compact_superseded_file_write_args(messages: &mut [AgentMessage]) -> usize {
+fn compact_superseded_file_write_args_from(
+    messages: &mut [AgentMessage],
+    start_idx: usize,
+) -> usize {
+    let start = start_idx.min(messages.len());
     let mut call_paths: std::collections::HashMap<(usize, usize), String> =
         std::collections::HashMap::new();
     let mut latest_file_op: std::collections::HashMap<String, (usize, usize)> =
         std::collections::HashMap::new();
 
-    for (msg_idx, msg) in messages.iter().enumerate() {
+    for (msg_idx, msg) in messages.iter().enumerate().skip(start) {
         if msg.role != "assistant" {
             continue;
         }
@@ -621,8 +657,14 @@ pub(crate) fn compact_superseded_file_write_args(messages: &mut [AgentMessage]) 
             if !matches!(real_name.as_str(), "file_write" | "file_edit") {
                 continue;
             }
-            let paired_idx = find_paired_tool_result_idx(messages, msg_idx, call_idx, &tc.id);
-            let effective = paired_idx.is_none_or(|t_idx| {
+            let paired_idx = find_paired_tool_result_idx(
+                messages,
+                msg_idx,
+                call_idx,
+                &tc.id,
+                real_name.as_str(),
+            );
+            let effective = paired_idx.is_some_and(|t_idx| {
                 tool_body_is_effective_mutation(messages[t_idx].content.as_ref())
             });
             let resolved_path = paired_idx
@@ -649,7 +691,7 @@ pub(crate) fn compact_superseded_file_write_args(messages: &mut [AgentMessage]) 
     }
 
     let mut compacted = 0usize;
-    for (msg_idx, msg) in messages.iter_mut().enumerate() {
+    for (msg_idx, msg) in messages.iter_mut().enumerate().skip(start) {
         if msg.role != "assistant" {
             continue;
         }
@@ -696,24 +738,34 @@ pub(crate) fn compact_superseded_file_write_args(messages: &mut [AgentMessage]) 
 
 /// Mask earlier `file_read` tool observations whose file was later overwritten
 /// by a successful non-identical `file_write` or `file_edit`.
-pub(crate) fn mask_superseded_file_reads(
+fn mask_superseded_file_reads_from(
     messages: &mut [AgentMessage],
+    start_idx: usize,
     cache: &mut LargeDataCache,
 ) -> usize {
+    let start = start_idx.min(messages.len());
     let mut latest_mutation_idx: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     let mut read_paths: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
 
-    for (msg_idx, msg) in messages.iter().enumerate() {
+    for (msg_idx, msg) in messages.iter().enumerate().skip(start) {
         if msg.role == "assistant"
             && let Some(calls) = msg.tool_calls.as_ref()
         {
             for (call_idx, tc) in calls.iter().enumerate() {
                 let real_name = crate::tools::resolve_tool_name(&tc.name);
-                let Some(t_idx) = find_paired_tool_result_idx(messages, msg_idx, call_idx, &tc.id)
-                else {
+                let Some(t_idx) = find_paired_tool_result_idx(
+                    messages,
+                    msg_idx,
+                    call_idx,
+                    &tc.id,
+                    real_name.as_str(),
+                ) else {
                     continue;
                 };
+                if t_idx < start {
+                    continue;
+                }
                 let body = messages[t_idx].content.as_ref();
                 let arg_path = tc
                     .arguments
@@ -723,7 +775,9 @@ pub(crate) fn mask_superseded_file_reads(
                     .map(normalize_file_path_for_mask)
                     .filter(|s| !s.is_empty());
                 if real_name == "file_read" {
-                    if let Some(p) = extract_path_from_tool_body(body).or(arg_path) {
+                    if !looks_like_failed_tool_observation(body)
+                        && let Some(p) = extract_path_from_tool_body(body).or(arg_path)
+                    {
                         read_paths.insert(t_idx, p);
                     }
                 } else if matches!(real_name.as_str(), "file_write" | "file_edit")
@@ -740,6 +794,7 @@ pub(crate) fn mask_superseded_file_reads(
             match msg.tool_call_name.as_deref() {
                 Some("file_read") => {
                     if !read_paths.contains_key(&msg_idx)
+                        && !looks_like_failed_tool_observation(msg.content.as_ref())
                         && let Some(p) = extract_path_from_tool_body(msg.content.as_ref())
                     {
                         read_paths.insert(msg_idx, p);
@@ -762,7 +817,7 @@ pub(crate) fn mask_superseded_file_reads(
     }
 
     let mut masked = 0usize;
-    for (idx, msg) in messages.iter_mut().enumerate() {
+    for (idx, msg) in messages.iter_mut().enumerate().skip(start) {
         if msg.role != "tool" || msg.tool_call_name.as_deref() != Some("file_read") {
             continue;
         }
@@ -1090,8 +1145,9 @@ pub(crate) fn apply_turn_observation_masking_with_opts(
         .map(|u| (u as usize).saturating_add(1))
         .unwrap_or(0)
         .min(messages.len());
-    compact_superseded_file_write_args(messages);
-    let stale_reads = mask_superseded_file_reads(messages, &mut state.large_data_cache);
+    compact_superseded_file_write_args_from(messages, unsummarized_start);
+    let stale_reads =
+        mask_superseded_file_reads_from(messages, unsummarized_start, &mut state.large_data_cache);
     let mut prior_folded = stale_reads;
     if let Some(prior_end_mem) = fold_prior_before_mem_idx {
         let local_prior_end = prior_end_mem.saturating_sub(drained).min(messages.len());
@@ -4643,6 +4699,123 @@ mod tests {
         assert_eq!(
             state.memory[3].tool_calls.as_ref().unwrap()[0].arguments["content"],
             serde_json::json!(old_code)
+        );
+    }
+
+    #[test]
+    fn context_masking_handles_loop_hint_suffix_and_blocks_plain_text_tool_errors() {
+        let mut state = AgentInternalState::new("s-ctx-test".to_string());
+        let old_code = "# v1\n".repeat(400);
+        let new_code = "# v2\n".repeat(400);
+        let blocked_code = "# v3 blocked\n".repeat(400);
+
+        let mut w1 = AgentMessage::assistant("write v1");
+        w1.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "".into(),
+            name: "file_write".into(),
+            arguments: serde_json::json!({"path": "scan.py", "content": old_code.clone()}),
+            result: None,
+            round: Some(1),
+        }]);
+        let mut r1 = AgentMessage::assistant("read v1");
+        r1.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "".into(),
+            name: "file_read".into(),
+            arguments: serde_json::json!({"path": "scan.py"}),
+            result: None,
+            round: Some(2),
+        }]);
+        let mut w2 = AgentMessage::assistant("write v2");
+        w2.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "".into(),
+            name: "file_write".into(),
+            arguments: serde_json::json!({"path": "scan.py", "content": new_code.clone()}),
+            result: None,
+            round: Some(3),
+        }]);
+        let mut w3_blocked = AgentMessage::assistant("write v3 blocked");
+        w3_blocked.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "".into(),
+            name: "file_write".into(),
+            arguments: serde_json::json!({"path": "scan.py", "content": blocked_code}),
+            result: None,
+            round: Some(4),
+        }]);
+
+        let shell_fail_with_hint = format!(
+            "{{\"exit_code\":1,\"stderr\":\"{}\"}}\n\nLOOP HINT: try another flag",
+            "err ".repeat(120)
+        );
+
+        let mut msgs = vec![
+            AgentMessage::user("turn 1"),
+            AgentMessage::assistant("run broken"),
+            AgentMessage::tool_result("shell", &shell_fail_with_hint),
+            AgentMessage::tool_result("file_read", "Tool execution failed: not found"),
+            AgentMessage::user("turn 2"),
+            w1,
+            AgentMessage::tool_result(
+                "file_write",
+                r#"{"path":"/abs/data/scan.py","bytes_written":2000}"#,
+            ),
+            r1,
+            AgentMessage::tool_result(
+                "file_read",
+                r#"{"path":"/abs/data/scan.py","content":"v1..."}"#,
+            ),
+            w2,
+            // Simulated trailing LOOP HINT appended onto file_write JSON:
+            AgentMessage::tool_result(
+                "file_write",
+                r#"{"path":"/abs/data/scan.py","bytes_written":2000}
+
+LOOP HINT: You have rewritten "scan.py" 2 times in a row."#,
+            ),
+            w3_blocked,
+            // Blocked plain-text ToolError must NOT be treated as an effective mutation!
+            AgentMessage::tool_result(
+                "file_write",
+                "Tool execution failed: Blocked consecutive full-file rewrite #3",
+            ),
+        ];
+
+        let folded = apply_turn_observation_masking_with_opts(
+            &mut msgs,
+            0,
+            None,
+            None,
+            100_000,
+            &mut state,
+            false,
+            None,
+            Some(4),
+        );
+        assert!(folded >= 2);
+        assert!(
+            msgs[2].content.starts_with(MASKED_OBSERVATION_PREFIX),
+            "prior failed shell with trailing LOOP HINT must fold: {}",
+            msgs[2].content
+        );
+        assert!(
+            msgs[3].content.starts_with("Tool execution failed:"),
+            "failed tiny file_read error must not be masked as overwritten: {}",
+            msgs[3].content
+        );
+        assert!(
+            msgs[5].tool_calls.as_ref().unwrap()[0].arguments["content"]
+                .as_str()
+                .unwrap()
+                .contains("superseded file_write content"),
+            "w1 must be compacted despite trailing LOOP HINT on w2"
+        );
+        assert!(
+            msgs[8].content.contains("stale — file was overwritten"),
+            "r1 must be masked against /abs/data/scan.py"
+        );
+        assert_eq!(
+            msgs[9].tool_calls.as_ref().unwrap()[0].arguments["content"].as_str(),
+            Some(new_code.as_str()),
+            "real w2 on disk must NOT be compacted by plain-text blocked w3"
         );
     }
 }

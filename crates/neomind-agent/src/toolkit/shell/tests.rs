@@ -4377,4 +4377,26 @@ mod p0_2_envelope_help_session_tests {
             "successful wrapped command should still include hint: {ok_stdout:?}"
         );
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn non_piped_success_stdout_is_never_polluted_with_split_path_hint() {
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10_000,
+        });
+        let res = tool
+            .execute(serde_json::json!({
+                "command": "printf '%s\\n' '/opt/demo/bin not found'; true /opt/demo/bin sub/arg"
+            }))
+            .await
+            .expect("command completes");
+        assert_eq!(res.data["exit_code"], 0);
+        let stdout = res.data["stdout"].as_str().unwrap_or("");
+        assert!(
+            !stdout.contains("unquoted path with SPACES"),
+            "non-piped exit 0 command must not have split-path hint appended to stdout: {stdout:?}"
+        );
+    }
 }
