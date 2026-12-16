@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
 use tauri::tray::TrayIconEvent;
-use tauri::{image::Image, AppHandle, Emitter, Listener, Manager};
+use tauri::{AppHandle, Emitter, Listener, Manager, image::Image};
 use tokio::runtime::Runtime;
 use tracing::info;
 
@@ -70,20 +70,19 @@ impl ServerState {
             }
 
             let is_finished = lock.lock().map(|g| *g).unwrap_or(false);
-            if is_finished {
-                if let Ok(mut guard) = self.server_thread.lock() {
-                    if let Some(handle) = guard.take() {
-                        let _ = handle.join();
-                    }
-                }
+            if is_finished
+                && let Ok(mut guard) = self.server_thread.lock()
+                && let Some(handle) = guard.take()
+            {
+                let _ = handle.join();
             }
         }
 
         // Safety net if the runtime was never moved into the server thread.
-        if let Ok(mut guard) = self.runtime.lock() {
-            if let Some(rt) = guard.take() {
-                rt.shutdown_timeout(std::time::Duration::from_secs(2));
-            }
+        if let Ok(mut guard) = self.runtime.lock()
+            && let Some(rt) = guard.take()
+        {
+            rt.shutdown_timeout(std::time::Duration::from_secs(2));
         }
     }
 }
@@ -129,17 +128,13 @@ fn cleanup_old_logs(log_dir: &std::path::Path) {
                 if !filename.starts_with("neomind.log") {
                     continue;
                 }
-                if let Some(date_str) = filename.strip_prefix("neomind.log.") {
-                    if let Ok(file_date) =
-                        chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
-                    {
-                        let file_datetime = file_date
-                            .and_time(chrono::NaiveTime::default())
-                            .and_utc();
-                        if (now - file_datetime).num_seconds() > max_age_secs {
-                            let _ = fs::remove_file(&path);
-                            removed += 1;
-                        }
+                if let Some(date_str) = filename.strip_prefix("neomind.log.")
+                    && let Ok(file_date) = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+                {
+                    let file_datetime = file_date.and_time(chrono::NaiveTime::default()).and_utc();
+                    if (now - file_datetime).num_seconds() > max_age_secs {
+                        let _ = fs::remove_file(&path);
+                        removed += 1;
                     }
                 }
             }
@@ -259,16 +254,17 @@ fn create_tray_menu(app: &tauri::App) -> Result<tauri::tray::TrayIcon, Box<dyn s
             // Only handle left-click events - right-click shows the context menu automatically
             TrayIconEvent::Click { button, .. } => {
                 // Only show window on left-click (right-click shows menu automatically)
-                if button == tauri::tray:: MouseButton::Left {
+                if button == tauri::tray::MouseButton::Left {
                     show_main_window(&app_handle_for_tray);
                 }
                 // Right-click is handled automatically by Tauri to show the menu
             }
-            TrayIconEvent::DoubleClick { button, .. } => {
-                // Only show window on left-double-click
-                if button == tauri::tray:: MouseButton::Left {
-                    show_main_window(&app_handle_for_tray);
-                }
+            // Only show window on left-double-click
+            TrayIconEvent::DoubleClick {
+                button: tauri::tray::MouseButton::Left,
+                ..
+            } => {
+                show_main_window(&app_handle_for_tray);
             }
             _ => {}
         })
@@ -317,9 +313,9 @@ fn start_axum_server(
     migrate_legacy_log_dir(&get_app_data_dir(app_handle), &log_dir);
     let file_appender = tracing_appender::rolling::daily(&log_dir, "neomind.log");
 
+    use tracing_subscriber::Layer;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
-    use tracing_subscriber::Layer;
 
     let stdout_layer = tracing_subscriber::fmt::layer()
         .with_target(false)
@@ -536,10 +532,10 @@ fn read_desktop_settings(app_handle: &AppHandle) -> DesktopSettings {
 
 fn write_desktop_settings(app_handle: &AppHandle, settings: &DesktopSettings) {
     let path = desktop_settings_path(app_handle);
-    if let Ok(json) = serde_json::to_string_pretty(settings) {
-        if let Err(e) = fs::write(&path, json) {
-            eprintln!("Failed to write desktop settings: {}", e);
-        }
+    if let Ok(json) = serde_json::to_string_pretty(settings)
+        && let Err(e) = fs::write(&path, json)
+    {
+        eprintln!("Failed to write desktop settings: {}", e);
     }
 }
 
@@ -570,10 +566,19 @@ fn apply_lan_binding(enabled: bool) {
     // NEOMIND_HOST alone loses to a config.toml in the working directory
     // (the app-data dir); NEOMIND_BIND_OVERRIDE is checked FIRST in
     // get_server_config so the toggle is actually authoritative.
-    env::set_var("NEOMIND_HOST", bind);
-    env::set_var("NEOMIND_BIND_OVERRIDE", bind);
-    env::set_var("NEOMIND_MQTT_BIND", bind);
-    info!(bind, lan = enabled, "LAN access policy applied to embedded server");
+    // NOTE: Tauri's async runtime / plugins are already initialized when `.setup()` runs;
+    // these session overrides are read later by the embedded server spawned after `setup_app`
+    // (follow-up: move before `Builder::default()` or pass through server config directly).
+    unsafe {
+        env::set_var("NEOMIND_HOST", bind);
+        env::set_var("NEOMIND_BIND_OVERRIDE", bind);
+        env::set_var("NEOMIND_MQTT_BIND", bind);
+    }
+    info!(
+        bind,
+        lan = enabled,
+        "LAN access policy applied to embedded server"
+    );
 }
 
 #[tauri::command]
@@ -662,7 +667,12 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // - Database files (redb) should still be in app data directory
     // - Use RUST_LOG or environment variables for debugging if needed
     // - Do NOT use ./data in development as it causes path inconsistencies
-    env::set_var("NEOMIND_DATA_DIR", &data_dir);
+    // NOTE: Tauri's async runtime / plugins are already initialized when `.setup()` runs;
+    // `NEOMIND_DATA_DIR` is read later when launching the embedded server after `setup_app`
+    // (follow-up: move before `Builder::default()` or pass through server config directly).
+    unsafe {
+        env::set_var("NEOMIND_DATA_DIR", &data_dir);
+    }
 
     // LAN access policy must be resolved BEFORE the embedded server starts
     // (it reads NEOMIND_HOST at boot). Upgrade compat: an install that has
@@ -777,19 +787,28 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         rt.block_on(async {
             for _ in 0..50 {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                if tokio::net::TcpStream::connect("127.0.0.1:9375").await.is_ok() {
-                    let _ = handle_for_ready.emit("backend-ready", serde_json::json!({
-                        "status": "ready",
-                        "port": 9375
-                    }));
+                if tokio::net::TcpStream::connect("127.0.0.1:9375")
+                    .await
+                    .is_ok()
+                {
+                    let _ = handle_for_ready.emit(
+                        "backend-ready",
+                        serde_json::json!({
+                            "status": "ready",
+                            "port": 9375
+                        }),
+                    );
                     return;
                 }
             }
             // Timeout — emit anyway so the frontend doesn't hang
-            let _ = handle_for_ready.emit("backend-ready", serde_json::json!({
-                "status": "timeout",
-                "port": 9375
-            }));
+            let _ = handle_for_ready.emit(
+                "backend-ready",
+                serde_json::json!({
+                    "status": "timeout",
+                    "port": 9375
+                }),
+            );
         });
     });
 
@@ -825,8 +844,15 @@ mod cli_dispatch {
     /// `neomind` alias made every agent shell call land here → GUI boot →
     /// single-instance swallow → exit 0 with NO output — a fake success.
     const GUI_OWNED: &[&str] = &[
-        "serve", "prompt", "chat", "list-models", "health", "logs",
-        "check-update", "upgrade", "uninstall",
+        "serve",
+        "prompt",
+        "chat",
+        "list-models",
+        "health",
+        "logs",
+        "check-update",
+        "upgrade",
+        "uninstall",
     ];
 
     pub fn maybe_run_cli(argv: Vec<String>) -> Option<i32> {

@@ -5,7 +5,8 @@ description = "NeoMind Edge AI Platform"
 authors = ["NeoMind Team"]
 license = "MIT"
 repository = "https://github.com/camthink-ai/NeoMind"
-edition = "2021"
+edition = "2024"
+rust-version = "1.91"
 
 [build-dependencies]
 tauri-build = { version = "2.5", features = [] }
