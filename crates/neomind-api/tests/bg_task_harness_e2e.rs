@@ -369,6 +369,210 @@ async fn full_ws_e2e_bg_task_misuse_dedupe_reconnect_and_auto_continue() {
     server_task.abort();
 }
 
+#[tokio::test]
+async fn ws_e2e_running_bg_task_waiting_reply_not_rewritten_by_post_mutation_summary() {
+    let work_dir = tempfile::tempdir().unwrap();
+    let script_path = work_dir.path().join("run_wait.sh");
+    let tm = Arc::new(SessionTaskManager::with_timeouts(
+        Duration::from_millis(150),
+        Duration::from_secs(10),
+    ));
+    let state = ServerState::new_for_testing_with_task_manager(Arc::clone(&tm)).await;
+
+    let mut reg = ToolRegistryBuilder::new().build();
+    reg.register(Arc::new(ShellTool::new(ShellConfig {
+        enabled: true,
+        timeout_secs: 10,
+        max_output_chars: 10000,
+    })));
+    reg.register(Arc::new(TaskTool::with_max_output_chars(10000)));
+    reg.register(Arc::new(FileWriteTool::new(work_dir.path().to_path_buf())));
+    state
+        .agents
+        .session_manager
+        .set_tool_registry(Arc::new(reg))
+        .await;
+
+    let (_user, jwt) = state
+        .auth
+        .user_state
+        .register("e2e_wait_admin", "password123", UserRole::Admin)
+        .await
+        .expect("register admin user");
+
+    let sid = state
+        .agents
+        .session_manager
+        .create_session()
+        .await
+        .expect("create session");
+    let agent = state
+        .agents
+        .session_manager
+        .get_session(&sid)
+        .await
+        .expect("get session");
+
+    let round1 = serde_json::json!([
+        {
+            "name": "file_write",
+            "arguments": {
+                "path": script_path.to_string_lossy(),
+                "content": "#!/bin/sh\nsleep 2.0\necho FINAL_OK\n"
+            }
+        }
+    ])
+    .to_string();
+    let round2 = serde_json::json!([
+        {
+            "name": "shell",
+            "arguments": {
+                "command": format!("sh '{}'", script_path.display()),
+                "timeout": 5
+            }
+        }
+    ])
+    .to_string();
+
+    // Step 3 uses narration words ("正在"/"我将"/"汇总") after file_write mutation;
+    // previously PostMutationSummary intercepted it and consumed Step 4 prematurely.
+    let waiting_reply = "脚本已写入，t1 正在后台运行，稍后我将为你汇总结果。".to_string();
+    let final_reply = "最终验证通过：FINAL_OK。".to_string();
+
+    let llm = Arc::new(E2eScriptedLlm::new(vec![
+        ScriptedStep {
+            wait_notify: None,
+            content: round1,
+            require_user_prompt_contains: None,
+        },
+        ScriptedStep {
+            wait_notify: None,
+            content: round2,
+            require_user_prompt_contains: None,
+        },
+        ScriptedStep {
+            wait_notify: None,
+            content: waiting_reply.clone(),
+            require_user_prompt_contains: None,
+        },
+        ScriptedStep {
+            wait_notify: None,
+            content: final_reply.clone(),
+            require_user_prompt_contains: Some("FINAL_OK".to_string()),
+        },
+    ]));
+    agent.set_custom_llm(llm).await;
+
+    spawn_background_task_coordinator(state.clone());
+
+    let app = neomind_api::server::create_router_with_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let ws_url = format!("ws://{addr}/api/chat?token={jwt}");
+    let (mut ws, _) = connect_async(&ws_url).await.expect("WS connect");
+
+    ws.send(WsMessage::Text(
+        serde_json::json!({
+            "message": "写一个脚本并运行，然后总结结果",
+            "sessionId": sid,
+            "clientRequestId": "req-e2e-wait-1"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let mut saw_waiting = false;
+    let mut saw_turn1_end = false;
+    let mut saw_auto_start = false;
+    let mut saw_final = false;
+    let mut saw_auto_end = false;
+    let mut saw_unexpected_transient = false;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    while !(saw_waiting && saw_turn1_end && saw_auto_start && saw_final && saw_auto_end) {
+        let frame = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .expect("WS timed out waiting for waiting reply & auto-continue")
+            .expect("WS stream closed unexpectedly")
+            .expect("WS read error");
+        if let WsMessage::Text(txt) = frame
+            && let Ok(val) = serde_json::from_str::<Value>(&txt)
+        {
+            if val.get("sessionId").and_then(|v| v.as_str()) != Some(sid.as_str()) {
+                continue;
+            }
+            match val.get("type").and_then(|v| v.as_str()) {
+                Some("intermediate_end")
+                    if !saw_auto_start && val.get("transient") == Some(&Value::Bool(true)) =>
+                {
+                    if saw_waiting {
+                        saw_unexpected_transient = true;
+                    }
+                }
+                Some("Content") => {
+                    let c = val["content"].as_str().unwrap_or("");
+                    if c.contains("t1 正在后台运行") {
+                        saw_waiting = true;
+                    }
+                    if c.contains("FINAL_OK") {
+                        assert!(
+                            saw_auto_start,
+                            "FINAL_OK reply must come from auto_continue, not Turn 1"
+                        );
+                        saw_final = true;
+                    }
+                }
+                Some("auto_continue_start") => {
+                    saw_auto_start = true;
+                }
+                Some("end") => {
+                    if !saw_auto_start {
+                        saw_turn1_end = true;
+                    } else if saw_final {
+                        saw_auto_end = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    assert!(
+        !saw_unexpected_transient,
+        "Turn 1 waiting reply must not be discarded by TransientIntermediateEnd / PostMutationSummary"
+    );
+
+    let http = reqwest::Client::new();
+    let history_resp: Value = http
+        .get(format!("http://{addr}/api/sessions/{sid}/history"))
+        .bearer_auth(&jwt)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let history_json = serde_json::to_string(&history_resp).unwrap();
+    assert!(
+        history_json.contains("t1 正在后台运行"),
+        "persisted history must retain Turn 1 waiting reply: {history_json}"
+    );
+    assert!(
+        history_json.contains("FINAL_OK"),
+        "persisted history must retain FINAL_OK auto-continue reply: {history_json}"
+    );
+
+    let _ = ws.close(None).await;
+    state.shutdown_token.cancel();
+    tm.stop_all().await;
+    server_task.abort();
+}
+
 fn build_live_llamacpp_runtime() -> Arc<dyn LlmRuntime> {
     let endpoint =
         std::env::var("LLAMACPP_ENDPOINT").unwrap_or_else(|_| "http://127.0.0.1:29375".to_string());

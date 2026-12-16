@@ -91,6 +91,7 @@ async fn process_stream_to_channel(
     mut stream: Pin<Box<dyn Stream<Item = AgentEvent> + Send>>,
     session_id: String,
     user_message: String,
+    is_auto_continue: bool,
     tx: mpsc::Sender<StreamEvent>,
     state: super::ServerState,
 ) {
@@ -108,7 +109,8 @@ async fn process_stream_to_channel(
     // P0.3: Create pending stream state for recovery with per-turn ownership nonce.
     let session_store = state.agents.session_manager.session_store();
     let stream_turn_id = uuid::Uuid::new_v4().to_string();
-    let mut pending_state = PendingStreamState::new(session_id.clone(), user_message);
+    let mut pending_state = PendingStreamState::new(session_id.clone(), user_message)
+        .with_auto_continue(is_auto_continue);
     pending_state.turn_id = Some(stream_turn_id.clone());
     if let Err(e) = session_store.save_pending_stream(&pending_state) {
         tracing::warn!(error = %e, "Failed to save initial pending stream state");
@@ -1175,8 +1177,9 @@ async fn process_stream_to_channel(
     }
 }
 
-/// Coalesce per-session idle auto-wake triggers over a 250ms window and
-/// headlessly resume the session when it is idle and has unconsumed completions.
+/// Coalesce per-session idle auto-wake triggers over a short settle window
+/// (250ms normally, or up to 1500ms in 250ms slices while sibling background
+/// tasks remain running) and headlessly resume the session when it is idle.
 fn schedule_idle_auto_wake(state: super::ServerState, session_id: String) {
     {
         let mut pending = state
@@ -1190,7 +1193,20 @@ fn schedule_idle_auto_wake(state: super::ServerState, session_id: String) {
     }
 
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        let task_manager = state.agents.session_manager.task_manager();
+        let has_sibling_running = !task_manager.list_running(&session_id).is_empty();
+        if has_sibling_running {
+            for _tick in 0..6 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if state.shutdown_token.is_cancelled()
+                    || task_manager.list_running(&session_id).is_empty()
+                {
+                    break;
+                }
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         {
             let mut pending = state
                 .agents
@@ -1241,7 +1257,8 @@ fn schedule_idle_auto_wake(state: super::ServerState, session_id: String) {
                     }
                 });
 
-                process_stream_to_channel(stream, session_id, String::new(), fwd_tx, state).await;
+                process_stream_to_channel(stream, session_id, String::new(), true, fwd_tx, state)
+                    .await;
             }
             Ok(None) => {}
             Err(e) => {
@@ -1925,11 +1942,9 @@ pub async fn get_pending_stream_handler(
         ));
     }
     let session_store = state.agents.session_manager.session_store();
-    let running_bg_tasks = state
-        .agents
-        .session_manager
-        .task_manager()
-        .list_running(&id);
+    let tm = state.agents.session_manager.task_manager();
+    let running_bg_tasks = tm.list_running(&id);
+    let auto_wake_suppressed = tm.is_auto_wake_suppressed(&id);
     let is_active = state.agents.session_manager.is_session_streaming(&id).await;
 
     match session_store
@@ -1945,7 +1960,8 @@ pub async fn get_pending_stream_handler(
             "isActive": is_active,
             "sessionId": id,
             "userMessage": pending.user_message,
-            "isAutoContinue": pending.user_message.is_empty(),
+            "isAutoContinue": pending.is_auto_continue,
+            "autoWakeSuppressed": auto_wake_suppressed,
             "content": pending.content,
             "thinking": pending.thinking,
             "toolCalls": pending.tool_calls.clone().unwrap_or_default(),
@@ -1960,6 +1976,7 @@ pub async fn get_pending_stream_handler(
             "hasPending": false,
             "isActive": is_active,
             "sessionId": id,
+            "autoWakeSuppressed": auto_wake_suppressed,
             "runningBackgroundTasks": running_bg_tasks,
         })))),
         Err(e) => Err(ErrorResponse::with_message(format!(
@@ -3181,6 +3198,7 @@ async fn handle_ws_socket(
                                         let cancel_msg = json!({
                                             "type": "cancelled",
                                             "sessionId": cancel_session_id,
+                                            "autoWakeSuppressed": true,
                                             "message": "Request cancelled by user"
                                         }).to_string();
                                         if socket.send(AxumMessage::Text(cancel_msg)).await.is_err() {
@@ -3516,6 +3534,7 @@ async fn handle_ws_socket(
                                                             stream,
                                                             task_session_id,
                                                             task_user_message,
+                                                            false,
                                                             task_tx,
                                                             task_state,
                                                         )
@@ -3707,6 +3726,7 @@ async fn handle_ws_socket(
                                                             stream,
                                                             task_session_id,
                                                             task_user_message,
+                                                            false,
                                                             task_tx,
                                                             task_state,
                                                         )
@@ -3996,6 +4016,7 @@ mod detached_delivery_tests {
             stream,
             "detached-delivery-test".to_string(),
             "hi".to_string(),
+            false,
             tx,
             state,
         )
@@ -4034,6 +4055,7 @@ mod detached_delivery_tests {
             stream,
             "detached-forward-test".to_string(),
             "hi".to_string(),
+            false,
             tx,
             state.clone(),
         )
@@ -4074,6 +4096,7 @@ mod detached_delivery_tests {
             attached_stream,
             "attached-no-dup-test".to_string(),
             "hi".to_string(),
+            false,
             att_tx,
             state,
         )
@@ -4838,7 +4861,7 @@ mod compact_clear_tests {
             .create_session()
             .await
             .expect("create session");
-        let pending = PendingStreamState::new(sid.clone(), String::new());
+        let pending = PendingStreamState::new(sid.clone(), String::new()).with_auto_continue(true);
         state
             .agents
             .session_manager
@@ -4847,13 +4870,30 @@ mod compact_clear_tests {
             .expect("save pending");
 
         let Json(ApiResponse { data, .. }) =
-            super::get_pending_stream_handler(State(state), Path(sid.clone()), None)
+            super::get_pending_stream_handler(State(state.clone()), Path(sid.clone()), None)
                 .await
                 .expect("handler succeeds");
         let payload = data.expect("payload present");
         assert_eq!(payload["hasPending"], true);
         assert_eq!(payload["isAutoContinue"], true);
+        assert_eq!(payload["autoWakeSuppressed"], false);
         assert_eq!(payload["isActive"], false);
         assert!(payload["runningBackgroundTasks"].is_array());
+
+        // Image-only user turn (empty user_message, is_auto_continue = false) must NOT be misclassified.
+        let image_pending = PendingStreamState::new(sid.clone(), String::new());
+        state
+            .agents
+            .session_manager
+            .session_store()
+            .save_pending_stream(&image_pending)
+            .expect("save image pending");
+        let Json(ApiResponse { data, .. }) =
+            super::get_pending_stream_handler(State(state), Path(sid), None)
+                .await
+                .expect("handler succeeds");
+        let image_payload = data.expect("image payload present");
+        assert_eq!(image_payload["hasPending"], true);
+        assert_eq!(image_payload["isAutoContinue"], false);
     }
 }
