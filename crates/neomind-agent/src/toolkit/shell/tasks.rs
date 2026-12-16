@@ -388,15 +388,16 @@ impl TaskEntry {
             .stdout
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .tail_preview(240);
+            .tail_preview(1600);
         let err_tail = self
             .stderr
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .tail_preview(120);
+            .tail_preview(400);
         let output_tail = match (out_tail.trim().is_empty(), err_tail.trim().is_empty()) {
-            (false, _) => out_tail.trim().to_string(),
+            (false, true) => out_tail.trim().to_string(),
             (true, false) => err_tail.trim().to_string(),
+            (false, false) => format!("{}\n{}", out_tail.trim(), err_tail.trim()),
             (true, true) => String::new(),
         };
         let ttl_remaining_secs = (!st.status.is_terminal()).then(|| {
@@ -1066,8 +1067,8 @@ impl SessionTaskManager {
             tokio::pin!(sleep_ttl);
 
             let mut progress_tick = tokio::time::interval_at(
-                tokio::time::Instant::now() + Duration::from_secs(3),
-                Duration::from_secs(3),
+                tokio::time::Instant::now() + Duration::from_secs(1),
+                Duration::from_secs(1),
             );
             progress_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut last_total_bytes = sup_entry
@@ -3379,5 +3380,54 @@ mod tests {
         );
 
         tm.stop_all().await;
+    }
+
+    #[test]
+    fn snapshot_retains_extended_stdout_and_combines_stderr_tail() {
+        let stdout = Arc::new(Mutex::new(ByteRing::new(STDOUT_RING_BYTES)));
+        let stderr = Arc::new(Mutex::new(ByteRing::new(STDERR_RING_BYTES)));
+        let long_out = "x".repeat(600);
+        stdout.lock().unwrap().push(long_out.as_bytes());
+        stderr.lock().unwrap().push(b"stderr diagnostic line\n");
+
+        let entry = TaskEntry {
+            id: "t-tail".to_string(),
+            session_id: "s-tail".to_string(),
+            command: "python3 scan.py".to_string(),
+            working_dir: None,
+            started_at: Instant::now(),
+            started_at_ms: 1_000,
+            max_ttl: Duration::from_secs(60),
+            stdout,
+            stderr,
+            state: Mutex::new(TaskState {
+                status: BackgroundTaskStatus::Running,
+                finished_at: None,
+                finished_at_ms: None,
+                elapsed_ms: 0,
+                manually_stopped: false,
+                notify_stop_on_next_user_turn: false,
+                consumed_by_llm: false,
+                unnotified_completion: false,
+                pending_requeue: None,
+                consecutive_empty_waits: 0,
+            }),
+            pid: AtomicU32::new(0),
+            done_notify: Arc::new(Notify::new()),
+            output_notify: Arc::new(Notify::new()),
+            stop_tx: tokio::sync::watch::channel(false).0,
+        };
+
+        let snap = entry.snapshot();
+        assert!(
+            snap.output_tail.contains(&long_out),
+            "stdout tail must retain >240 chars, len={}",
+            snap.output_tail.len()
+        );
+        assert!(
+            snap.output_tail.contains("stderr diagnostic line"),
+            "combined snapshot output_tail must retain stderr alongside stdout: {}",
+            snap.output_tail
+        );
     }
 }

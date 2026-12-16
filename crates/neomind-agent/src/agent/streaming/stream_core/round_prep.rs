@@ -83,19 +83,31 @@ pub(super) fn run_round_prep<'a>(
                             pending_budget_note = Some(note);
                         }
                     }
-                    compacted.iter().map(|msg| {
-                        if !rt.guide_recovery_this_round { return msg.to_core(); }
-                        let mut clean = msg.clone();
-                        if let Some(calls) = clean.tool_calls.as_mut() {
-                            for call in calls {
-                                if crate::tools::resolve_tool_name(&call.name) == "skill" { call.result = None; }
-                            }
-                        }
-                        if clean.role == "tool" && clean.tool_call_name.as_deref() == Some("skill") {
-                            clean.content = "Workflow guide already consulted; no new task evidence.".into();
-                        }
-                        clean.to_core()
-                    }).collect::<Vec<_>>()
+                    let prepared: Vec<AgentMessage> = if !rt.guide_recovery_this_round {
+                        compacted
+                    } else {
+                        compacted
+                            .into_iter()
+                            .map(|mut clean| {
+                                if let Some(calls) = clean.tool_calls.as_mut() {
+                                    for call in calls {
+                                        if crate::tools::resolve_tool_name(&call.name) == "skill" {
+                                            call.result = None;
+                                        }
+                                    }
+                                }
+                                if clean.role == "tool"
+                                    && clean.tool_call_name.as_deref() == Some("skill")
+                                {
+                                    clean.content =
+                                        "Workflow guide already consulted; no new task evidence."
+                                            .into();
+                                }
+                                clean
+                            })
+                            .collect()
+                    };
+                    crate::agent::types::agent_messages_to_core(&prepared)
                 };
 
                 // Build context for subsequent rounds - tell LLM what happened before
@@ -303,7 +315,7 @@ pub(super) fn run_round_prep<'a>(
                             let summary_history: Vec<neomind_core::Message> = {
                                 let mut state_guard = rt.internal_state.write().await;
                                 let (compacted, _) = rt.turn_context.build_for_llm_with_masking(&mut state_guard, rt.effective_max, &rt.llm_interface);
-                                compacted.iter().map(|msg| msg.to_core()).collect()
+                                crate::agent::types::agent_messages_to_core(&compacted)
                             };
 
                             let summary_result = rt.llm_interface.chat_stream_summary_for_task(

@@ -3202,3 +3202,404 @@ async fn stacked_image_edit_surfaces_original_source_and_blind_redraw_cap_resets
     );
     assert!(tool_ends[4].0, "post-vision image_edit must succeed");
 }
+
+#[tokio::test]
+async fn consecutive_file_write_block_and_halt_prevents_endless_rewrites() {
+    struct CountingFileWrite {
+        writes: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[async_trait]
+    impl Tool for CountingFileWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "fake file_write"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            self.writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let path = args["path"].as_str().unwrap_or("scan.py");
+            let content = args["content"].as_str().unwrap_or("");
+            Ok(ToolOutput::success(serde_json::json!({
+                "path": path,
+                "bytes_written": content.len(),
+                "lines": content.lines().count(),
+            })))
+        }
+    }
+
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rt = MockLlmRuntime::new(vec![
+        // Attempt 1 & 2 succeed (attempt 2 gets LOOP HINT)
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/scan.py", "content": "v1\n"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/scan.py", "content": "v2\n"}),
+        ),
+        // Attempt 3: blocked pre-execution (file_rewrite_blocks = 1)
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/scan.py", "content": "v3\n"}),
+        ),
+        // Attempt 4: blocked pre-execution (file_rewrite_blocks = 2) -> HaltNoProgress -> summary
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/scan.py", "content": "v4\n"}),
+        ),
+        MockResponse::text("Repeated full-file rewrites halted; script on disk at /tmp/scan.py."),
+    ]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(CountingFileWrite {
+        writes: writes.clone(),
+    }));
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state.clone(),
+            Arc::new(registry),
+            "write scan.py",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    assert_eq!(
+        writes.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "3rd and 4th consecutive unverified file_write calls must be blocked pre-execution"
+    );
+    let fw_ends: Vec<(bool, String)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallEnd {
+                tool,
+                success,
+                result,
+                ..
+            } if tool == "file_write" => Some((*success, result.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fw_ends.len(), 4);
+    assert!(fw_ends[0].0 && fw_ends[1].0);
+    assert!(
+        !fw_ends[2].0
+            && fw_ends[2]
+                .1
+                .contains("Blocked consecutive full-file rewrite #3")
+    );
+    assert!(
+        !fw_ends[3].0
+            && fw_ends[3]
+                .1
+                .contains("Blocked consecutive full-file rewrite #3")
+    );
+    assert!(matches!(
+        state.read().await.task_state.status,
+        crate::agent::task_continuity::TaskStatus::Halted { .. }
+    ));
+}
+
+#[tokio::test]
+async fn shell_failure_before_file_write_retains_post_failure_budget_and_falls_back_from_empty_summary()
+ {
+    struct FakeShell;
+    #[async_trait]
+    impl Tool for FakeShell {
+        fn name(&self) -> &str {
+            "shell"
+        }
+        fn description(&self) -> &str {
+            "fake shell"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::success(serde_json::json!({
+                "exit_code": 1,
+                "stdout": "",
+                "stderr": "Traceback: AttributeError"
+            })))
+        }
+    }
+
+    struct FakeWrite;
+    #[async_trait]
+    impl Tool for FakeWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "fake file_write"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::success(serde_json::json!({
+                "path": args["path"].as_str().unwrap_or("/tmp/scan.py"),
+                "bytes_written": 42,
+                "lines": 3,
+            })))
+        }
+    }
+
+    // 1) shell fails -> 2) foreshadow retry #1 (spends post_failure_foreshadow_continues = 1)
+    // -> 3) file_write succeeds WITHOUT re-running shell (must NOT reset post_failure budget!)
+    // -> 4) foreshadow narration -> must immediately finalize via PostMutationSummary (no extra continue!)
+    // -> 5) PostMutationSummary emits bare tool JSON -> stripped empty -> must fall back to format_tool_results
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({"command": "python3 /tmp/scan.py"}),
+        ),
+        MockResponse::text("Let me fix the script now."),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/scan.py", "content": "print('fixed')\n"}),
+        ),
+        MockResponse::text("I'll run the script now to verify it."),
+        MockResponse::text(
+            "{\"name\":\"shell\",\"arguments\":{\"command\":\"python3 /tmp/scan.py\"}}",
+        ),
+    ]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(FakeShell));
+    registry.register(Arc::new(FakeWrite));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state.clone(),
+            Arc::new(registry),
+            "scan local network",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    assert_eq!(
+        rt.call_count(),
+        5,
+        "must stop after 1 post-failure retry and run fallback summary instead of continuing again"
+    );
+    let content = joined_content(&events);
+    assert!(
+        content.contains("/tmp/scan.py") || content.contains("Traceback: AttributeError"),
+        "expected formatted tool results fallback when summary was stripped empty, got: {content}"
+    );
+    let guard = state.read().await;
+    let last = guard.memory.last().expect("final assistant message");
+    assert!(
+        last.system_notes
+            .as_ref()
+            .is_none_or(|n| !n.iter().any(|s| s.contains("本次未取得结果"))),
+        "fallback summary must suppress 本次未取得结果 note: {:?}",
+        last.system_notes
+    );
+}
+
+#[tokio::test]
+async fn interleaved_file_write_shell_loop_hits_turn_cap_and_summarizes_instead_of_leaking_tail_promise()
+ {
+    struct CountingWrite {
+        writes: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[async_trait]
+    impl Tool for CountingWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "counting file_write"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            self.writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let path = args["path"].as_str().unwrap_or("/tmp/lan-scanner.py");
+            let content = args["content"].as_str().unwrap_or("");
+            Ok(ToolOutput::success(serde_json::json!({
+                "path": path,
+                "bytes_written": content.len(),
+                "lines": content.lines().count(),
+            })))
+        }
+    }
+
+    struct AlternatingShell {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[async_trait]
+    impl Tool for AlternatingShell {
+        fn name(&self) -> &str {
+            "shell"
+        }
+        fn description(&self) -> &str {
+            "fake shell"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            let idx = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let exit_code = if idx < 2 { 1 } else { 0 };
+            Ok(ToolOutput::success(serde_json::json!({
+                "exit_code": exit_code,
+                "stdout": if exit_code == 0 { "partial ok" } else { "" },
+                "stderr": if exit_code == 0 { "" } else { "NameError: _run_cmd" },
+            })))
+        }
+    }
+
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let shell_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tail_promise = format!(
+        "{} I'll write it now.",
+        "I have device data available and need to construct a full working scanner implementation. "
+            .repeat(6)
+    );
+    assert!(tail_promise.chars().count() >= 200);
+
+    let rt = MockLlmRuntime::new(vec![
+        // 4 interleaved Write -> Shell cycles (resets consecutive streak every time)
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/lan-scanner.py", "content": "v1\n"}),
+        ),
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({"command": "python3 /tmp/lan-scanner.py"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/lan-scanner.py", "content": "v2\n"}),
+        ),
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({"command": "python3 /tmp/lan-scanner.py"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/lan-scanner.py", "content": "v3\n"}),
+        ),
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({"command": "python3 /tmp/lan-scanner.py"}),
+        ),
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/lan-scanner.py", "content": "v4\n"}),
+        ),
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({"command": "python3 /tmp/lan-scanner.py"}),
+        ),
+        // 5th full-file rewrite -> blocked pre-execution by MAX_TOTAL_FULL_FILE_WRITES_PER_PATH
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "/tmp/lan-scanner.py", "content": "v5\n"}),
+        ),
+        // Model emits a 500+ char narration ending in "I'll write it now." after >=2 tool failures
+        MockResponse::text(tail_promise),
+        // PostMutationSummary recovers cleanly instead of leaking "I'll write it now."
+        MockResponse::text(
+            "脚本已写入 /tmp/lan-scanner.py，第 5 次整文件重写被限制；当前版本已可输出基础诊断。",
+        ),
+    ]);
+
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(CountingWrite {
+        writes: writes.clone(),
+    }));
+    registry.register(Arc::new(AlternatingShell {
+        calls: shell_calls.clone(),
+    }));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state.clone(),
+            Arc::new(registry),
+            "构建一个网络扫描脚本",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    assert_eq!(
+        writes.load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "5th full-file rewrite must be blocked pre-execution even when shell ran in between"
+    );
+    let fw_ends: Vec<(bool, String)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallEnd {
+                tool,
+                success,
+                result,
+                ..
+            } if tool == "file_write" => Some((*success, result.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fw_ends.len(), 5);
+    assert!(!fw_ends[4].0 && fw_ends[4].1.contains("Blocked full-file rewrite #5"));
+
+    let guard = state.read().await;
+    let fw_tool_msgs: Vec<String> = guard
+        .memory
+        .iter()
+        .filter(|m| m.role == "tool" && m.tool_call_name.as_deref() == Some("file_write"))
+        .map(|m| m.content.to_string())
+        .collect();
+    assert!(
+        fw_tool_msgs.len() >= 3 && fw_tool_msgs[2].contains("LOOP HINT"),
+        "expected total rewrite LOOP HINT on 3rd file_write tool message: {:?}",
+        fw_tool_msgs
+    );
+
+    let final_reply = guard
+        .memory
+        .last()
+        .expect("final assistant reply")
+        .content
+        .to_string();
+    assert!(
+        !final_reply.contains("I'll write it now."),
+        "tail-promise narration must not leak as the final answer: {final_reply}"
+    );
+    assert!(
+        final_reply.contains("已写入 /tmp/lan-scanner.py"),
+        "expected PostMutationSummary answer, got: {final_reply}"
+    );
+}

@@ -85,7 +85,7 @@ pub(super) fn run_tool_loop_end<'a>(
                     let summary_history: Vec<neomind_core::Message> = {
                         let mut state_guard = rt.internal_state.write().await;
                         let (compacted, _) = rt.turn_context.build_for_llm_with_masking(&mut state_guard, rt.effective_max, &rt.llm_interface);
-                        compacted.iter().map(|msg| msg.to_core()).collect()
+                        crate::agent::types::agent_messages_to_core(&compacted)
                     };
 
                     // Detect whether tool results contain errors to tailor the prompt
@@ -340,21 +340,16 @@ pub(super) async fn collect_tool_free_summary(
         let (context, _) =
             turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, llm_interface);
         if keep_full_kv_history {
-            context.iter().map(|m| m.to_core()).collect()
+            crate::agent::types::agent_messages_to_core(&context)
         } else {
-            let non_system: Vec<&AgentMessage> = context.iter().collect();
-            let keep = non_system.len().saturating_sub(max_non_system_msgs);
-            context
+            let keep = context.len().saturating_sub(max_non_system_msgs);
+            let selected: Vec<AgentMessage> = context
                 .iter()
                 .filter(|m| m.role == "system")
-                .chain(
-                    non_system[keep..]
-                        .iter()
-                        .copied()
-                        .filter(|m| m.role != "system"),
-                )
-                .map(|m| m.to_core())
-                .collect()
+                .chain(context[keep..].iter().filter(|m| m.role != "system"))
+                .cloned()
+                .collect();
+            crate::agent::types::agent_messages_to_core(&selected)
         }
     };
     drop(state_guard);

@@ -990,6 +990,15 @@ pub(crate) const MUTATION_COMMAND_PATTERNS: &[&str] = &[
     " import",
 ];
 
+fn matched_mutation_patterns(lower: &str) -> Vec<&'static str> {
+    let is_neomind_cli = lower.contains("neomind ");
+    MUTATION_COMMAND_PATTERNS
+        .iter()
+        .copied()
+        .filter(|&p| (p != " import" || is_neomind_cli) && lower.contains(p))
+        .collect()
+}
+
 /// Does this shell command look like a mutation?
 ///
 /// Detection is case-insensitive; callers that need a write fingerprint must
@@ -997,7 +1006,7 @@ pub(crate) const MUTATION_COMMAND_PATTERNS: &[&str] = &[
 /// [`mutating_write_fingerprint`], not a lowercased copy.
 pub(crate) fn is_mutation_command(cmd: &str) -> bool {
     let lower = cmd.to_lowercase();
-    MUTATION_COMMAND_PATTERNS.iter().any(|p| lower.contains(p))
+    !matched_mutation_patterns(&lower).is_empty()
 }
 
 /// Canonical business fingerprint for ANY tool call (both read-only and mutating).
@@ -1505,11 +1514,7 @@ fn segment_satisfies_action_for_user(
 fn segment_satisfies_action(seg: &str, hint_domain: &str, hint_action: &str) -> bool {
     let seg_lower = seg.to_lowercase();
 
-    let matched: Vec<&str> = MUTATION_COMMAND_PATTERNS
-        .iter()
-        .copied()
-        .filter(|p| seg_lower.contains(p))
-        .collect();
+    let matched = matched_mutation_patterns(&seg_lower);
     // Delivery requires a mutation; a noise segment (`echo done`) inside a
     // compound command must not satisfy anything — without this gate the
     // unclassified-mutation fallback below let ANY trailing segment count.
@@ -2821,5 +2826,10 @@ mod tests {
                 r#"{"exit_code":1,"stderr":"Error: Device 'ghost-pump-99' not found"}"#.to_string(),
             )],
         ));
+        assert!(!is_mutation_command(
+            "python3 -c \"import sys; print(sys.version)\""
+        ));
+        assert!(!is_mutation_command("echo \"simple import test\""));
+        assert!(is_mutation_command("neomind rule import f.csv"));
     }
 }

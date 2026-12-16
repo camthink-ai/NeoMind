@@ -963,6 +963,10 @@ impl AgentMessage {
                 let mut content = original_content.clone();
                 // When tool_calls exist and content is empty, inject a concise summary
                 // so the LLM knows what tools were called in previous turns.
+                // Narrated assistant messages keep their natural prose untouched here;
+                // `agent_messages_to_core` surfaces tool/arg metadata on the paired
+                // `[Tool: ... returned]` header so small models don't imitate pseudo
+                // function-call syntax inside assistant replies.
                 if let Some(ref tool_calls) = self.tool_calls
                     && !tool_calls.is_empty()
                     && content.is_empty()
@@ -1196,6 +1200,68 @@ impl SessionState {
     }
 }
 
+/// Convert a slice of `AgentMessage`s into core `Message`s, attaching concise
+/// invoked-argument context onto paired `role == "tool"` headers whenever the
+/// preceding `assistant` carried narrated text (instead of embedding pseudo
+/// function-call syntax inside `assistant` messages).
+pub fn agent_messages_to_core(messages: &[AgentMessage]) -> Vec<Message> {
+    let mut out: Vec<Message> = messages.iter().map(AgentMessage::to_core).collect();
+    for (idx, msg) in messages.iter().enumerate() {
+        if msg.role != "tool" {
+            continue;
+        }
+        let Some(tool_name) = msg.tool_call_name.as_deref() else {
+            continue;
+        };
+        let mut back = idx;
+        let mut tool_pos_rev = 0usize;
+        let mut assistant_idx = None;
+        while back > 0 {
+            back -= 1;
+            let prev = &messages[back];
+            if prev.role == "tool" {
+                tool_pos_rev += 1;
+            } else if prev.role == "system" {
+                continue;
+            } else if prev.role == "assistant" {
+                assistant_idx = Some(back);
+                break;
+            } else {
+                break;
+            }
+        }
+        let Some(a_idx) = assistant_idx else {
+            continue;
+        };
+        let assistant = &messages[a_idx];
+        if assistant.content.trim().is_empty() {
+            continue;
+        }
+        let Some(calls) = assistant.tool_calls.as_ref() else {
+            continue;
+        };
+        let call_id = msg.tool_call_id.as_deref().unwrap_or("");
+        let matched = (!call_id.is_empty())
+            .then(|| calls.iter().find(|tc| tc.id == call_id))
+            .flatten()
+            .or_else(|| calls.get(tool_pos_rev));
+        let Some(tc) = matched else {
+            continue;
+        };
+        let summary = summarize_tool_args(&tc.name, &tc.arguments);
+        if summary.is_empty() || summary == "?" {
+            continue;
+        }
+        let exact_header = format!("[Tool: {tool_name} returned]\n");
+        if let neomind_core::message::Content::Text(ref mut text) = out[idx].content
+            && let Some(rest) = text.strip_prefix(&exact_header)
+        {
+            *text = format!("[Tool: {tool_name} returned] ({summary})\n{rest}");
+        }
+    }
+    out
+}
+
 /// Find the array of items from a tool response JSON.
 /// Tries: `val[list_key]` → `val["data"][list_key]` → `val["data"]` (if array) → `val` (if array)
 fn find_json_list<'a>(
@@ -1227,6 +1293,17 @@ pub fn tool_result_preview(result: &Value) -> String {
     }
 }
 
+fn compact_inline_preview(s: &str, max_chars: usize) -> String {
+    let single_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = single_line.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
 /// Summarize tool call arguments into a concise string.
 /// E.g., `{"action":"list"}` → `"list"`,
 ///       `{"action":"history","device_id":"b626d0","metric":"battery"}` → `"history b626d0/battery"`
@@ -1238,6 +1315,13 @@ pub fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
 
     // Extract the action field if present
     let action = obj.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let extract_path = || {
+        obj.get("path")
+            .or_else(|| obj.get("file_path"))
+            .and_then(|v| v.as_str())
+            .map(|p| compact_inline_preview(p, 120))
+            .unwrap_or_else(|| "?".to_string())
+    };
 
     match tool_name {
         "device" => match action {
@@ -1257,6 +1341,91 @@ pub fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
             "list" => "list".to_string(),
             _ => action.to_string(),
         },
+        "shell" => {
+            if let Some(cmd) = obj.get("command").and_then(|v| v.as_str()) {
+                format!("cmd: {}", compact_inline_preview(cmd, 160))
+            } else {
+                "?".to_string()
+            }
+        }
+        "file_write" => {
+            let path = extract_path();
+            let (bytes, lines) = match (
+                obj.get("_compacted_bytes").and_then(|v| v.as_u64()),
+                obj.get("_compacted_lines").and_then(|v| v.as_u64()),
+            ) {
+                (Some(b), Some(l)) => (b as usize, l as usize),
+                _ => obj
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .map(|c| (c.len(), c.lines().count()))
+                    .unwrap_or((0, 0)),
+            };
+            format!("path: {path}, {bytes}B/{lines}L")
+        }
+        "file_edit" => {
+            let path = extract_path();
+            if let Some(edits) = obj.get("edits").and_then(|v| v.as_array()) {
+                format!("path: {path}, {} edit(s)", edits.len())
+            } else if let Some(old) = obj.get("old_string").and_then(|v| v.as_str()) {
+                format!("path: {path}, old: {}", compact_inline_preview(old, 40))
+            } else {
+                format!("path: {path}")
+            }
+        }
+        "file_read" => {
+            let path = extract_path();
+            if let Some(q) = obj.get("query").and_then(|v| v.as_str()) {
+                format!("path: {path}, query: {}", compact_inline_preview(q, 40))
+            } else if let Some(offset) = obj.get("char_offset").and_then(|v| v.as_u64()) {
+                format!("path: {path}, char_offset: {offset}")
+            } else if let (Some(s), Some(e)) = (
+                obj.get("start_line").and_then(|v| v.as_u64()),
+                obj.get("end_line").and_then(|v| v.as_u64()),
+            ) {
+                format!("path: {path}, lines: {s}..{e}")
+            } else if let Some(offset) = obj.get("offset").and_then(|v| v.as_u64()) {
+                if let Some(limit) = obj.get("limit").and_then(|v| v.as_u64()) {
+                    format!("path: {path}, offset: {offset}, limit: {limit}")
+                } else {
+                    format!("path: {path}, offset: {offset}")
+                }
+            } else {
+                format!("path: {path}")
+            }
+        }
+        "task" => {
+            let act = if action.is_empty() { "?" } else { action };
+            if let Some(tid) = obj
+                .get("task_id")
+                .or_else(|| obj.get("id"))
+                .and_then(|v| v.as_str())
+            {
+                format!("{act}, task_id: {}", compact_inline_preview(tid, 40))
+            } else {
+                act.to_string()
+            }
+        }
+        "skill" => {
+            let mut parts = Vec::new();
+            if !action.is_empty() {
+                parts.push(action.to_string());
+            }
+            if let Some(id) = obj.get("id").and_then(|v| v.as_str()) {
+                parts.push(format!("id: {}", compact_inline_preview(id, 60)));
+            }
+            if let Some(sec) = obj.get("section").and_then(|v| v.as_str()) {
+                parts.push(format!("section: {}", compact_inline_preview(sec, 60)));
+            }
+            if let Some(q) = obj.get("query").and_then(|v| v.as_str()) {
+                parts.push(format!("query: {}", compact_inline_preview(q, 40)));
+            }
+            if parts.is_empty() {
+                "?".to_string()
+            } else {
+                parts.join(", ")
+            }
+        }
         _ => {
             // Generic: show action + up to 2 key params
             let mut parts = vec![];
@@ -5903,5 +6072,116 @@ mod image_reference_tests {
         );
         assert!(cache.is_edited_image_ref(edit1));
         assert!(!cache.is_edited_image_ref("/api/images/1111/image/latest.jpg"));
+    }
+
+    #[test]
+    fn to_core_preserves_tool_calls_with_narrated_content_and_formats_primary_args() {
+        let narrated = AgentMessage::assistant_with_tools(
+            "I'll write the scan script now.",
+            vec![ToolCall {
+                id: "call_w1".to_string(),
+                name: "file_write".to_string(),
+                arguments: serde_json::json!({
+                    "path": "/tmp/network_scan.py",
+                    "content": "import sys\nprint('ok')\n"
+                }),
+                result: None,
+                round: Some(1),
+            }],
+        );
+        let core_narrated = narrated.to_core();
+        let text = match &core_narrated.content {
+            neomind_core::message::Content::Text(s) => s.as_str(),
+            _ => panic!("expected text content"),
+        };
+        assert_eq!(
+            text, "I'll write the scan script now.",
+            "narrated assistant message must not embed pseudo tool-call syntax: {text}"
+        );
+        assert_eq!(
+            core_narrated.native_assistant_text.as_deref(),
+            Some("I'll write the scan script now."),
+            "RKNN3 native_assistant_text must stay clean"
+        );
+
+        let mut narrated_result =
+            AgentMessage::tool_result("file_write", r#"{"bytes_written":23}"#);
+        narrated_result.tool_call_id = Some("call_w1".to_string());
+        let empty_content = AgentMessage::assistant_with_tools(
+            "",
+            vec![ToolCall {
+                id: "call_s1".to_string(),
+                name: "shell".to_string(),
+                arguments: serde_json::json!({"command": "python3 /tmp/network_scan.py"}),
+                result: Some(serde_json::json!({"exit_code": 0})),
+                round: Some(1),
+            }],
+        );
+        let mut empty_result = AgentMessage::tool_result("shell", r#"{"exit_code":0}"#);
+        empty_result.tool_call_id = Some("call_s1".to_string());
+
+        let converted = agent_messages_to_core(&[
+            narrated,
+            narrated_result,
+            empty_content.clone(),
+            empty_result,
+        ]);
+        let tool_header_text = match &converted[1].content {
+            neomind_core::message::Content::Text(s) => s.as_str(),
+            _ => panic!("expected text content"),
+        };
+        assert_eq!(
+            tool_header_text,
+            "[Tool: file_write returned] (path: /tmp/network_scan.py, 23B/2L)\n{\"bytes_written\":23}"
+        );
+        let empty_tool_header_text = match &converted[3].content {
+            neomind_core::message::Content::Text(s) => s.as_str(),
+            _ => panic!("expected text content"),
+        };
+        assert_eq!(
+            empty_tool_header_text, "[Tool: shell returned]\n{\"exit_code\":0}",
+            "empty-content assistant already carries call summary; tool header stays plain"
+        );
+
+        let core_empty = empty_content.to_core();
+        let empty_text = match &core_empty.content {
+            neomind_core::message::Content::Text(s) => s.as_str(),
+            _ => panic!("expected text content"),
+        };
+        assert!(empty_text.starts_with("In a previous turn I called"));
+        assert!(empty_text.contains("cmd: python3 /tmp/network_scan.py"));
+
+        assert_eq!(
+            summarize_tool_args(
+                "file_write",
+                &serde_json::json!({
+                    "path": "scan.py",
+                    "content": "[superseded]",
+                    "_compacted_bytes": 7307,
+                    "_compacted_lines": 180
+                })
+            ),
+            "path: scan.py, 7307B/180L"
+        );
+        assert_eq!(
+            summarize_tool_args(
+                "file_edit",
+                &serde_json::json!({
+                    "path": "scan.py",
+                    "edits": [{}, {}]
+                })
+            ),
+            "path: scan.py, 2 edit(s)"
+        );
+        assert_eq!(
+            summarize_tool_args(
+                "file_read",
+                &serde_json::json!({
+                    "path": "scan.py",
+                    "query": "get_local_ip"
+                })
+            ),
+            "path: scan.py, query: get_local_ip"
+        );
     }
 }

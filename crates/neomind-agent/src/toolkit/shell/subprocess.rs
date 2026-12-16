@@ -631,6 +631,8 @@ pub(super) fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<
         "cannot access",
         "string not in pwd",
         "too many arguments",
+        "can't find '__main__' module",
+        "cannot find '__main__' module",
     ]
     .iter()
     .any(|needle| lower_err.contains(needle));
@@ -757,9 +759,16 @@ pub(super) fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<
         if next.text.starts_with('-') || rooted(&next.text) {
             continue;
         }
-        let preceded_by_path_cmd = idx > 0
-            && !tokens[idx - 1].is_op
-            && PATH_COMMANDS.contains(&tokens[idx - 1].text.as_str());
+        let cmd_base = if idx > 0 && !tokens[idx - 1].is_op {
+            tokens[idx - 1]
+                .text
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("")
+        } else {
+            ""
+        };
+        let preceded_by_path_cmd = !cmd_base.is_empty() && PATH_COMMANDS.contains(&cmd_base);
         if !next.text.contains('/') && !preceded_by_path_cmd {
             continue;
         }

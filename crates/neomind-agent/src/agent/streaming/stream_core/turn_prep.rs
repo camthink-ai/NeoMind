@@ -335,7 +335,7 @@ pub(in crate::agent::streaming) async fn prepare_turn_history_and_budget(
         llm_interface.mark_history_window_dropped_latest_feedback();
     }
     let mut history_for_llm: Vec<neomind_core::Message> =
-        built.messages.iter().map(|msg| msg.to_core()).collect();
+        crate::agent::types::agent_messages_to_core(&built.messages);
     if let Some(note) = continuation_note {
         history_for_llm.push(neomind_core::Message::system(note));
     }

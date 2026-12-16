@@ -455,6 +455,34 @@ pub(crate) fn resolve_session_prefers_chinese(
     false
 }
 
+pub(super) const MAX_CONSECUTIVE_UNVERIFIED_FILE_WRITES: usize = 2;
+pub(super) const FILE_REWRITE_BLOCK_PREFIX: &str = "Blocked consecutive full-file rewrite";
+pub(super) const MAX_TOTAL_FULL_FILE_WRITES_PER_PATH: usize = 4;
+pub(super) const TOTAL_FILE_REWRITE_BLOCK_PREFIX: &str = "Blocked full-file rewrite";
+
+pub(super) fn normalize_file_write_key(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+pub(super) fn file_rewrite_block_message(path: &str, prior_streak: usize) -> String {
+    format!(
+        "{FILE_REWRITE_BLOCK_PREFIX} #{} of \"{path}\" without running or verifying the file in between. The file is already on disk — do NOT rewrite it blindly again. Run it now via `shell` to observe actual stdout/stderr, or inspect specific lines with `file_read` and make a targeted `file_edit`.",
+        prior_streak + 1
+    )
+}
+
+pub(super) fn total_file_rewrite_block_message(path: &str, prior_total: usize) -> String {
+    format!(
+        "{TOTAL_FILE_REWRITE_BLOCK_PREFIX} #{} of \"{path}\" in this turn (limit: {MAX_TOTAL_FULL_FILE_WRITES_PER_PATH} full rewrites per file). Do NOT rewrite the whole file again — make a small targeted fix with `file_edit`, run the existing file via `shell`, or summarize your verified results and remaining issues.",
+        prior_total + 1
+    )
+}
+
 /// Steering hint when the model rewrites the same file 2+ rounds in a row
 /// without running or verifying it in between.
 pub(super) fn file_rewrite_loop_hint(path: &str, streak: usize) -> Option<String> {
@@ -463,6 +491,17 @@ pub(super) fn file_rewrite_loop_hint(path: &str, streak: usize) -> Option<String
     }
     Some(format!(
         "\n\nLOOP HINT: You have rewritten \"{path}\" {streak} times in a row without running or verifying it. STOP rewriting the entire file — run it via `shell` now to observe actual output/stderr, or use `file_edit` for a small targeted change."
+    ))
+}
+
+/// Steering hint when the model accumulates 3+ full-file `file_write` calls
+/// to the same file within a single turn (even when `shell` ran between writes).
+pub(super) fn total_file_rewrite_loop_hint(path: &str, total: usize) -> Option<String> {
+    if total < 3 {
+        return None;
+    }
+    Some(format!(
+        "\n\nLOOP HINT: You have already performed {total} full-file rewrites of \"{path}\" in this turn (cap: {MAX_TOTAL_FULL_FILE_WRITES_PER_PATH}). STOP rewriting the whole file — make targeted fixes with `file_edit` or summarize your findings now."
     ))
 }
 
@@ -547,5 +586,33 @@ mod tests {
             "shell",
             &serde_json::json!({"command": "python3 timer.py"})
         ));
+    }
+
+    #[test]
+    fn file_rewrite_block_helpers_normalize_and_format_english_guidance() {
+        assert_eq!(
+            normalize_file_write_key("  /Users/dev/Data/Network_Scan.py  "),
+            "network_scan.py"
+        );
+        let msg = file_rewrite_block_message("/tmp/network_scan.py", 2);
+        assert!(msg.starts_with(FILE_REWRITE_BLOCK_PREFIX), "{msg}");
+        assert!(msg.contains("#3"), "{msg}");
+        assert!(msg.contains("shell"), "{msg}");
+        assert!(msg.contains("file_edit"), "{msg}");
+    }
+
+    #[test]
+    fn total_file_rewrite_helpers_warn_and_block_at_turn_cap() {
+        assert!(total_file_rewrite_loop_hint("lan-scanner.py", 2).is_none());
+        let hint = total_file_rewrite_loop_hint("lan-scanner.py", 3)
+            .expect("3rd full rewrite in turn must emit total rewrite hint");
+        assert!(hint.contains("LOOP HINT"), "{hint}");
+        assert!(hint.contains("file_edit"), "{hint}");
+
+        let msg =
+            total_file_rewrite_block_message("lan-scanner.py", MAX_TOTAL_FULL_FILE_WRITES_PER_PATH);
+        assert!(msg.starts_with(TOTAL_FILE_REWRITE_BLOCK_PREFIX), "{msg}");
+        assert!(msg.contains("file_edit"), "{msg}");
+        assert!(msg.contains("shell"), "{msg}");
     }
 }

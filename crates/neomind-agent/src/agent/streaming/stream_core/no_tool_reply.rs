@@ -182,10 +182,22 @@ pub(super) fn run_no_tool_reply<'a>(
                     any_failed_tool_call: rt.has_unrecovered_tool_failure,
                     failed_tool_calls: rt.recent_failed_tool_calls,
                     has_unverified_post_run_edit,
+                    file_rewrite_stalled: rt.file_rewrite_blocks > 0
+                        || rt.total_file_rewrite_blocks > 0
+                        || rt
+                            .consecutive_same_file_write
+                            .as_ref()
+                            .is_some_and(|(_, streak)| {
+                                *streak >= super::loop_guards::MAX_CONSECUTIVE_UNVERIFIED_FILE_WRITES
+                            }),
                     has_running_bg_tasks,
                 };
                 let no_tool_obs = super::super::turn_policy::NoToolObservation {
                     is_narration_reply,
+                    tail_promises_action:
+                        neomind_llm_loop::narration_guard::tail_promises_next_tool_action(
+                            trimmed_reply,
+                        ),
                     is_degenerate_output: is_degenerate_final_output(&raw_response),
                     is_repetitive_loop: rt.stream_loop_aborted
                         || neomind_llm_loop::narration_guard::is_repetitive_output_loop(
@@ -305,6 +317,7 @@ pub(super) fn run_no_tool_reply<'a>(
                         && !cleaned.trim().is_empty()
                             && !is_degenerate_final_output(&cleaned)
                             && !crate::agent::is_narration_without_action(&cleaned)
+                            && !crate::agent::tool_parser::contains_pseudo_tool_call_leak(&cleaned)
                         {
                             tracing::info!(
                                 chars = cleaned.chars().count(),
@@ -319,6 +332,24 @@ pub(super) fn run_no_tool_reply<'a>(
                             recovered_foreshadow_via_summary = true;
                             rt.stream_loop_aborted = false;
                             rt.incomplete_tool_json = false;
+                        } else if !rt.all_round_tool_results.is_empty() {
+                            let deduped = deduplicate_tool_results(&rt.all_round_tool_results);
+                            let formatted = format_tool_results(&deduped);
+                            if !formatted.trim().is_empty() {
+                                tracing::warn!(
+                                    formatted_len = formatted.len(),
+                                    mutations = rt.successful_mutations.len(),
+                                    "Post-mutation tool-free summary returned unusable content; falling back to formatted tool results"
+                                );
+                                yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                                raw_response = formatted.clone();
+                                rt.buffer = formatted.clone();
+                                rt.yielded_up_to = rt.buffer.len();
+                                yield PhaseItem::Event(AgentEvent::content(formatted));
+                                recovered_foreshadow_via_summary = true;
+                                rt.stream_loop_aborted = false;
+                                rt.incomplete_tool_json = false;
+                            }
                         }
                 }
                 if label_allowed && !recovered_foreshadow_via_summary {
@@ -364,7 +395,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     let summary_history: Vec<neomind_core::Message> = {
                         let mut state_guard = rt.internal_state.write().await;
                         let (compacted, _) = rt.turn_context.build_for_llm_with_masking(&mut state_guard, rt.effective_max, &rt.llm_interface);
-                        compacted.iter().map(|msg| msg.to_core()).collect()
+                        crate::agent::types::agent_messages_to_core(&compacted)
                     };
 
                     let deduped_results = deduplicate_tool_results(&rt.all_round_tool_results);

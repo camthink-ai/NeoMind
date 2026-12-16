@@ -47,6 +47,7 @@ pub(crate) struct TaskStateView {
     pub any_failed_tool_call: bool,
     pub failed_tool_calls: usize,
     pub has_unverified_post_run_edit: bool,
+    pub file_rewrite_stalled: bool,
     pub has_running_bg_tasks: bool,
 }
 
@@ -68,6 +69,7 @@ pub(crate) struct GuardPolicy {
 #[derive(Debug, Clone)]
 pub(crate) struct NoToolObservation {
     pub is_narration_reply: bool,
+    pub tail_promises_action: bool,
     pub is_degenerate_output: bool,
     pub is_repetitive_loop: bool,
     pub round_is_nudge: bool,
@@ -231,10 +233,15 @@ pub(crate) fn decide_no_tool(
         task.any_failed_tool_call || task.failed_tool_calls > 0 || obs.search_breaker_tripped;
     let repeated_failure_substantive_reply = !unfinished_signal
         && !obs.is_repetitive_loop
+        && !obs.tail_promises_action
+        && !task.file_rewrite_stalled
         && task.failed_tool_calls >= 2
         && obs.reply_chars >= 200;
-    let post_failure_retry_exhausted =
-        !unfinished_signal && has_tool_failure && budget.post_failure_foreshadow_continues >= 1;
+    let post_failure_retry_exhausted = has_tool_failure
+        && budget.post_failure_foreshadow_continues >= 1
+        && (!unfinished_signal || task.file_rewrite_stalled || obs.is_repetitive_loop);
+    let stalled_rewrite_narration =
+        task.file_rewrite_stalled && obs.is_narration_reply && !unfinished_signal;
     let stall_gate = if policy.task_state_primary_signal {
         true
     } else {
@@ -245,6 +252,7 @@ pub(crate) fn decide_no_tool(
         && shared_continue_budget_left
         && !repeated_failure_substantive_reply
         && !post_failure_retry_exhausted
+        && !stalled_rewrite_narration
         && should_foreshadow_continue(
             needs_action_retry,
             budget.foreshadow_continues < budget.max_foreshadow_continues && stall_gate,
@@ -264,6 +272,8 @@ pub(crate) fn decide_no_tool(
                 "search_breaker_tripped"
             } else if repeated_failure_substantive_reply {
                 "repeated_tool_failures"
+            } else if stalled_rewrite_narration {
+                "file_rewrite_stalled"
             } else if post_failure_retry_exhausted {
                 "post_failure_budget_exhausted"
             } else if !shared_continue_budget_left {
@@ -309,7 +319,24 @@ pub(crate) fn decide_no_tool(
             } else {
                 !task.has_successful_mutations || task.has_active_unfinished_op
             }) {
-            Some(ToolChoice::Required)
+            if reason == "unverified_post_run_edit"
+                && task.file_rewrite_stalled
+                && policy.native_tools
+            {
+                Some(ToolChoice::Named("shell".to_string()))
+            } else {
+                Some(ToolChoice::Required)
+            }
+        } else if task.file_rewrite_stalled
+            && task.has_unverified_post_run_edit
+            && policy.native_tools
+            && !policy.no_execution_requested
+            && !policy.greeting_input
+            && !policy.guards_disabled
+            && !deescalate_after_failure
+            && obs.reply_chars < 200
+        {
+            Some(ToolChoice::Named("shell".to_string()))
         } else {
             None
         };
@@ -417,6 +444,7 @@ mod tests {
     fn no_tool_obs() -> NoToolObservation {
         NoToolObservation {
             is_narration_reply: false,
+            tail_promises_action: false,
             is_degenerate_output: false,
             is_repetitive_loop: false,
             round_is_nudge: false,
@@ -998,5 +1026,148 @@ mod tests {
             "",
         );
         assert_ne!(d_edit.action, NextAction::Complete);
+    }
+
+    #[test]
+    fn file_rewrite_stalled_stops_after_post_failure_retry_and_narrows_shell_choice() {
+        let pol = default_policy();
+        let stalled_task = TaskStateView {
+            has_successful_mutations: true,
+            any_failed_tool_call: true,
+            failed_tool_calls: 2,
+            has_unverified_post_run_edit: true,
+            file_rewrite_stalled: true,
+            ..Default::default()
+        };
+
+        // 1) First unverified post-run edit when rewrite-stalled narrows tool_choice to shell.
+        let mut short_obs = no_tool_obs();
+        short_obs.reply_chars = 48;
+        let first = decide_no_tool(
+            &short_obs,
+            &default_budget(),
+            &stalled_task,
+            &pol,
+            "run",
+            "",
+        );
+        assert!(
+            matches!(
+                first.action,
+                NextAction::ForceToolRound {
+                    tool_choice: Some(ToolChoice::Named(ref t)),
+                    reason: "unverified_post_run_edit",
+                    ..
+                } if t == "shell"
+            ),
+            "expected ToolChoice::Named(\"shell\"), got {:?}",
+            first.action
+        );
+
+        // 2) Once post_failure_foreshadow_continues >= 1, rewrite-stalled or repetitive loop
+        //    must stop forcing rounds and finalize via PostMutationSummary.
+        let mut spent = default_budget();
+        spent.foreshadow_continues = 1;
+        spent.post_failure_foreshadow_continues = 1;
+        let mut stalled_narration = short_obs;
+        stalled_narration.is_narration_reply = true;
+        let stopped_stall =
+            decide_no_tool(&stalled_narration, &spent, &stalled_task, &pol, "run", "");
+        assert_eq!(
+            stopped_stall.action,
+            NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::PostMutationSummary,
+            }
+        );
+
+        let unverified_non_stalled = TaskStateView {
+            file_rewrite_stalled: false,
+            ..stalled_task
+        };
+        let mut loop_obs = no_tool_obs();
+        loop_obs.is_repetitive_loop = true;
+        loop_obs.is_narration_reply = true;
+        let stopped_loop =
+            decide_no_tool(&loop_obs, &spent, &unverified_non_stalled, &pol, "run", "");
+        assert_eq!(
+            stopped_loop.action,
+            NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::PostMutationSummary,
+            }
+        );
+    }
+
+    #[test]
+    fn tail_promise_and_rewrite_stalled_narration_are_not_treated_as_substantive_failure_reply() {
+        let pol = default_policy();
+        let stalled_task = TaskStateView {
+            has_successful_mutations: true,
+            any_failed_tool_call: true,
+            failed_tool_calls: 4,
+            has_unverified_post_run_edit: false,
+            file_rewrite_stalled: true,
+            ..Default::default()
+        };
+        let mut obs = no_tool_obs();
+        obs.is_narration_reply = true;
+        obs.tail_promises_action = true;
+        obs.reply_chars = 510;
+
+        // 1) Rewrite-stalled long tail-promise narration must NOT be misclassified as
+        //    repeated_tool_failures Complete; it must skip ForeshadowContinue and finalize
+        //    via PostMutationSummary.
+        let stalled = decide_no_tool(
+            &obs,
+            &default_budget(),
+            &stalled_task,
+            &pol,
+            "扫描局域网设备",
+            "",
+        );
+        assert_eq!(
+            stalled.action,
+            NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::PostMutationSummary,
+            }
+        );
+        assert!(stalled.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::ForeshadowContinue
+                && *o == GuardOutcome::Skipped
+                && *r == "file_rewrite_stalled"
+        }));
+        assert!(
+            stalled
+                .ledger_events
+                .iter()
+                .any(|(k, o, _)| { *k == GuardKind::NarrationLabel && *o == GuardOutcome::Fired })
+        );
+
+        // 2) Non-stalled >=200-char reply ending in a tail-promise after >=2 failures must NOT
+        //    be skipped as "repeated_tool_failures".
+        let non_stalled_task = TaskStateView {
+            file_rewrite_stalled: false,
+            failed_tool_calls: 2,
+            ..stalled_task
+        };
+        let retried = decide_no_tool(
+            &obs,
+            &default_budget(),
+            &non_stalled_task,
+            &pol,
+            "扫描局域网设备",
+            "",
+        );
+        assert!(
+            matches!(
+                retried.action,
+                NextAction::ForceToolRound {
+                    kind: GuardKind::ForeshadowContinue,
+                    reason: "foreshadow_without_tool",
+                    ..
+                }
+            ),
+            "tail-promise reply must not be treated as repeated_tool_failures: {:?}",
+            retried.action
+        );
     }
 }

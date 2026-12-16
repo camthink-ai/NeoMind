@@ -140,6 +140,7 @@ impl Tool for FileWriteTool {
 
         // Write file atomically (temp file + rename)
         let bytes = content.len();
+        let lines = content.lines().count();
         super::path_validator::atomic_write(&resolved, content).map_err(|e| {
             ToolError::Execution(format!(
                 "Failed to write file '{}': {}",
@@ -158,10 +159,16 @@ impl Tool for FileWriteTool {
             "state": super::file_read::FileState::of(&resolved).ok().map(|st| st.to_json()),
             "path": resolved.display().to_string(),
             "bytes_written": bytes,
+            "lines": lines,
             "created": !existed_before,
-            "message": format!("Successfully wrote {} bytes to {}", bytes, resolved.display()),
+            "message": format!("Successfully wrote {} bytes ({} lines) to {}", bytes, lines, resolved.display()),
         });
         apply_shell_path_hint(self.validator.data_dir(), &resolved, &mut payload);
+        if let Some(msg) = payload["message"].as_str() {
+            payload["message"] = serde_json::Value::String(format!(
+                "{msg} File is saved; proceed directly to run/verify without calling file_read on what you just wrote."
+            ));
+        }
         Ok(ToolOutput::success(payload))
     }
 }

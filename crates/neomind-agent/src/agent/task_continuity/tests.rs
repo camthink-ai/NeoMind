@@ -5921,3 +5921,74 @@ fn finalize_operation_preserves_stderr_diagnostic_line_when_outer_error_is_none(
         "expected traceback tail error in summary, got: {summary}"
     );
 }
+
+#[test]
+fn finalize_operation_skips_trailing_hint_line_in_stderr_when_real_error_precedes_it() {
+    let mut ts = TaskState::default();
+    let mut cache = crate::agent::types::LargeDataCache::default();
+    let fp = "shell|cd /Users/me/Library/Application Support/neomind && python3 scan.py";
+    let args = serde_json::json!({
+        "command": "cd /Users/me/Library/Application Support/neomind && python3 scan.py"
+    });
+    let op_id = match evaluate_mutating_gate(&mut ts, "shell", &args, fp, Some("s1"), 1) {
+        MutatingGateOutcome::Proceed { operation_id } => operation_id,
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+
+    let out = crate::toolkit::tool::ToolOutput {
+        success: true,
+        data: serde_json::json!({
+            "exit_code": 1,
+            "stdout": "",
+            "stderr": "zsh:cd:2: no such file or directory: Support/neomind\n\n[Hint: Your command failed — a path with spaces may need double quotes.]",
+            "command": args["command"],
+            "timed_out": false
+        }),
+        error: None,
+        metadata: None,
+    };
+    finalize_operation_from_tool_result(&mut ts, &mut cache, &op_id, "shell", &Ok(out));
+    let summary = &ts
+        .operation(&op_id)
+        .unwrap()
+        .result
+        .as_ref()
+        .unwrap()
+        .summary;
+    assert!(
+        summary.contains("zsh:cd:2: no such file or directory: Support/neomind"),
+        "expected real stderr error rather than [Hint: ...], got: {summary}"
+    );
+    assert!(!summary.contains("[Hint:"), "unexpected hint in {summary}");
+
+    // When stderr has ONLY a [Hint: ...] line, fall back to it cleanly.
+    let fp2 = "shell|python3 hint_only.py";
+    let op2 = match evaluate_mutating_gate(
+        &mut ts,
+        "shell",
+        &serde_json::json!({ "command": "python3 hint_only.py" }),
+        fp2,
+        Some("s1"),
+        1,
+    ) {
+        MutatingGateOutcome::Proceed { operation_id } => operation_id,
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+    let out2 = crate::toolkit::tool::ToolOutput {
+        success: true,
+        data: serde_json::json!({
+            "exit_code": 1,
+            "stdout": "",
+            "stderr": "[Hint: fallback hint line]",
+            "timed_out": false
+        }),
+        error: None,
+        metadata: None,
+    };
+    finalize_operation_from_tool_result(&mut ts, &mut cache, &op2, "shell", &Ok(out2));
+    let summary2 = &ts.operation(&op2).unwrap().result.as_ref().unwrap().summary;
+    assert!(
+        summary2.contains("[Hint: fallback hint line]"),
+        "expected fallback to hint line when no other stderr exists, got: {summary2}"
+    );
+}

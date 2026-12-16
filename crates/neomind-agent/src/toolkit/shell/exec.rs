@@ -48,7 +48,9 @@ impl ShellTool {
 
         let mut cmd = std::process::Command::new(shell);
         shell_arg(&mut cmd, effective_command.as_ref(), is_login);
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         set_process_group(&mut cmd);
 
         // Inject NEOMIND_API_KEY so spawned neomind CLI can authenticate
@@ -632,10 +634,17 @@ impl ShellTool {
                     ) {
                         stderr.push_str(&hint);
                     }
+                } else if status.code() == Some(0)
+                    && stderr.is_empty()
+                    && let Some(hint) = subprocess_split_path_hint(command, &stdout)
+                {
+                    stdout.push_str(hint);
                 }
-                // Append the wrapped-neomind hint (if any) so the agent sees
-                // it in the tool result and adjusts its next call.
-                let stdout = if let Some(hint) = &wrapped_neomind_hint {
+                // Append the wrapped-neomind hint (if any) on successful runs so
+                // failed commands surface the real exit/stderr error cleanly.
+                let stdout = if status.code() == Some(0)
+                    && let Some(hint) = &wrapped_neomind_hint
+                {
                     format!("{}{}", stdout, hint)
                 } else {
                     stdout

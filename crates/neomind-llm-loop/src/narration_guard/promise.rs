@@ -382,7 +382,7 @@ pub(super) fn chinese_promise_pattern_hits(text: &str, pattern: &str) -> bool {
         .any(|(idx, _)| !chinese_prefix_negated(text, idx))
 }
 
-pub(super) fn tail_promises_next_tool_action(trimmed: &str) -> bool {
+pub fn tail_promises_next_tool_action(trimmed: &str) -> bool {
     if trimmed.chars().count() > 900 {
         return false;
     }

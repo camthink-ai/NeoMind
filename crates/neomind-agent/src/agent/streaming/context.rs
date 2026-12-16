@@ -22,6 +22,11 @@ const MASKED_OBSERVATION_PREFIX: &str = "[masked observation:";
 /// Minimum byte length for folding prior-turn `--help` or failed tool results
 /// when transitioning to a new user turn.
 const OBS_MASK_PRIOR_NOISE_MIN_BYTES: usize = 300;
+/// Minimum byte length for reversibly folding bulky prior-turn tool results
+/// (e.g. large CLI lists or old file reads) even on large context windows.
+const OBS_MASK_PRIOR_BULKY_MIN_BYTES: usize = 6_000;
+/// Minimum raw `content` size before a superseded `file_write` argument is folded.
+const SUPERSEDED_FILE_WRITE_MIN_BYTES: usize = 1_000;
 
 /// Optional absolute token cap for the masking watermark.
 ///
@@ -530,11 +535,268 @@ fn is_protected_skill_observation(msg: &AgentMessage, idx: usize, skill_floor: u
     idx >= skill_floor && msg.tool_call_name.as_deref() == Some("skill")
 }
 
+fn normalize_file_path_for_mask(path: &str) -> String {
+    let mut s = path.trim();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s.to_string()
+}
+
+fn extract_path_from_tool_body(body: &str) -> Option<String> {
+    let v = serde_json::from_str::<serde_json::Value>(body.trim()).ok()?;
+    let raw = v
+        .get("data")
+        .and_then(|d| d.get("path").or_else(|| d.get("file_path")))
+        .or_else(|| v.get("path").or_else(|| v.get("file_path")))
+        .and_then(|p| p.as_str())?;
+    let norm = normalize_file_path_for_mask(raw);
+    (!norm.is_empty()).then_some(norm)
+}
+
+fn tool_body_is_effective_mutation(body: &str) -> bool {
+    if looks_like_failed_tool_observation(body) {
+        return false;
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body.trim()) {
+        let identical = v
+            .get("data")
+            .and_then(|d| d.get("identical"))
+            .or_else(|| v.get("identical"))
+            .and_then(|b| b.as_bool())
+            == Some(true);
+        if identical {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_paired_tool_result_idx(
+    messages: &[AgentMessage],
+    assistant_idx: usize,
+    call_idx: usize,
+    call_id: &str,
+) -> Option<usize> {
+    let mut tool_pos = 0usize;
+    let mut positional_match = None;
+    for (idx, msg) in messages.iter().enumerate().skip(assistant_idx + 1) {
+        if msg.role == "system" {
+            continue;
+        }
+        if msg.role != "tool" {
+            break;
+        }
+        if !call_id.is_empty() && msg.tool_call_id.as_deref() == Some(call_id) {
+            return Some(idx);
+        }
+        if tool_pos == call_idx {
+            positional_match = Some(idx);
+        }
+        tool_pos += 1;
+    }
+    positional_match
+}
+
+/// Compact `arguments["content"]` on earlier `file_write` calls that have already
+/// been superseded by a later effective `file_write` or `file_edit` to the same path.
+/// Records `_compacted_bytes` and `_compacted_lines` so `summarize_tool_args` keeps
+/// producing identical summaries for KV-cache stability while preventing stale code
+/// versions from bloating context or distorting `assistant_tokens`.
+pub(crate) fn compact_superseded_file_write_args(messages: &mut [AgentMessage]) -> usize {
+    let mut call_paths: std::collections::HashMap<(usize, usize), String> =
+        std::collections::HashMap::new();
+    let mut latest_file_op: std::collections::HashMap<String, (usize, usize)> =
+        std::collections::HashMap::new();
+
+    for (msg_idx, msg) in messages.iter().enumerate() {
+        if msg.role != "assistant" {
+            continue;
+        }
+        let Some(calls) = msg.tool_calls.as_ref() else {
+            continue;
+        };
+        for (call_idx, tc) in calls.iter().enumerate() {
+            let real_name = crate::tools::resolve_tool_name(&tc.name);
+            if !matches!(real_name.as_str(), "file_write" | "file_edit") {
+                continue;
+            }
+            let paired_idx = find_paired_tool_result_idx(messages, msg_idx, call_idx, &tc.id);
+            let effective = paired_idx.is_none_or(|t_idx| {
+                tool_body_is_effective_mutation(messages[t_idx].content.as_ref())
+            });
+            let resolved_path = paired_idx
+                .and_then(|t_idx| extract_path_from_tool_body(messages[t_idx].content.as_ref()))
+                .or_else(|| {
+                    tc.arguments
+                        .get("path")
+                        .or_else(|| tc.arguments.get("file_path"))
+                        .and_then(|v| v.as_str())
+                        .map(normalize_file_path_for_mask)
+                        .filter(|s| !s.is_empty())
+                });
+            let Some(norm_path) = resolved_path else {
+                continue;
+            };
+            call_paths.insert((msg_idx, call_idx), norm_path.clone());
+            if effective {
+                latest_file_op
+                    .entry(norm_path)
+                    .and_modify(|prev| *prev = (*prev).max((msg_idx, call_idx)))
+                    .or_insert((msg_idx, call_idx));
+            }
+        }
+    }
+
+    let mut compacted = 0usize;
+    for (msg_idx, msg) in messages.iter_mut().enumerate() {
+        if msg.role != "assistant" {
+            continue;
+        }
+        let Some(calls) = msg.tool_calls.as_mut() else {
+            continue;
+        };
+        for (call_idx, tc) in calls.iter_mut().enumerate() {
+            if crate::tools::resolve_tool_name(&tc.name) != "file_write" {
+                continue;
+            }
+            let Some(norm_path) = call_paths.get(&(msg_idx, call_idx)) else {
+                continue;
+            };
+            if latest_file_op
+                .get(norm_path)
+                .is_none_or(|&latest| (msg_idx, call_idx) >= latest)
+            {
+                continue;
+            }
+            let Some(obj) = tc.arguments.as_object_mut() else {
+                continue;
+            };
+            let Some(content_str) = obj.get("content").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if content_str.len() <= SUPERSEDED_FILE_WRITE_MIN_BYTES {
+                continue;
+            }
+            let bytes = content_str.len();
+            let lines = content_str.lines().count();
+            obj.insert("_compacted_bytes".to_string(), serde_json::json!(bytes));
+            obj.insert("_compacted_lines".to_string(), serde_json::json!(lines));
+            obj.insert(
+                "content".to_string(),
+                serde_json::Value::String(
+                    "[superseded file_write content — overwritten by later edit]".to_string(),
+                ),
+            );
+            compacted += 1;
+        }
+    }
+    compacted
+}
+
+/// Mask earlier `file_read` tool observations whose file was later overwritten
+/// by a successful non-identical `file_write` or `file_edit`.
+pub(crate) fn mask_superseded_file_reads(
+    messages: &mut [AgentMessage],
+    cache: &mut LargeDataCache,
+) -> usize {
+    let mut latest_mutation_idx: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut read_paths: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+
+    for (msg_idx, msg) in messages.iter().enumerate() {
+        if msg.role == "assistant"
+            && let Some(calls) = msg.tool_calls.as_ref()
+        {
+            for (call_idx, tc) in calls.iter().enumerate() {
+                let real_name = crate::tools::resolve_tool_name(&tc.name);
+                let Some(t_idx) = find_paired_tool_result_idx(messages, msg_idx, call_idx, &tc.id)
+                else {
+                    continue;
+                };
+                let body = messages[t_idx].content.as_ref();
+                let arg_path = tc
+                    .arguments
+                    .get("path")
+                    .or_else(|| tc.arguments.get("file_path"))
+                    .and_then(|v| v.as_str())
+                    .map(normalize_file_path_for_mask)
+                    .filter(|s| !s.is_empty());
+                if real_name == "file_read" {
+                    if let Some(p) = extract_path_from_tool_body(body).or(arg_path) {
+                        read_paths.insert(t_idx, p);
+                    }
+                } else if matches!(real_name.as_str(), "file_write" | "file_edit")
+                    && tool_body_is_effective_mutation(body)
+                    && let Some(p) = extract_path_from_tool_body(body).or(arg_path)
+                {
+                    latest_mutation_idx
+                        .entry(p)
+                        .and_modify(|prev| *prev = (*prev).max(t_idx))
+                        .or_insert(t_idx);
+                }
+            }
+        } else if msg.role == "tool" {
+            match msg.tool_call_name.as_deref() {
+                Some("file_read") => {
+                    if !read_paths.contains_key(&msg_idx)
+                        && let Some(p) = extract_path_from_tool_body(msg.content.as_ref())
+                    {
+                        read_paths.insert(msg_idx, p);
+                    }
+                }
+                Some("file_write" | "file_edit") => {
+                    let body = msg.content.as_ref();
+                    if tool_body_is_effective_mutation(body)
+                        && let Some(p) = extract_path_from_tool_body(body)
+                    {
+                        latest_mutation_idx
+                            .entry(p)
+                            .and_modify(|prev| *prev = (*prev).max(msg_idx))
+                            .or_insert(msg_idx);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut masked = 0usize;
+    for (idx, msg) in messages.iter_mut().enumerate() {
+        if msg.role != "tool" || msg.tool_call_name.as_deref() != Some("file_read") {
+            continue;
+        }
+        if is_file_read_cached_window(msg) || msg.content.starts_with(MASKED_OBSERVATION_PREFIX) {
+            continue;
+        }
+        let Some(path) = read_paths.get(&idx) else {
+            continue;
+        };
+        if path.starts_with("$cached:")
+            || latest_mutation_idx
+                .get(path)
+                .is_none_or(|&mut_idx| mut_idx <= idx)
+        {
+            continue;
+        }
+        let body = msg.content.as_ref();
+        let cached_ref = crate::agent::history_select::extract_own_slim_cached_ref(body)
+            .unwrap_or_else(|| cache.store_masked_observation("file_read", body));
+        msg.content = format!(
+            "{MASKED_OBSERVATION_PREFIX} tool=file_read, {}B, stale — file was overwritten by a later edit (ref={cached_ref}); call file_read again before file_edit if you need current lines]",
+            body.len(),
+        )
+        .into();
+        masked += 1;
+    }
+    masked
+}
+
 /// Deterministically fold noisy tool observations (`--help`, failed tool calls,
-/// and bulky outputs) from completed prior user turns before `prior_end_idx` in
-/// the cloned LLM request window (never mutating persisted `state.memory`).
-/// Preserves the immediately preceding user turn's `skill` guides so follow-up
-/// turns (e.g. `"继续"`) keep active CLI/workflow syntax without re-loading.
+/// stale skill guides, and bulky >=6KB outputs) from completed prior user turns
+/// before `prior_end_idx` in the cloned LLM request window (never mutating persisted
+/// `state.memory`). Preserves the immediately preceding user turn's `skill` guides
+/// so follow-up turns (e.g. `"继续"`) keep active CLI/workflow syntax without re-loading.
 pub(crate) fn fold_prior_turn_tool_observations(
     messages: &mut [AgentMessage],
     unsummarized_start: usize,
@@ -554,19 +816,17 @@ pub(crate) fn fold_prior_turn_tool_observations(
         let body = messages[idx].content.as_ref();
         let is_help = looks_like_help_tool_observation(messages, idx);
         let is_failed = looks_like_failed_tool_observation(body);
-        // Only pure noise (`--help`, failed calls) and stale skill guides are
-        // folded at the turn boundary. Successful data results stay verbatim and
-        // are only masked by the window-derived watermark, so earlier findings
-        // remain usable in later turns.
         let is_skill = messages[idx].tool_call_name.as_deref() == Some("skill");
-        if !(is_help || is_failed || is_skill) {
+        let min_bytes = if is_help || is_failed || is_skill {
+            OBS_MASK_PRIOR_NOISE_MIN_BYTES
+        } else if body.len() >= OBS_MASK_PRIOR_BULKY_MIN_BYTES
+            && !is_file_read_cached_window(&messages[idx])
+        {
+            OBS_MASK_PRIOR_BULKY_MIN_BYTES
+        } else {
             continue;
-        }
-        if mask_single_tool_observation_with_min(
-            &mut messages[idx],
-            cache,
-            OBS_MASK_PRIOR_NOISE_MIN_BYTES,
-        ) {
+        };
+        if mask_single_tool_observation_with_min(&mut messages[idx], cache, min_bytes) {
             folded += 1;
         }
     }
@@ -830,10 +1090,12 @@ pub(crate) fn apply_turn_observation_masking_with_opts(
         .map(|u| (u as usize).saturating_add(1))
         .unwrap_or(0)
         .min(messages.len());
-    let mut prior_folded = 0usize;
+    compact_superseded_file_write_args(messages);
+    let stale_reads = mask_superseded_file_reads(messages, &mut state.large_data_cache);
+    let mut prior_folded = stale_reads;
     if let Some(prior_end_mem) = fold_prior_before_mem_idx {
         let local_prior_end = prior_end_mem.saturating_sub(drained).min(messages.len());
-        prior_folded = fold_prior_turn_tool_observations(
+        prior_folded += fold_prior_turn_tool_observations(
             messages,
             unsummarized_start,
             local_prior_end,
@@ -4260,5 +4522,127 @@ mod tests {
         assert_eq!(w2[2].content.as_ref(), escaped_shell_out);
         assert_eq!(w2[3].content.as_ref(), help_text);
         assert!(w2[4].content.starts_with(MASKED_OBSERVATION_PREFIX));
+    }
+
+    #[test]
+    fn superseded_file_write_and_read_cleanup_keeps_latest_and_folds_bulky_prior() {
+        let mut state = AgentInternalState::new("superseded-file-ops".into());
+        let old_code = "print('old')\n".repeat(120); // > 1000B
+        let new_code = "print('new')\n".repeat(120);
+        let bulky_list = "{\"devices\":[\"cam-1\",\"cam-2\"]}\n".repeat(220); // > 6000B
+
+        let mut write1 = AgentMessage::assistant("writing v1");
+        write1.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "c_w1".into(),
+            name: "file_write".into(),
+            arguments: serde_json::json!({ "path": "./network_scan.py", "content": old_code }),
+            result: None,
+            round: Some(1),
+        }]);
+        let mut read1_call = AgentMessage::assistant("reading v1");
+        read1_call.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "c_r1".into(),
+            name: "file_read".into(),
+            arguments: serde_json::json!({ "path": "./network_scan.py" }),
+            result: None,
+            round: Some(2),
+        }]);
+        let mut write2 = AgentMessage::assistant("writing v2");
+        write2.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "c_w2".into(),
+            name: "file_write".into(),
+            arguments: serde_json::json!({ "path": "network_scan.py", "content": new_code.clone() }),
+            result: None,
+            round: Some(3),
+        }]);
+        let mut read_cached = AgentMessage::tool_result(
+            "file_read",
+            serde_json::json!({
+                "path": "network_scan.py",
+                "reference": "$cached:file_read.content#abc",
+                "char_offset": 0,
+                "content": "cached slice"
+            })
+            .to_string(),
+        );
+        read_cached.tool_call_id = None;
+
+        state.memory = vec![
+            AgentMessage::user("turn 1"),
+            AgentMessage::assistant("listing devices"),
+            AgentMessage::tool_result("shell", &bulky_list),
+            write1,
+            AgentMessage::tool_result(
+                "file_write",
+                r#"{"success":true,"data":{"path":"network_scan.py"}}"#,
+            ),
+            read1_call,
+            AgentMessage::tool_result(
+                "file_read",
+                serde_json::json!({"success":true,"data":{"path":"network_scan.py","content":"v1 code..."}}).to_string(),
+            ),
+            AgentMessage::user("turn 2"),
+            write2,
+            AgentMessage::tool_result(
+                "file_write",
+                r#"{"success":true,"data":{"path":"network_scan.py"}}"#,
+            ),
+            read_cached,
+        ];
+
+        let mut window = state.memory.clone();
+        let folded = apply_turn_observation_masking_with_opts(
+            &mut window,
+            0,
+            None,
+            None,
+            100_000,
+            &mut state,
+            false,
+            None,
+            Some(7), // prior turn ends before Turn 2 user message
+        );
+        assert!(
+            folded >= 2,
+            "expected bulky shell list and stale read to fold, got {folded}"
+        );
+        assert!(
+            window[2].content.starts_with(MASKED_OBSERVATION_PREFIX),
+            "prior-turn >=6KB shell output must fold even on 100K window: {}",
+            window[2].content
+        );
+        assert!(
+            window[6]
+                .content
+                .contains("stale — file was overwritten by a later edit"),
+            "superseded file_read must be masked: {}",
+            window[6].content
+        );
+        let w1_args = &window[3].tool_calls.as_ref().unwrap()[0].arguments;
+        assert_eq!(
+            w1_args["_compacted_bytes"],
+            serde_json::json!(old_code.len())
+        );
+        assert!(
+            w1_args["content"]
+                .as_str()
+                .unwrap()
+                .contains("superseded file_write content")
+        );
+        let w2_args = &window[8].tool_calls.as_ref().unwrap()[0].arguments;
+        assert_eq!(
+            w2_args["content"].as_str().unwrap(),
+            new_code,
+            "latest file_write must remain intact"
+        );
+        assert!(
+            window[10].content.contains("cached slice"),
+            "$cached file_read window must not be masked"
+        );
+        // Persisted state.memory must remain completely untouched.
+        assert_eq!(
+            state.memory[3].tool_calls.as_ref().unwrap()[0].arguments["content"],
+            serde_json::json!(old_code)
+        );
     }
 }

@@ -8,7 +8,7 @@ use std::pin::Pin;
 use super::loop_guards::{
     extract_last_device_image_url, failing_or_similar_shell_streak, file_rewrite_loop_hint,
     image_failure_progress, is_bulk_shell_list_command, shell_loop_hint_for_command,
-    synthesize_device_control_mutation,
+    synthesize_device_control_mutation, total_file_rewrite_loop_hint,
 };
 use super::state::*;
 use super::tool_batch::ToolBatchExecuted;
@@ -48,6 +48,9 @@ pub(super) fn run_tool_commit<'a>(
                 let mut round_had_skill = false;
                 let mut round_had_successful_mutation = false;
                 let mut round_edited_paths: Vec<String> = Vec::new();
+                let mut round_had_file_edit_success = false;
+                let mut round_effective_file_writes: Vec<String> = Vec::new();
+                let mut round_last_effective_file_write: Option<String> = None;
                 let mut round_had_shell_success = false;
                 let mut round_had_shell_failure = false;
                 let round_had_task_stop = tool_results_executed.iter().any(|(_, name, exec)| {
@@ -392,6 +395,12 @@ pub(super) fn run_tool_commit<'a>(
                             .filter(|s| !s.is_empty())
                     {
                         round_edited_paths.push(p.to_string());
+                        if real_name == "file_edit" {
+                            round_had_file_edit_success = true;
+                        } else if real_name == "file_write" {
+                            round_effective_file_writes.push(p.to_string());
+                            round_last_effective_file_write = Some(p.to_string());
+                        }
                     }
                     let (
                         mut edit_input_img,
@@ -712,7 +721,9 @@ pub(super) fn run_tool_commit<'a>(
                 }
 
                 rt.last_round_success_sigs = this_round_success_sigs;
-                if !round_has_errors && round_had_recovery_success {
+                let pending_shell_failure_unverified =
+                    rt.had_shell_failure_before_edit && !round_had_shell_success;
+                if !round_has_errors && round_had_recovery_success && !pending_shell_failure_unverified {
                     rt.has_unrecovered_tool_failure = false;
                     rt.recent_failed_tool_calls = 0;
                     rt.post_failure_foreshadow_continues = 0;
@@ -792,22 +803,26 @@ pub(super) fn run_tool_commit<'a>(
                             }
                     }
 
-                if shell_ran_this_round {
+                for raw_path in &round_effective_file_writes {
+                    let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
+                    *rt.total_file_writes_by_path.entry(norm_key).or_insert(0) += 1;
+                }
+                let round_had_rewrite_block = tool_call_results.iter().any(|(n, msg)| {
+                    crate::tools::resolve_tool_name(n) == "file_write"
+                        && (msg.contains(super::loop_guards::FILE_REWRITE_BLOCK_PREFIX)
+                            || msg.contains(super::loop_guards::TOTAL_FILE_REWRITE_BLOCK_PREFIX))
+                });
+                if round_had_rewrite_block {
+                    rt.total_file_rewrite_blocks = rt.total_file_rewrite_blocks.saturating_add(1);
+                }
+                let mut consecutive_rewrite_hint_injected = false;
+                if shell_ran_this_round || round_had_file_edit_success {
                     rt.consecutive_same_file_write = None;
-                } else if let Some(raw_path) = tool_calls_to_execute.iter().rev().find_map(|tc| {
-                    (tc.name == "file_write").then(|| {
-                        tc.arguments
-                            .get("path")
-                            .or_else(|| tc.arguments.get("file_path"))
-                            .and_then(|v| v.as_str())
-                    })?
-                }) {
-                    let norm_key = std::path::Path::new(raw_path)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(raw_path)
-                        .trim()
-                        .to_ascii_lowercase();
+                    rt.file_rewrite_blocks = 0;
+                } else if round_had_rewrite_block {
+                    rt.file_rewrite_blocks = rt.file_rewrite_blocks.saturating_add(1);
+                } else if let Some(ref raw_path) = round_last_effective_file_write {
+                    let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
                     let streak = match &rt.consecutive_same_file_write {
                         Some((prev_key, prev_streak)) if prev_key == &norm_key => prev_streak + 1,
                         _ => 1,
@@ -817,12 +832,37 @@ pub(super) fn run_tool_commit<'a>(
                         && let Some(last_write) = tool_call_results
                             .iter_mut()
                             .rev()
-                            .find(|(n, _)| n == "file_write")
+                            .find(|(n, _)| crate::tools::resolve_tool_name(n) == "file_write")
                     {
                         last_write.1.push_str(&hint);
+                        consecutive_rewrite_hint_injected = true;
                         tracing::info!(
                             "[streaming] file-rewrite loop hint injected (streak {} of '{}')",
                             streak,
+                            raw_path
+                        );
+                    }
+                }
+                if !consecutive_rewrite_hint_injected
+                    && !round_had_rewrite_block
+                    && let Some(ref raw_path) = round_last_effective_file_write
+                {
+                    let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
+                    let total = rt
+                        .total_file_writes_by_path
+                        .get(&norm_key)
+                        .copied()
+                        .unwrap_or(0);
+                    if let Some(hint) = total_file_rewrite_loop_hint(raw_path, total)
+                        && let Some(last_write) = tool_call_results
+                            .iter_mut()
+                            .rev()
+                            .find(|(n, _)| crate::tools::resolve_tool_name(n) == "file_write")
+                    {
+                        last_write.1.push_str(&hint);
+                        tracing::info!(
+                            "[streaming] total file-rewrite loop hint injected (total {} of '{}')",
+                            total,
                             raw_path
                         );
                     }
@@ -885,7 +925,9 @@ pub(super) fn run_tool_commit<'a>(
                         })
                         .map(|op| op.operation_id.clone())
                 };
-                let progress_decision =
+                let file_rewrite_stalled_halt =
+                    rt.file_rewrite_blocks >= 2 || rt.total_file_rewrite_blocks >= 2;
+                let mut progress_decision =
                     crate::agent::task_continuity::progress_loop_decision(
                         identical_rounds,
                         CHAT_IDENTICAL_ROUNDS_LIMIT,
@@ -894,6 +936,18 @@ pub(super) fn run_tool_commit<'a>(
                         rt.status_poll_progress_rounds,
                         write_unknown_op.as_deref(),
                     );
+                if matches!(
+                    progress_decision,
+                    crate::agent::task_continuity::ProgressDecision::Allow
+                ) && file_rewrite_stalled_halt
+                {
+                    progress_decision =
+                        crate::agent::task_continuity::ProgressDecision::HaltNoProgress {
+                            identical_rounds: rt
+                                .file_rewrite_blocks
+                                .max(rt.total_file_rewrite_blocks),
+                        };
+                }
                 let chat_repeating = matches!(
                     progress_decision,
                     crate::agent::task_continuity::ProgressDecision::HaltNoProgress { .. }
@@ -924,6 +978,10 @@ pub(super) fn run_tool_commit<'a>(
                     let progress_msg = match progress_decision {
                         crate::agent::task_continuity::ProgressDecision::InquireUnknown { .. } => {
                             "An operation timed out with an unknown outcome — generating final response..."
+                                .to_string()
+                        }
+                        _ if file_rewrite_stalled_halt => {
+                            "Repeated full-file rewrites without running or verifying the file — generating final response..."
                                 .to_string()
                         }
                         _ => "Repeated the same calls with no new information — generating final response..."

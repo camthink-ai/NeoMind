@@ -407,7 +407,9 @@ impl ShellTool {
         if let Some(dir) = working_dir {
             cmd.current_dir(dir);
         }
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         set_process_group(&mut cmd);
         if let Some(key) = Self::resolve_api_key() {
             cmd.env("NEOMIND_API_KEY", key);

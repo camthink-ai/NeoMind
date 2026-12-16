@@ -1071,6 +1071,19 @@ pub fn is_degenerate_final_output(content: &str) -> bool {
     }
 }
 
+/// True when a reply leaks pseudo tool-call lines such as
+/// `[call] [tool] shell(command="...")` or `[Called tools: ...]`
+/// instead of producing a genuine user-facing answer.
+pub fn contains_pseudo_tool_call_leak(content: &str) -> bool {
+    content.lines().any(|line| {
+        let t = line.trim_start();
+        t.starts_with("[Called tools:")
+            || ((t.starts_with("[call]") || t.starts_with("[tool]"))
+                && t.contains('(')
+                && t.contains(')'))
+    })
+}
+
 /// Targeted guidance when the LLM hallucinates a tool name that doesn't exist.
 ///
 /// LLMs trained on many agent frameworks often invent a `message`/`notify`/`alert`
@@ -1636,5 +1649,18 @@ mod string_aware_tests {
         assert_eq!(calls[0].arguments["content"], "print(1)\nprint(2)");
         assert_eq!(calls[1].name, "task");
         assert_eq!(calls[1].arguments["action"], "stop");
+    }
+
+    #[test]
+    fn contains_pseudo_tool_call_leak_flags_imitated_call_lines_only() {
+        assert!(contains_pseudo_tool_call_leak(
+            "I'll diagnose the failure.\n[call] [tool] shell(command=\"ls -la\")"
+        ));
+        assert!(contains_pseudo_tool_call_leak(
+            "[Called tools: shell(cmd: ls)]"
+        ));
+        assert!(!contains_pseudo_tool_call_leak(
+            "扫描已完成，共发现 3 台局域网设备（192.168.1.1）。"
+        ));
     }
 }

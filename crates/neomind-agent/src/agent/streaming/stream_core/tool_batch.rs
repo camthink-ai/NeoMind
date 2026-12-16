@@ -423,6 +423,8 @@ pub(super) fn run_tool_batch<'a>(
 
                 let unverified_edits_snapshot = rt.consecutive_unverified_image_edits;
                 let last_edited_snapshot = rt.last_turn_edited_url.clone();
+                let rewrite_streak_snapshot = rt.consecutive_same_file_write.clone();
+                let total_file_writes_snapshot = rt.total_file_writes_by_path.clone();
                 let orig_source_snapshot = rt.internal_state
                     .read()
                     .await
@@ -458,6 +460,8 @@ pub(super) fn run_tool_batch<'a>(
                     let tg_bb = tg_bb_for_tools.clone();
                     let tg_user_msg = tg_user_msg_for_tools.clone();
                     let last_edited_for_cap = last_edited_snapshot.clone();
+                    let rewrite_streak_for_cap = rewrite_streak_snapshot.clone();
+                    let total_file_writes_for_cap = total_file_writes_snapshot.clone();
                     let orig_source_for_cap = orig_source_snapshot.clone();
                     let live_tx_item = live_tx.clone();
 
@@ -669,6 +673,58 @@ pub(super) fn run_tool_batch<'a>(
                                 Err(crate::toolkit::error::ToolError::Execution(msg)),
                                 None,
                             );
+                        }
+
+                        if real_name == "file_write"
+                            && let Some(raw_path) = arguments
+                                .get("path")
+                                .or_else(|| arguments.get("file_path"))
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        {
+                            let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
+                            if let Some((ref prev_key, prev_streak)) = rewrite_streak_for_cap
+                                && prev_key == &norm_key
+                                && prev_streak >= super::loop_guards::MAX_CONSECUTIVE_UNVERIFIED_FILE_WRITES
+                            {
+                                tracing::warn!(
+                                    path = %raw_path,
+                                    streak = prev_streak,
+                                    "Blocked consecutive unverified file_write (#{})",
+                                    prev_streak + 1
+                                );
+                                let block_msg = super::loop_guards::file_rewrite_block_message(
+                                    raw_path,
+                                    prev_streak,
+                                );
+                                return finish(
+                                    arguments,
+                                    Err(crate::toolkit::error::ToolError::Execution(block_msg)),
+                                    None,
+                                );
+                            }
+                            let prior_total =
+                                total_file_writes_for_cap.get(&norm_key).copied().unwrap_or(0);
+                            if prior_total >= super::loop_guards::MAX_TOTAL_FULL_FILE_WRITES_PER_PATH
+                            {
+                                tracing::warn!(
+                                    path = %raw_path,
+                                    total = prior_total,
+                                    "Blocked per-turn total full-file rewrite (#{})",
+                                    prior_total + 1
+                                );
+                                let block_msg =
+                                    super::loop_guards::total_file_rewrite_block_message(
+                                        raw_path,
+                                        prior_total,
+                                    );
+                                return finish(
+                                    arguments,
+                                    Err(crate::toolkit::error::ToolError::Execution(block_msg)),
+                                    None,
+                                );
+                            }
                         }
 
                         // Layer 2: Write gate / OperationLedger + failure circuit breaker.

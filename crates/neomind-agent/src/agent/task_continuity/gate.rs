@@ -665,13 +665,22 @@ fn extract_diagnostic_error(out: &crate::toolkit::tool::ToolOutput) -> String {
     {
         return err.to_string();
     }
-    if let Some(stderr_tail) = out
-        .data
-        .get("stderr")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.lines().rev().map(str::trim).find(|l| !l.is_empty()))
-    {
-        return stderr_tail.chars().take(160).collect();
+    if let Some(stderr_str) = out.data.get("stderr").and_then(|v| v.as_str()) {
+        let stderr_tail = stderr_str
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with("[Hint:"))
+            .or_else(|| {
+                stderr_str
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+            });
+        if let Some(tail) = stderr_tail {
+            return tail.chars().take(160).collect();
+        }
     }
     if let Some(msg) = out
         .data

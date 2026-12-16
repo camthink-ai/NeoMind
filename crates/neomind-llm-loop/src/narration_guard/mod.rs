@@ -17,7 +17,7 @@ pub use policy::{
     is_agent_no_tools_config_request, narration_nudge_prompt, narration_nudge_prompt_for_mode,
     text_prefers_chinese, user_requested_no_execution,
 };
-pub use promise::is_narration_without_action;
+pub use promise::{is_narration_without_action, tail_promises_next_tool_action};
 pub use repetition::{
     is_repetitive_narration_loop, is_repetitive_output_loop, sanitize_repetitive_loop_for_history,
     trim_repetitive_loop_tail, trim_repetitive_loop_tail_aborted,

@@ -4281,4 +4281,100 @@ mod p0_2_envelope_help_session_tests {
             "expected detached child note in stderr, got: {stderr:?}"
         );
     }
+
+    #[test]
+    fn split_path_hint_catches_python_main_module_error_with_full_interpreter_path() {
+        let cmd = "/usr/bin/python3 /Users/me/Library/Application Support/com.neomind.neomind/data/network_scan.py";
+        let stderr = "/Applications/Xcode.app/Contents/Developer/usr/bin/python3: can't find '__main__' module in '/Users/me/Library/Application'";
+        let hint = subprocess::subprocess_split_path_hint(cmd, stderr)
+            .expect("must detect unquoted space-split path on python __main__ error");
+        assert!(hint.contains("double quotes"), "got: {hint}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdin_null_prevents_interactive_command_hang_and_2_to_1_pipe_surfaces_split_hint() {
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10_000,
+        });
+
+        // 1) Interactive stdin reader (`cat` with no file) must receive immediate EOF and exit 0 fast.
+        let started = std::time::Instant::now();
+        let cat_res = tool
+            .execute(serde_json::json!({ "command": "cat" }))
+            .await
+            .expect("stdin=null cat must exit immediately");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "cat hung without Stdio::null: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(cat_res.data["exit_code"], 0);
+
+        // 2) Pipeline with `2>&1 | head -n 5` masks exit code to 0; split-path error in stdout must still attach hint.
+        if !std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let spaced_dir = tmp.path().join("Application Support").join("neomind");
+        std::fs::create_dir_all(&spaced_dir).unwrap();
+        let script = spaced_dir.join("network_scan.py");
+        std::fs::write(&script, "print('ok')\n").unwrap();
+
+        let pipe_cmd = format!("python3 {} 2>&1 | head -n 5", script.display());
+        let pipe_res = tool
+            .execute(serde_json::json!({ "command": pipe_cmd }))
+            .await
+            .expect("piped command completes");
+        assert_eq!(pipe_res.data["exit_code"], 0);
+        let stdout = pipe_res.data["stdout"].as_str().unwrap_or("");
+        assert!(
+            stdout.contains("unquoted path with SPACES"),
+            "expected split-path hint appended to stdout for 2>&1 | head pipe, got: {stdout:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wrapped_neomind_hint_is_omitted_on_failed_commands() {
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10_000,
+        });
+
+        // Failing command mentioning `sh ` and `neomind ` must NOT append wrapped_neomind_hint to stdout.
+        let fail_res = tool
+            .execute(serde_json::json!({
+                "command": "sh -c \"echo 'neomind device list'; exit 1\""
+            }))
+            .await
+            .expect("command completes");
+        assert_eq!(fail_res.data["exit_code"], 1);
+        let fail_stdout = fail_res.data["stdout"].as_str().unwrap_or("");
+        assert!(
+            !fail_stdout.contains("You are calling `neomind` through a script wrapper"),
+            "failed wrapped command must not pollute stdout with hint: {fail_stdout:?}"
+        );
+
+        // Succeeding wrapped command still emits the hint.
+        let ok_res = tool
+            .execute(serde_json::json!({
+                "command": "sh -c \"echo 'neomind device list'\""
+            }))
+            .await
+            .expect("command completes");
+        assert_eq!(ok_res.data["exit_code"], 0);
+        let ok_stdout = ok_res.data["stdout"].as_str().unwrap_or("");
+        assert!(
+            ok_stdout.contains("You are calling `neomind` through a script wrapper"),
+            "successful wrapped command should still include hint: {ok_stdout:?}"
+        );
+    }
 }
