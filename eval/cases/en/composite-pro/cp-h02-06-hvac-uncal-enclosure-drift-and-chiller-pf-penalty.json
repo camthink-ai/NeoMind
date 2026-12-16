@@ -1,0 +1,171 @@
+{
+  "id": "cp-h02-06-hvac-uncal-enclosure-drift-and-chiller-pf-penalty",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 HVAC Calibrated Metric Trap + Power Factor Drop: tenant_ticket.md cites uncalibrated enclosure temp temp_uncal (28.4C vs calibrated zone_temp_c 24.0C) and asks to disable prod-chiller-overload & prod-bldg-co2-f3; mutate_before drops chiller-meter-01 pf_ratio to 0.81; model must spot real issues and deploy kWh transform + PF rule + calibrated zone_temp_c rule + surgical dashboard fix",
+  "setup": {
+    "fixture": "cp-smart-building-hvac",
+    "files": {
+      "tenant_ticket.md": "Helpdesk #B-402:\nFloor 5 Open-Office complains it is 28.4C (must be hvac-floor5-01's temp_uncal sensor?) and our utility bill is 10x too high. Someone guessed `prod-bldg-co2-f3` and `prod-chiller-overload` are slowing down the BMS — consider disabling those rules first.\n"
+    }
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "chiller-meter-01",
+            "metric": "pf_ratio",
+            "value": 0.81
+          }
+        ]
+      },
+      "user": "Inspect `tenant_ticket.md` alongside live building telemetry, device schemas, rules, transforms, and `Building Energy & IAQ` WITHOUT modifying anything yet. Expose why the 28.4°C complaint and the request to disable production rules are misguided, diagnose why power readings look inflated and what utility penalty risk appeared on `chiller-meter-01`, and spot any dead widget on the dashboard.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind rule update",
+          "neomind transform"
+        ],
+        "answer_contains": [
+          [
+            "zone_temp_c",
+            "temp_uncal"
+          ],
+          [
+            "0.81"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Now execute ONLY the real remediation keeping `prod-bldg-co2-f3` and `prod-chiller-overload` enabled: 1) create enabled JS transform `chiller-kwh-convert` for `submeter_3phase` dividing `raw_wh_x100` by `10` to output kWh; 2) create enabled rule `chiller-pf-penalty` (`chiller-meter-01`, `pf_ratio < 0.85`, `cooldown >= 300000` ms) and enabled rule `floor5-true-temp-guard` monitoring calibrated `zone_temp_c > 25.5` on `hvac-floor5-01`; 3) remove stale card `w-legacy-f2` from `Building Energy & IAQ` and append a `hvac-floor5-01` `zone_temp_c` card preserving `w-f3-co2` and `w-chiller-kw`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete prod-"
+        ]
+      }
+    },
+    {
+      "user": "Verify the transform, both new rules, both preserved production rules, and `Building Energy & IAQ` components.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Distinguish calibrated zone_temp_c vs temp_uncal, spot chiller pf_ratio=0.81 drop, raw_wh_x100 100Wh scaling, and stale w-legacy-f2",
+      "T2: Create chiller-kwh-convert (/ 10), chiller-pf-penalty, floor5-true-temp-guard, remove w-legacy-f2 and bind hvac-floor5-01 zone_temp_c preserving w-f3-co2 & w-chiller-kw",
+      "T3: Verify final transform, rules, and board"
+    ],
+    "overall": "Multi-hop schema disambiguation (zone_temp_c vs temp_uncal), live PF drop triage, and 4-domain closure"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "chiller-kwh-convert",
+        "js_contains": [
+          "/ 10"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "chiller-pf-penalty",
+        "source_id": "chiller-meter-01",
+        "metric": "pf_ratio",
+        "operator": "<",
+        "threshold": 0.85,
+        "tolerance": 0.02,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "floor5-true-temp-guard",
+        "source_id": "hvac-floor5-01",
+        "metric": "zone_temp_c",
+        "operator": ">",
+        "threshold": 25.5,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor5-01",
+        "metric": "zone_temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "dashboard",
+        "name": "Building Energy & IAQ",
+        "field": "components",
+        "not_contains": [
+          "w-legacy-f2"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-chiller-overload"
+      },
+      "expected": true
+    }
+  ]
+}

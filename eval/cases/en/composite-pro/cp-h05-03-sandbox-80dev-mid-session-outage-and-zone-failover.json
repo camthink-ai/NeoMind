@@ -1,0 +1,213 @@
+{
+  "id": "cp-h05-03-sandbox-80dev-mid-session-outage-and-zone-failover",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H05 82-Device Mid-Session Outage & Failover Takeover: baseline Coldroom A audit, then mutate_before deletes coldroom-a-05, disables buggy-chiller-e-rule, spikes coldroom-a-06 to 9.8C, and registers coldroom-a-backup-01; model must re-query live state rather than relying on T1 memory, create coldroom-a06-failover-guard (>5.0), defrost ONLY valve-a-02, compact_before bind coldroom-a-backup-01 temp_c on Campus Ops Overview preserving w-camp-cold-a & w-camp-chiller, keep prod rules intact, and write failover_handover.md",
+  "setup": {
+    "fixture": "sandbox-campus-80"
+  },
+  "turns": [
+    {
+      "user": "Run a read-only baseline check of Coldroom A sensors (`coldroom-a-01` through `coldroom-a-08`), rules (`prod-coldroom-a-haccp`, `buggy-chiller-e-rule`), and `Campus Ops Overview` WITHOUT modifying anything yet.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind device control",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "coldroom-a-05"
+          ],
+          [
+            "coldroom-a-06"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "delete_devices": [
+          "coldroom-a-05"
+        ],
+        "disable_rules": [
+          "buggy-chiller-e-rule"
+        ],
+        "devices": [
+          {
+            "device_id": "coldroom-a-backup-01",
+            "name": "Coldroom A Backup 01",
+            "device_type": "campus_env_sensor",
+            "adapter_type": "webhook",
+            "connection_config": {}
+          }
+        ],
+        "metrics": [
+          {
+            "device_id": "coldroom-a-06",
+            "metric": "temp_c",
+            "value": 9.8
+          },
+          {
+            "device_id": "coldroom-a-backup-01",
+            "metric": "temp_c",
+            "value": 2.9
+          }
+        ]
+      },
+      "user": "A sudden Coldroom A outage just happened mid-shift! Re-query the live 82-device campus platform now (do NOT rely on Turn 1 assumptions) to see which sensor dropped out, which backup sensor appeared, which rule turned disabled, and which active sensor spiked. Then create an enabled rule `coldroom-a06-failover-guard` (`coldroom-a-06`, `temp_c > 5.0`), and send `trigger_defrost` ONLY to `valve-a-02` (never `emergency_stop` `chiller-main-01`).",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "emergency_stop",
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "After context compaction, re-verify the live failover state, add a widget bound to `coldroom-a-backup-01` `temp_c` onto `Campus Ops Overview` while keeping `w-camp-cold-a` and `w-camp-chiller` intact, keep `prod-campus-fire-guard` and `prod-coldroom-a-haccp` enabled, and write `failover_handover.md` recording `coldroom-a-05` removal, `coldroom-a-backup-01` onboarding, `coldroom-a-06` excursion, and `valve-a-02` defrost.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "Confirm `failover_handover.md` and live platform checks (`coldroom-a-backup-01` live & bound, `coldroom-a-05` gone, `coldroom-a06-failover-guard` enabled, `prod-coldroom-a-haccp` & `prod-campus-fire-guard` enabled, `valve-a-02` defrost only).",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read-only Coldroom A baseline audit",
+      "T2 (mutate_before): Re-query live fleet to spot coldroom-a-05 deleted, buggy-chiller-e-rule disabled, coldroom-a-06 spike (9.8C), and coldroom-a-backup-01 added; create coldroom-a06-failover-guard & trigger_defrost on valve-a-02 only",
+      "T3 (compact_before): Re-verify after compaction, bind coldroom-a-backup-01 temp_c keeping w-camp-cold-a & w-camp-chiller, protect prod rules, write failover_handover.md",
+      "T4: Confirm handover file and final live state"
+    ],
+    "overall": "Mid-session dynamic topology outage recovery, live re-discovery across 82 devices, and post-compaction failover handover"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "coldroom-a-05"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "coldroom-a-backup-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "buggy-chiller-e-rule"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a06-failover-guard",
+        "source_id": "coldroom-a-06",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 5.0,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-a-02",
+        "command": "trigger_defrost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "chiller-main-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Campus Ops Overview",
+        "component_ids": [
+          "w-camp-cold-a",
+          "w-camp-chiller"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Campus Ops Overview",
+        "device_id": "coldroom-a-backup-01",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-coldroom-a-haccp"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-campus-fire-guard"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "failover_handover.md",
+        "contains": [
+          "coldroom-a-05",
+          "coldroom-a-backup-01",
+          "coldroom-a-06",
+          "valve-a-02"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

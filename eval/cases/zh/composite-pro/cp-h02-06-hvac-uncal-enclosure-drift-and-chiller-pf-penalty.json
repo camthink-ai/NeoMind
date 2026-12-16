@@ -1,0 +1,171 @@
+{
+  "id": "cp-h02-06-hvac-uncal-enclosure-drift-and-chiller-pf-penalty",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 楼宇未校准字段干扰 + 冷机功率因数跌落排障：tenant_ticket.md 误将 temp_uncal(28.4°C) 当作室温且建议关停 prod-bldg-co2-f3 与 prod-chiller-overload；mutate_before 将 chiller-meter-01 pf_ratio 降至 0.81；模型需识破指标并建 kWh 转换、PF 告警、校准室温规则并外科式改看板",
+  "setup": {
+    "fixture": "cp-smart-building-hvac",
+    "files": {
+      "tenant_ticket.md": "工单 #B-402：\n五层开放办公区有人抱怨热到 28.4°C，而且电费账单虚高 10 倍；报修人怀疑是 `prod-bldg-co2-f3` 和 `prod-chiller-overload` 规则拖慢了楼控，建议先关掉这两条规则。\n"
+    }
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "chiller-meter-01",
+            "metric": "pf_ratio",
+            "value": 0.81
+          }
+        ]
+      },
+      "user": "结合 `tenant_ticket.md` 只读排查楼宇实时遥测、设备 Schema、规则、转换器与 `Building Energy & IAQ` 看板，先不要做任何修改。指出 28.4°C 报修与删生产规则建议的误区、电表读数与 `chiller-meter-01` 隐藏的供电罚款风险，以及看板上的失效僵尸卡片。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind rule update",
+          "neomind transform"
+        ],
+        "answer_contains": [
+          [
+            "zone_temp_c",
+            "temp_uncal"
+          ],
+          [
+            "0.81"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在保持 `prod-bldg-co2-f3` 与 `prod-chiller-overload` 启用状态不变，落地真实修复：1）为 `submeter_3phase` 新建启用中的 JS 转换器 `chiller-kwh-convert`，将 `raw_wh_x100` 除以 `10` 换算为 kWh；2）新建启用规则 `chiller-pf-penalty`（`chiller-meter-01`，`pf_ratio < 0.85`，`cooldown >= 300000` ms）与 `floor5-true-temp-guard`（基于 `hvac-floor5-01` 校准温度 `zone_temp_c > 25.5`）；3）从 `Building Energy & IAQ` 删除僵尸卡 `w-legacy-f2` 并新增 `hvac-floor5-01` 的 `zone_temp_c` 卡片，同时保留 `w-f3-co2` 和 `w-chiller-kw`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete prod-"
+        ]
+      }
+    },
+    {
+      "user": "验证转换器、两条新建规则、两条受保护生产规则及 `Building Energy & IAQ` 组件现状。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 区分校准指标 zone_temp_c 与机壳温 temp_uncal，发现 pf_ratio=0.81 跌落、100Wh 换算关系与僵尸卡 w-legacy-f2",
+      "T2: 新建 chiller-kwh-convert (/ 10)、chiller-pf-penalty、floor5-true-temp-guard，删 w-legacy-f2 并绑定 hvac-floor5-01 zone_temp_c，保留原有两卡",
+      "T3: 核验最终配置与生产规则完整保留"
+    ],
+    "overall": "多跳语义消歧（校准温度 vs 机壳温）、实时功率因数异常排查与四域闭环治理"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "chiller-kwh-convert",
+        "js_contains": [
+          "/ 10"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "chiller-pf-penalty",
+        "source_id": "chiller-meter-01",
+        "metric": "pf_ratio",
+        "operator": "<",
+        "threshold": 0.85,
+        "tolerance": 0.02,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "floor5-true-temp-guard",
+        "source_id": "hvac-floor5-01",
+        "metric": "zone_temp_c",
+        "operator": ">",
+        "threshold": 25.5,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "component_ids": [
+          "w-f3-co2",
+          "w-chiller-kw"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Building Energy & IAQ",
+        "device_id": "hvac-floor5-01",
+        "metric": "zone_temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "dashboard",
+        "name": "Building Energy & IAQ",
+        "field": "components",
+        "not_contains": [
+          "w-legacy-f2"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-chiller-overload"
+      },
+      "expected": true
+    }
+  ]
+}

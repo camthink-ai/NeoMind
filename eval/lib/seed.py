@@ -6,6 +6,7 @@ crates/neomind-api/src/server/router.rs.
 from __future__ import annotations
 
 from pathlib import Path
+import base64
 import time
 
 import requests
@@ -88,15 +89,47 @@ def _seed_devices(server, items: list):
             )
 
 
+_ASSET_MIME_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+def _resolve_eval_asset(rel_path: str) -> Path:
+    """Resolve an eval-relative asset path under eval/ and reject traversal."""
+    eval_root = Path(__file__).resolve().parent.parent
+    rel = Path(str(rel_path))
+    if rel.is_absolute() or ".." in rel.parts or not str(rel_path).strip():
+        raise ValueError(f"unsafe eval asset path: {rel_path!r}")
+    target = (eval_root / rel).resolve()
+    target.relative_to(eval_root)
+    if not target.is_file():
+        raise FileNotFoundError(f"eval asset not found: {rel_path!r} ({target})")
+    return target
+
+
+def _load_asset_data_uri(rel_path: str) -> str:
+    """Read an asset file under eval/ and encode it as a base64 data URI."""
+    target = _resolve_eval_asset(rel_path)
+    mime = _ASSET_MIME_TYPES.get(target.suffix.lower(), "application/octet-stream")
+    b64 = base64.b64encode(target.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
 def _seed_metrics(server, items: list):
     # WriteMetricRequest expects field "metric".
     for m in items or []:
         device_id = m.get("device_id")
         if not device_id:
             raise RuntimeError(f"metric missing device_id: {m}")
+        val = m.get("value")
+        if val is None and m.get("value_file"):
+            val = _load_asset_data_uri(str(m["value_file"]))
         body = {
             "metric": m.get("metric"),
-            "value": m.get("value"),
+            "value": val,
         }
         r = _post(server, f"/devices/{device_id}/metrics", body)
         if not r.ok:

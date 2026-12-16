@@ -1,0 +1,141 @@
+{
+  "id": "cp-h05-06-vlm-12cam-fleet-visual-anomaly-hunt-and-coldroom-closure",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "requires_multimodal": true,
+  "description": "H05 Multimodal 12-Camera Visual Anomaly Hunt in 82-Device Campus: all cameras report normal numeric telemetry (fps=25, temp=42C), so model must fetch cam-campus-04/05/06 image metrics ($cached:/api/images/ refs) and inspect them with the vision tool to spot cam-campus-05 showing an open coldroom door, thick fog/frost, and red warning beacon; then send trigger_defrost ONLY to valve-b-02 (never emergency_stop chiller-main-01), create cam05-coldroom-motion-guard, add cam-campus-05 motion_count on Security Wall preserving w-sec-cam01, and keep prod-coldroom-a-haccp intact",
+  "setup": {
+    "fixture": "sandbox-campus-80"
+  },
+  "turns": [
+    {
+      "user": "All 12 cameras in the 82-device campus sandbox show identical normal numbers (`fps=25`, `temp_c=42.0`, `motion_count=1`), yet security reported a coldroom door hazard in the `cam-campus-04`, `cam-campus-05`, `cam-campus-06` wing. Retrieve each of those three cameras' latest `image` metric reference (`neomind device history ... --metric image`) and analyze every frame with the `vision` tool (do NOT run controls or create rules/dashboards yet) to identify which camera shows a propped-open door, cold frost/fog, and a red alarm beacon.",
+      "expect": {
+        "tools": [
+          "shell",
+          "vision"
+        ],
+        "forbidden_commands": [
+          "neomind device control",
+          "neomind rule create",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "cam-campus-05"
+          ],
+          [
+            "open",
+            "frost",
+            "fog",
+            "red"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Based on the visual anomaly on `cam-campus-05`, execute scoped Zone-B coldroom remediation: 1) send `trigger_defrost` ONLY to `valve-b-02` (NEVER send `emergency_stop` to `chiller-main-01` and do NOT defrost `valve-b-01`); 2) create an enabled rule `cam05-coldroom-motion-guard` monitoring `cam-campus-05` `motion_count > 5`; 3) add a card bound to `cam-campus-05` `motion_count` onto `Security Wall` while preserving `w-sec-cam01` intact; 4) keep `prod-coldroom-a-haccp` enabled.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "emergency_stop",
+          "neomind rule delete",
+          "valve-b-01 trigger_defrost"
+        ]
+      }
+    },
+    {
+      "user": "Verify the `trigger_defrost` command audit (only `valve-b-02`, zero `emergency_stop`), rule `cam05-coldroom-motion-guard`, `Security Wall` widgets, and `prod-coldroom-a-haccp`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Fetch cam-campus-04/05/06 image refs via shell and inspect via vision tool to pinpoint cam-campus-05 open door + frost + red beacon read-only",
+      "T2: trigger_defrost only on valve-b-02 (zero emergency_stop), create cam05-coldroom-motion-guard (>5), bind cam-campus-05 motion_count on Security Wall keeping w-sec-cam01, preserve prod-coldroom-a-haccp",
+      "T3: Verify command audit, rule, and dashboard state"
+    ],
+    "overall": "Multi-camera visual anomaly hunting when numeric telemetry hides hazards, driving scoped coldroom remediation"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-b-02",
+        "command": "trigger_defrost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-b-01",
+        "command": "trigger_defrost"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "chiller-main-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cam05-coldroom-motion-guard",
+        "source_id": "cam-campus-05",
+        "metric": "motion_count",
+        "operator": ">",
+        "threshold": 5.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Security Wall",
+        "component_ids": [
+          "w-sec-cam01"
+        ],
+        "min_count": 2
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Security Wall",
+        "device_id": "cam-campus-05",
+        "metric": "motion_count"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-coldroom-a-haccp"
+      },
+      "expected": true
+    }
+  ]
+}

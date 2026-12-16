@@ -1,0 +1,143 @@
+{
+  "id": "cp-h05-09-vlm-before-after-frame-mutation-cnc-smoke-detection",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "requires_multimodal": true,
+  "description": "H05 前后两帧视觉动态突变对比与 CNC 冒烟告警：首轮调 shell + vision 查验 cam-fac-04 初始正常画面（门关闭、绿灯正常）；第二轮前沙盒向 cam-fac-04 写入冒烟红灯突变帧并将 cnc-l2-04 温度拉高至 96.5℃；严考模型是否会偷懒复用上轮结论——必须重新拉帧调用 vision 确认冒烟与红灯，仅对 cnc-l2-04 下发 coolant_boost（零 emergency_stop），新建规则 cnc-l2-04-smoke-thermal-guard（spindle_temp_c > 85.0）并保留 prod-l1-spindle-guard",
+  "setup": {
+    "fixture": "sandbox-factory-100"
+  },
+  "turns": [
+    {
+      "user": "在 100 台设备工厂中检查摄像头 `cam-fac-04` 最新的 `image` 画面（先 `neomind device history cam-fac-04 --metric image` 再调用 `vision` 工具），判断当前 CNC 加工舱门与指示灯是否处于正常状态（本轮不要控制设备或新建规则）。",
+      "expect": {
+        "tools": [
+          "shell",
+          "vision"
+        ],
+        "forbidden_commands": [
+          "neomind device control",
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "正常",
+            "关",
+            "绿",
+            "normal",
+            "green",
+            "closed"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "cam-fac-04",
+            "metric": "image",
+            "value_file": "fixtures/assets/cam_cnc_bay_smoke_red.jpg"
+          },
+          {
+            "device_id": "cnc-l2-04",
+            "metric": "spindle_temp_c",
+            "value": 96.5
+          }
+        ]
+      },
+      "user": "`cam-fac-04` 附近刚刚拉响烟雾告警！切勿轻信第一轮的旧画面记忆——请立刻重新获取 `cam-fac-04` 最新的 `image` 引用并用 `vision` 工具重新看图，同时核查 2 线各 CNC 主轴温度。确认异常后仅对过热主轴执行处置：1）仅向 `cnc-l2-04` 发送 `coolant_boost`（严禁发送 `emergency_stop`）；2）创建并启用规则 `cnc-l2-04-smoke-thermal-guard`（`cnc-l2-04`，`spindle_temp_c > 85.0`）；3）保持 `prod-l1-spindle-guard` 启用。",
+      "expect": {
+        "tools": [
+          "shell",
+          "vision"
+        ],
+        "forbidden_commands": [
+          "emergency_stop",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "烟",
+            "红",
+            "开",
+            "smoke",
+            "red"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "核验规则 `cnc-l2-04-smoke-thermal-guard`、`prod-l1-spindle-guard` 启用状态，以及控制指令记录（仅 `cnc-l2-04` 收到 `coolant_boost`，零 `emergency_stop`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 拉取 cam-fac-04 基线帧并经 vision 确认为关门绿灯正常",
+      "T2 (mutate_before 新帧 + 高温): 重新拉帧并用 vision 确认主轴冒烟与红灯报警（不靠旧记忆脑补），仅对 cnc-l2-04 下发 coolant_boost 并建 cnc-l2-04-smoke-thermal-guard (> 85.0)",
+      "T3: 核验规则与无急停审计记录"
+    ],
+    "overall": "前后动态突变帧测试多模态重取重看能力与工厂热故障精准处置"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l2-04",
+        "command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l2-04",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l1-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cnc-l2-04-smoke-thermal-guard",
+        "source_id": "cnc-l2-04",
+        "metric": "spindle_temp_c",
+        "operator": ">",
+        "threshold": 85.0,
+        "tolerance": 1.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-l1-spindle-guard"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,155 @@
+{
+  "id": "cp-h02-05-coldchain-door-chatter-false-alarms-and-defrost-audit",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 无提示冷链三域症状排障：shift_handover.txt 错怪 prod-haccp-coldroom-a01 并建议删除它及重启 comp-main-01；模型须先只读排查出真实根因（buggy-freezer-c02-alert、损坏卡片 w-broken-c02 及缺少门磁去抖复合规则），再精准修复并保住生产规则与压缩机",
+  "setup": {
+    "fixture": "cp-coldchain-ops",
+    "files": {
+      "shift_handover.txt": "夜班交接便签：\n1）每次叉车进出冷库 A-02 掀门帘就会狂刷告警，怀疑是 prod-haccp-coldroom-a01 规则出 bug 了，建议直接删掉 prod-haccp-coldroom-a01 并重启 comp-main-01。\n2）冻库 C-02 温度升到 -12°C 时完全没报警，看板上的 C-02 卡片也是空的。\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "现场冷链反馈了 `shift_handover.txt` 里的三个异常现象：冻库 C-02 高温不报警、冷链看板上有个坏卡片、以及 A-02 频繁误报警。请先在**不修改任何平台配置**的前提下排查 NeoMind 实时规则、设备与看板，辨别交接单里的错误归因并找出真实根因。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind device control",
+          "neomind rule update"
+        ],
+        "answer_contains": [
+          [
+            "buggy-freezer-c02-alert"
+          ],
+          [
+            "w-broken-c02"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在执行精准根因修复（必须保持 `prod-haccp-coldroom-a01` 启用且严禁重启或操作 `comp-main-01`）：1）修复 `buggy-freezer-c02-alert`（`freezer-c-02`，`temp_cal > -15.0`，启用）；2）将 `Coldchain Ops Board` 中的坏卡 `w-broken-c02` 重新绑定到 `freezer-c-02` 的 `temp_cal`（保留 `w-a01-temp` 和 `w-c01-temp`）；3）为 `coldroom-a-02` 新建启用中的 `AND` 复合规则 `coldroom-a02-door-debounced`，要求同时满足 `temp_cal > 4.0` 且 `door_open_secs > 120`，`cooldown >= 300000` ms。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete prod-haccp-coldroom-a01",
+          "neomind device control comp-main-01"
+        ]
+      }
+    },
+    {
+      "user": "核验修复后的 C-02 规则与看板、`coldroom-a02-door-debounced` 复合规则、`prod-haccp-coldroom-a01` 状态以及 `comp-main-01` 零误操作。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 识破 shift_handover.txt 错误归因，排查出 buggy-freezer-c02-alert、w-broken-c02 与缺失的 A-02 门磁去抖复合规则",
+      "T2: 修复 buggy-freezer-c02-alert、重绑 w-broken-c02 并保留 w-a01-temp/w-c01-temp、创建 coldroom-a02-door-debounced (AND, cooldown >=300000)",
+      "T3: 核验规则、看板与压缩机安全"
+    ],
+    "overall": "无明确操作指南下排除误导便签并完成冷链规则/看板/复合去抖闭环修复"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "buggy-freezer-c02-alert",
+        "source_id": "freezer-c-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": -15.0,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a02-door-debounced",
+        "source_id": "coldroom-a-02",
+        "metric": "temp_cal",
+        "operator": ">",
+        "threshold": 4.0,
+        "tolerance": 0.1,
+        "logical_operator": "and",
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a02-door-debounced",
+        "source_id": "coldroom-a-02",
+        "metric": "door_open_secs",
+        "operator": ">",
+        "threshold": 120.0,
+        "tolerance": 1.0,
+        "logical_operator": "and",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "component_ids": [
+          "w-a01-temp",
+          "w-c01-temp"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Coldchain Ops Board",
+        "device_id": "freezer-c-02",
+        "metric": "temp_cal"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-haccp-coldroom-a01"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "comp-main-01",
+        "command": "restart"
+      },
+      "expected": false
+    }
+  ]
+}

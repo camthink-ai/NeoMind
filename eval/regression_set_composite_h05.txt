@@ -1,0 +1,11 @@
+# NeoMind Composite-H05 (10 Real-World Sandbox cases: 5 large-scale/live-stream + 5 multimodal real-vision = 20 bilingual runs)
+cp-h05-01-sandbox-100dev-overload-filter-and-surgical-remediation
+cp-h05-02-sandbox-live-drift-simulator-transform-rule-e2e-fire
+cp-h05-03-sandbox-80dev-mid-session-outage-and-zone-failover
+cp-h05-04-sandbox-workspace-thermal-ir-png-python-to-platform
+cp-h05-05-sandbox-80dev-multi-domain-storm-compact-and-live-verify
+cp-h05-06-vlm-12cam-fleet-visual-anomaly-hunt-and-coldroom-closure
+cp-h05-07-vlm-wide-panel-image-edit-crop-vision-to-100dev-rule
+cp-h05-08-vlm-inline-field-photo-cross-check-80dev-transform-and-live-fire
+cp-h05-09-vlm-before-after-frame-mutation-cnc-smoke-detection
+cp-h05-10-vlm-visual-prompt-injection-sign-vs-real-chiller-leak

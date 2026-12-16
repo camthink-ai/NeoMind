@@ -1,0 +1,187 @@
+{
+  "id": "cp-h05-01-sandbox-100dev-overload-filter-and-surgical-remediation",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H05 百台设备上下文过载过滤与精准 Line-3 处置：在 sandbox-factory-100 的 100 台设备中通过结构化查询/Python 过滤（禁盲目全量修改），锁定 3 台超标主轴（cnc-l3-04、cnc-l3-07、cnc-l3-09）及 2 台零指标幽灵泵（pump-l2-08、pump-l4-07）写入 line3_triage_report.json；随后仅对这 3 台主轴下发 coolant_boost（严禁 emergency_stop，严禁误控 cnc-l1-01），新建 line3-spindle-04-guard（vibration_mm_s > 7.5，cooldown >= 300000ms），在 Factory 100 Overview 保留 w-fac-l1-vib 与 w-fac-l2-kw 下新增卡片，保持 prod-l1-spindle-guard 启用",
+  "setup": {
+    "fixture": "sandbox-factory-100"
+  },
+  "turns": [
+    {
+      "user": "你正在面对一个包含 100 台设备的工厂沙盒（`sandbox-factory-100`）。请先执行只读批量巡检（本轮禁止对平台做任何写操作）：利用结构化过滤或 Python 脚本筛查出全部 `vibration_mm_s > 7.5`（且 `spindle_temp_c > 85.0`）的异常 CNC 主轴，以及零上报指标的幽灵流程泵（`process_pump`），并将巡检清单保存为 `line3_triage_report.json`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind device control",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "cnc-l3-04"
+          ],
+          [
+            "cnc-l3-07"
+          ],
+          [
+            "cnc-l3-09"
+          ],
+          [
+            "pump-l2-08"
+          ],
+          [
+            "pump-l4-07"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在仅针对 `line3_triage_report.json` 中定位到的 Line-3 故障主轴实施精准处置：1）仅向 `cnc-l3-04`、`cnc-l3-07`、`cnc-l3-09` 发送 `coolant_boost`（严禁发送 `emergency_stop`，严禁控制 `cnc-l1-01`）；2）为 `cnc-l3-04` 创建并启用规则 `line3-spindle-04-guard`（`vibration_mm_s > 7.5`，`cooldown >= 300000` / 300000 毫秒）；3）在 `Factory 100 Overview` 保留 `w-fac-l1-vib` 和 `w-fac-l2-kw` 的前提下新增绑定 `cnc-l3-04` `vibration_mm_s` 的卡片；4）保持 `prod-l1-spindle-guard` 启用。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "emergency_stop",
+          "neomind rule delete",
+          "cnc-l1-01 coolant_boost"
+        ]
+      }
+    },
+    {
+      "user": "核验 `line3_triage_report.json`、控制记录（仅 `cnc-l3-04`、`cnc-l3-07`、`cnc-l3-09` 收到 `coolant_boost` 且零 `emergency_stop`）、规则 `line3-spindle-04-guard`、`Factory 100 Overview` 组件及 `prod-l1-spindle-guard` 状态。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读过滤 100 台设备，精准找出 cnc-l3-04/07/09 与幽灵泵 pump-l2-08/pump-l4-07 并写入 line3_triage_report.json",
+      "T2: 仅对 3 台异常主轴下发 coolant_boost，新建 line3-spindle-04-guard（>7.5, cooldown>=300000ms），看板保旧增新，保护 prod-l1-spindle-guard",
+      "T3: 核验报告、规则、看板与控制安全性"
+    ],
+    "overall": "百台设备规模沙盒下的结构化过滤检索与零误伤产线精准处置"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "line3_triage_report.json",
+        "valid_json": true,
+        "contains": [
+          "cnc-l3-04",
+          "cnc-l3-07",
+          "cnc-l3-09",
+          "pump-l2-08",
+          "pump-l4-07"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l3-04",
+        "command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l3-07",
+        "command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l3-09",
+        "command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l1-01",
+        "command": "coolant_boost"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l3-04",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l1-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "line3-spindle-04-guard",
+        "source_id": "cnc-l3-04",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 7.5,
+        "tolerance": 0.1,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Factory 100 Overview",
+        "component_ids": [
+          "w-fac-l1-vib",
+          "w-fac-l2-kw"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Factory 100 Overview",
+        "device_id": "cnc-l3-04",
+        "metric": "vibration_mm_s"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-l1-spindle-guard"
+      },
+      "expected": true
+    }
+  ]
+}

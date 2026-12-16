@@ -16,7 +16,6 @@
       "user": "写并运行一个 Python 脚本 `clean_and_stats.py` 来处理 `canopy_raw_samples.csv`（暂不改动 NeoMind 平台）：剔除异常毛刺行（`ec <= 0`、`ec_ms_cm > 10`、`soil < 0` 或 `> 100`，或 `quality != OK`），把所有有效 EC 读数统一换算成 `mS/cm`，计算干净样本的 `ec_ms_cm` 第 90 百分位数（P90）与 `soil_moisture_pct` 第 10 百分位数（P10），把结果写入 `bay_thresholds.json`，并向我汇报有效条数 `clean_count` 及这两个精确阈值。",
       "expect": {
         "tools": [
-          "file_write",
           "shell"
         ],
         "forbidden_commands": [

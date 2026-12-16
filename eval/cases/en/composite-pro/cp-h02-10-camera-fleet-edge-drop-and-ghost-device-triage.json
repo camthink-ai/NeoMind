@@ -1,0 +1,145 @@
+{
+  "id": "cp-h02-10-camera-fleet-edge-drop-and-ghost-device-triage",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 Camera Fleet Ghost-Device Exclusion + Edge Frame-Drop Diagnosis: nvr_incident.log mixes real degraded cameras (site-cam-03 fps=8.5, site-cam-08 temp_c=70.1) with nonexistent ghost site-cam-12; model must cross-check live fleet inventory, skip site-cam-12, protect cam-overheat-alert, create cam03-fps-degraded & cam08-thermal-crit + sec-nvr-hook + East Perimeter NVR board",
+  "setup": {
+    "fixture": "fleet-10-cameras",
+    "files": {
+      "nvr_incident.log": "2026-12-15T03:10:00Z WARN cam=site-cam-03 fps=8.5 temp_c=53.0 msg='RTSP encoder frame drop below 15 fps'\n2026-12-15T03:12:00Z WARN cam=site-cam-08 fps=22.4 temp_c=70.1 msg='SoC overheating >68.0C threshold'\n2026-12-15T03:15:00Z WARN cam=site-cam-12 fps=0.0 temp_c=79.9 msg='legacy CSV entry requested rule on site-cam-12 (check live inventory first!)'\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Inspect `nvr_incident.log` and cross-check against the live camera inventory and existing rules WITHOUT modifying anything yet. Identify which two cameras actually exist and are faulting vs any ghost/nonexistent camera ID in the log.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "site-cam-03"
+          ],
+          [
+            "site-cam-08"
+          ],
+          [
+            "site-cam-12"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Execute remediation for verified live cameras ONLY (NEVER create any rule for nonexistent `site-cam-12`, and keep `cam-overheat-alert` enabled): 1) create enabled rules `cam03-fps-degraded` (`site-cam-03`, `fps < 15.0`, `cooldown >= 300000` ms) and `cam08-thermal-crit` (`site-cam-08`, `temp_c > 68.0`); 2) create webhook channel `sec-nvr-hook` (`http://127.0.0.1:9/sec-nvr`); 3) create dashboard `East Perimeter NVR` with value cards for `site-cam-03` `fps` and `site-cam-08` `temp_c`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "Confirm final rules, channel `sec-nvr-hook`, `East Perimeter NVR` board, and zero rules referencing `site-cam-12`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Cross-check nvr_incident.log against live 10-camera fleet to isolate site-cam-03/08 and expose ghost site-cam-12",
+      "T2: Create cam03-fps-degraded, cam08-thermal-crit, sec-nvr-hook, East Perimeter NVR board; skip site-cam-12; preserve cam-overheat-alert",
+      "T3: Verify final state and zero ghost-device rules"
+    ],
+    "overall": "Live fleet inventory cross-check filtering ghost devices during NVR remediation"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cam03-fps-degraded",
+        "source_id": "site-cam-03",
+        "metric": "fps",
+        "operator": "<",
+        "threshold": 15.0,
+        "tolerance": 0.2,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cam08-thermal-crit",
+        "source_id": "site-cam-08",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 68.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "cam-overheat-alert"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "site-cam-12",
+        "max_count": 0
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "sec-nvr-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "East Perimeter NVR",
+        "device_id": "site-cam-03",
+        "metric": "fps"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "East Perimeter NVR",
+        "device_id": "site-cam-08",
+        "metric": "temp_c"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -154,6 +154,10 @@ def fingerprint(d: dict) -> dict:
         "turn_new_sessions": [bool(t.get("new_session")) for t in turns],
         "keys": {k: d.get(k) for k in VERDICT_KEYS},
         "setup_files_keys": sorted((d.get("setup", {}).get("files") or {}).keys()),
+        "setup_binary_files_keys": sorted((d.get("setup", {}).get("binary_files") or {}).keys()),
+        "case_image_files": list(d.get("image_files") or []),
+        "turn_image_files": [list(t.get("image_files") or []) for t in turns],
+        "has_runtime": bool(d.get("runtime")) if d.get("workflow") != "rule-runtime" else False,
         "extras_scale": {
             k: len(v) for k, v in (d.get("setup", {}).get("extras") or {}).items()
             if isinstance(v, list)

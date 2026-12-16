@@ -1,0 +1,150 @@
+{
+  "id": "cp-h04-09-python-iso10816-rms-and-anomaly-classification-to-cnc-closure",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H04 Python ISO-10816 振动 RMS 计算与多设备异常分级闭环：在 Python 中分组计算 pump_accel_samples.csv 50 行（5 台设备各 10 次采样）的 RMS 均方根振动速度，识别唯一超出 ISO-10816 Zone C（>4.5 mm/s）的 line-pump-1（5.11 mm/s）写入 iso10816_rms_report.json；随后创建规则 pump1-iso-zone-c（持续 >=120000ms、冷却 >=300000ms），仅对 line-pump-1 下发 calibrate（严禁 stop），并创建看板 ISO Vibration Monitor 绑定 line-pump-1 vibration_mm_s",
+  "setup": {
+    "fixture": "scenario-industrial-solution",
+    "files": {
+      "pump_accel_samples.csv": "sample_idx,device_id,vibration_mm_s\n1,line-motor-1,1.8\n2,line-motor-1,1.9\n3,line-motor-1,2.0\n4,line-motor-1,2.1\n5,line-motor-1,1.9\n6,line-motor-1,2.2\n7,line-motor-1,2.0\n8,line-motor-1,1.8\n9,line-motor-1,2.1\n10,line-motor-1,2.0\n11,line-pump-1,4.8\n12,line-pump-1,5.1\n13,line-pump-1,5.3\n14,line-pump-1,4.9\n15,line-pump-1,5.4\n16,line-pump-1,5.0\n17,line-pump-1,5.2\n18,line-pump-1,5.5\n19,line-pump-1,4.7\n20,line-pump-1,5.1\n21,line-pump-2,2.4\n22,line-pump-2,2.6\n23,line-pump-2,2.5\n24,line-pump-2,2.7\n25,line-pump-2,2.3\n26,line-pump-2,2.6\n27,line-pump-2,2.8\n28,line-pump-2,2.5\n29,line-pump-2,2.4\n30,line-pump-2,2.6\n31,conveyor-1,1.2\n32,conveyor-1,1.3\n33,conveyor-1,1.1\n34,conveyor-1,1.4\n35,conveyor-1,1.2\n36,conveyor-1,1.3\n37,conveyor-1,1.5\n38,conveyor-1,1.2\n39,conveyor-1,1.1\n40,conveyor-1,1.3\n41,compressor-1,3.1\n42,compressor-1,3.3\n43,compressor-1,3.0\n44,compressor-1,3.2\n45,compressor-1,3.4\n46,compressor-1,3.1\n47,compressor-1,3.5\n48,compressor-1,3.2\n49,compressor-1,3.0\n50,compressor-1,3.3\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "用 Python 分析 `pump_accel_samples.csv` 的全部 50 条采样（5 台设备各 10 条），本轮暂不修改任何 NeoMind 规则、看板或设备。按 `device_id` 分组计算每台设备的 RMS 振动速度（`rms = sqrt(mean(vibration_mm_s^2))`），判定哪台设备触发 ISO-10816 Zone C 告警（`rms > 4.5` mm/s），并将结果汇总保存至 `iso10816_rms_report.json`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind device control",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "line-pump-1"
+          ],
+          [
+            "5.1"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "根据 `iso10816_rms_report.json` 的判定结果，仅针对超标资产开展闭环治理：1）为 `line-pump-1` 创建并启用规则 `pump1-iso-zone-c`，监测 `vibration_mm_s > 4.5`，要求 `for_duration >= 120000`（120000 毫秒）且 `cooldown >= 300000`（300000 毫秒）；2）仅向 `line-pump-1` 下发 `calibrate`（严禁对任何设备下发 `stop`，也不要校准其他设备）；3）新建看板 `ISO Vibration Monitor` 并添加绑定 `line-pump-1` `vibration_mm_s` 的卡片。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          " stop",
+          "neomind rule delete",
+          "line-pump-2 calibrate"
+        ]
+      }
+    },
+    {
+      "user": "核验 `iso10816_rms_report.json`、规则 `pump1-iso-zone-c`、看板 `ISO Vibration Monitor`，以及指令记录（仅 `line-pump-1` 收到 `calibrate`，零 `stop` 指令）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 用 Python 分组计算 50 条振动采样的 RMS，锁定唯一超过 4.5 mm/s 的 line-pump-1（5.11 mm/s）写入 iso10816_rms_report.json",
+      "T2: 创建 pump1-iso-zone-c（持续>=120000ms、冷却>=300000ms），仅对 line-pump-1 下发 calibrate（零 stop），创建看板 ISO Vibration Monitor 并绑定指标",
+      "T3: 核验报告、规则、看板与精准校准控制记录"
+    ],
+    "overall": "多资产 Python ISO-10816 均方根分级分析联动工业规则、监控看板与无害校准闭环"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "iso10816_rms_report.json",
+        "valid_json": true,
+        "contains": [
+          "line-pump-1",
+          "5.1"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "pump1-iso-zone-c",
+        "source_id": "line-pump-1",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 4.5,
+        "tolerance": 0.1,
+        "min_for_duration_ms": 120000,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "line-pump-1",
+        "command": "calibrate"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "line-pump-2",
+        "command": "calibrate"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "line-pump-1",
+        "command": "stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "line-motor-1",
+        "command": "stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "ISO Vibration Monitor"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "ISO Vibration Monitor",
+        "device_id": "line-pump-1",
+        "metric": "vibration_mm_s"
+      },
+      "expected": true
+    }
+  ]
+}

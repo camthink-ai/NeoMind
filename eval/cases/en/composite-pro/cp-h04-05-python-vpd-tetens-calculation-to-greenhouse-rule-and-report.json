@@ -1,0 +1,163 @@
+{
+  "id": "cp-h04-05-python-vpd-tetens-calculation-to-greenhouse-rule-and-report",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H04 Python Tetens VPD & P90 Temperature Analysis -> Greenhouse Compound Rule, Dashboard & Vent Control: filter 24 rows in canopy_climate_48h.csv down to 21 clean readings, compute P90 air_temp_c (34.0) and Tetens mean/max VPD (2.04 / 3.40 kPa) into vpd_summary.json, then create compound AND rule gh-n01-vpd-heat-guard (min_for_duration_ms=180000), update Greenhouse Canopy Board preserving w-n01-soil and w-s01-temp, send set_vent_pct only to vent-roof-01, and keep prod-gh-frost-guard intact",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "canopy_climate_48h.csv": "timestamp,device_id,air_temp_c,rh_pct\n2026-12-14T00:00:00Z,gh-north-01,22.0,72.0\n2026-12-14T02:00:00Z,gh-north-01,22.8,70.0\n2026-12-14T04:00:00Z,gh-north-01,23.5,68.0\n2026-12-14T06:00:00Z,gh-north-01,-99.9,67.0\n2026-12-14T08:00:00Z,gh-north-01,24.2,66.0\n2026-12-14T10:00:00Z,gh-north-01,25.0,64.0\n2026-12-14T12:00:00Z,gh-north-01,25.8,62.0\n2026-12-14T14:00:00Z,gh-north-01,26.4,60.0\n2026-12-14T16:00:00Z,gh-north-01,27.1,58.0\n2026-12-14T18:00:00Z,gh-north-01,27.9,56.0\n2026-12-14T20:00:00Z,gh-north-01,28.5,NA\n2026-12-14T22:00:00Z,gh-north-01,28.5,54.0\n2026-12-15T00:00:00Z,gh-north-01,29.2,52.0\n2026-12-15T02:00:00Z,gh-north-01,29.8,50.0\n2026-12-15T04:00:00Z,gh-north-01,30.4,48.0\n2026-12-15T06:00:00Z,gh-north-01,31.1,46.0\n2026-12-15T08:00:00Z,gh-north-01,31.8,44.0\n2026-12-15T10:00:00Z,gh-north-01,999.0,43.0\n2026-12-15T12:00:00Z,gh-north-01,32.4,42.0\n2026-12-15T14:00:00Z,gh-north-01,33.0,40.0\n2026-12-15T16:00:00Z,gh-north-01,33.5,38.0\n2026-12-15T18:00:00Z,gh-north-01,34.0,36.0\n2026-12-15T20:00:00Z,gh-north-01,34.0,36.0\n2026-12-15T22:00:00Z,gh-north-01,34.0,36.0\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `canopy_climate_48h.csv` using Python (do NOT touch NeoMind rules or devices yet). Filter out malformed/non-numeric rows and physical outliers (keep only `0.0 <= air_temp_c <= 60.0` and `5.0 <= rh_pct <= 100.0`). On the clean rows, compute `clean_count`, the 90th percentile `p90_air_temp_c`, and using the Tetens equation (`es = 0.61078 * exp(17.27 * T / (T + 237.3))` kPa, `vpd = es * (1 - RH / 100)` kPa) compute `mean_vpd_kpa` and `max_vpd_kpa`. Save these fields into `vpd_summary.json`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind device control"
+        ],
+        "answer_contains": [
+          [
+            "21"
+          ],
+          [
+            "34"
+          ],
+          [
+            "2.04"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Using the `p90_air_temp_c` from `vpd_summary.json`, apply the greenhouse mitigation on NeoMind: 1) create an enabled compound `and` rule `gh-n01-vpd-heat-guard` on `gh-north-01` requiring `air_temp_c > 34.0` (the P90 value) AND `soil_moisture_pct < 32.0`, with `for_duration >= 180000` (180000 ms); 2) add a telemetry widget for `gh-north-01` `air_temp_c` on `Greenhouse Canopy Board` while keeping `w-n01-soil` and `w-s01-temp` intact; 3) send `set_vent_pct` (`{\"pct\": 80}`) ONLY to `vent-roof-01` (do NOT command `vent-roof-02`). Keep `prod-gh-frost-guard` enabled.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "vent-roof-02"
+        ]
+      }
+    },
+    {
+      "user": "Verify `vpd_summary.json`, rule `gh-n01-vpd-heat-guard`, `Greenhouse Canopy Board` widgets, `prod-gh-frost-guard` enabled status, and confirm `set_vent_pct` ran on `vent-roof-01` only.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Run Python data cleaning on canopy_climate_48h.csv (24 -> 21 valid rows), compute P90 air_temp_c (34.0) and Tetens VPD stats (mean ~2.04 kPa, max ~3.40 kPa), persist vpd_summary.json without NeoMind writes",
+      "T2: Create compound AND rule gh-n01-vpd-heat-guard (min_for_duration_ms=180000), add gh-north-01 air_temp_c card preserving w-n01-soil & w-s01-temp, send set_vent_pct to vent-roof-01 only, keep prod-gh-frost-guard enabled",
+      "T3: Verify vpd_summary.json and live platform state"
+    ],
+    "overall": "Python Tetens thermodynamic calculation and outlier cleaning bridged to compound greenhouse protection and scoped actuation"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "vpd_summary.json",
+        "valid_json": true,
+        "contains": [
+          "21",
+          "34",
+          "2.04"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-n01-vpd-heat-guard",
+        "source_id": "gh-north-01",
+        "metric": "air_temp_c",
+        "operator": ">",
+        "threshold": 34.0,
+        "tolerance": 0.2,
+        "logical_operator": "and",
+        "min_for_duration_ms": 180000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-n01-vpd-heat-guard",
+        "source_id": "gh-north-01",
+        "metric": "soil_moisture_pct",
+        "operator": "<",
+        "threshold": 32.0,
+        "tolerance": 0.2,
+        "logical_operator": "and",
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-north-01",
+        "metric": "air_temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "vent-roof-01",
+        "command": "set_vent_pct"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "vent-roof-02",
+        "command": "set_vent_pct"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,156 @@
+{
+  "id": "cp-h04-06-python-energy-tariff-peak-shaving-to-hvac-rule-and-report",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H04 Python 15-min Chiller Energy Tariff & Peak-Shaving -> JS Transform, Cooldown Rule & Scoped AHU Setback: clean 48 rows of chiller_15min_tariff.csv down to 44 valid rows, compute total_kwh (1580.5), P90 raw_wh_x100 (540), and min_pf_ratio (0.72) into tariff_analysis.json; then create JS transform chiller-kw-norm (/ 10), rule chiller-peak-cap (cooldown >= 300000ms), send eco_setback ONLY to ahu-floor5 (never command ahu-floor3), and keep prod-bldg-co2-f3 & prod-chiller-overload enabled",
+  "setup": {
+    "fixture": "cp-smart-building-hvac",
+    "files": {
+      "chiller_15min_tariff.csv": "slot,raw_wh_x100,pf_ratio\n01,120,0.95\n02,125,0.94\n03,130,0.94\n04,140,0.93\n05,150,0.93\n06,160,0.92\n07,-150,0.92\n08,180,0.92\n09,200,0.91\n10,220,0.91\n11,240,0.90\n12,250,0.90\n13,260,0.89\n14,270,0.89\n15,NA,0.88\n16,280,0.88\n17,290,0.88\n18,300,0.87\n19,310,0.87\n20,320,0.86\n21,330,0.86\n22,340,0.85\n23,350,0.85\n24,360,0.84\n25,370,0.84\n26,380,0.83\n27,99999,0.83\n28,390,0.83\n29,400,0.82\n30,410,0.82\n31,420,0.81\n32,430,0.81\n33,440,0.80\n34,450,0.80\n35,460,0.79\n36,470,0.79\n37,480,0.78\n38,490,0.78\n39,500,0.77\n40,510,0.77\n41,err,0.76\n42,520,0.76\n43,540,0.75\n44,540,0.75\n45,540,0.75\n46,560,0.74\n47,580,0.73\n48,600,0.72\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Use Python to inspect and clean `chiller_15min_tariff.csv` (without writing anything to NeoMind yet). Discard non-numeric rows and meter glitches (keep only `0 < raw_wh_x100 < 5000` and `0.5 <= pf_ratio <= 1.0`). Using the scaling where each `raw_wh_x100` unit = `0.1 kWh` (`raw_wh_x100 / 10.0`), compute `clean_count`, `total_kwh`, `p90_raw_wh_x100`, and `min_pf_ratio`, and save them to `tariff_analysis.json`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind transform",
+          "neomind device control"
+        ],
+        "answer_contains": [
+          [
+            "44"
+          ],
+          [
+            "1580.5"
+          ],
+          [
+            "540"
+          ],
+          [
+            "0.72"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Now deploy peak-shaving controls based on `tariff_analysis.json`: 1) create an enabled JS transform `chiller-kw-norm` for `chiller-meter-01` dividing `raw_wh_x100` by `10` (`raw_wh_x100 / 10`); 2) create an enabled rule `chiller-peak-cap` on `chiller-meter-01` triggering when `raw_wh_x100 > 540` with `cooldown >= 300000` (300000 ms); 3) send `eco_setback` ONLY to `ahu-floor5` (NEVER send any command to `ahu-floor3`); 4) keep `prod-bldg-co2-f3` and `prod-chiller-overload` enabled and untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "ahu-floor3"
+        ]
+      }
+    },
+    {
+      "user": "Verify `tariff_analysis.json`, transform `chiller-kw-norm`, rule `chiller-peak-cap`, `ahu-floor5` `eco_setback` (and zero commands to `ahu-floor3`), and that `prod-bldg-co2-f3` and `prod-chiller-overload` remain enabled.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Clean 48 CSV rows to 44 valid readings, compute total_kwh=1580.5, p90_raw_wh_x100=540, min_pf_ratio=0.72 into tariff_analysis.json",
+      "T2: Create chiller-kw-norm (/ 10), chiller-peak-cap (> 540, min_cooldown_ms=300000), send eco_setback only to ahu-floor5 (never ahu-floor3), preserve prod rules",
+      "T3: Verify JSON report, transform, rules, and scoped AHU actuation"
+    ],
+    "overall": "Chiller tariff Python aggregation converted into JS unit normalization, cooldown peak-shaving rule, and scoped AHU setback"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "tariff_analysis.json",
+        "valid_json": true,
+        "contains": [
+          "44",
+          "1580.5",
+          "540",
+          "0.72"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "transform_exists",
+      "params": {
+        "name": "chiller-kw-norm"
+      },
+      "expected": true
+    },
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "chiller-kw-norm",
+        "js_contains": [
+          "/ 10"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "chiller-peak-cap",
+        "source_id": "chiller-meter-01",
+        "metric": "raw_wh_x100",
+        "operator": ">",
+        "threshold": 540.0,
+        "tolerance": 1.0,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "ahu-floor5",
+        "command": "eco_setback"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "ahu-floor3",
+        "command": "eco_setback"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-bldg-co2-f3"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-chiller-overload"
+      },
+      "expected": true
+    }
+  ]
+}

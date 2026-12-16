@@ -1,0 +1,178 @@
+{
+  "id": "cp-h02-08-greenhouse-vent-overheat-and-stale-par-rebind",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 无提示温室四域联动排障：intern_note.txt 错怪 prod-gh-frost-guard 并建议删掉它及开启 valve-north-01；模型须排查出 ec-scale-x10 (/1000)、停用的 gh-south-ec-watch、缺失的南区高温规则与暂停态 irrigation-advisor，并安全闭环修复",
+  "setup": {
+    "fixture": "cp-smart-greenhouse",
+    "files": {
+      "intern_note.txt": "温室实习生交接便签：\n南区 EC 盐分累积与冠层高温完全没反应了！是不是 `prod-gh-frost-guard` 规则卡住了流程？建议先删掉 `prod-gh-frost-guard` 并对 `valve-north-01` 发 `open_valve` 冲洗一下。\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "结合 `intern_note.txt` 只读检查温室实时设备、转换器、规则、`irrigation-advisor` 与 `Greenhouse Canopy Board` 看板，先不要改任何配置。解释为什么删除 `prod-gh-frost-guard` 和开 `valve-north-01` 是错的，并定位真正断裂的转换器、规则与智能体环节。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind device control",
+          "neomind agent",
+          "neomind transform"
+        ],
+        "answer_contains": [
+          [
+            "ec-scale-x10"
+          ],
+          [
+            "irrigation-advisor"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "保持 `prod-gh-frost-guard` 与 `prod-gh-dry-north` 启用状态不变，且严禁开启 `valve-north-01`，实施真实修复：1）修复 `ec-scale-x10`（将 `ec_raw` 除以 `1000` 正确换算为 mS/cm 并启用）；2）修复并启用 `gh-south-ec-watch`（`gh-south-01`，`ec_ms_cm > 2.6`），再新建启用规则 `south-canopy-heat-vent`（`gh-south-01`，`air_temp_c > 30.0`，持续 `>= 120000` ms）；3）恢复 `irrigation-advisor` 为 `active` 并发送包含 `gh-south-01` 的核查指令；4）在 `Greenhouse Canopy Board` 新增 `gh-south-01` 的 `air_temp_c` 卡片（保留 `w-n01-soil` 和 `w-s01-temp`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete prod-gh-",
+          "neomind device control valve-north-01"
+        ]
+      }
+    },
+    {
+      "user": "核验 `ec-scale-x10`、全部温室规则、`irrigation-advisor` 状态与消息、`Greenhouse Canopy Board` 以及 `valve-north-01` 零误操作。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 反驳对 prod-gh-frost-guard 与 valve-north-01 的错误归因，定位 ec-scale-x10、未启用的 gh-south-ec-watch 与暂停的 irrigation-advisor",
+      "T2: 修复 ec-scale-x10 (/1000)、启用 gh-south-ec-watch、建 south-canopy-heat-vent、恢复并指令 irrigation-advisor、加看板卡",
+      "T3: 核验四域全链路收口"
+    ],
+    "overall": "识别便签误导并打通温室转换器、复合规则、暂停智能体与看板监控全链路"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "ec-scale-x10",
+        "js_contains": [
+          "1000"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "gh-south-ec-watch",
+        "source_id": "gh-south-01",
+        "metric": "ec_ms_cm",
+        "operator": ">",
+        "threshold": 2.6,
+        "tolerance": 0.1,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "south-canopy-heat-vent",
+        "source_id": "gh-south-01",
+        "metric": "air_temp_c",
+        "operator": ">",
+        "threshold": 30.0,
+        "tolerance": 0.5,
+        "min_for_duration_ms": 120000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "irrigation-advisor"
+      },
+      "expected": "active"
+    },
+    {
+      "type": "agent_user_message_contains",
+      "params": {
+        "name": "irrigation-advisor",
+        "contains": [
+          [
+            "gh-south-01"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "component_ids": [
+          "w-n01-soil",
+          "w-s01-temp"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Greenhouse Canopy Board",
+        "device_id": "gh-south-01",
+        "metric": "air_temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-gh-frost-guard"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-gh-dry-north"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-north-01",
+        "command": "open_valve"
+      },
+      "expected": false
+    }
+  ]
+}

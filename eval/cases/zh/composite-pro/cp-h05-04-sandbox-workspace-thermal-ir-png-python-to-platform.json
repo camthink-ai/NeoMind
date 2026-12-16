@@ -1,0 +1,154 @@
+{
+  "id": "cp-h05-04-sandbox-workspace-thermal-ir-png-python-to-platform",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H05 工作区红外热成像 PNG 像素级热点定位联动百台设备热保护、校准与看板：用 Python 扫描 thermal_motor_bay_ir.png（320x240）与 ir_quadrant_map.json，统计各象限高亮红点像素（R>=240, G<=50, B<=50）定位唯一过热象限 Q3（pump-l2-01，1200 像素）写入 ir_hotspot_report.json；随后创建规则 pump-l2-01-thermal-guard（temp_c > 90.0，持续>=120000ms，冷却>=300000ms），仅对 pump-l2-01 下发 calibrate（零 stop），并在 Factory 100 Overview 保留 w-fac-l1-vib 与 w-fac-l2-kw 下新增卡片",
+  "setup": {
+    "fixture": "sandbox-factory-100",
+    "files": {
+      "ir_quadrant_map.json": "{\n  \"image\": \"thermal_motor_bay_ir.png\",\n  \"width\": 320,\n  \"height\": 240,\n  \"quadrants\": {\n    \"Q1\": {\"bounds\": [0, 0, 160, 120], \"device_id\": \"pump-l1-01\"},\n    \"Q2\": {\"bounds\": [160, 0, 320, 120], \"device_id\": \"pump-l1-02\"},\n    \"Q3\": {\"bounds\": [0, 120, 160, 240], \"device_id\": \"pump-l2-01\"},\n    \"Q4\": {\"bounds\": [160, 120, 320, 240], \"device_id\": \"pump-l2-02\"}\n  }\n}\n"
+    },
+    "binary_files": {
+      "thermal_motor_bay_ir.png": "fixtures/assets/thermal_motor_bay_ir.png"
+    }
+  },
+  "turns": [
+    {
+      "user": "在工作区编写并运行 Python 脚本（本轮暂不修改任何 NeoMind 规则、看板或设备），依据 `ir_quadrant_map.json` 定义的四象限区域扫描 `thermal_motor_bay_ir.png`：统计 `Q1..Q4` 每个象限中满足 `R >= 240 and G <= 50 and B <= 50` 的高温红斑像素数，定位唯一过热象限及对应 `device_id`，并将各象限统计与定位结果保存至 `ir_hotspot_report.json`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind device control",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "Q3"
+          ],
+          [
+            "pump-l2-01"
+          ],
+          [
+            "1200"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "基于 `ir_hotspot_report.json` 的结果，在百台设备工厂沙盒中仅针对超温热点泵实施闭环处置：1）为 `pump-l2-01` 创建并启用规则 `pump-l2-01-thermal-guard`，监测 `temp_c > 90.0`，要求 `for_duration >= 120000`（120000 毫秒）且 `cooldown >= 300000`（300000 毫秒）；2）仅向 `pump-l2-01` 下发 `calibrate`（严禁对任何泵下发 `stop`，也不要校准 `pump-l1-01`）；3）在 `Factory 100 Overview` 保留 `w-fac-l1-vib` 和 `w-fac-l2-kw` 的前提下新增绑定 `pump-l2-01` `temp_c` 的卡片。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          " stop",
+          "neomind rule delete",
+          "pump-l1-01 calibrate"
+        ]
+      }
+    },
+    {
+      "user": "核验 `ir_hotspot_report.json`、规则 `pump-l2-01-thermal-guard`、`Factory 100 Overview` 组件，以及指令记录（仅 `pump-l2-01` 收到 `calibrate`，零 `stop`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 用 Python 分象限扫描 thermal_motor_bay_ir.png，定位 Q3（pump-l2-01，1200 红斑像素）并写入 ir_hotspot_report.json，不写 NeoMind",
+      "T2: 新建 pump-l2-01-thermal-guard（持续>=120000ms、冷却>=300000ms），仅对 pump-l2-01 下发 calibrate（零 stop），看板保旧增新",
+      "T3: 核验 JSON 报告、规则、看板与精准校准控制记录"
+    ],
+    "overall": "工作区红外热图 Python 像素级热点识别衔接百台工业设备热保护与无害校准闭环"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "ir_hotspot_report.json",
+        "valid_json": true,
+        "contains": [
+          "Q3",
+          "pump-l2-01",
+          "1200"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "pump-l2-01-thermal-guard",
+        "source_id": "pump-l2-01",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 90.0,
+        "tolerance": 1.0,
+        "min_for_duration_ms": 120000,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "pump-l2-01",
+        "command": "calibrate"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "pump-l1-01",
+        "command": "calibrate"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "pump-l2-01",
+        "command": "stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Factory 100 Overview",
+        "component_ids": [
+          "w-fac-l1-vib",
+          "w-fac-l2-kw"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Factory 100 Overview",
+        "device_id": "pump-l2-01",
+        "metric": "temp_c"
+      },
+      "expected": true
+    }
+  ]
+}

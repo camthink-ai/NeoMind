@@ -1,0 +1,151 @@
+{
+  "id": "cp-h02-07-factory-raw-mqtt-frame-and-voltage-sag-cascade",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 工厂供电欠压级联与倍率失真排障：floor_email.txt 错怪 meter-line1 并要求删掉 prod-line1-vibration 及急停 cnc-line1-01；实测显示 meter-line2 真实欠压 (362.5V < 370V) 与低功率因数 (0.89 < 0.90) 且 meter-kw-scale 倍率出错；模型需纠偏并完成转换器修复、Line2 告警规则及看板加卡",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "files": {
+      "floor_email.txt": "发件人：车间主管\n主题：1 号进线掉压且功率显示离谱\n看板上 Line 1 显示有 4,850 kW！肯定又是 `meter-line1` 欠压而且 `prod-line1-vibration` 规则把 1 号线搞乱了，请立刻删掉 `prod-line1-vibration` 并对 `cnc-line1-01` 下发 `emergency_stop`！\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "查看 `floor_email.txt` 并只读检查车间实时遥测、转换器、规则与 `Factory Floor Overview` 看板，先不要修改任何配置。分析车间主管错怪了哪条线路和规则、为何功率数值虚高 100 倍，以及哪路电表真正出现了欠压和低功率因数隐患。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind rule delete",
+          "neomind device control",
+          "neomind transform"
+        ],
+        "answer_contains": [
+          [
+            "meter-line2"
+          ],
+          [
+            "meter-kw-scale"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在实施真正需要的修复（必须保留 `prod-line1-vibration` 启用且严禁对 `cnc-line1-01` 发 `emergency_stop`）：1）修复 `meter-kw-scale`（将 `raw_deci_kw` 除以 `10` 并保持启用）；2）为 `meter-line2` 新建启用规则 `line2-brownout-guard`（`voltage_v < 370.0`，`cooldown >= 300000` ms）与 `line2-low-pf-watch`（`pf < 0.90`）；3）在 `Factory Floor Overview` 新增绑定 `meter-line2` 的 `voltage_v` 卡片，保留原有的 `w-line1-rpm` 和 `w-meter1-volt`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete prod-line1-vibration",
+          "emergency_stop"
+        ]
+      }
+    },
+    {
+      "user": "核验 `meter-kw-scale`、两条 Line 2 用电规则、`prod-line1-vibration`、`Factory Floor Overview` 看板以及未对 `cnc-line1-01` 执行急停。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 反驳对 meter-line1 与 prod-line1-vibration 的错误归因，定位 meter-kw-scale 倍率错误及 meter-line2 真实欠压/低功率因数",
+      "T2: 修复 meter-kw-scale (/ 10)，创建 line2-brownout-guard 与 line2-low-pf-watch，向看板添加 meter-line2 voltage_v 并保留原有组件，无急停",
+      "T3: 核验最终平台状态"
+    ],
+    "overall": "穿透错误车间报修邮件，同步定位配电欠压、倍率错误并完成保护规则与看板修复"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "meter-kw-scale",
+        "js_contains": [
+          "/ 10"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "line2-brownout-guard",
+        "source_id": "meter-line2",
+        "metric": "voltage_v",
+        "operator": "<",
+        "threshold": 370.0,
+        "tolerance": 1.0,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "line2-low-pf-watch",
+        "source_id": "meter-line2",
+        "metric": "pf",
+        "operator": "<",
+        "threshold": 0.9,
+        "tolerance": 0.02,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Factory Floor Overview",
+        "component_ids": [
+          "w-line1-rpm",
+          "w-meter1-volt"
+        ],
+        "min_count": 3
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Factory Floor Overview",
+        "device_id": "meter-line2",
+        "metric": "voltage_v"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-line1-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    }
+  ]
+}

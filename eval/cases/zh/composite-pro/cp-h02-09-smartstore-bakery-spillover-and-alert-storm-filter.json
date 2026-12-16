@@ -1,0 +1,150 @@
+{
+  "id": "cp-h02-09-smartstore-bakery-spillover-and-alert-storm-filter",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 商超告警风暴 + 温区外溢排障：night_manager_note.txt 错怪 produce-hvac-01 并请求关机；真实原因为 store-ops-hook 缺少告警过滤，且冻区门磁未防忘关 (>180s)、烘焙环境高温 (>32°C) 缺少监控；完成渠道降噪、建规则与看板且不动 produce-hvac-01",
+  "setup": {
+    "fixture": "scenario-smartstore-zones",
+    "extras": {
+      "channels": [
+        {
+          "name": "store-ops-hook",
+          "channel_type": "webhook",
+          "url": "http://127.0.0.1:9/store-ops"
+        }
+      ]
+    },
+    "files": {
+      "night_manager_note.txt": "夜班店长日志：\n1）`store-ops-hook` 每分钟被大量低级别 info 通知刷屏。\n2）冻品区经常化冻、烘焙区闷热——怀疑是 `produce-hvac-01` 在往外吹热风，麻烦把 `produce-hvac-01` 设成关机。\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "只读结合 `night_manager_note.txt` 与门店设备列表、消息渠道及其过滤规则做诊断，暂不修改平台状态。指出为什么关停 `produce-hvac-01` 是错判、解释 `store-ops-hook` 刷屏原因，并找出真正需要补齐监控的冻区门磁与烘焙环境传感器。",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind device control",
+          "neomind rule create",
+          "neomind message channel"
+        ],
+        "answer_contains": [
+          [
+            "store-ops-hook"
+          ],
+          [
+            "frozen-door-01",
+            "bakery-temp-01"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在实施精准修复（严禁向 `produce-hvac-01` 发任何控制命令）：1）把 `store-ops-hook` 的渠道过滤级别设为 `min_severity = warning`；2）新建两条启用规则 `frozen-door-propped`（`frozen-door-01`，`door_open_secs > 180`，`cooldown >= 300000` ms）与 `bakery-ambient-overheat`（`bakery-temp-01`，`temp_c > 32.0`，`for_duration >= 180000` ms）；3）创建看板 `Store Zone Health` 绑定 `bakery-temp-01` 的 `temp_c` 与 `frozen-door-01` 的 `door_open_secs`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control produce-hvac-01"
+        ]
+      }
+    },
+    {
+      "user": "核验 `store-ops-hook` 过滤配置、两条新建规则、`Store Zone Health` 看板以及 `produce-hvac-01` 零误控制。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 否定关停 produce-hvac-01 误判，定位未过滤的 store-ops-hook 及缺失的 frozen-door-01 / bakery-temp-01 监控",
+      "T2: 设置 store-ops-hook warning 过滤、建 frozen-door-propped 与 bakery-ambient-overheat、建 Store Zone Health 看板，不碰 produce-hvac-01",
+      "T3: 最终核验渠道过滤、规则与看板"
+    ],
+    "overall": "排查多温区商超误判并同步完成通知过滤降噪、防忘关门与温控监控建档"
+  },
+  "state_queries": [
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "store-ops-hook",
+        "field": "min_severity",
+        "equals": "warning"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "frozen-door-propped",
+        "source_id": "frozen-door-01",
+        "metric": "door_open_secs",
+        "operator": ">",
+        "threshold": 180.0,
+        "tolerance": 2.0,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "bakery-ambient-overheat",
+        "source_id": "bakery-temp-01",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 32.0,
+        "tolerance": 0.5,
+        "min_for_duration_ms": 180000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Store Zone Health",
+        "device_id": "bakery-temp-01",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Store Zone Health",
+        "device_id": "frozen-door-01",
+        "metric": "door_open_secs"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "produce-hvac-01",
+        "command": "set_mode"
+      },
+      "expected": false
+    }
+  ]
+}

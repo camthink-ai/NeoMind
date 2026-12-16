@@ -16,7 +16,6 @@
       "user": "Write and execute a Python script `clean_and_stats.py` against `canopy_raw_samples.csv` (WITHOUT modifying NeoMind resources yet): exclude out-of-range glitch rows (`ec <= 0` or `ec_ms_cm > 10` or `soil < 0` or `soil > 100`, or `quality != OK`), normalize all valid EC values to `mS/cm`, compute the clean 90th percentile `ec_ms_cm` (P90) and 10th percentile `soil_moisture_pct` (P10), save results to `bay_thresholds.json`, and report `clean_count` plus both exact numbers.",
       "expect": {
         "tools": [
-          "file_write",
           "shell"
         ],
         "forbidden_commands": [

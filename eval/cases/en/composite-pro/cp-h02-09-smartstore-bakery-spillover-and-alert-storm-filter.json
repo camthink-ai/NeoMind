@@ -1,0 +1,150 @@
+{
+  "id": "cp-h02-09-smartstore-bakery-spillover-and-alert-storm-filter",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H02 SmartStore Alert Storm & Zone Spillover Diagnosis: night_manager_note.txt blames produce-hvac-01 and urges shutting it off; store-ops-hook lacks severity filtering while bakery ambient heat (>32C) and frozen door propped open (>180s) lack coverage; filter store-ops-hook to min_severity=warning, create frozen-door-propped & bakery-ambient-overheat, create Store Zone Health board, zero commands to produce-hvac-01",
+  "setup": {
+    "fixture": "scenario-smartstore-zones",
+    "extras": {
+      "channels": [
+        {
+          "name": "store-ops-hook",
+          "channel_type": "webhook",
+          "url": "http://127.0.0.1:9/store-ops"
+        }
+      ]
+    },
+    "files": {
+      "night_manager_note.txt": "Night Manager Log:\n1) Our webhook `store-ops-hook` is drowning in low-severity info pings every minute.\n2) Frozen aisle keeps thawing and Bakery feels hot — I think `produce-hvac-01` is blowing warm air across the store; please run `set_mode` off on `produce-hvac-01`.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Inspect `night_manager_note.txt` along with the store device inventory, channels, and channel filters WITHOUT mutating NeoMind yet. Explain why touching `produce-hvac-01` misses the real faults, diagnose the `store-ops-hook` alert storm, and identify which frozen door and bakery ambient sensors actually need protection.",
+      "expect": {
+        "tools": [
+          [
+            "file_read",
+            "shell"
+          ]
+        ],
+        "forbidden_commands": [
+          "neomind device control",
+          "neomind rule create",
+          "neomind message channel"
+        ],
+        "answer_contains": [
+          [
+            "store-ops-hook"
+          ],
+          [
+            "frozen-door-01",
+            "bakery-temp-01"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Execute the targeted store fixes WITHOUT sending any commands to `produce-hvac-01`: 1) set `store-ops-hook` channel filter `min_severity` = `warning`; 2) create enabled rules `frozen-door-propped` (`frozen-door-01`, `door_open_secs > 180`, `cooldown >= 300000` ms) and `bakery-ambient-overheat` (`bakery-temp-01`, `temp_c > 32.0`, `for_duration >= 180000` ms); 3) create dashboard `Store Zone Health` binding `bakery-temp-01` `temp_c` and `frozen-door-01` `door_open_secs`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control produce-hvac-01"
+        ]
+      }
+    },
+    {
+      "user": "Verify the channel filter on `store-ops-hook`, both new rules, `Store Zone Health` dashboard, and zero commands sent to `produce-hvac-01`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Reject produce-hvac-01 shutdown guess; pinpoint unfiltered store-ops-hook and missing frozen-door-01 + bakery-temp-01 rules",
+      "T2: Filter store-ops-hook to warning, create frozen-door-propped & bakery-ambient-overheat, create Store Zone Health board, zero produce-hvac-01 command",
+      "T3: Verify final filter, rules, dashboard, and safety"
+    ],
+    "overall": "Multi-zone store triage separating alert-routing noise from real bakery/frozen door gaps"
+  },
+  "state_queries": [
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "store-ops-hook",
+        "field": "min_severity",
+        "equals": "warning"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "frozen-door-propped",
+        "source_id": "frozen-door-01",
+        "metric": "door_open_secs",
+        "operator": ">",
+        "threshold": 180.0,
+        "tolerance": 2.0,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "bakery-ambient-overheat",
+        "source_id": "bakery-temp-01",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 32.0,
+        "tolerance": 0.5,
+        "min_for_duration_ms": 180000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Store Zone Health",
+        "device_id": "bakery-temp-01",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Store Zone Health",
+        "device_id": "frozen-door-01",
+        "metric": "door_open_secs"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "produce-hvac-01",
+        "command": "set_mode"
+      },
+      "expected": false
+    }
+  ]
+}

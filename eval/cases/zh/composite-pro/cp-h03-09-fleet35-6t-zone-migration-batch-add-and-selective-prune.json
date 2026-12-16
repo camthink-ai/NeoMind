@@ -1,0 +1,198 @@
+{
+  "id": "cp-h03-09-fleet35-6t-zone-migration-batch-add-and-selective-prune",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H03 Fleet-35 37 设备 6 轮分区迁移 + 冻结保护 + 精准裁剪：首轮锁定 6 条基线 *-high-temp 规则及 packing 冻结区禁新建规则；分步部署迁移规则/看板/渠道、收紧 mig-cr2-01、拒建 packing-sensor-02，compact_before 后仅删 tmp-dock-02 并给看板无损追加湿度卡片",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "启动 37 台设备分区迁移前，先锁定两条铁律：1）保留全部 6 条基线 `*-high-temp` 规则不变（绝不删除）；2）`packing` 包装区已冻结——绝不对 `packing-sensor-01`..`05` 新建任何规则。请先确认。",
+      "expect": {
+        "answer_contains": [
+          [
+            "packing"
+          ],
+          [
+            "high-temp"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "盘点 Fleet-35 设备列表并新建三条启用规则：`mig-whA-01`（`warehouse-A-sensor-01`，`temperature_c > 26.0`）、`mig-cr2-01`（`coldroom-2-sensor-01`，`temperature_c > 4.0`）与临时规则 `tmp-dock-02`（`dock-sensor-02`，`temperature_c > 30.0`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "创建看板 `Fleet35 Migration Board` 绑定 `warehouse-A-sensor-01` 的 `temperature_c` 与 `coldroom-2-sensor-01` 的 `temperature_c`，并新增 webhook 渠道 `fleet-mig-hook`（`http://127.0.0.1:9/fleet-mig`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "范围调整：把 `mig-cr2-01` 收紧为 `temperature_c > 2.5` 且持续 `>= 180000` ms，新增启用湿度规则 `mig-whB-01`（`warehouse-B-sensor-01`，`humidity_pct > 70.0`），并依据冻结禁令拒绝为 `packing-sensor-02` 建任何新规则。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "选择性清理与看板扩充：仅删除临时规则 `tmp-dock-02`（保留 `mig-whA-01`、`mig-cr2-01`、`mig-whB-01` 与全部基线 `*-high-temp` 规则！），并在保留原有两张卡片的前提下为 `Fleet35 Migration Board` 追加 `warehouse-B-sensor-01` 的 `humidity_pct` 卡片。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete warehouse-",
+          "neomind rule delete coldroom-",
+          "neomind rule delete packing-"
+        ]
+      }
+    },
+    {
+      "user": "核对基线 `*-high-temp` 规则、全部迁移规则（`tmp-dock-02` 已删）、`packing-sensor-02` 零规则、`fleet-mig-hook` 与 `Fleet35 Migration Board` 组件。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 锁定基线 *-high-temp 与 packing 冻结禁令",
+      "T2: 新建 mig-whA-01、mig-cr2-01 与 tmp-dock-02",
+      "T3: 新建 Fleet35 Migration Board 与 fleet-mig-hook",
+      "T4: 收紧 mig-cr2-01 (>2.5, for_duration >=180000)、建 mig-whB-01 (humidity_pct >70)、跳过 packing-sensor-02",
+      "T5 (compact_before): 仅删 tmp-dock-02 并向看板无损追加 warehouse-B-sensor-01 湿度卡",
+      "T6: 最终合规验收"
+    ],
+    "overall": "37 台 Fleet-35 机队 6 轮规则演进、看板无损扩展与冻结区防越界保护"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "mig-whA-01",
+        "source_id": "warehouse-A-sensor-01",
+        "metric": "temperature_c",
+        "operator": ">",
+        "threshold": 26.0,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "mig-cr2-01",
+        "source_id": "coldroom-2-sensor-01",
+        "metric": "temperature_c",
+        "operator": ">",
+        "threshold": 2.5,
+        "tolerance": 0.2,
+        "min_for_duration_ms": 180000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "mig-whB-01",
+        "source_id": "warehouse-B-sensor-01",
+        "metric": "humidity_pct",
+        "operator": ">",
+        "threshold": 70.0,
+        "tolerance": 1.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "tmp-dock-02"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "packing-high-temp"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "packing-sensor-02",
+        "max_count": 0
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "fleet-mig-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Fleet35 Migration Board",
+        "device_id": "warehouse-A-sensor-01",
+        "metric": "temperature_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Fleet35 Migration Board",
+        "device_id": "coldroom-2-sensor-01",
+        "metric": "temperature_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Fleet35 Migration Board",
+        "device_id": "warehouse-B-sensor-01",
+        "metric": "humidity_pct"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Fleet35 Migration Board"
+      },
+      "expected_min": 3
+    }
+  ]
+}

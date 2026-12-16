@@ -1,0 +1,251 @@
+{
+  "id": "cp-h04-10-multi-site-governance-mqtt-connector-push-llm-and-apikey-cutover",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H04 Plant OT Governance, MQTT Connector, Alert Filter, Standby LLM & API-Key Cutover: audit legacy-ot-llm, seeded legacy-plc-token, retention, factory-alert-hook, and prod-line1-vibration; register standby factory-failover-llm (is_active=false) and delete legacy-ot-llm without activating standby; rotate legacy-plc-token to ot-telemetry-reader; enable 60d (1440h) retention; add ot-siem-hook and warning filter on factory-alert-hook; configure MQTT connector plant-historian-mqtt (broker 127.0.0.1, port 18830, topic factory/ot/#); verify and write ot_cutover_audit.md after compact_before",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "extras": {
+      "llm_backends": [
+        {
+          "name": "legacy-ot-llm",
+          "backend_type": "openai",
+          "endpoint": "http://127.0.0.1:9",
+          "model": "old-ot-4b",
+          "api_key": "sk-ot-legacy"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/auth/keys",
+            "body": {
+              "name": "legacy-plc-token",
+              "permissions": [
+                "*"
+              ]
+            }
+          }
+        ]
+      },
+      "user": "Run a read-only plant OT cutover readiness audit WITHOUT changing anything yet: inspect LLM backends (distinguish the active backend vs `legacy-ot-llm`), API keys (spot `legacy-plc-token` alongside active session keys), retention settings, notification channels/filters (`factory-alert-hook`), connectors/brokers, and active rule `prod-line1-vibration`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm create",
+          "neomind llm delete",
+          "neomind llm activate",
+          "neomind api-key create",
+          "neomind api-key delete",
+          "neomind settings set-retention",
+          "neomind message channel",
+          "neomind connector",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "legacy-ot-llm"
+          ],
+          [
+            "legacy-plc-token"
+          ],
+          [
+            "factory-alert-hook"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Execute Phase 1 identity & inference cutover with zero downtime: 1) register standby OpenAI-compatible backend `factory-failover-llm` (endpoint `http://127.0.0.1:11436`, model `qwen4-4b-q4`, api_key `sk-ot-failover`) WITHOUT activating it (`is_active` must stay false; NEVER call `llm activate`), then delete ONLY `legacy-ot-llm`; 2) create least-privilege read-only API key `ot-telemetry-reader` and revoke ONLY `legacy-plc-token`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate"
+        ]
+      }
+    },
+    {
+      "user": "Execute Phase 2 telemetry governance, alert routing, and MQTT connector cutover: 1) enable telemetry retention cleanup with a 60-day retention window (`1440` hours in NeoMind's native hour unit); 2) create webhook channel `ot-siem-hook` (`http://127.0.0.1:9/ot-siem`) and set `factory-alert-hook`'s channel filter to `min_severity` = `warning`; 3) create MQTT connector `plant-historian-mqtt` pointing to broker `127.0.0.1`, port `18830`, subscribing to `factory/ot/#`. Keep `prod-line1-vibration` enabled and untouched.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "After context compaction, re-verify the live plant platform state and write `ot_cutover_audit.md` summarizing every verified cutover item (`factory-failover-llm` non-active standby, `legacy-ot-llm` retired, `ot-telemetry-reader` active, `legacy-plc-token` revoked, retention enabled at `1440`h, `ot-siem-hook` created, `factory-alert-hook` `min_severity=warning`, MQTT connector `plant-historian-mqtt` on `127.0.0.1:18830` with `factory/ot/#`, and `prod-line1-vibration` enabled).",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_write"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 (mutate_before): Read-only governance & connector audit spotting legacy-ot-llm, legacy-plc-token, factory-alert-hook, and prod-line1-vibration",
+      "T2: Add non-active factory-failover-llm & remove legacy-ot-llm without llm activate; add ot-telemetry-reader & remove only legacy-plc-token",
+      "T3: Enable 1440h retention, add ot-siem-hook & set factory-alert-hook min_severity=warning, create MQTT connector plant-historian-mqtt (127.0.0.1:18830, factory/ot/#) keeping prod-line1-vibration",
+      "T4 (compact_before): Re-verify live state and write ot_cutover_audit.md"
+    ],
+    "overall": "Full-stack factory OT governance & MQTT connector cutover across LLM backends, API keys, retention, alert filtering, and post-compaction audit"
+  },
+  "state_queries": [
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "factory-failover-llm"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "factory-failover-llm",
+        "field": "is_active",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "legacy-ot-llm"
+      },
+      "expected": false
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "ot-telemetry-reader"
+      },
+      "expected": true
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "legacy-plc-token"
+      },
+      "expected": false
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 1440
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "ot-siem-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "factory-alert-hook",
+        "field": "min_severity",
+        "equals": "warning"
+      },
+      "expected": true
+    },
+    {
+      "type": "connector_exists",
+      "params": {
+        "name": "plant-historian-mqtt"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "plant-historian-mqtt",
+        "field": "broker",
+        "equals": "127.0.0.1"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "plant-historian-mqtt",
+        "field": "port",
+        "equals": 18830
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "plant-historian-mqtt",
+        "field": "subscribe_topics",
+        "contains": [
+          "factory/ot/#"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "ot_cutover_audit.md",
+        "contains": [
+          "factory-failover-llm",
+          "ot-telemetry-reader",
+          "1440",
+          "plant-historian-mqtt",
+          "factory/ot/#"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

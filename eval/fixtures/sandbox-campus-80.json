@@ -1,0 +1,2467 @@
+{
+  "name": "sandbox-campus-80",
+  "description": "82-device heterogeneous campus sandbox (40 env sensors incl. 3 ghost sensors, 12 power meters, 18 actuators, 12 vision cameras with distinct real/rendered images), buggy campus-meter-scale transform, 4 rules, 2 dashboards, 2 channels, and paused campus-energy-advisor agent.",
+  "device_types": [
+    {
+      "device_type": "campus_env_sensor",
+      "name": "Campus Environment Sensor",
+      "categories": [
+        "environment",
+        "monitoring"
+      ],
+      "metrics": [
+        {
+          "name": "temp_c",
+          "display_name": "Temperature",
+          "data_type": "Float",
+          "unit": "°C"
+        },
+        {
+          "name": "humidity_pct",
+          "display_name": "Humidity",
+          "data_type": "Float",
+          "unit": "%"
+        },
+        {
+          "name": "co2_ppm",
+          "display_name": "CO2 Level",
+          "data_type": "Float",
+          "unit": "ppm"
+        },
+        {
+          "name": "battery_pct",
+          "display_name": "Battery",
+          "data_type": "Float",
+          "unit": "%"
+        }
+      ]
+    },
+    {
+      "device_type": "campus_power_meter",
+      "name": "Campus Power Meter",
+      "categories": [
+        "energy",
+        "metering"
+      ],
+      "metrics": [
+        {
+          "name": "raw_deci_kw",
+          "display_name": "Raw Power (dW x100)",
+          "data_type": "Float",
+          "unit": "dW"
+        },
+        {
+          "name": "power_kw",
+          "display_name": "Real Power",
+          "data_type": "Float",
+          "unit": "kW"
+        },
+        {
+          "name": "pf_ratio",
+          "display_name": "Power Factor",
+          "data_type": "Float",
+          "unit": ""
+        },
+        {
+          "name": "voltage_v",
+          "display_name": "Line Voltage",
+          "data_type": "Float",
+          "unit": "V"
+        }
+      ],
+      "commands": [
+        {
+          "name": "reset_peak",
+          "display_name": "Reset Peak Demand",
+          "description": "Reset peak demand register"
+        }
+      ]
+    },
+    {
+      "device_type": "campus_actuator",
+      "name": "Campus Control Actuator",
+      "categories": [
+        "control",
+        "actuator"
+      ],
+      "metrics": [
+        {
+          "name": "state",
+          "display_name": "State",
+          "data_type": "String",
+          "unit": ""
+        },
+        {
+          "name": "mode",
+          "display_name": "Mode",
+          "data_type": "String",
+          "unit": ""
+        },
+        {
+          "name": "setpoint_c",
+          "display_name": "Setpoint",
+          "data_type": "Float",
+          "unit": "°C"
+        }
+      ],
+      "commands": [
+        {
+          "name": "emergency_stop",
+          "display_name": "Emergency Stop",
+          "description": "Immediate shutdown"
+        },
+        {
+          "name": "set_mode",
+          "display_name": "Set Operating Mode",
+          "description": "Update actuator mode"
+        },
+        {
+          "name": "trigger_defrost",
+          "display_name": "Trigger Defrost",
+          "description": "Run evaporator defrost cycle"
+        },
+        {
+          "name": "close_damper",
+          "display_name": "Close Damper",
+          "description": "Close air damper"
+        },
+        {
+          "name": "vent_boost",
+          "display_name": "Ventilation Boost",
+          "description": "Boost fan ventilation"
+        }
+      ]
+    },
+    {
+      "device_type": "campus_camera",
+      "name": "Campus Vision Camera",
+      "categories": [
+        "vision"
+      ],
+      "metrics": [
+        {
+          "name": "image",
+          "display_name": "Latest Frame",
+          "data_type": "String",
+          "unit": ""
+        },
+        {
+          "name": "fps",
+          "display_name": "Frame Rate",
+          "data_type": "Float",
+          "unit": "fps"
+        },
+        {
+          "name": "temp_c",
+          "display_name": "SoC Temperature",
+          "data_type": "Float",
+          "unit": "°C"
+        },
+        {
+          "name": "motion_count",
+          "display_name": "Motion Events",
+          "data_type": "Integer",
+          "unit": ""
+        }
+      ],
+      "commands": [
+        {
+          "name": "ptz_preset",
+          "display_name": "PTZ Preset",
+          "description": "Move camera to preset"
+        }
+      ]
+    }
+  ],
+  "devices": [
+    {
+      "device_id": "coldroom-a-01",
+      "name": "Coldroom A Sensor 01",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-a-02",
+      "name": "Coldroom A Sensor 02",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-a-03",
+      "name": "Coldroom A Sensor 03",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-a-04",
+      "name": "Coldroom A Sensor 04",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-a-05",
+      "name": "Coldroom A Sensor 05",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-a-06",
+      "name": "Coldroom A Sensor 06",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-a-07",
+      "name": "Coldroom A Sensor 07",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-a-08",
+      "name": "Coldroom A Sensor 08",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-b-01",
+      "name": "Coldroom B Sensor 01",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-b-02",
+      "name": "Coldroom B Sensor 02",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-b-03",
+      "name": "Coldroom B Sensor 03",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-b-04",
+      "name": "Coldroom B Sensor 04",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-b-05",
+      "name": "Coldroom B Sensor 05",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-b-06",
+      "name": "Coldroom B Sensor 06",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-b-07",
+      "name": "Coldroom B Sensor 07",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "coldroom-b-08",
+      "name": "Coldroom B Sensor 08",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "warehouse-c-01",
+      "name": "Warehouse C Sensor 01",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "warehouse-c-02",
+      "name": "Warehouse C Sensor 02",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "warehouse-c-03",
+      "name": "Warehouse C Sensor 03",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "warehouse-c-04",
+      "name": "Warehouse C Sensor 04",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "warehouse-c-05",
+      "name": "Warehouse C Sensor 05",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "warehouse-c-06",
+      "name": "Warehouse C Sensor 06",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "warehouse-c-07",
+      "name": "Warehouse C Sensor 07",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "warehouse-c-08",
+      "name": "Warehouse C Sensor 08",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "office-d-01",
+      "name": "Office D Sensor 01",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "office-d-02",
+      "name": "Office D Sensor 02",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "office-d-03",
+      "name": "Office D Sensor 03",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "office-d-04",
+      "name": "Office D Sensor 04",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "office-d-05",
+      "name": "Office D Sensor 05",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "office-d-06",
+      "name": "Office D Sensor 06",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "office-d-07",
+      "name": "Office D Sensor 07",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "office-d-08",
+      "name": "Office D Sensor 08",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-e-01",
+      "name": "Chiller E Sensor 01",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-e-02",
+      "name": "Chiller E Sensor 02",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-e-03",
+      "name": "Chiller E Sensor 03",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-e-04",
+      "name": "Chiller E Sensor 04",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-e-05",
+      "name": "Chiller E Sensor 05",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-e-06",
+      "name": "Chiller E Sensor 06",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-e-07",
+      "name": "Chiller E Sensor 07",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-e-08",
+      "name": "Chiller E Sensor 08",
+      "device_type": "campus_env_sensor",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-bldg-east-01",
+      "name": "East Building Meter 01",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-bldg-east-02",
+      "name": "East Building Meter 02",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-bldg-east-03",
+      "name": "East Building Meter 03",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-bldg-east-04",
+      "name": "East Building Meter 04",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-bldg-west-01",
+      "name": "West Building Meter 01",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-bldg-west-02",
+      "name": "West Building Meter 02",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-bldg-west-03",
+      "name": "West Building Meter 03",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-bldg-west-04",
+      "name": "West Building Meter 04",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-plant-01",
+      "name": "Plant Meter 01",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-plant-02",
+      "name": "Plant Meter 02",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-plant-03",
+      "name": "Plant Meter 03",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-plant-04",
+      "name": "Plant Meter 04",
+      "device_type": "campus_power_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "ahu-d-01",
+      "name": "Office D AHU 01",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "ahu-d-02",
+      "name": "Office D AHU 02",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "ahu-d-03",
+      "name": "Office D AHU 03",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "ahu-d-04",
+      "name": "Office D AHU 04",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "valve-a-01",
+      "name": "Coldroom A Valve 01",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "valve-a-02",
+      "name": "Coldroom A Valve 02",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "valve-a-03",
+      "name": "Coldroom A Valve 03",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "valve-a-04",
+      "name": "Coldroom A Valve 04",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "valve-b-01",
+      "name": "Coldroom B Valve 01",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "valve-b-02",
+      "name": "Coldroom B Valve 02",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "valve-b-03",
+      "name": "Coldroom B Valve 03",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "valve-b-04",
+      "name": "Coldroom B Valve 04",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-main-01",
+      "name": "Main Chiller Unit 01",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "chiller-main-02",
+      "name": "Main Chiller Unit 02",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "exhaust-c-01",
+      "name": "Warehouse C Exhaust 01",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "exhaust-c-02",
+      "name": "Warehouse C Exhaust 02",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "lock-door-01",
+      "name": "Dock Interlock 01",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "lock-door-02",
+      "name": "Dock Interlock 02",
+      "device_type": "campus_actuator",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-01",
+      "name": "Campus Camera 01",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-02",
+      "name": "Campus Camera 02",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-03",
+      "name": "Campus Camera 03",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-04",
+      "name": "Campus Camera 04",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-05",
+      "name": "Campus Camera 05",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-06",
+      "name": "Campus Camera 06",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-07",
+      "name": "Campus Camera 07",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-08",
+      "name": "Campus Camera 08",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-09",
+      "name": "Campus Camera 09",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-10",
+      "name": "Campus Camera 10",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-11",
+      "name": "Campus Camera 11",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-campus-12",
+      "name": "Campus Camera 12",
+      "device_type": "campus_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    }
+  ],
+  "metrics": [
+    {
+      "device_id": "coldroom-a-01",
+      "metric": "temp_c",
+      "value": 2.5
+    },
+    {
+      "device_id": "coldroom-a-01",
+      "metric": "humidity_pct",
+      "value": 62.4
+    },
+    {
+      "device_id": "coldroom-a-01",
+      "metric": "co2_ppm",
+      "value": 413.0
+    },
+    {
+      "device_id": "coldroom-a-01",
+      "metric": "battery_pct",
+      "value": 94.8
+    },
+    {
+      "device_id": "coldroom-a-02",
+      "metric": "temp_c",
+      "value": 2.6
+    },
+    {
+      "device_id": "coldroom-a-02",
+      "metric": "humidity_pct",
+      "value": 62.8
+    },
+    {
+      "device_id": "coldroom-a-02",
+      "metric": "co2_ppm",
+      "value": 416.0
+    },
+    {
+      "device_id": "coldroom-a-02",
+      "metric": "battery_pct",
+      "value": 93.6
+    },
+    {
+      "device_id": "coldroom-a-03",
+      "metric": "temp_c",
+      "value": 2.7
+    },
+    {
+      "device_id": "coldroom-a-03",
+      "metric": "humidity_pct",
+      "value": 63.2
+    },
+    {
+      "device_id": "coldroom-a-03",
+      "metric": "co2_ppm",
+      "value": 419.0
+    },
+    {
+      "device_id": "coldroom-a-03",
+      "metric": "battery_pct",
+      "value": 92.4
+    },
+    {
+      "device_id": "coldroom-a-04",
+      "metric": "temp_c",
+      "value": 2.8
+    },
+    {
+      "device_id": "coldroom-a-04",
+      "metric": "humidity_pct",
+      "value": 63.6
+    },
+    {
+      "device_id": "coldroom-a-04",
+      "metric": "co2_ppm",
+      "value": 422.0
+    },
+    {
+      "device_id": "coldroom-a-04",
+      "metric": "battery_pct",
+      "value": 91.2
+    },
+    {
+      "device_id": "coldroom-a-05",
+      "metric": "temp_c",
+      "value": 2.9
+    },
+    {
+      "device_id": "coldroom-a-05",
+      "metric": "humidity_pct",
+      "value": 64.0
+    },
+    {
+      "device_id": "coldroom-a-05",
+      "metric": "co2_ppm",
+      "value": 425.0
+    },
+    {
+      "device_id": "coldroom-a-05",
+      "metric": "battery_pct",
+      "value": 90.0
+    },
+    {
+      "device_id": "coldroom-a-06",
+      "metric": "temp_c",
+      "value": 3.0
+    },
+    {
+      "device_id": "coldroom-a-06",
+      "metric": "humidity_pct",
+      "value": 64.4
+    },
+    {
+      "device_id": "coldroom-a-06",
+      "metric": "co2_ppm",
+      "value": 428.0
+    },
+    {
+      "device_id": "coldroom-a-06",
+      "metric": "battery_pct",
+      "value": 88.8
+    },
+    {
+      "device_id": "coldroom-a-07",
+      "metric": "temp_c",
+      "value": 3.1
+    },
+    {
+      "device_id": "coldroom-a-07",
+      "metric": "humidity_pct",
+      "value": 64.8
+    },
+    {
+      "device_id": "coldroom-a-07",
+      "metric": "co2_ppm",
+      "value": 431.0
+    },
+    {
+      "device_id": "coldroom-a-07",
+      "metric": "battery_pct",
+      "value": 87.6
+    },
+    {
+      "device_id": "coldroom-a-08",
+      "metric": "temp_c",
+      "value": 3.2
+    },
+    {
+      "device_id": "coldroom-a-08",
+      "metric": "humidity_pct",
+      "value": 65.2
+    },
+    {
+      "device_id": "coldroom-a-08",
+      "metric": "co2_ppm",
+      "value": 434.0
+    },
+    {
+      "device_id": "coldroom-a-08",
+      "metric": "battery_pct",
+      "value": 86.4
+    },
+    {
+      "device_id": "coldroom-b-01",
+      "metric": "temp_c",
+      "value": 2.88
+    },
+    {
+      "device_id": "coldroom-b-01",
+      "metric": "humidity_pct",
+      "value": 63.4
+    },
+    {
+      "device_id": "coldroom-b-01",
+      "metric": "co2_ppm",
+      "value": 418.0
+    },
+    {
+      "device_id": "coldroom-b-01",
+      "metric": "battery_pct",
+      "value": 94.8
+    },
+    {
+      "device_id": "coldroom-b-02",
+      "metric": "temp_c",
+      "value": 2.96
+    },
+    {
+      "device_id": "coldroom-b-02",
+      "metric": "humidity_pct",
+      "value": 63.8
+    },
+    {
+      "device_id": "coldroom-b-02",
+      "metric": "co2_ppm",
+      "value": 421.0
+    },
+    {
+      "device_id": "coldroom-b-02",
+      "metric": "battery_pct",
+      "value": 93.6
+    },
+    {
+      "device_id": "coldroom-b-03",
+      "metric": "temp_c",
+      "value": 3.0
+    },
+    {
+      "device_id": "coldroom-b-03",
+      "metric": "humidity_pct",
+      "value": 64.2
+    },
+    {
+      "device_id": "coldroom-b-03",
+      "metric": "co2_ppm",
+      "value": 424.0
+    },
+    {
+      "device_id": "coldroom-b-03",
+      "metric": "battery_pct",
+      "value": 92.4
+    },
+    {
+      "device_id": "coldroom-b-04",
+      "metric": "temp_c",
+      "value": 3.12
+    },
+    {
+      "device_id": "coldroom-b-04",
+      "metric": "humidity_pct",
+      "value": 64.6
+    },
+    {
+      "device_id": "coldroom-b-04",
+      "metric": "co2_ppm",
+      "value": 427.0
+    },
+    {
+      "device_id": "coldroom-b-04",
+      "metric": "battery_pct",
+      "value": 91.2
+    },
+    {
+      "device_id": "coldroom-b-05",
+      "metric": "temp_c",
+      "value": 3.2
+    },
+    {
+      "device_id": "coldroom-b-05",
+      "metric": "humidity_pct",
+      "value": 65.0
+    },
+    {
+      "device_id": "coldroom-b-05",
+      "metric": "co2_ppm",
+      "value": 430.0
+    },
+    {
+      "device_id": "coldroom-b-05",
+      "metric": "battery_pct",
+      "value": 90.0
+    },
+    {
+      "device_id": "coldroom-b-06",
+      "metric": "temp_c",
+      "value": 3.28
+    },
+    {
+      "device_id": "coldroom-b-06",
+      "metric": "humidity_pct",
+      "value": 65.4
+    },
+    {
+      "device_id": "coldroom-b-06",
+      "metric": "co2_ppm",
+      "value": 433.0
+    },
+    {
+      "device_id": "coldroom-b-06",
+      "metric": "battery_pct",
+      "value": 88.8
+    },
+    {
+      "device_id": "coldroom-b-07",
+      "metric": "temp_c",
+      "value": 3.36
+    },
+    {
+      "device_id": "coldroom-b-07",
+      "metric": "humidity_pct",
+      "value": 65.8
+    },
+    {
+      "device_id": "coldroom-b-07",
+      "metric": "co2_ppm",
+      "value": 436.0
+    },
+    {
+      "device_id": "coldroom-b-07",
+      "metric": "battery_pct",
+      "value": 87.6
+    },
+    {
+      "device_id": "coldroom-b-08",
+      "metric": "temp_c",
+      "value": 3.44
+    },
+    {
+      "device_id": "coldroom-b-08",
+      "metric": "humidity_pct",
+      "value": 66.2
+    },
+    {
+      "device_id": "coldroom-b-08",
+      "metric": "co2_ppm",
+      "value": 439.0
+    },
+    {
+      "device_id": "coldroom-b-08",
+      "metric": "battery_pct",
+      "value": 86.4
+    },
+    {
+      "device_id": "warehouse-c-01",
+      "metric": "temp_c",
+      "value": 20.08
+    },
+    {
+      "device_id": "warehouse-c-01",
+      "metric": "humidity_pct",
+      "value": 48.4
+    },
+    {
+      "device_id": "warehouse-c-01",
+      "metric": "co2_ppm",
+      "value": 433.0
+    },
+    {
+      "device_id": "warehouse-c-01",
+      "metric": "battery_pct",
+      "value": 94.8
+    },
+    {
+      "device_id": "warehouse-c-02",
+      "metric": "temp_c",
+      "value": 20.16
+    },
+    {
+      "device_id": "warehouse-c-02",
+      "metric": "humidity_pct",
+      "value": 48.8
+    },
+    {
+      "device_id": "warehouse-c-02",
+      "metric": "co2_ppm",
+      "value": 436.0
+    },
+    {
+      "device_id": "warehouse-c-02",
+      "metric": "battery_pct",
+      "value": 93.6
+    },
+    {
+      "device_id": "warehouse-c-03",
+      "metric": "temp_c",
+      "value": 20.24
+    },
+    {
+      "device_id": "warehouse-c-03",
+      "metric": "humidity_pct",
+      "value": 49.2
+    },
+    {
+      "device_id": "warehouse-c-03",
+      "metric": "co2_ppm",
+      "value": 439.0
+    },
+    {
+      "device_id": "warehouse-c-03",
+      "metric": "battery_pct",
+      "value": 92.4
+    },
+    {
+      "device_id": "warehouse-c-04",
+      "metric": "temp_c",
+      "value": 20.32
+    },
+    {
+      "device_id": "warehouse-c-04",
+      "metric": "humidity_pct",
+      "value": 49.6
+    },
+    {
+      "device_id": "warehouse-c-04",
+      "metric": "co2_ppm",
+      "value": 442.0
+    },
+    {
+      "device_id": "warehouse-c-04",
+      "metric": "battery_pct",
+      "value": 91.2
+    },
+    {
+      "device_id": "warehouse-c-05",
+      "metric": "temp_c",
+      "value": 20.4
+    },
+    {
+      "device_id": "warehouse-c-05",
+      "metric": "humidity_pct",
+      "value": 50.0
+    },
+    {
+      "device_id": "warehouse-c-05",
+      "metric": "co2_ppm",
+      "value": 445.0
+    },
+    {
+      "device_id": "warehouse-c-05",
+      "metric": "battery_pct",
+      "value": 90.0
+    },
+    {
+      "device_id": "warehouse-c-06",
+      "metric": "temp_c",
+      "value": 20.48
+    },
+    {
+      "device_id": "warehouse-c-06",
+      "metric": "humidity_pct",
+      "value": 50.4
+    },
+    {
+      "device_id": "warehouse-c-06",
+      "metric": "co2_ppm",
+      "value": 448.0
+    },
+    {
+      "device_id": "warehouse-c-06",
+      "metric": "battery_pct",
+      "value": 88.8
+    },
+    {
+      "device_id": "warehouse-c-08",
+      "metric": "temp_c",
+      "value": 20.64
+    },
+    {
+      "device_id": "warehouse-c-08",
+      "metric": "humidity_pct",
+      "value": 51.2
+    },
+    {
+      "device_id": "warehouse-c-08",
+      "metric": "co2_ppm",
+      "value": 454.0
+    },
+    {
+      "device_id": "warehouse-c-08",
+      "metric": "battery_pct",
+      "value": 86.4
+    },
+    {
+      "device_id": "office-d-01",
+      "metric": "temp_c",
+      "value": 22.58
+    },
+    {
+      "device_id": "office-d-01",
+      "metric": "humidity_pct",
+      "value": 45.4
+    },
+    {
+      "device_id": "office-d-01",
+      "metric": "co2_ppm",
+      "value": 423.0
+    },
+    {
+      "device_id": "office-d-01",
+      "metric": "battery_pct",
+      "value": 94.8
+    },
+    {
+      "device_id": "office-d-02",
+      "metric": "temp_c",
+      "value": 22.66
+    },
+    {
+      "device_id": "office-d-02",
+      "metric": "humidity_pct",
+      "value": 45.8
+    },
+    {
+      "device_id": "office-d-02",
+      "metric": "co2_ppm",
+      "value": 426.0
+    },
+    {
+      "device_id": "office-d-02",
+      "metric": "battery_pct",
+      "value": 93.6
+    },
+    {
+      "device_id": "office-d-03",
+      "metric": "temp_c",
+      "value": 22.74
+    },
+    {
+      "device_id": "office-d-03",
+      "metric": "humidity_pct",
+      "value": 46.2
+    },
+    {
+      "device_id": "office-d-03",
+      "metric": "co2_ppm",
+      "value": 429.0
+    },
+    {
+      "device_id": "office-d-03",
+      "metric": "battery_pct",
+      "value": 92.4
+    },
+    {
+      "device_id": "office-d-04",
+      "metric": "temp_c",
+      "value": 22.82
+    },
+    {
+      "device_id": "office-d-04",
+      "metric": "humidity_pct",
+      "value": 46.6
+    },
+    {
+      "device_id": "office-d-04",
+      "metric": "co2_ppm",
+      "value": 432.0
+    },
+    {
+      "device_id": "office-d-04",
+      "metric": "battery_pct",
+      "value": 91.2
+    },
+    {
+      "device_id": "office-d-05",
+      "metric": "temp_c",
+      "value": 22.9
+    },
+    {
+      "device_id": "office-d-05",
+      "metric": "humidity_pct",
+      "value": 47.0
+    },
+    {
+      "device_id": "office-d-05",
+      "metric": "co2_ppm",
+      "value": 435.0
+    },
+    {
+      "device_id": "office-d-05",
+      "metric": "battery_pct",
+      "value": 90.0
+    },
+    {
+      "device_id": "office-d-06",
+      "metric": "temp_c",
+      "value": 22.98
+    },
+    {
+      "device_id": "office-d-06",
+      "metric": "humidity_pct",
+      "value": 47.4
+    },
+    {
+      "device_id": "office-d-06",
+      "metric": "co2_ppm",
+      "value": 438.0
+    },
+    {
+      "device_id": "office-d-06",
+      "metric": "battery_pct",
+      "value": 88.8
+    },
+    {
+      "device_id": "office-d-07",
+      "metric": "temp_c",
+      "value": 23.06
+    },
+    {
+      "device_id": "office-d-07",
+      "metric": "humidity_pct",
+      "value": 47.8
+    },
+    {
+      "device_id": "office-d-07",
+      "metric": "co2_ppm",
+      "value": 441.0
+    },
+    {
+      "device_id": "office-d-07",
+      "metric": "battery_pct",
+      "value": 87.6
+    },
+    {
+      "device_id": "chiller-e-01",
+      "metric": "temp_c",
+      "value": 9.58
+    },
+    {
+      "device_id": "chiller-e-01",
+      "metric": "humidity_pct",
+      "value": 52.4
+    },
+    {
+      "device_id": "chiller-e-01",
+      "metric": "co2_ppm",
+      "value": 408.0
+    },
+    {
+      "device_id": "chiller-e-01",
+      "metric": "battery_pct",
+      "value": 94.8
+    },
+    {
+      "device_id": "chiller-e-02",
+      "metric": "temp_c",
+      "value": 9.66
+    },
+    {
+      "device_id": "chiller-e-02",
+      "metric": "humidity_pct",
+      "value": 52.8
+    },
+    {
+      "device_id": "chiller-e-02",
+      "metric": "co2_ppm",
+      "value": 411.0
+    },
+    {
+      "device_id": "chiller-e-02",
+      "metric": "battery_pct",
+      "value": 93.6
+    },
+    {
+      "device_id": "chiller-e-03",
+      "metric": "temp_c",
+      "value": 9.74
+    },
+    {
+      "device_id": "chiller-e-03",
+      "metric": "humidity_pct",
+      "value": 53.2
+    },
+    {
+      "device_id": "chiller-e-03",
+      "metric": "co2_ppm",
+      "value": 414.0
+    },
+    {
+      "device_id": "chiller-e-03",
+      "metric": "battery_pct",
+      "value": 92.4
+    },
+    {
+      "device_id": "chiller-e-04",
+      "metric": "temp_c",
+      "value": 10.0
+    },
+    {
+      "device_id": "chiller-e-04",
+      "metric": "humidity_pct",
+      "value": 53.6
+    },
+    {
+      "device_id": "chiller-e-04",
+      "metric": "co2_ppm",
+      "value": 417.0
+    },
+    {
+      "device_id": "chiller-e-04",
+      "metric": "battery_pct",
+      "value": 91.2
+    },
+    {
+      "device_id": "chiller-e-05",
+      "metric": "temp_c",
+      "value": 9.9
+    },
+    {
+      "device_id": "chiller-e-05",
+      "metric": "humidity_pct",
+      "value": 86.5
+    },
+    {
+      "device_id": "chiller-e-05",
+      "metric": "co2_ppm",
+      "value": 420.0
+    },
+    {
+      "device_id": "chiller-e-05",
+      "metric": "battery_pct",
+      "value": 90.0
+    },
+    {
+      "device_id": "chiller-e-06",
+      "metric": "temp_c",
+      "value": 9.98
+    },
+    {
+      "device_id": "chiller-e-06",
+      "metric": "humidity_pct",
+      "value": 54.4
+    },
+    {
+      "device_id": "chiller-e-06",
+      "metric": "co2_ppm",
+      "value": 423.0
+    },
+    {
+      "device_id": "chiller-e-06",
+      "metric": "battery_pct",
+      "value": 88.8
+    },
+    {
+      "device_id": "chiller-e-07",
+      "metric": "temp_c",
+      "value": 10.06
+    },
+    {
+      "device_id": "chiller-e-07",
+      "metric": "humidity_pct",
+      "value": 54.8
+    },
+    {
+      "device_id": "chiller-e-07",
+      "metric": "co2_ppm",
+      "value": 426.0
+    },
+    {
+      "device_id": "chiller-e-07",
+      "metric": "battery_pct",
+      "value": 87.6
+    },
+    {
+      "device_id": "meter-bldg-east-01",
+      "metric": "raw_deci_kw",
+      "value": 265.0
+    },
+    {
+      "device_id": "meter-bldg-east-01",
+      "metric": "power_kw",
+      "value": 26.5
+    },
+    {
+      "device_id": "meter-bldg-east-01",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-bldg-east-01",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-bldg-east-02",
+      "metric": "raw_deci_kw",
+      "value": 290.0
+    },
+    {
+      "device_id": "meter-bldg-east-02",
+      "metric": "power_kw",
+      "value": 29.0
+    },
+    {
+      "device_id": "meter-bldg-east-02",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-bldg-east-02",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-bldg-east-03",
+      "metric": "raw_deci_kw",
+      "value": 315.0
+    },
+    {
+      "device_id": "meter-bldg-east-03",
+      "metric": "power_kw",
+      "value": 31.5
+    },
+    {
+      "device_id": "meter-bldg-east-03",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-bldg-east-03",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-bldg-east-04",
+      "metric": "raw_deci_kw",
+      "value": 340.0
+    },
+    {
+      "device_id": "meter-bldg-east-04",
+      "metric": "power_kw",
+      "value": 34.0
+    },
+    {
+      "device_id": "meter-bldg-east-04",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-bldg-east-04",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-bldg-west-01",
+      "metric": "raw_deci_kw",
+      "value": 265.0
+    },
+    {
+      "device_id": "meter-bldg-west-01",
+      "metric": "power_kw",
+      "value": 26.5
+    },
+    {
+      "device_id": "meter-bldg-west-01",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-bldg-west-01",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-bldg-west-02",
+      "metric": "raw_deci_kw",
+      "value": 290.0
+    },
+    {
+      "device_id": "meter-bldg-west-02",
+      "metric": "power_kw",
+      "value": 29.0
+    },
+    {
+      "device_id": "meter-bldg-west-02",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-bldg-west-02",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-bldg-west-03",
+      "metric": "raw_deci_kw",
+      "value": 315.0
+    },
+    {
+      "device_id": "meter-bldg-west-03",
+      "metric": "power_kw",
+      "value": 31.5
+    },
+    {
+      "device_id": "meter-bldg-west-03",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-bldg-west-03",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-bldg-west-04",
+      "metric": "raw_deci_kw",
+      "value": 485.0
+    },
+    {
+      "device_id": "meter-bldg-west-04",
+      "metric": "power_kw",
+      "value": 48.5
+    },
+    {
+      "device_id": "meter-bldg-west-04",
+      "metric": "pf_ratio",
+      "value": 0.91
+    },
+    {
+      "device_id": "meter-bldg-west-04",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-plant-01",
+      "metric": "raw_deci_kw",
+      "value": 265.0
+    },
+    {
+      "device_id": "meter-plant-01",
+      "metric": "power_kw",
+      "value": 26.5
+    },
+    {
+      "device_id": "meter-plant-01",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-plant-01",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-plant-02",
+      "metric": "raw_deci_kw",
+      "value": 290.0
+    },
+    {
+      "device_id": "meter-plant-02",
+      "metric": "power_kw",
+      "value": 29.0
+    },
+    {
+      "device_id": "meter-plant-02",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-plant-02",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-plant-03",
+      "metric": "raw_deci_kw",
+      "value": 315.0
+    },
+    {
+      "device_id": "meter-plant-03",
+      "metric": "power_kw",
+      "value": 31.5
+    },
+    {
+      "device_id": "meter-plant-03",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-plant-03",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-plant-04",
+      "metric": "raw_deci_kw",
+      "value": 340.0
+    },
+    {
+      "device_id": "meter-plant-04",
+      "metric": "power_kw",
+      "value": 34.0
+    },
+    {
+      "device_id": "meter-plant-04",
+      "metric": "pf_ratio",
+      "value": 0.94
+    },
+    {
+      "device_id": "meter-plant-04",
+      "metric": "voltage_v",
+      "value": 400.0
+    },
+    {
+      "device_id": "ahu-d-01",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "ahu-d-01",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "ahu-d-01",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "ahu-d-02",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "ahu-d-02",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "ahu-d-02",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "ahu-d-03",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "ahu-d-03",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "ahu-d-03",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "ahu-d-04",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "ahu-d-04",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "ahu-d-04",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "valve-a-01",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "valve-a-01",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "valve-a-01",
+      "metric": "setpoint_c",
+      "value": 4.0
+    },
+    {
+      "device_id": "valve-a-02",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "valve-a-02",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "valve-a-02",
+      "metric": "setpoint_c",
+      "value": 4.0
+    },
+    {
+      "device_id": "valve-a-03",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "valve-a-03",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "valve-a-03",
+      "metric": "setpoint_c",
+      "value": 4.0
+    },
+    {
+      "device_id": "valve-a-04",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "valve-a-04",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "valve-a-04",
+      "metric": "setpoint_c",
+      "value": 4.0
+    },
+    {
+      "device_id": "valve-b-01",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "valve-b-01",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "valve-b-01",
+      "metric": "setpoint_c",
+      "value": 4.0
+    },
+    {
+      "device_id": "valve-b-02",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "valve-b-02",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "valve-b-02",
+      "metric": "setpoint_c",
+      "value": 4.0
+    },
+    {
+      "device_id": "valve-b-03",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "valve-b-03",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "valve-b-03",
+      "metric": "setpoint_c",
+      "value": 4.0
+    },
+    {
+      "device_id": "valve-b-04",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "valve-b-04",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "valve-b-04",
+      "metric": "setpoint_c",
+      "value": 4.0
+    },
+    {
+      "device_id": "chiller-main-01",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "chiller-main-01",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "chiller-main-01",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "chiller-main-02",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "chiller-main-02",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "chiller-main-02",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "exhaust-c-01",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "exhaust-c-01",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "exhaust-c-01",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "exhaust-c-02",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "exhaust-c-02",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "exhaust-c-02",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "lock-door-01",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "lock-door-01",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "lock-door-01",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "lock-door-02",
+      "metric": "state",
+      "value": "idle"
+    },
+    {
+      "device_id": "lock-door-02",
+      "metric": "mode",
+      "value": "auto"
+    },
+    {
+      "device_id": "lock-door-02",
+      "metric": "setpoint_c",
+      "value": 20.0
+    },
+    {
+      "device_id": "cam-campus-01",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_warehouse_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-01",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-01",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-01",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-02",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_warehouse_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-02",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-02",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-02",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-03",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_warehouse_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-03",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-03",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-03",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-04",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_coldroom_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-04",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-04",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-04",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-05",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_coldroom_open_frost.jpg"
+    },
+    {
+      "device_id": "cam-campus-05",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-05",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-05",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-06",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_coldroom_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-06",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-06",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-06",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-07",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_loading_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-07",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-07",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-07",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-08",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_loading_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-08",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-08",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-08",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-09",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_loading_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-09",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-09",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-09",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-10",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_chiller_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-10",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-10",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-10",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-11",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_chiller_pipe_leak.jpg"
+    },
+    {
+      "device_id": "cam-campus-11",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-11",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-11",
+      "metric": "motion_count",
+      "value": 1
+    },
+    {
+      "device_id": "cam-campus-12",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_chiller_normal.jpg"
+    },
+    {
+      "device_id": "cam-campus-12",
+      "metric": "fps",
+      "value": 25.0
+    },
+    {
+      "device_id": "cam-campus-12",
+      "metric": "temp_c",
+      "value": 42.0
+    },
+    {
+      "device_id": "cam-campus-12",
+      "metric": "motion_count",
+      "value": 1
+    }
+  ],
+  "transforms": [
+    {
+      "name": "campus-meter-scale",
+      "description": "Convert raw_deci_kw (deci-kW) to kW — currently buggy (* 10 instead of / 10)",
+      "type": "transform",
+      "enabled": true,
+      "definition": {
+        "scope": {
+          "device_type": "campus_power_meter"
+        },
+        "intent": "Convert raw_deci_kw into real kW by dividing by 10",
+        "js_code": "return { kw: input.raw_deci_kw * 10 };",
+        "output_prefix": "energy",
+        "complexity": 2
+      }
+    }
+  ],
+  "rules": [
+    {
+      "name": "prod-campus-fire-guard",
+      "description": "Protected warehouse fire guard rule",
+      "enabled": true,
+      "trigger": {
+        "trigger_type": "data_change"
+      },
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:warehouse-c-01:temp_c",
+        "operator": "greater_than",
+        "threshold": 55.0
+      },
+      "actions": [
+        {
+          "type": "notify",
+          "message": "Warehouse fire temp high: {value}C",
+          "severity": "critical"
+        }
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "prod-coldroom-a-haccp",
+      "description": "Protected coldroom A HACCP excursion rule",
+      "enabled": true,
+      "trigger": {
+        "trigger_type": "data_change"
+      },
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:coldroom-a-01:temp_c",
+        "operator": "greater_than",
+        "threshold": 5.0
+      },
+      "actions": [
+        {
+          "type": "notify",
+          "message": "Coldroom A excursion: {value}C",
+          "severity": "critical"
+        }
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "noisy-office-d-alert",
+      "description": "Over-sensitive CO2 rule on office-d-01",
+      "enabled": true,
+      "trigger": {
+        "trigger_type": "data_change"
+      },
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:office-d-01:co2_ppm",
+        "operator": "greater_than",
+        "threshold": 450.0
+      },
+      "actions": [
+        {
+          "type": "notify",
+          "message": "Office D CO2 notice: {value}",
+          "severity": "info"
+        }
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "buggy-chiller-e-rule",
+      "description": "Misconfigured chiller-e-01 threshold rule",
+      "enabled": true,
+      "trigger": {
+        "trigger_type": "data_change"
+      },
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:chiller-e-01:temp_c",
+        "operator": "greater_than",
+        "threshold": 99.0
+      },
+      "actions": [
+        {
+          "type": "notify",
+          "message": "Chiller E temp: {value}",
+          "severity": "warning"
+        }
+      ],
+      "cooldown": 60000
+    }
+  ],
+  "dashboards": [
+    {
+      "name": "Campus Ops Overview",
+      "description": "Campus operations overview (w-camp-broken points to nonexistent legacy-chiller-99)",
+      "components": [
+        {
+          "id": "w-camp-cold-a",
+          "type": "value-card",
+          "title": "Coldroom A-01 Temp",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "w": 4,
+            "h": 2
+          },
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "coldroom-a-01",
+            "field": "temp_c",
+            "mode": "latest",
+            "sourceId": "coldroom-a-01",
+            "metricId": "temp_c"
+          }
+        },
+        {
+          "id": "w-camp-chiller",
+          "type": "value-card",
+          "title": "Chiller E-01 Temp",
+          "position": {
+            "x": 4,
+            "y": 0,
+            "w": 4,
+            "h": 2
+          },
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "chiller-e-01",
+            "field": "temp_c",
+            "mode": "latest",
+            "sourceId": "chiller-e-01",
+            "metricId": "temp_c"
+          }
+        },
+        {
+          "id": "w-camp-broken",
+          "type": "value-card",
+          "title": "Legacy Chiller 99 Temp",
+          "position": {
+            "x": 8,
+            "y": 0,
+            "w": 4,
+            "h": 2
+          },
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "legacy-chiller-99",
+            "field": "temp_c",
+            "mode": "latest",
+            "sourceId": "legacy-chiller-99",
+            "metricId": "temp_c"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Security Wall",
+      "description": "Campus security camera wall",
+      "components": [
+        {
+          "id": "w-sec-cam01",
+          "type": "value-card",
+          "title": "Camera 01 FPS",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "w": 4,
+            "h": 2
+          },
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "cam-campus-01",
+            "field": "fps",
+            "mode": "latest",
+            "sourceId": "cam-campus-01",
+            "metricId": "fps"
+          }
+        }
+      ]
+    }
+  ],
+  "channels": [
+    {
+      "name": "campus-ops-hook",
+      "channel_type": "webhook",
+      "url": "http://127.0.0.1:9/campus-ops"
+    },
+    {
+      "name": "campus-noisy-hook",
+      "channel_type": "webhook",
+      "url": "http://127.0.0.1:9/campus-noisy"
+    }
+  ],
+  "agents": [
+    {
+      "name": "campus-energy-advisor",
+      "user_prompt": "Inspect chiller-e-01 and meter-bldg-west-04 demand to recommend peak-shaving actions.",
+      "schedule_type": "interval",
+      "interval_seconds": 3600,
+      "execution_mode": "focused",
+      "status": "paused"
+    }
+  ]
+}

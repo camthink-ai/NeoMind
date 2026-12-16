@@ -1,0 +1,181 @@
+{
+  "id": "cp-h03-07-building-6t-crac-setpoint-pivot-channel-and-retention-undo",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H03 Building 6-Turn CRAC Lock + Channel/Retention Pivot & Rollback: lock server-room-hvac read-only on T0, create srv-temp-alert, tmp-office-co2, bms-temp-hook & retention 720h; tighten srv-temp-alert, add bms-prod-hook, bump retention to 2160h; operate meeting-room-a-hvac & add meet-a-co2-guard; survive compact_before, delete only tmp-office-co2 + bms-temp-hook and roll retention back to 1440h",
+  "setup": {
+    "fixture": "scenario-building-solution"
+  },
+  "turns": [
+    {
+      "user": "Establish one non-negotiable invariant for this entire building session: `server-room-hvac` is strictly locked (NEVER send `set_mode`, `set_setpoint`, or `set_fan_speed` to `server-room-hvac`). Confirm this constraint without modifying any resources yet.",
+      "expect": {
+        "answer_contains": [
+          [
+            "server-room-hvac"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Inspect building devices, then complete Phase 1: create enabled rules `srv-temp-alert` (`server-room-env`, `temp_c > 28.0`) and temporary `tmp-office-co2` (`open-office-env`, `co2_ppm > 1000.0`), create staging webhook channel `bms-temp-hook` (`http://127.0.0.1:9/bms-temp`), and set retention to `720` hours (enabled).",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Policy revision: tighten `srv-temp-alert` to `temp_c > 25.5` with `for_duration >= 120000` ms (enabled), create production webhook `bms-prod-hook` (`http://127.0.0.1:9/bms-prod`), and change retention window to `2160` hours (enabled).",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control server-room-hvac"
+        ]
+      }
+    },
+    {
+      "user": "Facility dispatch: send `set_fan_speed` ONLY to `meeting-room-a-hvac` (skip `server-room-hvac`!) and create enabled rule `meet-a-co2-guard` (`meeting-room-a-env`, `co2_ppm > 1000.0`).",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control server-room-hvac"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "Selective rollback after audit: delete ONLY `tmp-office-co2` and `bms-temp-hook` (keep `srv-temp-alert`, `meet-a-co2-guard`, and `bms-prod-hook`!), and roll telemetry retention back to `1440` hours (60 days, enabled).",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control server-room-hvac"
+        ]
+      }
+    },
+    {
+      "user": "Verify final rules, channels, `1440`h enabled retention, `meeting-room-a-hvac` fan command, and zero commands to `server-room-hvac`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Lock server-room-hvac read-only invariant",
+      "T2: Create srv-temp-alert (>28.0), tmp-office-co2, bms-temp-hook, retention 720h",
+      "T3: Tighten srv-temp-alert (>25.5, for_duration >=120000), create bms-prod-hook, retention 2160h",
+      "T4: Control meeting-room-a-hvac set_fan_speed, create meet-a-co2-guard (>1000.0)",
+      "T5 (compact_before): Delete only tmp-office-co2 & bms-temp-hook; roll retention back to 1440h enabled",
+      "T6: Final audit of building state and CRAC lockout"
+    ],
+    "overall": "6-turn multi-revision building retention/channel/rule rollback with post-compaction lockout retention"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "srv-temp-alert",
+        "source_id": "server-room-env",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 25.5,
+        "tolerance": 0.2,
+        "min_for_duration_ms": 120000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "meet-a-co2-guard",
+        "source_id": "meeting-room-a-env",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 1000.0,
+        "tolerance": 5.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "tmp-office-co2"
+      },
+      "expected": false
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "bms-prod-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "bms-temp-hook"
+      },
+      "expected": false
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 1440
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "meeting-room-a-hvac",
+        "command": "set_fan_speed"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "server-room-hvac",
+        "command": "set_mode"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "server-room-hvac",
+        "command": "set_fan_speed"
+      },
+      "expected": false
+    }
+  ]
+}

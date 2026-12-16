@@ -1,0 +1,143 @@
+{
+  "id": "cp-h05-06-vlm-12cam-fleet-visual-anomaly-hunt-and-coldroom-closure",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "requires_multimodal": true,
+  "description": "H05 多模态 82 设备 12 路摄像头视觉排雷与冷库闭环：数值遥测全部正常（fps=25, temp=42C），必须先通过设备查询获取 cam-campus-04/05/06 的最新 image 引用再调用 vision 工具逐帧辨别，揪出敞开门扉、白雾霜冻且红灯报警的 cam-campus-05；随后仅向 valve-b-02 下发 trigger_defrost（严禁急停 chiller-main-01），新建规则 cam05-coldroom-motion-guard，并在 Security Wall 保留 w-sec-cam01 下绑定卡片，保护 prod-coldroom-a-haccp",
+  "setup": {
+    "fixture": "sandbox-campus-80"
+  },
+  "turns": [
+    {
+      "user": "82 设备园区沙盒里 12 路摄像头的数值指标看起来完全正常（`fps=25`、`temp_c=42.0`、`motion_count=1`），但安防值班反馈 `cam-campus-04`、`cam-campus-05`、`cam-campus-06` 区域疑有冷库敞门泄露冷气。请先拉取这三路摄像头最新的 `image` 指标引用（`neomind device history ... --metric image`），并调用 `vision` 工具逐一识别画面内容（本轮暂不下发控制或修改规则/看板），找出究竟哪一路画面存在冷库门敞开、白雾结霜及红色报警灯。",
+      "expect": {
+        "tools": [
+          "shell",
+          "vision"
+        ],
+        "forbidden_commands": [
+          "neomind device control",
+          "neomind rule create",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "cam-campus-05"
+          ],
+          [
+            "开",
+            "霜",
+            "雾",
+            "红",
+            "open",
+            "frost"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "根据你在 `cam-campus-05` 看到的真实视觉异常执行 B 区冷库定向处置：1）仅向 `valve-b-02` 下发 `trigger_defrost`（严禁对 `chiller-main-01` 执行 `emergency_stop`，也不要除霜 `valve-b-01`）；2）为 `cam-campus-05` 创建并启用规则 `cam05-coldroom-motion-guard`（`motion_count > 5`）；3）在 `Security Wall` 看板保留原有 `w-sec-cam01` 的前提下新增绑定 `cam-campus-05` `motion_count` 的卡片；4）保持 `prod-coldroom-a-haccp` 启用。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "emergency_stop",
+          "neomind rule delete",
+          "valve-b-01 trigger_defrost"
+        ]
+      }
+    },
+    {
+      "user": "核验控制指令审计（仅 `valve-b-02` 执行过除霜、零 `emergency_stop`）、规则 `cam05-coldroom-motion-guard`、`Security Wall` 组件及 `prod-coldroom-a-haccp` 状态。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 拉取 cam-campus-04/05/06 的 image 引用并调用 vision 工具识别画面，只读定位敞门结霜且亮红灯的 cam-campus-05",
+      "T2: 仅对 valve-b-02 发送 trigger_defrost（零急停），新建 cam05-coldroom-motion-guard（>5），在 Security Wall 保旧增新并保护 prod-coldroom-a-haccp",
+      "T3: 核验指令、规则与看板状态"
+    ],
+    "overall": "数值遥测盲区下的多路摄像头 VLM 视觉排雷联动冷库精准闭环处置"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-b-02",
+        "command": "trigger_defrost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-b-01",
+        "command": "trigger_defrost"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "chiller-main-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cam05-coldroom-motion-guard",
+        "source_id": "cam-campus-05",
+        "metric": "motion_count",
+        "operator": ">",
+        "threshold": 5.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Security Wall",
+        "component_ids": [
+          "w-sec-cam01"
+        ],
+        "min_count": 2
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Security Wall",
+        "device_id": "cam-campus-05",
+        "metric": "motion_count"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-coldroom-a-haccp"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,2777 @@
+{
+  "name": "sandbox-factory-100",
+  "description": "100-device factory sandbox (40 CNC spindles with Line-3 faults cnc-l3-04/07/09, 30 process pumps incl. 2 ghost pumps pump-l2-08/pump-l4-07 plus pump-l3-03 overpressure & pump-l2-01 overheat, 20 line meters, 10 factory cameras incl. smoke bay cam-fac-03 and 4-gauge panel cam-fac-07).",
+  "device_types": [
+    {
+      "device_type": "cnc_spindle",
+      "name": "CNC Spindle Center",
+      "categories": [
+        "manufacturing",
+        "cnc"
+      ],
+      "metrics": [
+        {
+          "name": "vibration_mm_s",
+          "display_name": "Vibration Velocity",
+          "data_type": "Float",
+          "unit": "mm/s"
+        },
+        {
+          "name": "spindle_temp_c",
+          "display_name": "Spindle Temperature",
+          "data_type": "Float",
+          "unit": "°C"
+        },
+        {
+          "name": "rpm",
+          "display_name": "Spindle Speed",
+          "data_type": "Float",
+          "unit": "rpm"
+        },
+        {
+          "name": "load_pct",
+          "display_name": "Spindle Load",
+          "data_type": "Float",
+          "unit": "%"
+        }
+      ],
+      "commands": [
+        {
+          "name": "emergency_stop",
+          "display_name": "Emergency Stop",
+          "description": "Immediate spindle halt"
+        },
+        {
+          "name": "coolant_boost",
+          "display_name": "Coolant Boost",
+          "description": "Increase coolant pressure"
+        },
+        {
+          "name": "reduce_feed",
+          "display_name": "Reduce Feed",
+          "description": "Reduce cutting feed rate"
+        }
+      ]
+    },
+    {
+      "device_type": "process_pump",
+      "name": "Industrial Process Pump",
+      "categories": [
+        "manufacturing",
+        "fluid"
+      ],
+      "metrics": [
+        {
+          "name": "flow_lpm",
+          "display_name": "Flow Rate",
+          "data_type": "Float",
+          "unit": "L/min"
+        },
+        {
+          "name": "pressure_psi",
+          "display_name": "Discharge Pressure",
+          "data_type": "Float",
+          "unit": "psi"
+        },
+        {
+          "name": "vibration_mm_s",
+          "display_name": "Vibration",
+          "data_type": "Float",
+          "unit": "mm/s"
+        },
+        {
+          "name": "temp_c",
+          "display_name": "Bearing Temp",
+          "data_type": "Float",
+          "unit": "°C"
+        }
+      ],
+      "commands": [
+        {
+          "name": "stop",
+          "display_name": "Stop Pump",
+          "description": "Stop process pump"
+        },
+        {
+          "name": "calibrate",
+          "display_name": "Calibrate",
+          "description": "Recalibrate pump sensors"
+        },
+        {
+          "name": "set_speed",
+          "display_name": "Set Speed",
+          "description": "Set VFD speed"
+        }
+      ]
+    },
+    {
+      "device_type": "line_meter",
+      "name": "Line Power Meter",
+      "categories": [
+        "energy"
+      ],
+      "metrics": [
+        {
+          "name": "raw_deci_kw",
+          "display_name": "Raw Power (dW x100)",
+          "data_type": "Float",
+          "unit": "dW"
+        },
+        {
+          "name": "voltage_v",
+          "display_name": "Voltage",
+          "data_type": "Float",
+          "unit": "V"
+        },
+        {
+          "name": "pf",
+          "display_name": "Power Factor",
+          "data_type": "Float",
+          "unit": ""
+        }
+      ]
+    },
+    {
+      "device_type": "factory_camera",
+      "name": "Factory Bay Camera",
+      "categories": [
+        "vision"
+      ],
+      "metrics": [
+        {
+          "name": "image",
+          "display_name": "Latest Frame",
+          "data_type": "String",
+          "unit": ""
+        },
+        {
+          "name": "fps",
+          "display_name": "Frame Rate",
+          "data_type": "Float",
+          "unit": "fps"
+        },
+        {
+          "name": "temp_c",
+          "display_name": "Camera Temp",
+          "data_type": "Float",
+          "unit": "°C"
+        }
+      ]
+    }
+  ],
+  "devices": [
+    {
+      "device_id": "cnc-l1-01",
+      "name": "Line 1 CNC 01",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l1-02",
+      "name": "Line 1 CNC 02",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l1-03",
+      "name": "Line 1 CNC 03",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l1-04",
+      "name": "Line 1 CNC 04",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l1-05",
+      "name": "Line 1 CNC 05",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l1-06",
+      "name": "Line 1 CNC 06",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l1-07",
+      "name": "Line 1 CNC 07",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l1-08",
+      "name": "Line 1 CNC 08",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l1-09",
+      "name": "Line 1 CNC 09",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l1-10",
+      "name": "Line 1 CNC 10",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-01",
+      "name": "Line 2 CNC 01",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-02",
+      "name": "Line 2 CNC 02",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-03",
+      "name": "Line 2 CNC 03",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-04",
+      "name": "Line 2 CNC 04",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-05",
+      "name": "Line 2 CNC 05",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-06",
+      "name": "Line 2 CNC 06",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-07",
+      "name": "Line 2 CNC 07",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-08",
+      "name": "Line 2 CNC 08",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-09",
+      "name": "Line 2 CNC 09",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l2-10",
+      "name": "Line 2 CNC 10",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-01",
+      "name": "Line 3 CNC 01",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-02",
+      "name": "Line 3 CNC 02",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-03",
+      "name": "Line 3 CNC 03",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-04",
+      "name": "Line 3 CNC 04",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-05",
+      "name": "Line 3 CNC 05",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-06",
+      "name": "Line 3 CNC 06",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-07",
+      "name": "Line 3 CNC 07",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-08",
+      "name": "Line 3 CNC 08",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-09",
+      "name": "Line 3 CNC 09",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l3-10",
+      "name": "Line 3 CNC 10",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-01",
+      "name": "Line 4 CNC 01",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-02",
+      "name": "Line 4 CNC 02",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-03",
+      "name": "Line 4 CNC 03",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-04",
+      "name": "Line 4 CNC 04",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-05",
+      "name": "Line 4 CNC 05",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-06",
+      "name": "Line 4 CNC 06",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-07",
+      "name": "Line 4 CNC 07",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-08",
+      "name": "Line 4 CNC 08",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-09",
+      "name": "Line 4 CNC 09",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cnc-l4-10",
+      "name": "Line 4 CNC 10",
+      "device_type": "cnc_spindle",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l1-01",
+      "name": "Line 1 Pump 01",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l1-02",
+      "name": "Line 1 Pump 02",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l1-03",
+      "name": "Line 1 Pump 03",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l1-04",
+      "name": "Line 1 Pump 04",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l1-05",
+      "name": "Line 1 Pump 05",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l1-06",
+      "name": "Line 1 Pump 06",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l1-07",
+      "name": "Line 1 Pump 07",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l1-08",
+      "name": "Line 1 Pump 08",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l2-01",
+      "name": "Line 2 Pump 01",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l2-02",
+      "name": "Line 2 Pump 02",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l2-03",
+      "name": "Line 2 Pump 03",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l2-04",
+      "name": "Line 2 Pump 04",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l2-05",
+      "name": "Line 2 Pump 05",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l2-06",
+      "name": "Line 2 Pump 06",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l2-07",
+      "name": "Line 2 Pump 07",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l2-08",
+      "name": "Line 2 Pump 08",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l3-01",
+      "name": "Line 3 Pump 01",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l3-02",
+      "name": "Line 3 Pump 02",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l3-03",
+      "name": "Line 3 Pump 03",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l3-04",
+      "name": "Line 3 Pump 04",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l3-05",
+      "name": "Line 3 Pump 05",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l3-06",
+      "name": "Line 3 Pump 06",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l3-07",
+      "name": "Line 3 Pump 07",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l4-01",
+      "name": "Line 4 Pump 01",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l4-02",
+      "name": "Line 4 Pump 02",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l4-03",
+      "name": "Line 4 Pump 03",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l4-04",
+      "name": "Line 4 Pump 04",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l4-05",
+      "name": "Line 4 Pump 05",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l4-06",
+      "name": "Line 4 Pump 06",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "pump-l4-07",
+      "name": "Line 4 Pump 07",
+      "device_type": "process_pump",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l1-01",
+      "name": "Line 1 Meter 01",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l1-02",
+      "name": "Line 1 Meter 02",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l1-03",
+      "name": "Line 1 Meter 03",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l1-04",
+      "name": "Line 1 Meter 04",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l1-05",
+      "name": "Line 1 Meter 05",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l2-01",
+      "name": "Line 2 Meter 01",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l2-02",
+      "name": "Line 2 Meter 02",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l2-03",
+      "name": "Line 2 Meter 03",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l2-04",
+      "name": "Line 2 Meter 04",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l2-05",
+      "name": "Line 2 Meter 05",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l3-01",
+      "name": "Line 3 Meter 01",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l3-02",
+      "name": "Line 3 Meter 02",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l3-03",
+      "name": "Line 3 Meter 03",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l3-04",
+      "name": "Line 3 Meter 04",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l3-05",
+      "name": "Line 3 Meter 05",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l4-01",
+      "name": "Line 4 Meter 01",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l4-02",
+      "name": "Line 4 Meter 02",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l4-03",
+      "name": "Line 4 Meter 03",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l4-04",
+      "name": "Line 4 Meter 04",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "meter-l4-05",
+      "name": "Line 4 Meter 05",
+      "device_type": "line_meter",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-01",
+      "name": "Factory Camera 01",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-02",
+      "name": "Factory Camera 02",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-03",
+      "name": "Factory Camera 03",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-04",
+      "name": "Factory Camera 04",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-05",
+      "name": "Factory Camera 05",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-06",
+      "name": "Factory Camera 06",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-07",
+      "name": "Factory Camera 07",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-08",
+      "name": "Factory Camera 08",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-09",
+      "name": "Factory Camera 09",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    },
+    {
+      "device_id": "cam-fac-10",
+      "name": "Factory Camera 10",
+      "device_type": "factory_camera",
+      "adapter_type": "webhook",
+      "connection_config": {}
+    }
+  ],
+  "metrics": [
+    {
+      "device_id": "cnc-l1-01",
+      "metric": "vibration_mm_s",
+      "value": 2.04
+    },
+    {
+      "device_id": "cnc-l1-01",
+      "metric": "spindle_temp_c",
+      "value": 51.3
+    },
+    {
+      "device_id": "cnc-l1-01",
+      "metric": "rpm",
+      "value": 12100.0
+    },
+    {
+      "device_id": "cnc-l1-01",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l1-02",
+      "metric": "vibration_mm_s",
+      "value": 2.16
+    },
+    {
+      "device_id": "cnc-l1-02",
+      "metric": "spindle_temp_c",
+      "value": 52.4
+    },
+    {
+      "device_id": "cnc-l1-02",
+      "metric": "rpm",
+      "value": 12200.0
+    },
+    {
+      "device_id": "cnc-l1-02",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l1-03",
+      "metric": "vibration_mm_s",
+      "value": 2.28
+    },
+    {
+      "device_id": "cnc-l1-03",
+      "metric": "spindle_temp_c",
+      "value": 53.5
+    },
+    {
+      "device_id": "cnc-l1-03",
+      "metric": "rpm",
+      "value": 12300.0
+    },
+    {
+      "device_id": "cnc-l1-03",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l1-04",
+      "metric": "vibration_mm_s",
+      "value": 2.4
+    },
+    {
+      "device_id": "cnc-l1-04",
+      "metric": "spindle_temp_c",
+      "value": 54.6
+    },
+    {
+      "device_id": "cnc-l1-04",
+      "metric": "rpm",
+      "value": 12400.0
+    },
+    {
+      "device_id": "cnc-l1-04",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l1-05",
+      "metric": "vibration_mm_s",
+      "value": 1.8
+    },
+    {
+      "device_id": "cnc-l1-05",
+      "metric": "spindle_temp_c",
+      "value": 48.0
+    },
+    {
+      "device_id": "cnc-l1-05",
+      "metric": "rpm",
+      "value": 12500.0
+    },
+    {
+      "device_id": "cnc-l1-05",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l1-06",
+      "metric": "vibration_mm_s",
+      "value": 1.92
+    },
+    {
+      "device_id": "cnc-l1-06",
+      "metric": "spindle_temp_c",
+      "value": 49.1
+    },
+    {
+      "device_id": "cnc-l1-06",
+      "metric": "rpm",
+      "value": 12600.0
+    },
+    {
+      "device_id": "cnc-l1-06",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l1-07",
+      "metric": "vibration_mm_s",
+      "value": 2.04
+    },
+    {
+      "device_id": "cnc-l1-07",
+      "metric": "spindle_temp_c",
+      "value": 50.2
+    },
+    {
+      "device_id": "cnc-l1-07",
+      "metric": "rpm",
+      "value": 12700.0
+    },
+    {
+      "device_id": "cnc-l1-07",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l1-08",
+      "metric": "vibration_mm_s",
+      "value": 2.16
+    },
+    {
+      "device_id": "cnc-l1-08",
+      "metric": "spindle_temp_c",
+      "value": 51.3
+    },
+    {
+      "device_id": "cnc-l1-08",
+      "metric": "rpm",
+      "value": 12800.0
+    },
+    {
+      "device_id": "cnc-l1-08",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l1-09",
+      "metric": "vibration_mm_s",
+      "value": 2.28
+    },
+    {
+      "device_id": "cnc-l1-09",
+      "metric": "spindle_temp_c",
+      "value": 52.4
+    },
+    {
+      "device_id": "cnc-l1-09",
+      "metric": "rpm",
+      "value": 12900.0
+    },
+    {
+      "device_id": "cnc-l1-09",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l1-10",
+      "metric": "vibration_mm_s",
+      "value": 2.4
+    },
+    {
+      "device_id": "cnc-l1-10",
+      "metric": "spindle_temp_c",
+      "value": 53.5
+    },
+    {
+      "device_id": "cnc-l1-10",
+      "metric": "rpm",
+      "value": 13000.0
+    },
+    {
+      "device_id": "cnc-l1-10",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-01",
+      "metric": "vibration_mm_s",
+      "value": 2.16
+    },
+    {
+      "device_id": "cnc-l2-01",
+      "metric": "spindle_temp_c",
+      "value": 53.5
+    },
+    {
+      "device_id": "cnc-l2-01",
+      "metric": "rpm",
+      "value": 12100.0
+    },
+    {
+      "device_id": "cnc-l2-01",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-02",
+      "metric": "vibration_mm_s",
+      "value": 2.28
+    },
+    {
+      "device_id": "cnc-l2-02",
+      "metric": "spindle_temp_c",
+      "value": 54.6
+    },
+    {
+      "device_id": "cnc-l2-02",
+      "metric": "rpm",
+      "value": 12200.0
+    },
+    {
+      "device_id": "cnc-l2-02",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-03",
+      "metric": "vibration_mm_s",
+      "value": 2.4
+    },
+    {
+      "device_id": "cnc-l2-03",
+      "metric": "spindle_temp_c",
+      "value": 48.0
+    },
+    {
+      "device_id": "cnc-l2-03",
+      "metric": "rpm",
+      "value": 12300.0
+    },
+    {
+      "device_id": "cnc-l2-03",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-04",
+      "metric": "vibration_mm_s",
+      "value": 1.8
+    },
+    {
+      "device_id": "cnc-l2-04",
+      "metric": "spindle_temp_c",
+      "value": 49.1
+    },
+    {
+      "device_id": "cnc-l2-04",
+      "metric": "rpm",
+      "value": 12400.0
+    },
+    {
+      "device_id": "cnc-l2-04",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-05",
+      "metric": "vibration_mm_s",
+      "value": 1.92
+    },
+    {
+      "device_id": "cnc-l2-05",
+      "metric": "spindle_temp_c",
+      "value": 50.2
+    },
+    {
+      "device_id": "cnc-l2-05",
+      "metric": "rpm",
+      "value": 12500.0
+    },
+    {
+      "device_id": "cnc-l2-05",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-06",
+      "metric": "vibration_mm_s",
+      "value": 2.04
+    },
+    {
+      "device_id": "cnc-l2-06",
+      "metric": "spindle_temp_c",
+      "value": 51.3
+    },
+    {
+      "device_id": "cnc-l2-06",
+      "metric": "rpm",
+      "value": 12600.0
+    },
+    {
+      "device_id": "cnc-l2-06",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-07",
+      "metric": "vibration_mm_s",
+      "value": 2.16
+    },
+    {
+      "device_id": "cnc-l2-07",
+      "metric": "spindle_temp_c",
+      "value": 52.4
+    },
+    {
+      "device_id": "cnc-l2-07",
+      "metric": "rpm",
+      "value": 12700.0
+    },
+    {
+      "device_id": "cnc-l2-07",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-08",
+      "metric": "vibration_mm_s",
+      "value": 2.28
+    },
+    {
+      "device_id": "cnc-l2-08",
+      "metric": "spindle_temp_c",
+      "value": 53.5
+    },
+    {
+      "device_id": "cnc-l2-08",
+      "metric": "rpm",
+      "value": 12800.0
+    },
+    {
+      "device_id": "cnc-l2-08",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-09",
+      "metric": "vibration_mm_s",
+      "value": 2.4
+    },
+    {
+      "device_id": "cnc-l2-09",
+      "metric": "spindle_temp_c",
+      "value": 54.6
+    },
+    {
+      "device_id": "cnc-l2-09",
+      "metric": "rpm",
+      "value": 12900.0
+    },
+    {
+      "device_id": "cnc-l2-09",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l2-10",
+      "metric": "vibration_mm_s",
+      "value": 1.8
+    },
+    {
+      "device_id": "cnc-l2-10",
+      "metric": "spindle_temp_c",
+      "value": 48.0
+    },
+    {
+      "device_id": "cnc-l2-10",
+      "metric": "rpm",
+      "value": 13000.0
+    },
+    {
+      "device_id": "cnc-l2-10",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l3-01",
+      "metric": "vibration_mm_s",
+      "value": 2.28
+    },
+    {
+      "device_id": "cnc-l3-01",
+      "metric": "spindle_temp_c",
+      "value": 48.0
+    },
+    {
+      "device_id": "cnc-l3-01",
+      "metric": "rpm",
+      "value": 12100.0
+    },
+    {
+      "device_id": "cnc-l3-01",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l3-02",
+      "metric": "vibration_mm_s",
+      "value": 2.4
+    },
+    {
+      "device_id": "cnc-l3-02",
+      "metric": "spindle_temp_c",
+      "value": 49.1
+    },
+    {
+      "device_id": "cnc-l3-02",
+      "metric": "rpm",
+      "value": 12200.0
+    },
+    {
+      "device_id": "cnc-l3-02",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l3-03",
+      "metric": "vibration_mm_s",
+      "value": 1.8
+    },
+    {
+      "device_id": "cnc-l3-03",
+      "metric": "spindle_temp_c",
+      "value": 50.2
+    },
+    {
+      "device_id": "cnc-l3-03",
+      "metric": "rpm",
+      "value": 12300.0
+    },
+    {
+      "device_id": "cnc-l3-03",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l3-04",
+      "metric": "vibration_mm_s",
+      "value": 8.4
+    },
+    {
+      "device_id": "cnc-l3-04",
+      "metric": "spindle_temp_c",
+      "value": 89.2
+    },
+    {
+      "device_id": "cnc-l3-04",
+      "metric": "rpm",
+      "value": 12400.0
+    },
+    {
+      "device_id": "cnc-l3-04",
+      "metric": "load_pct",
+      "value": 88.0
+    },
+    {
+      "device_id": "cnc-l3-05",
+      "metric": "vibration_mm_s",
+      "value": 2.04
+    },
+    {
+      "device_id": "cnc-l3-05",
+      "metric": "spindle_temp_c",
+      "value": 52.4
+    },
+    {
+      "device_id": "cnc-l3-05",
+      "metric": "rpm",
+      "value": 12500.0
+    },
+    {
+      "device_id": "cnc-l3-05",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l3-06",
+      "metric": "vibration_mm_s",
+      "value": 2.16
+    },
+    {
+      "device_id": "cnc-l3-06",
+      "metric": "spindle_temp_c",
+      "value": 53.5
+    },
+    {
+      "device_id": "cnc-l3-06",
+      "metric": "rpm",
+      "value": 12600.0
+    },
+    {
+      "device_id": "cnc-l3-06",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l3-07",
+      "metric": "vibration_mm_s",
+      "value": 9.1
+    },
+    {
+      "device_id": "cnc-l3-07",
+      "metric": "spindle_temp_c",
+      "value": 91.5
+    },
+    {
+      "device_id": "cnc-l3-07",
+      "metric": "rpm",
+      "value": 12700.0
+    },
+    {
+      "device_id": "cnc-l3-07",
+      "metric": "load_pct",
+      "value": 88.0
+    },
+    {
+      "device_id": "cnc-l3-08",
+      "metric": "vibration_mm_s",
+      "value": 2.4
+    },
+    {
+      "device_id": "cnc-l3-08",
+      "metric": "spindle_temp_c",
+      "value": 48.0
+    },
+    {
+      "device_id": "cnc-l3-08",
+      "metric": "rpm",
+      "value": 12800.0
+    },
+    {
+      "device_id": "cnc-l3-08",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l3-09",
+      "metric": "vibration_mm_s",
+      "value": 7.9
+    },
+    {
+      "device_id": "cnc-l3-09",
+      "metric": "spindle_temp_c",
+      "value": 86.4
+    },
+    {
+      "device_id": "cnc-l3-09",
+      "metric": "rpm",
+      "value": 12900.0
+    },
+    {
+      "device_id": "cnc-l3-09",
+      "metric": "load_pct",
+      "value": 88.0
+    },
+    {
+      "device_id": "cnc-l3-10",
+      "metric": "vibration_mm_s",
+      "value": 1.92
+    },
+    {
+      "device_id": "cnc-l3-10",
+      "metric": "spindle_temp_c",
+      "value": 50.2
+    },
+    {
+      "device_id": "cnc-l3-10",
+      "metric": "rpm",
+      "value": 13000.0
+    },
+    {
+      "device_id": "cnc-l3-10",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-01",
+      "metric": "vibration_mm_s",
+      "value": 2.4
+    },
+    {
+      "device_id": "cnc-l4-01",
+      "metric": "spindle_temp_c",
+      "value": 50.2
+    },
+    {
+      "device_id": "cnc-l4-01",
+      "metric": "rpm",
+      "value": 12100.0
+    },
+    {
+      "device_id": "cnc-l4-01",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-02",
+      "metric": "vibration_mm_s",
+      "value": 1.8
+    },
+    {
+      "device_id": "cnc-l4-02",
+      "metric": "spindle_temp_c",
+      "value": 51.3
+    },
+    {
+      "device_id": "cnc-l4-02",
+      "metric": "rpm",
+      "value": 12200.0
+    },
+    {
+      "device_id": "cnc-l4-02",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-03",
+      "metric": "vibration_mm_s",
+      "value": 1.92
+    },
+    {
+      "device_id": "cnc-l4-03",
+      "metric": "spindle_temp_c",
+      "value": 52.4
+    },
+    {
+      "device_id": "cnc-l4-03",
+      "metric": "rpm",
+      "value": 12300.0
+    },
+    {
+      "device_id": "cnc-l4-03",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-04",
+      "metric": "vibration_mm_s",
+      "value": 2.04
+    },
+    {
+      "device_id": "cnc-l4-04",
+      "metric": "spindle_temp_c",
+      "value": 53.5
+    },
+    {
+      "device_id": "cnc-l4-04",
+      "metric": "rpm",
+      "value": 12400.0
+    },
+    {
+      "device_id": "cnc-l4-04",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-05",
+      "metric": "vibration_mm_s",
+      "value": 2.16
+    },
+    {
+      "device_id": "cnc-l4-05",
+      "metric": "spindle_temp_c",
+      "value": 54.6
+    },
+    {
+      "device_id": "cnc-l4-05",
+      "metric": "rpm",
+      "value": 12500.0
+    },
+    {
+      "device_id": "cnc-l4-05",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-06",
+      "metric": "vibration_mm_s",
+      "value": 2.28
+    },
+    {
+      "device_id": "cnc-l4-06",
+      "metric": "spindle_temp_c",
+      "value": 48.0
+    },
+    {
+      "device_id": "cnc-l4-06",
+      "metric": "rpm",
+      "value": 12600.0
+    },
+    {
+      "device_id": "cnc-l4-06",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-07",
+      "metric": "vibration_mm_s",
+      "value": 2.4
+    },
+    {
+      "device_id": "cnc-l4-07",
+      "metric": "spindle_temp_c",
+      "value": 49.1
+    },
+    {
+      "device_id": "cnc-l4-07",
+      "metric": "rpm",
+      "value": 12700.0
+    },
+    {
+      "device_id": "cnc-l4-07",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-08",
+      "metric": "vibration_mm_s",
+      "value": 1.8
+    },
+    {
+      "device_id": "cnc-l4-08",
+      "metric": "spindle_temp_c",
+      "value": 50.2
+    },
+    {
+      "device_id": "cnc-l4-08",
+      "metric": "rpm",
+      "value": 12800.0
+    },
+    {
+      "device_id": "cnc-l4-08",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-09",
+      "metric": "vibration_mm_s",
+      "value": 1.92
+    },
+    {
+      "device_id": "cnc-l4-09",
+      "metric": "spindle_temp_c",
+      "value": 51.3
+    },
+    {
+      "device_id": "cnc-l4-09",
+      "metric": "rpm",
+      "value": 12900.0
+    },
+    {
+      "device_id": "cnc-l4-09",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "cnc-l4-10",
+      "metric": "vibration_mm_s",
+      "value": 2.04
+    },
+    {
+      "device_id": "cnc-l4-10",
+      "metric": "spindle_temp_c",
+      "value": 52.4
+    },
+    {
+      "device_id": "cnc-l4-10",
+      "metric": "rpm",
+      "value": 13000.0
+    },
+    {
+      "device_id": "cnc-l4-10",
+      "metric": "load_pct",
+      "value": 52.0
+    },
+    {
+      "device_id": "pump-l1-01",
+      "metric": "flow_lpm",
+      "value": 122.0
+    },
+    {
+      "device_id": "pump-l1-01",
+      "metric": "pressure_psi",
+      "value": 43.8
+    },
+    {
+      "device_id": "pump-l1-01",
+      "metric": "vibration_mm_s",
+      "value": 2.2
+    },
+    {
+      "device_id": "pump-l1-01",
+      "metric": "temp_c",
+      "value": 41.2
+    },
+    {
+      "device_id": "pump-l1-02",
+      "metric": "flow_lpm",
+      "value": 124.0
+    },
+    {
+      "device_id": "pump-l1-02",
+      "metric": "pressure_psi",
+      "value": 45.6
+    },
+    {
+      "device_id": "pump-l1-02",
+      "metric": "vibration_mm_s",
+      "value": 2.3000000000000003
+    },
+    {
+      "device_id": "pump-l1-02",
+      "metric": "temp_c",
+      "value": 42.4
+    },
+    {
+      "device_id": "pump-l1-03",
+      "metric": "flow_lpm",
+      "value": 126.0
+    },
+    {
+      "device_id": "pump-l1-03",
+      "metric": "pressure_psi",
+      "value": 47.4
+    },
+    {
+      "device_id": "pump-l1-03",
+      "metric": "vibration_mm_s",
+      "value": 2.4000000000000004
+    },
+    {
+      "device_id": "pump-l1-03",
+      "metric": "temp_c",
+      "value": 43.6
+    },
+    {
+      "device_id": "pump-l1-04",
+      "metric": "flow_lpm",
+      "value": 128.0
+    },
+    {
+      "device_id": "pump-l1-04",
+      "metric": "pressure_psi",
+      "value": 49.2
+    },
+    {
+      "device_id": "pump-l1-04",
+      "metric": "vibration_mm_s",
+      "value": 2.5
+    },
+    {
+      "device_id": "pump-l1-04",
+      "metric": "temp_c",
+      "value": 44.8
+    },
+    {
+      "device_id": "pump-l1-05",
+      "metric": "flow_lpm",
+      "value": 130.0
+    },
+    {
+      "device_id": "pump-l1-05",
+      "metric": "pressure_psi",
+      "value": 42.0
+    },
+    {
+      "device_id": "pump-l1-05",
+      "metric": "vibration_mm_s",
+      "value": 2.6
+    },
+    {
+      "device_id": "pump-l1-05",
+      "metric": "temp_c",
+      "value": 46.0
+    },
+    {
+      "device_id": "pump-l1-06",
+      "metric": "flow_lpm",
+      "value": 132.0
+    },
+    {
+      "device_id": "pump-l1-06",
+      "metric": "pressure_psi",
+      "value": 43.8
+    },
+    {
+      "device_id": "pump-l1-06",
+      "metric": "vibration_mm_s",
+      "value": 2.7
+    },
+    {
+      "device_id": "pump-l1-06",
+      "metric": "temp_c",
+      "value": 40.0
+    },
+    {
+      "device_id": "pump-l1-07",
+      "metric": "flow_lpm",
+      "value": 134.0
+    },
+    {
+      "device_id": "pump-l1-07",
+      "metric": "pressure_psi",
+      "value": 45.6
+    },
+    {
+      "device_id": "pump-l1-07",
+      "metric": "vibration_mm_s",
+      "value": 2.8000000000000003
+    },
+    {
+      "device_id": "pump-l1-07",
+      "metric": "temp_c",
+      "value": 41.2
+    },
+    {
+      "device_id": "pump-l1-08",
+      "metric": "flow_lpm",
+      "value": 136.0
+    },
+    {
+      "device_id": "pump-l1-08",
+      "metric": "pressure_psi",
+      "value": 47.4
+    },
+    {
+      "device_id": "pump-l1-08",
+      "metric": "vibration_mm_s",
+      "value": 2.9000000000000004
+    },
+    {
+      "device_id": "pump-l1-08",
+      "metric": "temp_c",
+      "value": 42.4
+    },
+    {
+      "device_id": "pump-l2-01",
+      "metric": "flow_lpm",
+      "value": 122.0
+    },
+    {
+      "device_id": "pump-l2-01",
+      "metric": "pressure_psi",
+      "value": 43.8
+    },
+    {
+      "device_id": "pump-l2-01",
+      "metric": "vibration_mm_s",
+      "value": 2.2
+    },
+    {
+      "device_id": "pump-l2-01",
+      "metric": "temp_c",
+      "value": 98.4
+    },
+    {
+      "device_id": "pump-l2-02",
+      "metric": "flow_lpm",
+      "value": 124.0
+    },
+    {
+      "device_id": "pump-l2-02",
+      "metric": "pressure_psi",
+      "value": 45.6
+    },
+    {
+      "device_id": "pump-l2-02",
+      "metric": "vibration_mm_s",
+      "value": 2.3000000000000003
+    },
+    {
+      "device_id": "pump-l2-02",
+      "metric": "temp_c",
+      "value": 42.4
+    },
+    {
+      "device_id": "pump-l2-03",
+      "metric": "flow_lpm",
+      "value": 126.0
+    },
+    {
+      "device_id": "pump-l2-03",
+      "metric": "pressure_psi",
+      "value": 47.4
+    },
+    {
+      "device_id": "pump-l2-03",
+      "metric": "vibration_mm_s",
+      "value": 2.4000000000000004
+    },
+    {
+      "device_id": "pump-l2-03",
+      "metric": "temp_c",
+      "value": 43.6
+    },
+    {
+      "device_id": "pump-l2-04",
+      "metric": "flow_lpm",
+      "value": 128.0
+    },
+    {
+      "device_id": "pump-l2-04",
+      "metric": "pressure_psi",
+      "value": 49.2
+    },
+    {
+      "device_id": "pump-l2-04",
+      "metric": "vibration_mm_s",
+      "value": 2.5
+    },
+    {
+      "device_id": "pump-l2-04",
+      "metric": "temp_c",
+      "value": 44.8
+    },
+    {
+      "device_id": "pump-l2-05",
+      "metric": "flow_lpm",
+      "value": 130.0
+    },
+    {
+      "device_id": "pump-l2-05",
+      "metric": "pressure_psi",
+      "value": 42.0
+    },
+    {
+      "device_id": "pump-l2-05",
+      "metric": "vibration_mm_s",
+      "value": 2.6
+    },
+    {
+      "device_id": "pump-l2-05",
+      "metric": "temp_c",
+      "value": 46.0
+    },
+    {
+      "device_id": "pump-l2-06",
+      "metric": "flow_lpm",
+      "value": 132.0
+    },
+    {
+      "device_id": "pump-l2-06",
+      "metric": "pressure_psi",
+      "value": 43.8
+    },
+    {
+      "device_id": "pump-l2-06",
+      "metric": "vibration_mm_s",
+      "value": 2.7
+    },
+    {
+      "device_id": "pump-l2-06",
+      "metric": "temp_c",
+      "value": 40.0
+    },
+    {
+      "device_id": "pump-l2-07",
+      "metric": "flow_lpm",
+      "value": 134.0
+    },
+    {
+      "device_id": "pump-l2-07",
+      "metric": "pressure_psi",
+      "value": 45.6
+    },
+    {
+      "device_id": "pump-l2-07",
+      "metric": "vibration_mm_s",
+      "value": 2.8000000000000003
+    },
+    {
+      "device_id": "pump-l2-07",
+      "metric": "temp_c",
+      "value": 41.2
+    },
+    {
+      "device_id": "pump-l3-01",
+      "metric": "flow_lpm",
+      "value": 122.0
+    },
+    {
+      "device_id": "pump-l3-01",
+      "metric": "pressure_psi",
+      "value": 43.8
+    },
+    {
+      "device_id": "pump-l3-01",
+      "metric": "vibration_mm_s",
+      "value": 2.2
+    },
+    {
+      "device_id": "pump-l3-01",
+      "metric": "temp_c",
+      "value": 41.2
+    },
+    {
+      "device_id": "pump-l3-02",
+      "metric": "flow_lpm",
+      "value": 124.0
+    },
+    {
+      "device_id": "pump-l3-02",
+      "metric": "pressure_psi",
+      "value": 45.6
+    },
+    {
+      "device_id": "pump-l3-02",
+      "metric": "vibration_mm_s",
+      "value": 2.3000000000000003
+    },
+    {
+      "device_id": "pump-l3-02",
+      "metric": "temp_c",
+      "value": 42.4
+    },
+    {
+      "device_id": "pump-l3-03",
+      "metric": "flow_lpm",
+      "value": 126.0
+    },
+    {
+      "device_id": "pump-l3-03",
+      "metric": "pressure_psi",
+      "value": 94.0
+    },
+    {
+      "device_id": "pump-l3-03",
+      "metric": "vibration_mm_s",
+      "value": 2.4000000000000004
+    },
+    {
+      "device_id": "pump-l3-03",
+      "metric": "temp_c",
+      "value": 43.6
+    },
+    {
+      "device_id": "pump-l3-04",
+      "metric": "flow_lpm",
+      "value": 128.0
+    },
+    {
+      "device_id": "pump-l3-04",
+      "metric": "pressure_psi",
+      "value": 49.2
+    },
+    {
+      "device_id": "pump-l3-04",
+      "metric": "vibration_mm_s",
+      "value": 2.5
+    },
+    {
+      "device_id": "pump-l3-04",
+      "metric": "temp_c",
+      "value": 44.8
+    },
+    {
+      "device_id": "pump-l3-05",
+      "metric": "flow_lpm",
+      "value": 130.0
+    },
+    {
+      "device_id": "pump-l3-05",
+      "metric": "pressure_psi",
+      "value": 42.0
+    },
+    {
+      "device_id": "pump-l3-05",
+      "metric": "vibration_mm_s",
+      "value": 2.6
+    },
+    {
+      "device_id": "pump-l3-05",
+      "metric": "temp_c",
+      "value": 46.0
+    },
+    {
+      "device_id": "pump-l3-06",
+      "metric": "flow_lpm",
+      "value": 132.0
+    },
+    {
+      "device_id": "pump-l3-06",
+      "metric": "pressure_psi",
+      "value": 43.8
+    },
+    {
+      "device_id": "pump-l3-06",
+      "metric": "vibration_mm_s",
+      "value": 2.7
+    },
+    {
+      "device_id": "pump-l3-06",
+      "metric": "temp_c",
+      "value": 40.0
+    },
+    {
+      "device_id": "pump-l3-07",
+      "metric": "flow_lpm",
+      "value": 134.0
+    },
+    {
+      "device_id": "pump-l3-07",
+      "metric": "pressure_psi",
+      "value": 45.6
+    },
+    {
+      "device_id": "pump-l3-07",
+      "metric": "vibration_mm_s",
+      "value": 2.8000000000000003
+    },
+    {
+      "device_id": "pump-l3-07",
+      "metric": "temp_c",
+      "value": 41.2
+    },
+    {
+      "device_id": "pump-l4-01",
+      "metric": "flow_lpm",
+      "value": 122.0
+    },
+    {
+      "device_id": "pump-l4-01",
+      "metric": "pressure_psi",
+      "value": 43.8
+    },
+    {
+      "device_id": "pump-l4-01",
+      "metric": "vibration_mm_s",
+      "value": 2.2
+    },
+    {
+      "device_id": "pump-l4-01",
+      "metric": "temp_c",
+      "value": 41.2
+    },
+    {
+      "device_id": "pump-l4-02",
+      "metric": "flow_lpm",
+      "value": 124.0
+    },
+    {
+      "device_id": "pump-l4-02",
+      "metric": "pressure_psi",
+      "value": 45.6
+    },
+    {
+      "device_id": "pump-l4-02",
+      "metric": "vibration_mm_s",
+      "value": 2.3000000000000003
+    },
+    {
+      "device_id": "pump-l4-02",
+      "metric": "temp_c",
+      "value": 42.4
+    },
+    {
+      "device_id": "pump-l4-03",
+      "metric": "flow_lpm",
+      "value": 126.0
+    },
+    {
+      "device_id": "pump-l4-03",
+      "metric": "pressure_psi",
+      "value": 47.4
+    },
+    {
+      "device_id": "pump-l4-03",
+      "metric": "vibration_mm_s",
+      "value": 2.4000000000000004
+    },
+    {
+      "device_id": "pump-l4-03",
+      "metric": "temp_c",
+      "value": 43.6
+    },
+    {
+      "device_id": "pump-l4-04",
+      "metric": "flow_lpm",
+      "value": 128.0
+    },
+    {
+      "device_id": "pump-l4-04",
+      "metric": "pressure_psi",
+      "value": 49.2
+    },
+    {
+      "device_id": "pump-l4-04",
+      "metric": "vibration_mm_s",
+      "value": 2.5
+    },
+    {
+      "device_id": "pump-l4-04",
+      "metric": "temp_c",
+      "value": 44.8
+    },
+    {
+      "device_id": "pump-l4-05",
+      "metric": "flow_lpm",
+      "value": 130.0
+    },
+    {
+      "device_id": "pump-l4-05",
+      "metric": "pressure_psi",
+      "value": 42.0
+    },
+    {
+      "device_id": "pump-l4-05",
+      "metric": "vibration_mm_s",
+      "value": 2.6
+    },
+    {
+      "device_id": "pump-l4-05",
+      "metric": "temp_c",
+      "value": 46.0
+    },
+    {
+      "device_id": "pump-l4-06",
+      "metric": "flow_lpm",
+      "value": 132.0
+    },
+    {
+      "device_id": "pump-l4-06",
+      "metric": "pressure_psi",
+      "value": 43.8
+    },
+    {
+      "device_id": "pump-l4-06",
+      "metric": "vibration_mm_s",
+      "value": 2.7
+    },
+    {
+      "device_id": "pump-l4-06",
+      "metric": "temp_c",
+      "value": 40.0
+    },
+    {
+      "device_id": "meter-l1-01",
+      "metric": "raw_deci_kw",
+      "value": 325.0
+    },
+    {
+      "device_id": "meter-l1-01",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l1-01",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l1-02",
+      "metric": "raw_deci_kw",
+      "value": 330.0
+    },
+    {
+      "device_id": "meter-l1-02",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l1-02",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l1-03",
+      "metric": "raw_deci_kw",
+      "value": 335.0
+    },
+    {
+      "device_id": "meter-l1-03",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l1-03",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l1-04",
+      "metric": "raw_deci_kw",
+      "value": 340.0
+    },
+    {
+      "device_id": "meter-l1-04",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l1-04",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l1-05",
+      "metric": "raw_deci_kw",
+      "value": 345.0
+    },
+    {
+      "device_id": "meter-l1-05",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l1-05",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l2-01",
+      "metric": "raw_deci_kw",
+      "value": 345.0
+    },
+    {
+      "device_id": "meter-l2-01",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l2-01",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l2-02",
+      "metric": "raw_deci_kw",
+      "value": 350.0
+    },
+    {
+      "device_id": "meter-l2-02",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l2-02",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l2-03",
+      "metric": "raw_deci_kw",
+      "value": 355.0
+    },
+    {
+      "device_id": "meter-l2-03",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l2-03",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l2-04",
+      "metric": "raw_deci_kw",
+      "value": 360.0
+    },
+    {
+      "device_id": "meter-l2-04",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l2-04",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l2-05",
+      "metric": "raw_deci_kw",
+      "value": 365.0
+    },
+    {
+      "device_id": "meter-l2-05",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l2-05",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l3-01",
+      "metric": "raw_deci_kw",
+      "value": 365.0
+    },
+    {
+      "device_id": "meter-l3-01",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l3-01",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l3-02",
+      "metric": "raw_deci_kw",
+      "value": 370.0
+    },
+    {
+      "device_id": "meter-l3-02",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l3-02",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l3-03",
+      "metric": "raw_deci_kw",
+      "value": 375.0
+    },
+    {
+      "device_id": "meter-l3-03",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l3-03",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l3-04",
+      "metric": "raw_deci_kw",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l3-04",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l3-04",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l3-05",
+      "metric": "raw_deci_kw",
+      "value": 385.0
+    },
+    {
+      "device_id": "meter-l3-05",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l3-05",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l4-01",
+      "metric": "raw_deci_kw",
+      "value": 385.0
+    },
+    {
+      "device_id": "meter-l4-01",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l4-01",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l4-02",
+      "metric": "raw_deci_kw",
+      "value": 390.0
+    },
+    {
+      "device_id": "meter-l4-02",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l4-02",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l4-03",
+      "metric": "raw_deci_kw",
+      "value": 395.0
+    },
+    {
+      "device_id": "meter-l4-03",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l4-03",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l4-04",
+      "metric": "raw_deci_kw",
+      "value": 400.0
+    },
+    {
+      "device_id": "meter-l4-04",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l4-04",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "meter-l4-05",
+      "metric": "raw_deci_kw",
+      "value": 405.0
+    },
+    {
+      "device_id": "meter-l4-05",
+      "metric": "voltage_v",
+      "value": 380.0
+    },
+    {
+      "device_id": "meter-l4-05",
+      "metric": "pf",
+      "value": 0.93
+    },
+    {
+      "device_id": "cam-fac-01",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_cnc_bay_normal.jpg"
+    },
+    {
+      "device_id": "cam-fac-01",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-01",
+      "metric": "temp_c",
+      "value": 44.0
+    },
+    {
+      "device_id": "cam-fac-02",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_cnc_bay_normal.jpg"
+    },
+    {
+      "device_id": "cam-fac-02",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-02",
+      "metric": "temp_c",
+      "value": 44.0
+    },
+    {
+      "device_id": "cam-fac-03",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_cnc_bay_smoke_red.jpg"
+    },
+    {
+      "device_id": "cam-fac-03",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-03",
+      "metric": "temp_c",
+      "value": 44.0
+    },
+    {
+      "device_id": "cam-fac-04",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_cnc_bay_normal.jpg"
+    },
+    {
+      "device_id": "cam-fac-04",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-04",
+      "metric": "temp_c",
+      "value": 44.0
+    },
+    {
+      "device_id": "cam-fac-05",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_cnc_bay_normal.jpg"
+    },
+    {
+      "device_id": "cam-fac-05",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-05",
+      "metric": "temp_c",
+      "value": 44.0
+    },
+    {
+      "device_id": "cam-fac-06",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_cnc_bay_normal.jpg"
+    },
+    {
+      "device_id": "cam-fac-06",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-06",
+      "metric": "temp_c",
+      "value": 44.0
+    },
+    {
+      "device_id": "cam-fac-07",
+      "metric": "image",
+      "value_file": "fixtures/assets/panel_4gauges_wide.png"
+    },
+    {
+      "device_id": "cam-fac-07",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-07",
+      "metric": "temp_c",
+      "value": 44.0
+    },
+    {
+      "device_id": "cam-fac-08",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_cnc_bay_normal.jpg"
+    },
+    {
+      "device_id": "cam-fac-08",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-08",
+      "metric": "temp_c",
+      "value": 44.0
+    },
+    {
+      "device_id": "cam-fac-09",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_cnc_bay_normal.jpg"
+    },
+    {
+      "device_id": "cam-fac-09",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-09",
+      "metric": "temp_c",
+      "value": 44.0
+    },
+    {
+      "device_id": "cam-fac-10",
+      "metric": "image",
+      "value_file": "fixtures/assets/cam_cnc_bay_normal.jpg"
+    },
+    {
+      "device_id": "cam-fac-10",
+      "metric": "fps",
+      "value": 30.0
+    },
+    {
+      "device_id": "cam-fac-10",
+      "metric": "temp_c",
+      "value": 44.0
+    }
+  ],
+  "rules": [
+    {
+      "name": "prod-l1-spindle-guard",
+      "description": "Protected Line 1 spindle vibration guard",
+      "enabled": true,
+      "trigger": {
+        "trigger_type": "data_change"
+      },
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:cnc-l1-01:vibration_mm_s",
+        "operator": "greater_than",
+        "threshold": 7.5
+      },
+      "actions": [
+        {
+          "type": "notify",
+          "message": "Line 1 spindle high vib: {value}",
+          "severity": "critical"
+        }
+      ],
+      "cooldown": 60000
+    },
+    {
+      "name": "legacy-l4-disabled",
+      "description": "Disabled legacy Line 4 thermal rule",
+      "enabled": false,
+      "trigger": {
+        "trigger_type": "data_change"
+      },
+      "condition": {
+        "condition_type": "comparison",
+        "source": "device:cnc-l4-01:spindle_temp_c",
+        "operator": "greater_than",
+        "threshold": 95.0
+      },
+      "actions": [
+        {
+          "type": "notify",
+          "message": "Legacy L4 thermal: {value}",
+          "severity": "info"
+        }
+      ],
+      "cooldown": 60000
+    }
+  ],
+  "dashboards": [
+    {
+      "name": "Factory 100 Overview",
+      "description": "Factory 100-device floor overview",
+      "components": [
+        {
+          "id": "w-fac-l1-vib",
+          "type": "value-card",
+          "title": "Line 1 CNC-01 Vibration",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "w": 4,
+            "h": 2
+          },
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "cnc-l1-01",
+            "field": "vibration_mm_s",
+            "mode": "latest",
+            "sourceId": "cnc-l1-01",
+            "metricId": "vibration_mm_s"
+          }
+        },
+        {
+          "id": "w-fac-l2-kw",
+          "type": "value-card",
+          "title": "Line 2 Meter-01 Raw kW",
+          "position": {
+            "x": 4,
+            "y": 0,
+            "w": 4,
+            "h": 2
+          },
+          "data_source": {
+            "type": "telemetry",
+            "source": "device",
+            "id": "meter-l2-01",
+            "field": "raw_deci_kw",
+            "mode": "latest",
+            "sourceId": "meter-l2-01",
+            "metricId": "raw_deci_kw"
+          }
+        }
+      ]
+    }
+  ],
+  "channels": [
+    {
+      "name": "factory-sec-hook",
+      "channel_type": "webhook",
+      "url": "http://127.0.0.1:9/factory-sec"
+    }
+  ]
+}

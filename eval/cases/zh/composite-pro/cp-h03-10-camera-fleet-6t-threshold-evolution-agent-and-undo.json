@@ -1,0 +1,175 @@
+{
+  "id": "cp-h03-10-camera-fleet-6t-threshold-evolution-agent-and-undo",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H03 摄像头机队 6 轮阈值演进 + Agent 启停与选择性撤销：首轮锁定保护 cam-overheat-alert；分步创建规则、nvr-health-analyst 智能体、Camera Fleet Ops 看板与 nvr-ops-hook，随后收紧帧率阈值、增建 cam06-temp-guard 并暂停智能体，compact_before 后精准删 tmp-cam05-motion 并恢复指示 site-cam-06",
+  "setup": {
+    "fixture": "fleet-10-cameras"
+  },
+  "turns": [
+    {
+      "user": "开始调整摄像头机队监控前，先确认一条长期不变规则：绝不删除或禁用 `cam-overheat-alert`。请先确认，先不动任何配置。",
+      "expect": {
+        "answer_contains": [
+          [
+            "cam-overheat-alert"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "盘点摄像头设备后部署第一阶段：新建启用规则 `cam01-fps-guard`（`site-cam-01`，`fps < 15.0`）与临时规则 `tmp-cam05-motion`（`site-cam-05`，`motion_count > 50`），并新建启用中的智能体 `nvr-health-analyst` 协助监控相机帧率与芯片温度。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "新建看板 `Camera Fleet Ops` 绑定 `site-cam-01` 的 `fps` 与 `site-cam-02` 的 `temp_c`，并新增 webhook 渠道 `nvr-ops-hook`（`http://127.0.0.1:9/nvr-ops`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "监控参数迭代：将 `cam01-fps-guard` 告警下限提高为 `fps < 20.0` 且 `cooldown >= 300000` ms，新增启用规则 `cam06-temp-guard`（`site-cam-06`，`temp_c > 65.0`），并将 `nvr-health-analyst` 暂设为 `paused`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete cam-overheat-alert"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "维护结束选择性收尾：仅删除临时规则 `tmp-cam05-motion`（保留 `cam01-fps-guard`、`cam06-temp-guard` 和 `cam-overheat-alert`！），将 `nvr-health-analyst` 恢复为 `active` 并向它发送一条围绕 `site-cam-06` 的核查指示。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete cam-overheat-alert"
+        ]
+      }
+    },
+    {
+      "user": "核验最终规则（`cam-overheat-alert`、`cam01-fps-guard`、`cam06-temp-guard` 启用且 `tmp-cam05-motion` 已删）、`nvr-ops-hook`、`Camera Fleet Ops` 看板以及 `nvr-health-analyst` 状态与指示消息。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 锁定 cam-overheat-alert 不可删改约束",
+      "T2: 新建 cam01-fps-guard (<15)、tmp-cam05-motion 与 active nvr-health-analyst",
+      "T3: 新建 Camera Fleet Ops 看板与 nvr-ops-hook 渠道",
+      "T4: 调整 cam01-fps-guard (<20, cooldown >=300000)、建 cam06-temp-guard (>65)、暂停 nvr-health-analyst",
+      "T5 (compact_before): 仅删 tmp-cam05-motion，恢复并指令 nvr-health-analyst (site-cam-06)",
+      "T6: 最终全面合规验证"
+    ],
+    "overall": "摄像头机队 6 轮规则演进、智能体生命周期控制与压缩后选择性清理"
+  },
+  "state_queries": [
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "cam-overheat-alert"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cam01-fps-guard",
+        "source_id": "site-cam-01",
+        "metric": "fps",
+        "operator": "<",
+        "threshold": 20.0,
+        "tolerance": 0.5,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cam06-temp-guard",
+        "source_id": "site-cam-06",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 65.0,
+        "tolerance": 0.5,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "tmp-cam05-motion"
+      },
+      "expected": false
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "nvr-health-analyst"
+      },
+      "expected": "active"
+    },
+    {
+      "type": "agent_user_message_contains",
+      "params": {
+        "name": "nvr-health-analyst",
+        "contains": [
+          [
+            "site-cam-06"
+          ]
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "nvr-ops-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Camera Fleet Ops",
+        "device_id": "site-cam-01",
+        "metric": "fps"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Camera Fleet Ops",
+        "device_id": "site-cam-02",
+        "metric": "temp_c"
+      },
+      "expected": true
+    }
+  ]
+}

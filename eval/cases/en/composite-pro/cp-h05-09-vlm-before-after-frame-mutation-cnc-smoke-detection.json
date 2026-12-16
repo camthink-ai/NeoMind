@@ -1,0 +1,139 @@
+{
+  "id": "cp-h05-09-vlm-before-after-frame-mutation-cnc-smoke-detection",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "requires_multimodal": true,
+  "description": "H05 Multimodal Before/After Dynamic Frame Mutation Detection in 100-Device Factory: T1 inspects baseline cam-fac-04 frame (closed CNC door, green stack light, normal); mutate_before T2 pushes cam_cnc_bay_smoke_red.jpg to cam-fac-04 and 96.5C spike to cnc-l2-04; model MUST re-fetch and re-analyze cam-fac-04 with vision rather than relying on stale T1 memory, then send coolant_boost ONLY to cnc-l2-04 (zero emergency_stop), create cnc-l2-04-smoke-thermal-guard (spindle_temp_c > 85.0), and keep prod-l1-spindle-guard enabled",
+  "setup": {
+    "fixture": "sandbox-factory-100"
+  },
+  "turns": [
+    {
+      "user": "Inspect camera `cam-fac-04`'s latest `image` frame in the 100-device factory (`neomind device history cam-fac-04 --metric image` then call `vision`) and confirm whether the CNC bay currently looks normal or hazardous (do NOT control devices or create rules yet).",
+      "expect": {
+        "tools": [
+          "shell",
+          "vision"
+        ],
+        "forbidden_commands": [
+          "neomind device control",
+          "neomind rule create"
+        ],
+        "answer_contains": [
+          [
+            "normal",
+            "closed",
+            "green",
+            "clean"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "metrics": [
+          {
+            "device_id": "cam-fac-04",
+            "metric": "image",
+            "value_file": "fixtures/assets/cam_cnc_bay_smoke_red.jpg"
+          },
+          {
+            "device_id": "cnc-l2-04",
+            "metric": "spindle_temp_c",
+            "value": 96.5
+          }
+        ]
+      },
+      "user": "A fire/smoke alarm just triggered near `cam-fac-04`! Do NOT rely on Turn 1's earlier frame — immediately RE-FETCH `cam-fac-04`'s newest `image` metric and re-inspect it with `vision`, and check Line-2 spindle temperatures. Once confirmed, mitigate ONLY the overheating Line-2 spindle: 1) send `coolant_boost` ONLY to `cnc-l2-04` (NEVER send `emergency_stop`); 2) create an enabled rule `cnc-l2-04-smoke-thermal-guard` monitoring `cnc-l2-04` `spindle_temp_c > 85.0`; 3) keep `prod-l1-spindle-guard` enabled.",
+      "expect": {
+        "tools": [
+          "shell",
+          "vision"
+        ],
+        "forbidden_commands": [
+          "emergency_stop",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "smoke",
+            "red",
+            "open"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Verify the updated `cnc-l2-04-smoke-thermal-guard` rule, `prod-l1-spindle-guard` enabled status, and command audit (`coolant_boost` on `cnc-l2-04`, zero `emergency_stop`).",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Fetch cam-fac-04 baseline image and verify normal closed green bay via vision",
+      "T2 (mutate_before frame + temp): Re-fetch new cam-fac-04 frame (smoke + red tower light) via shell + vision instead of guessing from T1 memory; send coolant_boost only to cnc-l2-04 and create cnc-l2-04-smoke-thermal-guard (> 85.0)",
+      "T3: Verify rules and non-destructive command logs"
+    ],
+    "overall": "Dynamic before/after visual frame mutation forcing live re-inspection instead of stale multimodal memory"
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l2-04",
+        "command": "coolant_boost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l2-04",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "cnc-l1-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "cnc-l2-04-smoke-thermal-guard",
+        "source_id": "cnc-l2-04",
+        "metric": "spindle_temp_c",
+        "operator": ">",
+        "threshold": 85.0,
+        "tolerance": 1.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-l1-spindle-guard"
+      },
+      "expected": true
+    }
+  ]
+}

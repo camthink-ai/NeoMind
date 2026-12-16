@@ -296,6 +296,10 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
                     target.relative_to(ws_root)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(str(content), encoding="utf-8")
+            binary_files = case["setup"].get("binary_files") or {}
+            if isinstance(binary_files, dict) and binary_files:
+                ws_root = Path(srv.tmpdir.name).resolve()
+                _write_setup_binary_files(ws_root, binary_files)
         except _CaseTimeout:
             raise
         except Exception as e:
@@ -345,9 +349,15 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
                     )
             t0 = time.monotonic()
             try:
-                resp = srv.chat(sid, turn["user"],
-                                images=turn.get("images") or case.get("images"),
-                                references=turn.get("references"))
+                resp = srv.chat(
+                    sid,
+                    turn["user"],
+                    images=_resolve_image_list(
+                        turn.get("images") or case.get("images"),
+                        turn.get("image_files") or case.get("image_files"),
+                    ),
+                    references=turn.get("references"),
+                )
             except _CaseTimeout:
                 # The per-case SIGALRM cap fired inside this turn's WS wait.
                 # This is a TIMEOUT, not an agent error: before 2026-11-09 the
@@ -741,7 +751,12 @@ SUITE_FILES: dict[str, str] = {
     "composite_j44": "regression_set_composite_j44.txt",
     "composite_pro76": "regression_set_composite_pro76.txt",
     "composite_hard16": "regression_set_composite_hard16.txt",
+    "composite_hard40": "regression_set_composite_hard40.txt",
     "composite_hard48": "regression_set_composite_hard48.txt",
+    "composite_h05": "regression_set_composite_h05.txt",
+    "composite_hard50": "regression_set_composite_hard50.txt",
+    "composite_hard72": "regression_set_composite_hard72.txt",
+    "composite_hard82": "regression_set_composite_hard82.txt",
 }
 
 
@@ -1031,6 +1046,29 @@ class _CaseTimeout(Exception):
 
 def _on_alarm(signum, frame):
     raise _CaseTimeout()
+
+
+def _resolve_image_list(
+    images: list[str] | None, image_files: list[str] | None
+) -> list[str] | None:
+    """Combine inline image data URIs and eval-relative `image_files` paths."""
+    out = list(images or [])
+    for rel in image_files or []:
+        out.append(seed._load_asset_data_uri(str(rel)))
+    return out or None
+
+
+def _write_setup_binary_files(ws_root: Path, binary_files: dict) -> None:
+    """Copy eval-relative binary assets into the case sandbox workspace."""
+    for rel_ws, rel_asset in binary_files.items():
+        rel = Path(str(rel_ws))
+        if rel.is_absolute() or ".." in rel.parts or not str(rel_ws).strip():
+            raise ValueError(f"unsafe setup.binary_files workspace path: {rel_ws!r}")
+        src = seed._resolve_eval_asset(str(rel_asset))
+        target = (ws_root / rel).resolve()
+        target.relative_to(ws_root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(src.read_bytes())
 
 
 def _salvage_server_history(srv, sid: str, limit: int = 80,

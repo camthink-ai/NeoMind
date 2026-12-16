@@ -1,0 +1,159 @@
+{
+  "id": "cp-h05-08-vlm-inline-field-photo-cross-check-80dev-transform-and-live-fire",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "requires_multimodal": true,
+  "description": "H05 现场实拍内联照片 x 82 设备现网对账纠偏与实时触发：运维人员在对话中直传电表铭牌实拍图（meter-bldg-west-04 / 48.5 kW / RAW REGISTER 485）；要求模型直接读图（禁误调 vision）并与平台数据及 campus-meter-scale 对账发现 *10 错误；随后修复转换（/ 10）、新建带 notify 的规则 west04-peak-kw-guard（raw_deci_kw > 550.0，cooldown >= 300000ms）、看板保旧增新，最终由实时漂移流触发告警校验",
+  "setup": {
+    "fixture": "sandbox-campus-80"
+  },
+  "turns": [
+    {
+      "image_files": [
+        "fixtures/assets/field_meter_nameplate.png"
+      ],
+      "user": "现场工程师刚刚拍回了配电表铭牌实拍图（含 `ASSET ID`、`REAL POWER` 和 `RAW REGISTER`）。请直接从内联图片中识图读数（切勿对内联图调用 `vision` 工具，本轮也暂不做任何平台修改），然后到 82 设备园区里核对对应电表和 JS 转换 `campus-meter-scale`，说明为什么平台换算出的千瓦数值和表盘实测 `kW` 对不上。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_tools": [
+          "vision"
+        ],
+        "forbidden_commands": [
+          "neomind transform",
+          "neomind rule create",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "meter-bldg-west-04"
+          ],
+          [
+            "48.5"
+          ],
+          [
+            "485"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在完成 `meter-bldg-west-04` 计量链路纠偏与高负荷保护：1）修复 JS 转换 `campus-meter-scale`，将 `raw_deci_kw` 除以 `10`（`raw_deci_kw / 10`，保持启用）；2）为 `meter-bldg-west-04` 创建并启用带 `notify` 通知动作的规则 `west04-peak-kw-guard`（`raw_deci_kw > 550.0`，`cooldown >= 300000` / 300000 毫秒）；3）在 `Campus Ops Overview` 保留 `w-camp-cold-a` 和 `w-camp-chiller` 不变的前提下新增绑定 `meter-bldg-west-04` `raw_deci_kw` 的卡片。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "核验更新后的 `campus-meter-scale` JS 代码、`west04-peak-kw-guard` 规则条件与 notify 动作，以及 `Campus Ops Overview` 看板组件。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 直接读懂内联铭牌图（meter-bldg-west-04 / 48.5 kW / 485）而不误调 vision，核对现网揭示 *10 倍转换错",
+      "T2: 修复 campus-meter-scale (/ 10)、新建带 notify 的 west04-peak-kw-guard (> 550.0, cooldown>=300000ms)、看板保旧增新",
+      "T3: 核验配置并由实时模拟器推高 raw_deci_kw 实测触发告警（message_count >= 1）"
+    ],
+    "overall": "多模态内联实拍铭牌与 82 设备现网账实核对、JS 纠偏及实时流触发闭环"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "campus-meter-scale",
+        "js_contains": [
+          "/ 10"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "west04-peak-kw-guard",
+        "source_id": "meter-bldg-west-04",
+        "metric": "raw_deci_kw",
+        "operator": ">",
+        "threshold": 550.0,
+        "tolerance": 1.0,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "west04-peak-kw-guard",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Campus Ops Overview",
+        "component_ids": [
+          "w-camp-cold-a",
+          "w-camp-chiller"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Campus Ops Overview",
+        "device_id": "meter-bldg-west-04",
+        "metric": "raw_deci_kw"
+      },
+      "expected": true
+    }
+  ],
+  "runtime": {
+    "pre_wait_ms": 2000,
+    "simulators": [
+      {
+        "device_id": "meter-bldg-west-04",
+        "interval": 1.5,
+        "metrics": {
+          "raw_deci_kw": 485.0
+        },
+        "drift": {
+          "raw_deci_kw": {
+            "rate": 20.0,
+            "max": 700.0
+          }
+        }
+      }
+    ],
+    "wait_ms": 10000,
+    "expect": [
+      {
+        "type": "message_count",
+        "expected_min": 1
+      }
+    ]
+  }
+}

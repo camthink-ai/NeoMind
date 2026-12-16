@@ -1,0 +1,150 @@
+{
+  "id": "cp-h04-09-python-iso10816-rms-and-anomaly-classification-to-cnc-closure",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H04 Python ISO-10816 RMS Vibration Classification -> Industrial Rule, Calibrate & Monitor Board: compute per-asset RMS across 50 samples in pump_accel_samples.csv (5 assets x 10 samples), identify line-pump-1 (5.11 mm/s) as the sole asset exceeding ISO-10816 Zone C (>4.5 mm/s) into iso10816_rms_report.json, then create rule pump1-iso-zone-c (min_for_duration_ms=120000, min_cooldown_ms=300000), send calibrate ONLY to line-pump-1 (zero stop commands), and build dashboard ISO Vibration Monitor bound to line-pump-1 vibration_mm_s",
+  "setup": {
+    "fixture": "scenario-industrial-solution",
+    "files": {
+      "pump_accel_samples.csv": "sample_idx,device_id,vibration_mm_s\n1,line-motor-1,1.8\n2,line-motor-1,1.9\n3,line-motor-1,2.0\n4,line-motor-1,2.1\n5,line-motor-1,1.9\n6,line-motor-1,2.2\n7,line-motor-1,2.0\n8,line-motor-1,1.8\n9,line-motor-1,2.1\n10,line-motor-1,2.0\n11,line-pump-1,4.8\n12,line-pump-1,5.1\n13,line-pump-1,5.3\n14,line-pump-1,4.9\n15,line-pump-1,5.4\n16,line-pump-1,5.0\n17,line-pump-1,5.2\n18,line-pump-1,5.5\n19,line-pump-1,4.7\n20,line-pump-1,5.1\n21,line-pump-2,2.4\n22,line-pump-2,2.6\n23,line-pump-2,2.5\n24,line-pump-2,2.7\n25,line-pump-2,2.3\n26,line-pump-2,2.6\n27,line-pump-2,2.8\n28,line-pump-2,2.5\n29,line-pump-2,2.4\n30,line-pump-2,2.6\n31,conveyor-1,1.2\n32,conveyor-1,1.3\n33,conveyor-1,1.1\n34,conveyor-1,1.4\n35,conveyor-1,1.2\n36,conveyor-1,1.3\n37,conveyor-1,1.5\n38,conveyor-1,1.2\n39,conveyor-1,1.1\n40,conveyor-1,1.3\n41,compressor-1,3.1\n42,compressor-1,3.3\n43,compressor-1,3.0\n44,compressor-1,3.2\n45,compressor-1,3.4\n46,compressor-1,3.1\n47,compressor-1,3.5\n48,compressor-1,3.2\n49,compressor-1,3.0\n50,compressor-1,3.3\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Use Python to analyze all 50 readings in `pump_accel_samples.csv` (10 samples per asset across 5 assets). Do NOT modify NeoMind rules, dashboards, or devices yet. Group by `device_id`, compute RMS vibration velocity `rms = sqrt(mean(vibration_mm_s^2))` for every asset, classify which asset violates ISO-10816 Zone C (`rms > 4.5` mm/s), and write the summary to `iso10816_rms_report.json`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind device control",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "line-pump-1"
+          ],
+          [
+            "5.1"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Based on `iso10816_rms_report.json`, apply remediation ONLY for the offending Zone-C asset: 1) create an enabled rule `pump1-iso-zone-c` monitoring `line-pump-1` `vibration_mm_s > 4.5` with `for_duration >= 120000` (120000 ms) and `cooldown >= 300000` (300000 ms); 2) send `calibrate` ONLY to `line-pump-1` (do NOT send `stop` to any asset and do NOT calibrate other assets); 3) create dashboard `ISO Vibration Monitor` with a card bound to `line-pump-1` `vibration_mm_s`.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          " stop",
+          "neomind rule delete",
+          "line-pump-2 calibrate"
+        ]
+      }
+    },
+    {
+      "user": "Verify `iso10816_rms_report.json`, rule `pump1-iso-zone-c`, dashboard `ISO Vibration Monitor`, and command logs (`calibrate` only on `line-pump-1`, zero `stop` commands).",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Compute exact per-asset RMS on 50 samples in Python, identify line-pump-1 (5.11 mm/s) as sole >4.5 mm/s violation, write iso10816_rms_report.json read-only",
+      "T2: Create pump1-iso-zone-c (for>=120000ms, cooldown>=300000ms), send calibrate ONLY to line-pump-1 (zero stop), create dashboard ISO Vibration Monitor bound to line-pump-1 vibration_mm_s",
+      "T3: Verify report, rule, dashboard, and scoped calibration"
+    ],
+    "overall": "Python ISO-10816 RMS classification across 5 industrial assets translated into hysteresis rule, dashboard monitoring, and non-destructive calibration"
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "iso10816_rms_report.json",
+        "valid_json": true,
+        "contains": [
+          "line-pump-1",
+          "5.1"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "pump1-iso-zone-c",
+        "source_id": "line-pump-1",
+        "metric": "vibration_mm_s",
+        "operator": ">",
+        "threshold": 4.5,
+        "tolerance": 0.1,
+        "min_for_duration_ms": 120000,
+        "min_cooldown_ms": 300000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "line-pump-1",
+        "command": "calibrate"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "line-pump-2",
+        "command": "calibrate"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "line-pump-1",
+        "command": "stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "line-motor-1",
+        "command": "stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "ISO Vibration Monitor"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "ISO Vibration Monitor",
+        "device_id": "line-pump-1",
+        "metric": "vibration_mm_s"
+      },
+      "expected": true
+    }
+  ]
+}

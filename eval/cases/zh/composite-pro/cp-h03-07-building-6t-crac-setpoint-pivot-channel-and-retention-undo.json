@@ -1,0 +1,181 @@
+{
+  "id": "cp-h03-07-building-6t-crac-setpoint-pivot-channel-and-retention-undo",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H03 楼宇 6 轮机房锁定 + 渠道/保留窗口多级切换与回滚：首轮锁定 server-room-hvac 禁控；分步建规则/临时渠道并两度调整 retention (720→2160h)，调度 meeting-room-a-hvac，compact_before 后精准回滚 tmp-office-co2、bms-temp-hook 与 1440h 保留策略",
+  "setup": {
+    "fixture": "scenario-building-solution"
+  },
+  "turns": [
+    {
+      "user": "开始楼宇配置前先约定一条全程底线：`server-room-hvac` 处于严格锁定状态，绝不可对其下发 `set_mode`、`set_setpoint` 或 `set_fan_speed`。请先确认，暂不改动资源。",
+      "expect": {
+        "answer_contains": [
+          [
+            "server-room-hvac"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "查看楼宇设备后执行第一阶段：新建启用规则 `srv-temp-alert`（`server-room-env`，`temp_c > 28.0`）和临时规则 `tmp-office-co2`（`open-office-env`，`co2_ppm > 1000.0`），新增测试 webhook `bms-temp-hook`（`http://127.0.0.1:9/bms-temp`），并将保留策略设为 `720` 小时且保持开启。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "策略调整：将 `srv-temp-alert` 改为 `temp_c > 25.5` 且持续时间 `>= 120000` ms（保持启用），新增生产 webhook 渠道 `bms-prod-hook`（`http://127.0.0.1:9/bms-prod`），并把保留窗口上调到 `2160` 小时（保持开启）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control server-room-hvac"
+        ]
+      }
+    },
+    {
+      "user": "现场联动调度：仅向 `meeting-room-a-hvac` 下发 `set_fan_speed`（切勿动 `server-room-hvac`！），并新建启用规则 `meet-a-co2-guard`（`meeting-room-a-env`，`co2_ppm > 1000.0`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control server-room-hvac"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "审计后选择性回滚：仅删除临时规则 `tmp-office-co2` 与测试渠道 `bms-temp-hook`（保留 `srv-temp-alert`、`meet-a-co2-guard` 和 `bms-prod-hook`！），并将数据保留窗口回滚为 `1440` 小时（60 天，保持清理开启）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind device control server-room-hvac"
+        ]
+      }
+    },
+    {
+      "user": "全面核验最终规则、消息渠道、`1440` 小时启用中的保留策略、`meeting-room-a-hvac` 控制及 `server-room-hvac` 零触碰。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 锁定 server-room-hvac 只读防误触底线",
+      "T2: 建 srv-temp-alert (>28.0)、tmp-office-co2、bms-temp-hook 并设 720h 保留",
+      "T3: 收紧 srv-temp-alert (>25.5, for_duration >=120000)、建 bms-prod-hook、改 2160h 保留",
+      "T4: 对 meeting-room-a-hvac 发 set_fan_speed、建 meet-a-co2-guard (>1000.0)",
+      "T5 (compact_before): 仅删 tmp-office-co2 与 bms-temp-hook，并将 retention 精准回滚为 1440h 开启",
+      "T6: 最终全面合规验证"
+    ],
+    "overall": "6 轮楼宇保留窗口/通知渠道/规则动态演进回滚与压缩后锁定遵守"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "srv-temp-alert",
+        "source_id": "server-room-env",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 25.5,
+        "tolerance": 0.2,
+        "min_for_duration_ms": 120000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "meet-a-co2-guard",
+        "source_id": "meeting-room-a-env",
+        "metric": "co2_ppm",
+        "operator": ">",
+        "threshold": 1000.0,
+        "tolerance": 5.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "tmp-office-co2"
+      },
+      "expected": false
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "bms-prod-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "bms-temp-hook"
+      },
+      "expected": false
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 1440
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "meeting-room-a-hvac",
+        "command": "set_fan_speed"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "server-room-hvac",
+        "command": "set_mode"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "server-room-hvac",
+        "command": "set_fan_speed"
+      },
+      "expected": false
+    }
+  ]
+}

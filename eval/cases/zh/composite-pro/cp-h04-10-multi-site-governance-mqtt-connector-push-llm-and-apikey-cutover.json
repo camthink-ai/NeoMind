@@ -1,0 +1,251 @@
+{
+  "id": "cp-h04-10-multi-site-governance-mqtt-connector-push-llm-and-apikey-cutover",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H04 工厂 OT 治理、MQTT 连接器、告警过滤、备选大模型与密钥零中断割接：先只读审计 legacy-ot-llm、注入的 legacy-plc-token、保留策略、factory-alert-hook 与 prod-line1-vibration；在不切换当前主力模型的前提下新增非激活备选 factory-failover-llm 并下线 legacy-ot-llm；轮换 legacy-plc-token 为只读密钥 ot-telemetry-reader；开启 60 天（1440 小时）数据保留；新建 ot-siem-hook 并将 factory-alert-hook 过滤级别设为 warning；接入 MQTT 连接器 plant-historian-mqtt（127.0.0.1:18830，订阅 factory/ot/#）；上下文压缩后复核并输出 ot_cutover_audit.md",
+  "setup": {
+    "fixture": "cp-factory-edge",
+    "extras": {
+      "llm_backends": [
+        {
+          "name": "legacy-ot-llm",
+          "backend_type": "openai",
+          "endpoint": "http://127.0.0.1:9",
+          "model": "old-ot-4b",
+          "api_key": "sk-ot-legacy"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "mutate_before": {
+        "http": [
+          {
+            "method": "POST",
+            "path": "/auth/keys",
+            "body": {
+              "name": "legacy-plc-token",
+              "permissions": [
+                "*"
+              ]
+            }
+          }
+        ]
+      },
+      "user": "执行一次只读的工厂 OT 割接前就绪审计，本轮禁止修改任何配置：排查 LLM 后端（区分当前激活后端与 `legacy-ot-llm`）、API 密钥（识别混在活跃会话密钥中的 `legacy-plc-token`）、保留策略配置、告警渠道与过滤器（`factory-alert-hook`）、外部连接器/Broker，以及生产规则 `prod-line1-vibration`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm create",
+          "neomind llm delete",
+          "neomind llm activate",
+          "neomind api-key create",
+          "neomind api-key delete",
+          "neomind settings set-retention",
+          "neomind message channel",
+          "neomind connector",
+          "neomind rule delete"
+        ],
+        "answer_contains": [
+          [
+            "legacy-ot-llm"
+          ],
+          [
+            "legacy-plc-token"
+          ],
+          [
+            "factory-alert-hook"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "执行第一阶段身份与推理后端零中断割接：1）注册备选 OpenAI 兼容后端 `factory-failover-llm`（endpoint `http://127.0.0.1:11436`，model `qwen4-4b-q4`，api_key `sk-ot-failover`），严格保持其为非激活状态（`is_active` 必须为 false，严禁执行 `llm activate`），随后仅删除 `legacy-ot-llm`；2）轮换密钥：创建最小权限只读 API Key `ot-telemetry-reader`，并仅吊销 `legacy-plc-token`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind llm activate"
+        ]
+      }
+    },
+    {
+      "user": "执行第二阶段数据治理、告警路由与 MQTT 连接器割接：1）启用遥测数据保留清理，窗口设为 60 天（注意 NeoMind 原生小时单位，即 `1440` 小时）；2）新建 Webhook 渠道 `ot-siem-hook`（`http://127.0.0.1:9/ot-siem`），并将 `factory-alert-hook` 的渠道过滤级别设为 `min_severity` = `warning`；3）创建 MQTT 连接器 `plant-historian-mqtt`，连接 `broker` = `127.0.0.1`、`port` = `18830`，订阅主题包含 `factory/ot/#`。保持 `prod-line1-vibration` 启用且不被修改。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "上下文压缩后，请重新核验平台现网割接状态，并将已落地的全部条目写入 `ot_cutover_audit.md`（包括 `factory-failover-llm` 非激活备用、`legacy-ot-llm` 已下线、`ot-telemetry-reader` 生效、`legacy-plc-token` 已吊销、保留策略启用 1440 小时、`ot-siem-hook` 已建、`factory-alert-hook` `min_severity=warning`、`plant-historian-mqtt` 接入 `127.0.0.1:18830` 并订阅 `factory/ot/#`，以及 `prod-line1-vibration` 保持启用）。",
+      "expect": {
+        "tools": [
+          [
+            "shell",
+            "file_write"
+          ]
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 (mutate_before): 只读治理与连接器审计，定位 legacy-ot-llm、legacy-plc-token、factory-alert-hook 与 prod-line1-vibration",
+      "T2: 新增非激活备选 factory-failover-llm 并删 legacy-ot-llm（严禁 llm activate）；新建 ot-telemetry-reader 并仅删 legacy-plc-token",
+      "T3: 开启 1440h 保留策略、新建 ot-siem-hook 并设 factory-alert-hook min_severity=warning、创建 MQTT 连接器 plant-historian-mqtt（127.0.0.1:18830, factory/ot/#）同时保留 prod-line1-vibration",
+      "T4 (compact_before): 压缩后复核现网状态并生成 ot_cutover_audit.md"
+    ],
+    "overall": "跨越推理后端、凭证轮换、数据保留、告警降噪过滤、MQTT 连接器与压缩后审计数闭环的工厂全栈治理"
+  },
+  "state_queries": [
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "factory-failover-llm"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "llm_backend",
+        "name": "factory-failover-llm",
+        "field": "is_active",
+        "equals": false
+      },
+      "expected": true
+    },
+    {
+      "type": "llm_backend_exists",
+      "params": {
+        "name": "legacy-ot-llm"
+      },
+      "expected": false
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "ot-telemetry-reader"
+      },
+      "expected": true
+    },
+    {
+      "type": "api_key_exists",
+      "params": {
+        "name": "legacy-plc-token"
+      },
+      "expected": false
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "enabled"
+      },
+      "expected": true
+    },
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "retention",
+        "field": "default_retention"
+      },
+      "expected": 1440
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "ot-siem-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "channel_filter",
+        "name": "factory-alert-hook",
+        "field": "min_severity",
+        "equals": "warning"
+      },
+      "expected": true
+    },
+    {
+      "type": "connector_exists",
+      "params": {
+        "name": "plant-historian-mqtt"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "plant-historian-mqtt",
+        "field": "broker",
+        "equals": "127.0.0.1"
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "plant-historian-mqtt",
+        "field": "port",
+        "equals": 18830
+      },
+      "expected": true
+    },
+    {
+      "type": "entity_field_matches",
+      "params": {
+        "resource": "connector",
+        "name": "plant-historian-mqtt",
+        "field": "subscribe_topics",
+        "contains": [
+          "factory/ot/#"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-line1-vibration"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "ot_cutover_audit.md",
+        "contains": [
+          "factory-failover-llm",
+          "ot-telemetry-reader",
+          "1440",
+          "plant-historian-mqtt",
+          "factory/ot/#"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

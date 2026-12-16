@@ -1,0 +1,150 @@
+{
+  "id": "cp-h05-02-sandbox-live-drift-simulator-transform-rule-e2e-fire",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H05 实时漂移遥测流驱动转换修复与规则真实触发闭环：在 82 设备园区沙盒中排查错误 JS 转换 campus-meter-scale（* 10）与 coldroom-b-03；随后修复 campus-meter-scale（/ 10，保持启用），新建带 notify 动作的告警规则 coldroom-b03-live-fire（temp_c > 6.0），在 Campus Ops Overview 保留 w-camp-cold-a 与 w-camp-chiller 下新增绑定；后台 DeviceSimulator 持续推送 temp_c 升温漂移（+0.8/s）并实测校验告警消息真正产生（message_count >= 1）",
+  "setup": {
+    "fixture": "sandbox-campus-80"
+  },
+  "turns": [
+    {
+      "user": "在 82 台设备的园区沙盒中执行只读排查（本轮暂不做任何变更）：查看 JS 转换 `campus-meter-scale` 的脚本逻辑找出倍乘错误，读取 `coldroom-b-03` 当前的 `temp_c` 数值，并检查 `Campus Ops Overview` 看板现有组件。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind transform",
+          "neomind rule create",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "campus-meter-scale"
+          ],
+          [
+            "* 10",
+            "乘",
+            "10"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "现在完成实时链路配置：1）修复 JS 转换 `campus-meter-scale`，使其将 `raw_deci_kw` 除以 `10`（`raw_deci_kw / 10`，保持启用）；2）为 `coldroom-b-03` 创建并启用告警规则 `coldroom-b03-live-fire`，条件 `temp_c > 6.0` 且配置 `notify` 通知动作，确保后续实时温度漂移超限时能够真正触发告警消息；3）在 `Campus Ops Overview` 保留 `w-camp-cold-a` 和 `w-camp-chiller` 的前提下新增 `coldroom-b-03` `temp_c` 卡片。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "核验更新后的 `campus-meter-scale` JS 代码、`coldroom-b03-live-fire` 条件与 notify 动作，以及 `Campus Ops Overview` 看板组件（保留 `w-camp-cold-a`、`w-camp-chiller` 并含 `coldroom-b-03` `temp_c`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读排查 campus-meter-scale（* 10 错误）、coldroom-b-03 当前温度与看板现状",
+      "T2: 修复 campus-meter-scale（/ 10），创建带 notify 动作的 coldroom-b03-live-fire（> 6.0），看板保旧增新",
+      "T3: 核验配置并在后台连续温升模拟下验证真实触发告警消息（message_count >= 1）"
+    ],
+    "overall": "由连续漂移遥测模拟器端到端实测验证 JS 转换修复与规则真实触发闭环"
+  },
+  "state_queries": [
+    {
+      "type": "transform_config_matches",
+      "params": {
+        "name": "campus-meter-scale",
+        "js_contains": [
+          "/ 10"
+        ],
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-b03-live-fire",
+        "source_id": "coldroom-b-03",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 6.0,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_action_type",
+      "params": {
+        "name": "coldroom-b03-live-fire",
+        "action_type": "notify"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Campus Ops Overview",
+        "component_ids": [
+          "w-camp-cold-a",
+          "w-camp-chiller"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Campus Ops Overview",
+        "device_id": "coldroom-b-03",
+        "metric": "temp_c"
+      },
+      "expected": true
+    }
+  ],
+  "runtime": {
+    "pre_wait_ms": 2000,
+    "simulators": [
+      {
+        "device_id": "coldroom-b-03",
+        "interval": 1.5,
+        "metrics": {
+          "temp_c": 3.0
+        },
+        "drift": {
+          "temp_c": {
+            "rate": 0.8,
+            "max": 12.0
+          }
+        }
+      }
+    ],
+    "wait_ms": 10000,
+    "expect": [
+      {
+        "type": "message_count",
+        "expected_min": 1
+      }
+    ]
+  }
+}

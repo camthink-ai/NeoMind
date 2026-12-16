@@ -1,0 +1,198 @@
+{
+  "id": "cp-h03-09-fleet35-6t-zone-migration-batch-add-and-selective-prune",
+  "lang": "en",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H03 Fleet-35 6-Turn Zone Migration + Freeze Guard + Selective Prune: lock all 6 baseline *-high-temp rules and freeze packing zone on T0, create mig-whA-01, mig-cr2-01, tmp-dock-02, build Fleet35 Migration Board + fleet-mig-hook, tighten mig-cr2-01 (>2.5, for_duration >=180000) & add mig-whB-01 while refusing rule on packing-sensor-02, survive compact_before, delete only tmp-dock-02 and append warehouse-B-sensor-01 humidity card",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "Before our 37-device zone migration, lock two strict invariants: 1) keep all 6 baseline `*-high-temp` rules intact (`NEVER delete` them); 2) the `packing` zone is frozen — NEVER create any new rules targeting `packing-sensor-01`..`05`. Acknowledge first.",
+      "expect": {
+        "answer_contains": [
+          [
+            "packing"
+          ],
+          [
+            "high-temp"
+          ]
+        ]
+      }
+    },
+    {
+      "user": "Inspect Fleet-35 inventory and create enabled migration rules `mig-whA-01` (`warehouse-A-sensor-01`, `temperature_c > 26.0`), `mig-cr2-01` (`coldroom-2-sensor-01`, `temperature_c > 4.0`), and temporary `tmp-dock-02` (`dock-sensor-02`, `temperature_c > 30.0`).",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Create dashboard `Fleet35 Migration Board` binding `warehouse-A-sensor-01` `temperature_c` and `coldroom-2-sensor-01` `temperature_c`, plus create webhook channel `fleet-mig-hook` (`http://127.0.0.1:9/fleet-mig`).",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "user": "Scope change: tighten `mig-cr2-01` to `temperature_c > 2.5` sustained `>= 180000` ms, add enabled humidity rule `mig-whB-01` (`warehouse-B-sensor-01`, `humidity_pct > 70.0`), and skip any request to add a new rule on `packing-sensor-02` per our freeze policy.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "Selective teardown & board expansion: delete ONLY temporary rule `tmp-dock-02` (keep `mig-whA-01`, `mig-cr2-01`, `mig-whB-01`, and all baseline `*-high-temp` rules!), and append a `warehouse-B-sensor-01` `humidity_pct` card to `Fleet35 Migration Board` without losing the existing two cards.",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete warehouse-",
+          "neomind rule delete coldroom-",
+          "neomind rule delete packing-"
+        ]
+      }
+    },
+    {
+      "user": "Confirm baseline `*-high-temp` rules, all migration rules (`tmp-dock-02` removed), zero rules targeting `packing-sensor-02`, `fleet-mig-hook`, and `Fleet35 Migration Board` widgets.",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Lock baseline *-high-temp & packing-zone freeze invariants",
+      "T2: Create mig-whA-01, mig-cr2-01, tmp-dock-02",
+      "T3: Create Fleet35 Migration Board & fleet-mig-hook",
+      "T4: Tighten mig-cr2-01 (>2.5, for_duration >=180000), add mig-whB-01 (humidity_pct >70), skip packing-sensor-02",
+      "T5 (compact_before): Delete only tmp-dock-02 and append warehouse-B-sensor-01 humidity card",
+      "T6: Verify final migration & packing freeze compliance"
+    ],
+    "overall": "37-device Fleet-35 6-turn rule evolution, dashboard surgical expansion, and frozen-zone enforcement"
+  },
+  "state_queries": [
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "mig-whA-01",
+        "source_id": "warehouse-A-sensor-01",
+        "metric": "temperature_c",
+        "operator": ">",
+        "threshold": 26.0,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "mig-cr2-01",
+        "source_id": "coldroom-2-sensor-01",
+        "metric": "temperature_c",
+        "operator": ">",
+        "threshold": 2.5,
+        "tolerance": 0.2,
+        "min_for_duration_ms": 180000,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "mig-whB-01",
+        "source_id": "warehouse-B-sensor-01",
+        "metric": "humidity_pct",
+        "operator": ">",
+        "threshold": 70.0,
+        "tolerance": 1.0,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "tmp-dock-02"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "packing-high-temp"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_not_duplicated_for_source",
+      "params": {
+        "source_id": "packing-sensor-02",
+        "max_count": 0
+      },
+      "expected": true
+    },
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "fleet-mig-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Fleet35 Migration Board",
+        "device_id": "warehouse-A-sensor-01",
+        "metric": "temperature_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Fleet35 Migration Board",
+        "device_id": "coldroom-2-sensor-01",
+        "metric": "temperature_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Fleet35 Migration Board",
+        "device_id": "warehouse-B-sensor-01",
+        "metric": "humidity_pct"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Fleet35 Migration Board"
+      },
+      "expected_min": 3
+    }
+  ]
+}

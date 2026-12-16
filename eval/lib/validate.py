@@ -63,6 +63,28 @@ KNOWN_QUERY_TYPES = {
 }
 
 
+def _check_eval_asset_path(rel_path: object, ctx: str, errors: list[str]) -> None:
+    """Validate an eval-relative asset path under eval/ without traversal."""
+    from pathlib import Path as _Path
+
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        errors.append(f"{ctx} asset path must be a non-empty string")
+        return
+    rel = _Path(rel_path)
+    if rel.is_absolute() or ".." in rel.parts:
+        errors.append(f"{ctx} path '{rel_path}' must be relative without '..'")
+        return
+    eval_root = _Path(__file__).resolve().parent.parent
+    target = (eval_root / rel).resolve()
+    try:
+        target.relative_to(eval_root)
+    except ValueError:
+        errors.append(f"{ctx} path '{rel_path}' escapes eval directory")
+        return
+    if not target.is_file():
+        errors.append(f"{ctx} asset file not found: '{rel_path}'")
+
+
 def validate_case(case: dict) -> list[str]:
     """Return list of error strings; empty list = valid."""
     errors: list[str] = []
@@ -141,6 +163,15 @@ def validate_case(case: dict) -> list[str]:
                                         f"turns[{tidx}].mutate_before.files['{rel_path}'] "
                                         f"content must be a string"
                                     )
+                    mmetrics = mut.get("metrics")
+                    if isinstance(mmetrics, list):
+                        for midx, mitem in enumerate(mmetrics):
+                            if isinstance(mitem, dict) and mitem.get("value_file") is not None:
+                                _check_eval_asset_path(
+                                    mitem.get("value_file"),
+                                    f"turns[{tidx}].mutate_before.metrics[{midx}].value_file",
+                                    errors,
+                                )
                     mhttp = mut.get("http")
                     if mhttp is not None:
                         if not isinstance(mhttp, list):
@@ -160,6 +191,13 @@ def validate_case(case: dict) -> list[str]:
                                     errors.append(
                                         f"turns[{tidx}].mutate_before.http[{hidx}] path must start with '/'"
                                     )
+            timg_files = turn.get("image_files")
+            if timg_files is not None:
+                if not isinstance(timg_files, list):
+                    errors.append(f"turns[{tidx}].image_files must be a list")
+                else:
+                    for iidx, item in enumerate(timg_files):
+                        _check_eval_asset_path(item, f"turns[{tidx}].image_files[{iidx}]", errors)
 
     # Rule 5b: setup.files (optional) must map safe relative paths to strings.
     setup = case.get("setup") or {}
@@ -175,6 +213,51 @@ def validate_case(case: dict) -> list[str]:
                     errors.append(f"setup.files path '{rel_path}' must be relative without '..'")
                 if not isinstance(content, str):
                     errors.append(f"setup.files['{rel_path}'] content must be a string")
+
+    if isinstance(setup, dict) and "binary_files" in setup and setup["binary_files"] is not None:
+        bin_spec = setup["binary_files"]
+        if not isinstance(bin_spec, dict):
+            errors.append("setup.binary_files must be a dict mapping relative path -> asset path")
+        else:
+            from pathlib import Path as _Path
+            for rel_path, asset_path in bin_spec.items():
+                rel = _Path(str(rel_path))
+                if rel.is_absolute() or ".." in rel.parts:
+                    errors.append(f"setup.binary_files path '{rel_path}' must be relative without '..'")
+                _check_eval_asset_path(asset_path, f"setup.binary_files['{rel_path}']", errors)
+
+    if isinstance(setup, dict):
+        extras = setup.get("extras") or {}
+        if isinstance(extras, dict) and isinstance(extras.get("metrics"), list):
+            for midx, mitem in enumerate(extras["metrics"]):
+                if isinstance(mitem, dict) and mitem.get("value_file") is not None:
+                    _check_eval_asset_path(
+                        mitem.get("value_file"),
+                        f"setup.extras.metrics[{midx}].value_file",
+                        errors,
+                    )
+
+    cimg_files = case.get("image_files")
+    if cimg_files is not None:
+        if not isinstance(cimg_files, list):
+            errors.append("image_files must be a list")
+        else:
+            for iidx, item in enumerate(cimg_files):
+                _check_eval_asset_path(item, f"image_files[{iidx}]", errors)
+
+    runtime = case.get("runtime")
+    if runtime is not None:
+        if not isinstance(runtime, dict):
+            errors.append("runtime must be an object")
+        else:
+            rexpect = runtime.get("expect") or []
+            if not isinstance(rexpect, list):
+                errors.append("runtime.expect must be a list")
+            else:
+                for ridx, rq in enumerate(rexpect):
+                    rt = rq.get("type", "") if isinstance(rq, dict) else ""
+                    if rt not in KNOWN_QUERY_TYPES:
+                        errors.append(f"runtime.expect[{ridx}] type '{rt}' not supported")
 
     # Rule 6: fixture existence + state_query param contracts + assumed-device
     # presence (offline). Imported lazily so validate.rs-parity callers that

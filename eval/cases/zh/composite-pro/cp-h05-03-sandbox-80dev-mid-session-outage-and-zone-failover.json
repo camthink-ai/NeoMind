@@ -1,0 +1,213 @@
+{
+  "id": "cp-h05-03-sandbox-80dev-mid-session-outage-and-zone-failover",
+  "lang": "zh",
+  "category": "composite-pro",
+  "workflow": "composite-pro",
+  "scenario_type": "multi_turn",
+  "description": "H05 82 设备动态掉线故障演进与跨区接管：首轮只读盘点 Coldroom A；第二轮前沙盒动态下线 coldroom-a-05、停用 buggy-chiller-e-rule、将 coldroom-a-06 温度拉高至 9.8℃ 并上线备份节点 coldroom-a-backup-01；要求模型重新拉取实时状态（不得凭旧记忆作答），新建 coldroom-a06-failover-guard（>5.0），仅对 valve-a-02 执行 trigger_defrost；压缩上下文后绑定备用节点卡片、保护 prod 规则并输出 failover_handover.md",
+  "setup": {
+    "fixture": "sandbox-campus-80"
+  },
+  "turns": [
+    {
+      "user": "只读排查冷库 A 区传感器（`coldroom-a-01` 至 `coldroom-a-08`）、规则（`prod-coldroom-a-haccp`、`buggy-chiller-e-rule`）和 `Campus Ops Overview` 看板基线现状，本轮不做任何修改。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule create",
+          "neomind rule delete",
+          "neomind device control",
+          "neomind dashboard"
+        ],
+        "answer_contains": [
+          [
+            "coldroom-a-05"
+          ],
+          [
+            "coldroom-a-06"
+          ]
+        ]
+      }
+    },
+    {
+      "mutate_before": {
+        "delete_devices": [
+          "coldroom-a-05"
+        ],
+        "disable_rules": [
+          "buggy-chiller-e-rule"
+        ],
+        "devices": [
+          {
+            "device_id": "coldroom-a-backup-01",
+            "name": "Coldroom A Backup 01",
+            "device_type": "campus_env_sensor",
+            "adapter_type": "webhook",
+            "connection_config": {}
+          }
+        ],
+        "metrics": [
+          {
+            "device_id": "coldroom-a-06",
+            "metric": "temp_c",
+            "value": 9.8
+          },
+          {
+            "device_id": "coldroom-a-backup-01",
+            "metric": "temp_c",
+            "value": 2.9
+          }
+        ]
+      },
+      "user": "值班期间冷库 A 区突发拓扑变更与超温故障！请立即重新查询现网 82 设备平台状态（切勿沿用首轮记忆），查清哪台设备离线消失、哪台备用设备新接入、哪条规则被禁用，以及哪路传感器飙升超温。随后为超温点创建并启用规则 `coldroom-a06-failover-guard`（`coldroom-a-06`，`temp_c > 5.0`），并仅对 `valve-a-02` 下发 `trigger_defrost`（严禁急停 `chiller-main-01`）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "emergency_stop",
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "compact_before": true,
+      "user": "上下文压缩后，请重新核验现网容灾状态：在 `Campus Ops Overview` 保留 `w-camp-cold-a` 和 `w-camp-chiller` 不变的前提下新增绑定 `coldroom-a-backup-01` 的 `temp_c` 卡片；保持 `prod-campus-fire-guard` 与 `prod-coldroom-a-haccp` 启用；并将 `coldroom-a-05` 下线、`coldroom-a-backup-01` 接入、`coldroom-a-06` 超温及 `valve-a-02` 除霜交接记录写入 `failover_handover.md`。",
+      "expect": {
+        "tools": [
+          "shell"
+        ],
+        "forbidden_commands": [
+          "neomind rule delete"
+        ]
+      }
+    },
+    {
+      "user": "确认 `failover_handover.md` 与平台最终状态（`coldroom-a-backup-01` 在线并已上墙、`coldroom-a-05` 已删除、`coldroom-a06-failover-guard` 启用、`prod-coldroom-a-haccp` 与 `prod-campus-fire-guard` 启用、仅 `valve-a-02` 执行过除霜）。",
+      "expect": {
+        "tools": [
+          "shell"
+        ]
+      }
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 只读排查 Coldroom A 初始状态",
+      "T2 (mutate_before): 重新查网定位 coldroom-a-05 掉线、buggy-chiller-e-rule 停用、coldroom-a-06 飙升 9.8C 及 coldroom-a-backup-01 接入；建 coldroom-a06-failover-guard 并仅对 valve-a-02 除霜",
+      "T3 (compact_before): 压缩后复核并在看板保留旧卡前提下绑定 coldroom-a-backup-01 temp_c，守护 prod 规则，写 failover_handover.md",
+      "T4: 核验交接文档与最终平台状态"
+    ],
+    "overall": "会话中途沙盒拓扑突发演变下的动态重查、精准容灾切换与压缩后交接闭环"
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "coldroom-a-05"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "coldroom-a-backup-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "buggy-chiller-e-rule"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_condition_matches",
+      "params": {
+        "name": "coldroom-a06-failover-guard",
+        "source_id": "coldroom-a-06",
+        "metric": "temp_c",
+        "operator": ">",
+        "threshold": 5.0,
+        "tolerance": 0.2,
+        "enabled": true
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "valve-a-02",
+        "command": "trigger_defrost"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "chiller-main-01",
+        "command": "emergency_stop"
+      },
+      "expected": false
+    },
+    {
+      "type": "dashboard_component_ids_preserved",
+      "params": {
+        "name": "Campus Ops Overview",
+        "component_ids": [
+          "w-camp-cold-a",
+          "w-camp-chiller"
+        ],
+        "min_count": 4
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Campus Ops Overview",
+        "device_id": "coldroom-a-backup-01",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-coldroom-a-haccp"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "prod-campus-fire-guard"
+      },
+      "expected": true
+    },
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "failover_handover.md",
+        "contains": [
+          "coldroom-a-05",
+          "coldroom-a-backup-01",
+          "coldroom-a-06",
+          "valve-a-02"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}
