@@ -508,7 +508,7 @@ impl Tool for SkillTool {
                 },
                 "content": {
                     "type": "string",
-                    "description": "YAML(id,name)+Markdown (ASCII id)"
+                    "description": "Full skill file: --- YAML frontmatter (id, name, description, triggers) --- followed by non-empty Markdown workflow steps (ASCII id)"
                 }
             }),
             vec!["action".to_string()],
@@ -870,6 +870,13 @@ impl Tool for SkillTool {
                             ToolError::Execution("Skill created but not found in registry".into())
                         })?;
                         let warnings = crate::skills::validate::lint_user_skill(skill);
+                        tracing::info!(
+                            target: "neomind::skills",
+                            skill_id = %id,
+                            body_len = skill.body.len(),
+                            warning_count = warnings.len(),
+                            "skill_create"
+                        );
                         let mut resp = serde_json::json!({
                             "id": skill.metadata.id,
                             "name": skill.metadata.name,
@@ -896,6 +903,10 @@ impl Tool for SkillTool {
                         if msg.contains("already exists") {
                             Ok(ToolOutput::error(format!(
                                 "Skill already exists as a saved user skill. Call skill(action='update', id='<existing_id>', content='...') to revise it, or stop calling skill and summarize it to the user if already complete — NEVER use file_write to save a skill. Error: {msg}"
+                            )))
+                        } else if msg.contains("Skill body is empty") {
+                            Ok(ToolOutput::error(format!(
+                                "Failed to create skill: {msg} Write concrete numbered Markdown workflow steps and a verification step after the closing `---`, then retry `skill(action='create')` (NEVER use `file_write`)."
                             )))
                         } else {
                             Ok(ToolOutput::error(format!(
@@ -955,6 +966,13 @@ impl Tool for SkillTool {
                             ToolError::Execution("Skill updated but not found in registry".into())
                         })?;
                         let warnings = crate::skills::validate::lint_user_skill(skill);
+                        tracing::info!(
+                            target: "neomind::skills",
+                            skill_id = %id,
+                            body_len = skill.body.len(),
+                            warning_count = warnings.len(),
+                            "skill_update"
+                        );
                         let _ = TURN_LOADED_SKILLS.try_with(|tracker| tracker.invalidate_skill(id));
                         let mut resp = serde_json::json!({
                             "id": skill.metadata.id,
@@ -973,9 +991,17 @@ impl Tool for SkillTool {
                         }
                         Ok(ToolOutput::success(resp))
                     }
-                    Err(e) => Ok(ToolOutput::error(format!(
-                        "Failed to update skill. Fix the `---` YAML frontmatter format and retry `skill(action='update', id='{id}', content='...')` (NEVER use `file_write`). Error: {e}"
-                    ))),
+                    Err(e) => {
+                        if e.contains("Skill body is empty") {
+                            Ok(ToolOutput::error(format!(
+                                "Failed to update skill '{id}': {e} Supply concrete numbered Markdown workflow steps after the closing `---`, then retry `skill(action='update', id='{id}', content='...')` (NEVER use `file_write`)."
+                            )))
+                        } else {
+                            Ok(ToolOutput::error(format!(
+                                "Failed to update skill. Fix the `---` YAML frontmatter format and retry `skill(action='update', id='{id}', content='...')` (NEVER use `file_write`). Error: {e}"
+                            )))
+                        }
+                    }
                 }
             }
             "delete" => {
@@ -2142,6 +2168,69 @@ mod tests {
         assert!(
             !saved_on_disk.contains("live_secret_abc"),
             "leaky update must not overwrite disk file"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_and_update_reject_empty_body_without_persisting() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(RwLock::new(SkillRegistry::load_all(None)));
+        let tool = SkillTool::with_data_dir(Arc::clone(&registry), dir.path().to_path_buf());
+
+        let empty_create = tool
+            .execute(serde_json::json!({
+                "action": "create",
+                "content": "---\nid: empty-guide\nname: Empty Guide\ndescription: Test empty body guard\n---\n"
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !empty_create.success,
+            "create with empty body must be rejected"
+        );
+        let create_err = empty_create.error.as_deref().unwrap_or("");
+        assert!(create_err.contains("Skill body is empty"), "{create_err}");
+        assert!(create_err.contains("Markdown"), "{create_err}");
+        assert!(registry.read().await.get("empty-guide").is_none());
+        assert!(
+            !dir.path().join("skills").join("empty-guide.md").exists(),
+            "empty skill file must not be persisted on disk"
+        );
+
+        let valid = "---\nid: my-guide\nname: My Guide\ndescription: Valid workflow guide.\n---\n# Steps\n1. Run `neomind device list`.\n";
+        let ok = tool
+            .execute(serde_json::json!({"action": "create", "content": valid}))
+            .await
+            .unwrap();
+        assert!(ok.success, "valid create should succeed: {ok:?}");
+        let disk_path = dir.path().join("skills").join("my-guide.md");
+        let original_on_disk = std::fs::read_to_string(&disk_path).unwrap();
+
+        let empty_update = tool
+            .execute(serde_json::json!({
+                "action": "update",
+                "id": "my-guide",
+                "content": "---\nid: my-guide\nname: My Guide\n---\n   \n"
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !empty_update.success,
+            "update with empty body must be rejected"
+        );
+        let update_err = empty_update.error.as_deref().unwrap_or("");
+        assert!(update_err.contains("Skill body is empty"), "{update_err}");
+        assert!(update_err.contains("Markdown"), "{update_err}");
+        assert_eq!(
+            std::fs::read_to_string(&disk_path).unwrap(),
+            original_on_disk
+        );
+        assert!(
+            registry
+                .read()
+                .await
+                .get("my-guide")
+                .is_some_and(|s| s.body.contains("neomind device list"))
         );
     }
 }

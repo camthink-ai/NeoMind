@@ -22,6 +22,8 @@ pub struct SkillUsageStats {
 pub const MAX_SKILL_CONTENT_BYTES: usize = 64 * 1024;
 /// Maximum number of user-defined skills allowed in the registry.
 pub const MAX_USER_SKILLS: usize = 200;
+/// Error returned when a user skill has no Markdown workflow body after `---`.
+pub const EMPTY_SKILL_BODY_ERROR: &str = "Skill body is empty: include non-empty Markdown workflow steps after the closing `---` frontmatter delimiter.";
 
 /// Registry holding all loaded skills.
 #[derive(Debug, Clone)]
@@ -297,6 +299,10 @@ impl SkillRegistry {
             return Err(invalid_skill_id_message(&skill.metadata.id));
         }
 
+        if skill.body.trim().is_empty() {
+            return Err(EMPTY_SKILL_BODY_ERROR.to_string());
+        }
+
         if let Some((_, existing)) = self
             .skills
             .iter()
@@ -359,6 +365,10 @@ impl SkillRegistry {
                  The frontmatter id must match the skill being updated.",
                 id, new_skill.metadata.id
             ));
+        }
+
+        if new_skill.body.trim().is_empty() {
+            return Err(EMPTY_SKILL_BODY_ERROR.to_string());
         }
 
         new_skill.metadata.origin = SkillOrigin::User;
@@ -570,6 +580,35 @@ mod tests {
                 .update_user_skill("skill-0", &oversized_update)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn add_and_update_user_skill_reject_empty_or_whitespace_body() {
+        let mut registry = SkillRegistry::new();
+
+        let frontmatter_only = "---\nid: empty-s\nname: Empty Skill\n---\n";
+        let err = registry
+            .add_user_skill(frontmatter_only)
+            .expect_err("frontmatter-only skill must be rejected");
+        assert!(err.contains("Skill body is empty"), "{err}");
+        assert!(registry.get("empty-s").is_none());
+
+        let whitespace_only = "---\nid: empty-s\nname: Empty Skill\n---\n   \n\t\n";
+        let err = registry
+            .add_user_skill(whitespace_only)
+            .expect_err("whitespace-only body must be rejected");
+        assert!(err.contains("Skill body is empty"), "{err}");
+        assert!(registry.get("empty-s").is_none());
+
+        let valid = test_skill_content("empty-s", "Valid Skill");
+        registry.add_user_skill(&valid).unwrap();
+        let original_body = registry.get("empty-s").unwrap().body.clone();
+
+        let err = registry
+            .update_user_skill("empty-s", whitespace_only)
+            .expect_err("update with empty body must be rejected");
+        assert!(err.contains("Skill body is empty"), "{err}");
+        assert_eq!(registry.get("empty-s").unwrap().body, original_body);
     }
 }
 

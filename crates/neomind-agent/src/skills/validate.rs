@@ -77,7 +77,14 @@ pub struct SkillLintIssue {
 pub fn validate_user_skill(skill: &Skill) -> Vec<SkillLintIssue> {
     let mut issues = Vec::new();
 
-    if skill.body.trim().chars().count() < 20 {
+    let trimmed_body = skill.body.trim();
+    if trimmed_body.is_empty() {
+        issues.push(SkillLintIssue {
+            code: "BODY_EMPTY".to_string(),
+            severity: "error".to_string(),
+            message: "Skill body is empty: add Markdown workflow steps and verification after the closing `---` frontmatter delimiter.".to_string(),
+        });
+    } else if trimmed_body.chars().count() < 20 {
         issues.push(SkillLintIssue {
             code: "BODY_TOO_SHORT".to_string(),
             severity: "warning".to_string(),
@@ -892,6 +899,20 @@ neomind rule create --name "check neomind status" --metric temp --operator great
 
     #[test]
     fn validate_user_skill_emits_structured_codes_and_severities() {
+        let empty =
+            parse_skill("---\nid: s0\nname: S0\ndescription: Empty body test\n---\n").unwrap();
+        let e_issues = validate_user_skill(&empty);
+        assert!(
+            e_issues
+                .iter()
+                .any(|i| i.code == "BODY_EMPTY" && i.severity == "error"),
+            "expected BODY_EMPTY error, got: {e_issues:?}"
+        );
+        assert!(
+            !e_issues.iter().any(|i| i.code == "BODY_TOO_SHORT"),
+            "empty body should report BODY_EMPTY error, not BODY_TOO_SHORT warning: {e_issues:?}"
+        );
+
         let short = parse_skill("---\nid: s1\nname: S1\n---\nhi").unwrap();
         let issues = validate_user_skill(&short);
         assert!(

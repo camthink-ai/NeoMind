@@ -743,6 +743,18 @@ mod tests {
                 .any(|i| i.code == "SECRET_LEAK" && i.severity == "error")
         );
 
+        let empty = evaluate_skill_content(
+            "---\nid: empty-api\nname: Empty API\ndescription: Missing body\n---\n",
+        );
+        assert!(!empty.valid);
+        assert!(empty.parse_error.is_none());
+        assert!(
+            empty
+                .issues
+                .iter()
+                .any(|i| i.code == "BODY_EMPTY" && i.severity == "error")
+        );
+
         let clean = evaluate_skill_content(
             "---\nid: ok-skill\nname: Ok Skill\ndescription: Healthy skill guide\ntriggers:\n  keywords: [device]\n---\nRun `neomind device list` to inspect registered devices.",
         );
