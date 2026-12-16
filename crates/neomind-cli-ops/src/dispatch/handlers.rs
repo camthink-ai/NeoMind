@@ -2144,8 +2144,17 @@ mod handler_helper_tests {
 
     #[test]
     fn parse_component_ids_arg_accepts_json_bare_and_csv() {
-        assert_eq!(parse_component_ids_arg(r#"["c1","c2"]"#).unwrap(), json!(["c1", "c2"]));
-        assert_eq!(parse_component_ids_arg("w-legacy-f2").unwrap(), json!(["w-legacy-f2"]));
-        assert_eq!(parse_component_ids_arg("w1, w2").unwrap(), json!(["w1", "w2"]));
+        assert_eq!(
+            parse_component_ids_arg(r#"["c1","c2"]"#).unwrap(),
+            json!(["c1", "c2"])
+        );
+        assert_eq!(
+            parse_component_ids_arg("w-legacy-f2").unwrap(),
+            json!(["w-legacy-f2"])
+        );
+        assert_eq!(
+            parse_component_ids_arg("w1, w2").unwrap(),
+            json!(["w1", "w2"])
+        );
     }
 }

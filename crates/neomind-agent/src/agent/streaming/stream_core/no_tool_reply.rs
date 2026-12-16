@@ -31,6 +31,7 @@ pub(super) fn should_treat_bg_tasks_as_active_for_no_tool_turn(
 /// fires only when prior turns in this conversation already used tools AND
 /// the current prompt asks to verify/check/confirm/audit concrete artifacts
 /// while the model tried to reply with zero tool calls.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn needs_live_verification_tool_round(
     user_message: &str,
     had_prior_history_tools: bool,

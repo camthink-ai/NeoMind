@@ -2485,6 +2485,21 @@ pub async fn get_webhook_url(client: &ApiClient, id: &str) -> Result<CliResponse
     Ok(CliResponse::success(data, "Webhook URL retrieved"))
 }
 
+fn extract_unique_device_types(devices: &[serde_json::Value]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for d in devices {
+        if let Some(dt) = d
+            .get("device_type")
+            .or_else(|| d.get("type"))
+            .and_then(|v| v.as_str())
+            && !dt.trim().is_empty()
+        {
+            set.insert(dt.trim().to_string());
+        }
+    }
+    set.into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3980,19 +3995,4 @@ mod tests {
             vec!["cnc_spindle", "coldroom_sensor", "process_pump"]
         );
     }
-}
-
-fn extract_unique_device_types(devices: &[serde_json::Value]) -> Vec<String> {
-    let mut set = std::collections::BTreeSet::new();
-    for d in devices {
-        if let Some(dt) = d
-            .get("device_type")
-            .or_else(|| d.get("type"))
-            .and_then(|v| v.as_str())
-            && !dt.trim().is_empty()
-        {
-            set.insert(dt.trim().to_string());
-        }
-    }
-    set.into_iter().collect()
 }

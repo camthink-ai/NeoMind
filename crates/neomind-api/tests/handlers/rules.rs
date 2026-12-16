@@ -128,7 +128,10 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err1.status.as_u16(), 400);
-        assert!(err1.message.contains("Unknown rule create fields"), "{err1:?}");
+        assert!(
+            err1.message.contains("Unknown rule create fields"),
+            "{err1:?}"
+        );
 
         let req_nested = json!({
             "name": "bad-nested-timing",

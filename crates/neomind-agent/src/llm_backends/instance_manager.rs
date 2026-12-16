@@ -405,6 +405,7 @@ pub(crate) fn resolve_probed_max_context(
 /// `/props` response erase a configured `supports_thinking = true`. When `/props`
 /// reports a concrete non-placeholder model name, its detection is authoritative
 /// so swapping a server GGUF to a non-thinking model updates cleanly.
+#[allow(dead_code)]
 pub(crate) fn resolve_llamacpp_thinking_support(
     stored_supports_thinking: bool,
     probed_supports_thinking: bool,
@@ -420,6 +421,7 @@ pub(crate) fn resolve_llamacpp_thinking_support(
 /// Builtin `llama-server` / `neomind-rkllm-server` instances are managed by NeoMind
 /// itself, so live `/props` `n_ctx` is authoritative and heals any stale cold-catalog
 /// fallback (`32_768`) left in storage. External backends retain explicit smaller budgets.
+#[allow(dead_code)]
 pub(crate) fn resolve_llamacpp_probed_max_context(
     is_builtin: bool,
     stored_ctx: usize,
