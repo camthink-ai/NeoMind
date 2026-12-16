@@ -25,6 +25,9 @@ interface UseChatSessionLifecycleOptions {
   sessionsHasMore: boolean
   messages: Message[]
   streamingContent: string
+  streamingToolCallCount?: number
+  isAutoContinuing?: boolean
+  activeBackgroundTaskCount?: number
   loadBackends: () => void
   loadSessions: () => Promise<void>
   switchSession: (sessionId: string) => Promise<void>
@@ -44,6 +47,9 @@ export function useChatSessionLifecycle({
   sessionsHasMore,
   messages,
   streamingContent,
+  streamingToolCallCount = 0,
+  isAutoContinuing = false,
+  activeBackgroundTaskCount = 0,
   loadBackends,
   loadSessions,
   switchSession,
@@ -189,7 +195,14 @@ export function useChatSessionLifecycle({
         clearTimeout(debouncedScrollRef.current)
       }
     }
-  }, [messages, streamingContent, scrollToBottom])
+  }, [
+    messages,
+    streamingContent,
+    streamingToolCallCount,
+    isAutoContinuing,
+    activeBackgroundTaskCount,
+    scrollToBottom,
+  ])
 
   const handleLoadEarlier = useCallback(async () => {
     if (loadingEarlier) return

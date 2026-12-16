@@ -1,6 +1,7 @@
 /// Tests for the round-based execution timeline: collapsed-when-done header,
 /// muted inline intermediate notes, and scannable tool rows (no R1/Rn chrome).
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import * as reactI18next from 'react-i18next'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { TurnTimeline } from '../TurnTimeline'
 import type { ToolCall } from '@/types'
@@ -441,5 +442,81 @@ describe('TurnTimeline', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /toolCall\.toggleDetails/i }))
     expect(screen.getByText('backgroundTask.patternMatched')).toBeTruthy()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('does not inflate header tool round count with interim bridge narration rounds', () => {
+    const tSpy = vi.fn((key: string) => key)
+    vi.spyOn(reactI18next, 'useTranslation').mockReturnValue({
+      t: tSpy,
+      i18n: { language: 'en', changeLanguage: vi.fn() },
+    } as unknown as ReturnType<typeof reactI18next.useTranslation>)
+
+    render(
+      <TurnTimeline
+        toolCalls={[
+          {
+            id: 'call_1',
+            name: 'shell',
+            arguments: { command: 'bash t1.sh', description: '启动后台脚本' },
+            result: { background: true, task_id: 't1' },
+            round: 1,
+          },
+          {
+            id: 'bg_t1',
+            name: 'task',
+            arguments: { action: 'status', task_id: 't1' },
+            result: { task_id: 't1', status: 'completed', exit_code: 0 },
+            round: 3,
+          },
+        ]}
+        roundContents={{ 2: 't1 已转入后台运行。' }}
+        isStreaming
+        currentRound={3}
+      />,
+    )
+
+    expect(tSpy).toHaveBeenCalledWith('chat:toolCall.roundsCount', { count: 2 })
+    expect(tSpy).not.toHaveBeenCalledWith('chat:toolCall.roundsCount', { count: 3 })
+    expect(screen.getByText('t1 已转入后台运行。')).toBeTruthy()
+    expect(screen.getByText('启动后台脚本')).toBeTruthy()
+  })
+
+  it('does not double wall-clock duration when bg_* completion startedAt equals exit time', () => {
+    const t0 = 1_000_000
+    render(
+      <TurnTimeline
+        toolCalls={[
+          {
+            id: 'call_1',
+            name: 'shell',
+            arguments: { command: 'bash t1.sh' },
+            result: { background: true, task_id: 't1' },
+            startedAt: t0,
+            durationMs: 5_000,
+            round: 1,
+          },
+          {
+            id: 'bg_t1',
+            name: 'task',
+            arguments: { task_action: 'result', task_id: 't1' },
+            result: { exit_code: 0 },
+            startedAt: t0 + 65_000,
+            durationMs: 65_000,
+            round: 3,
+          },
+        ]}
+        isStreaming={false}
+        finalContent="Done."
+      />,
+    )
+
+    // Span is [t0, t0 + 65s] -> 1m 05s (not 2m 10s).
+    const header = screen.getByTestId('turn-timeline').textContent || ''
+    expect(header).toContain('1m 05s')
+    expect(header).not.toContain('2m 10s')
   })
 })

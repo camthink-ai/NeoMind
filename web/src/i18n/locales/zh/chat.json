@@ -119,7 +119,10 @@
     "continueNow": "继续处理",
     "continuePrompt": "继续处理已完成的后台任务",
     "completedOnlyTitle": "后台任务 {{ids}} 已完成",
-    "stoppedOnlyTitle": "后台任务 {{ids}} 已停止"
+    "stoppedOnlyTitle": "后台任务 {{ids}} 已停止",
+    "pendingConclusion": "后台任务 {{ids}} 运行中，完成后将自动更新结论",
+    "runningAutoWakePaused": "后台任务 {{ids}} 运行中（自动续写已暂停）",
+    "stopDisconnected": "连接已断开，无法停止后台任务"
   },
   "timeline": {
     "title": "执行过程",

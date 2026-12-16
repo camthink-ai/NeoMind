@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { useTranslation } from "react-i18next"
 import { Loader2, Info, Pencil } from "lucide-react"
 import type {
+  BackgroundTaskInfo,
   ChatAttachment,
   ChatImage,
   ChatReference,
@@ -28,7 +29,7 @@ import {
 import { cn } from "@/lib/utils"
 import { textMini } from "@/design-system/tokens/typography"
 import { formatTimestamp, formatElapsedMs } from "@/lib/utils/format"
-import { cleanToolCallJson, mergeMessagesForDisplay, dropInFlightTurn, dropInFlightAutoContinue } from "@/lib/messageUtils"
+import { cleanToolCallJson, mergeMessagesForDisplay, dropInFlightTurn, stripInFlightAutoContinueRaw, mergePriorTurnWithStreaming } from "@/lib/messageUtils"
 import { contentNodesHaveReferences } from "@/lib/chat/contentProtocol"
 import { getServerOrigin } from "@/lib/api"
 import { isThinkingDuplicate } from "./toolCallUtils"
@@ -39,6 +40,7 @@ import { TurnTimeline } from "./TurnTimeline"
 import { CopyMessageButton } from "./CopyMessageButton"
 import { MessageAttachments } from "./attachments"
 import { GoalStatusCallout } from "./GoalStatusCallout"
+import { InlineBackgroundTaskNotice } from "./InlineBackgroundTaskNotice"
 import { ZoomableImage } from "@/components/shared/ZoomableImage"
 
 interface ChatMessagesProps {
@@ -85,6 +87,12 @@ interface ChatMessagesProps {
   onInspectAttachment?: (attachment: ChatAttachment) => void
   /** Currently inspected attachment ID for subtle active highlighting. */
   activeAttachmentId?: string | null
+  /** Session background tasks still running after turn handoff. */
+  activeBackgroundTasks?: BackgroundTaskInfo[]
+  /** True when user cancelled an active stream and idle auto-wake is paused. */
+  bgAutoWakeSuppressed?: boolean
+  /** Stop handler for inline background-task notices. */
+  onStopBackgroundTask?: (taskId: string) => void
 }
 
 /** Image gallery for user messages */
@@ -135,8 +143,15 @@ export function ChatMessages({
   onAttachReference,
   onInspectAttachment,
   activeAttachmentId,
+  activeBackgroundTasks,
+  bgAutoWakeSuppressed = false,
+  onStopBackgroundTask,
 }: ChatMessagesProps) {
   const { t } = useTranslation("chat")
+  const runningBgTasks = useMemo(
+    () => (activeBackgroundTasks ?? []).filter((task) => task.status === "running"),
+    [activeBackgroundTasks],
+  )
 
   // Announce turn boundaries, not every streamed chunk. Screen readers get
   // "generating" once when a turn starts and "ready" when it ends; the log
@@ -173,10 +188,10 @@ export function ChatMessages({
     const idStubs = autoContinueToolIdsKey
       ? autoContinueToolIdsKey.split("|").map((id) => ({ id }) as ToolCall)
       : []
-    return dropInFlightAutoContinue(mergedMessages, idStubs)
-  }, [mergedMessages, isStreaming, isAutoContinuing, autoContinueToolIdsKey])
+    return mergeMessagesForDisplay(stripInFlightAutoContinueRaw(messages, idStubs))
+  }, [mergedMessages, messages, isStreaming, isAutoContinuing, autoContinueToolIdsKey])
 
-  type DisplayMessage = Message & { _isStreaming?: boolean }
+  type DisplayMessage = Message & { _isStreaming?: boolean; _activeRound?: number }
 
   // Build display list including the streaming message (same loop = same
   // React key = no flicker between streaming and saved states).
@@ -200,7 +215,7 @@ export function ChatMessages({
             Object.entries(roundContents).map(([k, v]) => [k, cleanToolCallJson(v)])
           )
         : undefined
-      list.push({
+      const streamingMsg: Message = {
         id: streamingMessageId || "__streaming__",
         role: "assistant" as const,
         content: streamingContent,
@@ -209,11 +224,33 @@ export function ChatMessages({
         timestamp: Date.now(),
         round_thinking: Object.keys(mergedRoundThinking).length > 0 ? mergedRoundThinking : undefined,
         round_contents: cleanedStreamingRoundContents,
-        _isStreaming: true,
-      } as DisplayMessage)
+      }
+      if (
+        isAutoContinuing &&
+        list.length > 0 &&
+        list[list.length - 1].role === "assistant"
+      ) {
+        const priorTurn = list[list.length - 1]
+        const { message: unifiedStreaming, activeRound } = mergePriorTurnWithStreaming(
+          priorTurn,
+          streamingMsg,
+          currentRound,
+        )
+        list[list.length - 1] = {
+          ...unifiedStreaming,
+          _isStreaming: true,
+          _activeRound: activeRound,
+        }
+      } else {
+        list.push({
+          ...streamingMsg,
+          _isStreaming: true,
+          _activeRound: currentRound,
+        })
+      }
     }
     return list
-  }, [displayMessages, isStreaming, streamingContent, streamingThinking, streamingRoundThinking, streamingToolCalls, roundContents, currentRound, streamingMessageId])
+  }, [displayMessages, isStreaming, isAutoContinuing, streamingContent, streamingThinking, streamingRoundThinking, streamingToolCalls, roundContents, currentRound, streamingMessageId])
 
   return (
     <div
@@ -369,7 +406,7 @@ export function ChatMessages({
                             roundContents={cleanedRoundContents}
                             thinking={!hasRoundThinking && !thinkingDupesContent ? message.thinking : undefined}
                             isStreaming={isCurrentlyStreaming}
-                            currentRound={currentRound}
+                            currentRound={message._activeRound ?? currentRound}
                             finalContent={displayContent}
                             streamStartedAt={isCurrentlyStreaming ? (streamStartedAt ?? undefined) : undefined}
                           />
@@ -417,7 +454,7 @@ export function ChatMessages({
                       Only dedupe images against final markdown `message.content`
                       because `round_contents` renders as plain text inside a
                       collapsible timeline (never as <img>). */}
-                  {message.role === 'assistant' && !isCurrentlyStreaming && message.attachments && message.attachments.length > 0 && (
+                  {message.role === 'assistant' && (!isCurrentlyStreaming || isAutoContinuing) && message.attachments && message.attachments.length > 0 && (
                     <MessageAttachments
                       attachments={message.attachments}
                       content={message.content}
@@ -452,6 +489,23 @@ export function ChatMessages({
                       showDebugChrome={goalStatusDebug}
                     />
                   )}
+                  {runningBgTasks.length > 0 &&
+                    idx === allMessages.length - 1 &&
+                    message.role === "assistant" && (
+                      <div
+                        data-testid="bg-pending-conclusion"
+                        className="mt-2 flex flex-col gap-1"
+                      >
+                        {runningBgTasks.map((task) => (
+                          <InlineBackgroundTaskNotice
+                            key={`${task.sessionId}:${task.id}:${task.startedAtMs}`}
+                            task={task}
+                            autoWakeSuppressed={bgAutoWakeSuppressed}
+                            onStop={onStopBackgroundTask}
+                          />
+                        ))}
+                      </div>
+                    )}
                 </div>
               </div>
 
@@ -494,6 +548,23 @@ export function ChatMessages({
           </div>
         )
       })}
+
+      {runningBgTasks.length > 0 &&
+        (allMessages.length === 0 || allMessages[allMessages.length - 1].role !== "assistant") && (
+          <div
+            data-testid="bg-pending-conclusion"
+            className="flex flex-col gap-1 pl-0.5"
+          >
+            {runningBgTasks.map((task) => (
+              <InlineBackgroundTaskNotice
+                key={`${task.sessionId}:${task.id}:${task.startedAtMs}`}
+                task={task}
+                autoWakeSuppressed={bgAutoWakeSuppressed}
+                onStop={onStopBackgroundTask}
+              />
+            ))}
+          </div>
+        )}
 
       <div ref={endRef} />
     </div>

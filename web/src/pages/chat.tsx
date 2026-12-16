@@ -128,6 +128,7 @@ export function ChatPage() {
     streamStartedAt,
     activeBackgroundTasks,
     deferredBackgroundTaskIds,
+    bgAutoWakeSuppressed,
     beginTurn,
     hardReset,
     dismissAuthorizeConfirm,
@@ -151,32 +152,14 @@ export function ChatPage() {
   })
 
   const {
-    sessionsLoaded,
-    loadingEarlier,
-    scrollContainerRef,
-    isPinnedToBottomRef,
-    showScrollPill,
-    setShowScrollPill,
-    handleScroll,
-    scrollToBottom,
-    handleLoadEarlier,
+    sessionsLoaded, loadingEarlier, scrollContainerRef, isPinnedToBottomRef, showScrollPill,
+    setShowScrollPill, handleScroll, scrollToBottom, handleLoadEarlier,
   } = useChatSessionLifecycle({
-    urlSessionId,
-    sessionId,
-    activeBackendId,
-    sessions,
-    sessionsHasMore,
-    messages,
-    streamingContent,
-    loadBackends,
-    loadSessions,
-    switchSession,
-    clearMessages,
-    loadEarlierHistory,
-    navigate,
-    handleError,
-    setInspectedAttachment,
-    setLastTokenUsage,
+    urlSessionId, sessionId, activeBackendId, sessions, sessionsHasMore, messages, streamingContent,
+    streamingToolCallCount: streamingToolCalls.length, isAutoContinuing,
+    activeBackgroundTaskCount: activeBackgroundTasks.length, loadBackends, loadSessions,
+    switchSession, clearMessages, loadEarlierHistory, navigate, handleError,
+    setInspectedAttachment, setLastTokenUsage,
   })
 
   const { handleReuseUserMessage, cancelPendingReuse } = useReuseUserMessage({
@@ -282,6 +265,7 @@ export function ChatPage() {
     addMessage,
     hardReset,
     dismissBulkDeleteConfirm,
+    clearDeferredBackgroundTasks,
     composerDraftRef,
     setInput,
     setChatReferences,
@@ -453,6 +437,9 @@ export function ChatPage() {
             onAttachReference={handleAttachReference}
             onInspectAttachment={isDesktop ? handleInspectAttachment : undefined}
             activeAttachmentId={isDesktop ? (inspectedAttachment?.id ?? null) : null}
+            activeBackgroundTasks={activeBackgroundTasks}
+            bgAutoWakeSuppressed={bgAutoWakeSuppressed}
+            onStopBackgroundTask={stopBackgroundTask}
             showScrollPill={showScrollPill}
             onScrollToBottom={scrollToBottom}
           />
@@ -500,14 +487,11 @@ export function ChatPage() {
                 />
 
                 <ActiveBackgroundTasksBar
-                  tasks={activeBackgroundTasks}
-                  onStop={stopBackgroundTask}
+                  tasks={[]}
                   deferredTaskIds={deferredBackgroundTaskIds}
                   continueDisabled={isStreaming || isLoadingSession || isCompacting}
                   onContinueDeferred={() => {
-                    void handleSend(undefined, {
-                      message: t("chat:backgroundTask.continuePrompt"),
-                    }).then((ok) => {
+                    void handleSend(undefined, { message: t("chat:backgroundTask.continuePrompt") }).then((ok) => {
                       if (ok) clearDeferredBackgroundTasks()
                     })
                   }}

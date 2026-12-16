@@ -230,7 +230,7 @@ export function useChatStreamController({
       const targetSid = sessionId
       api.getPendingStream(targetSid).then((result) => {
         if (cancelled || activeSessionIdRef.current !== targetSid) return
-        syncBackgroundTasks(result?.runningBackgroundTasks)
+        syncBackgroundTasks(result?.runningBackgroundTasks, result?.autoWakeSuppressed)
         if (result?.hasPending) {
           const extras: RestoreExtras = {
             toolCalls: result.toolCalls,
@@ -272,7 +272,7 @@ export function useChatStreamController({
       if (connected && isReconnect && sessionId && urlSessionId) {
         api.getPendingStream(sessionId).then((result) => {
           if (cancelled) return
-          syncBackgroundTasks(result?.runningBackgroundTasks)
+          syncBackgroundTasks(result?.runningBackgroundTasks, result?.autoWakeSuppressed)
           if (result?.hasPending) {
             const extras: RestoreExtras = {
               toolCalls: result.toolCalls,
@@ -321,7 +321,7 @@ export function useChatStreamController({
     const checkPending = () => {
       api.getPendingStream(sessionId).then((result) => {
         if (cancelled) return
-        syncBackgroundTasks(result?.runningBackgroundTasks)
+        syncBackgroundTasks(result?.runningBackgroundTasks, result?.autoWakeSuppressed)
         if (result?.hasPending) {
           resumePending(sessionId, result.content || "", result.thinking || "", {
             toolCalls: result.toolCalls,
@@ -364,7 +364,7 @@ export function useChatStreamController({
       if (stopped) return
       api.getPendingStream(resumedPendingStream).then((result) => {
         if (stopped) return
-        syncBackgroundTasks(result?.runningBackgroundTasks)
+        syncBackgroundTasks(result?.runningBackgroundTasks, result?.autoWakeSuppressed)
         if (result?.hasPending) {
           const len =
             (result.content || "").length +

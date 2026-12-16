@@ -10,12 +10,13 @@ import { generateId } from "@/lib/id"
 import { ws } from "@/lib/websocket"
 import { api } from "@/lib/api"
 import type { ContextTokenUsage } from "@/lib/contextUsage"
-import type { ChatContentNode, ChatImage, ChatReference, Message } from "@/types"
+import type { BackgroundTaskInfo, ChatContentNode, ChatImage, ChatReference, Message } from "@/types"
 import type { SkillSummary } from "@/types/skill"
 import { panelSessionKey } from "../pageAssistant"
 import type { ContextActionState } from "../ContextActionStatus"
 import {
   EMPTY_PANEL_COMPOSER,
+  PANEL_UNBOUND,
   parkPanelDraft,
   type PanelComposerState,
 } from "./panelTypes"
@@ -45,6 +46,10 @@ interface UsePanelActionsOptions {
   hardReset: () => void
   dismissBulkDeleteConfirm: () => void
   createPanelSession: () => Promise<string | null>
+  bindFilterSession?: (sid: string) => void
+  syncBackgroundTasks?: (tasks?: BackgroundTaskInfo[], autoWakeSuppressed?: boolean) => void
+  clearDeferredBackgroundTasks?: () => void
+  bumpHistorySyncEpoch?: () => number
 }
 
 export function usePanelActions({
@@ -72,12 +77,17 @@ export function usePanelActions({
   hardReset,
   dismissBulkDeleteConfirm,
   createPanelSession,
+  bindFilterSession,
+  syncBackgroundTasks,
+  clearDeferredBackgroundTasks,
+  bumpHistorySyncEpoch,
 }: UsePanelActionsOptions) {
   const { t } = useTranslation(["chat", "common"])
   const { toast } = useToast()
 
   const handleNewConversation = useCallback(async () => {
     if (isStreaming || isCompacting || sendInProgressRef.current) return
+    bumpHistorySyncEpoch?.()
     const prevSession = panelSessionIdRef.current ?? panelDraftSessionRef.current
     parkPanelDraft(prevSession, panelComposerRef.current)
     localStorage.removeItem(panelSessionKey(currentPageKeyRef.current))
@@ -96,6 +106,9 @@ export function usePanelActions({
     setPanelContentNodes([])
     setAttachedImages([])
     setSelectedSkill(null)
+    bindFilterSession?.(PANEL_UNBOUND)
+    syncBackgroundTasks?.([])
+    clearDeferredBackgroundTasks?.()
     hardReset()
     await createPanelSession()
   }, [
@@ -118,6 +131,10 @@ export function usePanelActions({
     setPanelContentNodes,
     setAttachedImages,
     setSelectedSkill,
+    bindFilterSession,
+    syncBackgroundTasks,
+    clearDeferredBackgroundTasks,
+    bumpHistorySyncEpoch,
     hardReset,
     createPanelSession,
   ])
@@ -160,12 +177,14 @@ export function usePanelActions({
     if (!sid || isCompacting || isStreaming) return
     try {
       await api.clearSessionHistory(sid)
+      bumpHistorySyncEpoch?.()
+      clearDeferredBackgroundTasks?.()
       setPanelMessages([])
       toast({ description: t("chat:context.clearDone") })
     } catch {
       toast({ title: t("chat:context.clearFailed"), variant: "destructive" })
     }
-  }, [isCompacting, isStreaming, panelSessionIdRef, setPanelMessages, t, toast])
+  }, [isCompacting, isStreaming, panelSessionIdRef, bumpHistorySyncEpoch, clearDeferredBackgroundTasks, setPanelMessages, t, toast])
 
   const handleCancelRequest = useCallback(() => {
     if (!isStreaming) return

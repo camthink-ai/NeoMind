@@ -6,6 +6,7 @@ import { api } from "@/lib/api"
 import { mergeMessagesForDisplay as mergeAssistantMessages } from "@/lib/messageUtils"
 import type { RestoreExtras } from "@/hooks/useChatStream"
 import type { BackgroundTaskInfo, Message } from "@/types"
+import { syncPanelHistoryPreservingKeys } from "./panelMessageHelpers"
 import type { ContextActionState } from "../ContextActionStatus"
 
 interface UsePanelConnectionGuardsOptions {
@@ -13,9 +14,12 @@ interface UsePanelConnectionGuardsOptions {
   setResumedPendingPanel: Dispatch<SetStateAction<string | null>>
   panelSessionIdRef: MutableRefObject<string | null>
   isStreamingRef: MutableRefObject<boolean>
+  sendInProgressRef: MutableRefObject<boolean>
+  historySyncEpochRef: MutableRefObject<number>
+  bumpHistorySyncEpoch: () => number
   restore: (content: string, thinking: string, extras?: RestoreExtras) => void
   restoreIfBehind: (content: string, thinking: string, extras?: RestoreExtras) => void
-  syncBackgroundTasks: (tasks?: BackgroundTaskInfo[]) => void
+  syncBackgroundTasks: (tasks?: BackgroundTaskInfo[], autoWakeSuppressed?: boolean) => void
   hardReset: () => void
   setPanelMessages: Dispatch<SetStateAction<Message[]>>
   addPanelMessage: (msg: Message) => void
@@ -32,6 +36,9 @@ export function usePanelConnectionGuards({
   setResumedPendingPanel,
   panelSessionIdRef,
   isStreamingRef,
+  sendInProgressRef,
+  historySyncEpochRef,
+  bumpHistorySyncEpoch,
   restore,
   restoreIfBehind,
   syncBackgroundTasks,
@@ -55,7 +62,7 @@ export function usePanelConnectionGuards({
         .getPendingStream(sid)
         .then((result) => {
           if (panelSessionIdRef.current !== sid) return
-          syncBackgroundTasks(result?.runningBackgroundTasks)
+          syncBackgroundTasks(result?.runningBackgroundTasks, result?.autoWakeSuppressed)
           if (result?.hasPending) {
             const extras = {
               toolCalls: result.toolCalls,
@@ -72,11 +79,19 @@ export function usePanelConnectionGuards({
           } else if (isStreamingRef.current) {
             setResumedPendingPanel(null)
             hardReset()
+            const epoch = bumpHistorySyncEpoch()
             api
               .getSessionHistory(sid, undefined, { skipErrorToast: true })
               .then((r) => {
-                if (panelSessionIdRef.current !== sid || isStreamingRef.current) return
-                setPanelMessages(mergeAssistantMessages(r.messages || []))
+                if (
+                  panelSessionIdRef.current !== sid ||
+                  historySyncEpochRef.current !== epoch ||
+                  isStreamingRef.current ||
+                  sendInProgressRef.current
+                ) {
+                  return
+                }
+                setPanelMessages((prev) => syncPanelHistoryPreservingKeys(prev, r.messages || []))
               })
               .catch(() => {})
           }
@@ -92,6 +107,71 @@ export function usePanelConnectionGuards({
     hardReset,
     syncBackgroundTasks,
     isStreamingRef,
+    sendInProgressRef,
+    historySyncEpochRef,
+    bumpHistorySyncEpoch,
+    setPanelMessages,
+  ])
+
+  // Reconnect recovery for side panel (e.g. idle bg task finished while offline)
+  useEffect(() => {
+    let cancelled = false
+    const unsubscribe = ws.onConnection?.((connected, isReconnect) => {
+      const sid = panelSessionIdRef.current
+      if (!connected || !isReconnect || !sid) return
+      api
+        .getPendingStream(sid)
+        .then((result) => {
+          if (cancelled || panelSessionIdRef.current !== sid) return
+          syncBackgroundTasks(result?.runningBackgroundTasks, result?.autoWakeSuppressed)
+          if (result?.hasPending) {
+            const extras = {
+              toolCalls: result.toolCalls,
+              roundContents: result.roundContents,
+              currentRound: result.currentRound,
+              isAutoContinue: result.isAutoContinue,
+            }
+            if (isStreamingRef.current) {
+              restoreIfBehind(result.content || "", result.thinking || "", extras)
+            } else {
+              restore(result.content || "", result.thinking || "", extras)
+            }
+            setResumedPendingPanel(sid)
+          } else if (!isStreamingRef.current && !sendInProgressRef.current) {
+            const epoch = bumpHistorySyncEpoch()
+            api
+              .getSessionHistory(sid, undefined, { skipErrorToast: true })
+              .then((r) => {
+                if (
+                  cancelled ||
+                  panelSessionIdRef.current !== sid ||
+                  historySyncEpochRef.current !== epoch ||
+                  isStreamingRef.current ||
+                  sendInProgressRef.current
+                ) {
+                  return
+                }
+                setPanelMessages((prev) => syncPanelHistoryPreservingKeys(prev, r.messages || []))
+              })
+              .catch(() => {})
+          }
+        })
+        .catch(() => {})
+    })
+    return () => {
+      cancelled = true
+      void unsubscribe?.()
+    }
+  }, [
+    panelSessionIdRef,
+    restore,
+    restoreIfBehind,
+    syncBackgroundTasks,
+    setResumedPendingPanel,
+    isStreamingRef,
+    sendInProgressRef,
+    historySyncEpochRef,
+    bumpHistorySyncEpoch,
     setPanelMessages,
   ])
 
@@ -109,7 +189,7 @@ export function usePanelConnectionGuards({
       if (stopped) return
       api.getPendingStream(resumedPendingPanel).then((result) => {
         if (stopped || panelSessionIdRef.current !== resumedPendingPanel) return
-        syncBackgroundTasks(result?.runningBackgroundTasks)
+        syncBackgroundTasks(result?.runningBackgroundTasks, result?.autoWakeSuppressed)
         if (result?.hasPending) {
           const len =
             (result.content || "").length +
@@ -137,10 +217,18 @@ export function usePanelConnectionGuards({
         } else {
           setResumedPendingPanel(null)
           hardReset()
+          const epoch = bumpHistorySyncEpoch()
           api
             .getSessionHistory(resumedPendingPanel, undefined, { skipErrorToast: true })
             .then((r) => {
-              if (isStreamingRef.current) return
+              if (
+                panelSessionIdRef.current !== resumedPendingPanel ||
+                historySyncEpochRef.current !== epoch ||
+                isStreamingRef.current ||
+                sendInProgressRef.current
+              ) {
+                return
+              }
               setPanelMessages(mergeAssistantMessages(r.messages || []))
             })
             .catch(() => {})
@@ -166,6 +254,9 @@ export function usePanelConnectionGuards({
     syncBackgroundTasks,
     hardReset,
     isStreamingRef,
+    sendInProgressRef,
+    historySyncEpochRef,
+    bumpHistorySyncEpoch,
     setPanelMessages,
   ])
 

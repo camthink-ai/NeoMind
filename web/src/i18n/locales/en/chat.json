@@ -124,7 +124,10 @@
     "continueNow": "Continue",
     "continuePrompt": "Continue with the completed background task results",
     "completedOnlyTitle": "Background task {{ids}} finished",
-    "stoppedOnlyTitle": "Background task {{ids}} stopped"
+    "stoppedOnlyTitle": "Background task {{ids}} stopped",
+    "pendingConclusion": "Background task {{ids}} running — conclusion will update automatically on exit",
+    "runningAutoWakePaused": "Background task {{ids}} running (auto-resume paused)",
+    "stopDisconnected": "Connection lost — unable to stop background task"
   },
   "timeline": {
     "title": "Execution process",

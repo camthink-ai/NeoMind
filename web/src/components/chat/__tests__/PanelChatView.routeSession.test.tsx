@@ -26,6 +26,7 @@ vi.mock('@/lib/websocket', () => ({
     setSessionId: vi.fn(),
     stopTask: vi.fn(),
     onStateChange: () => () => {},
+    onConnection: () => () => {},
   },
 }))
 
@@ -45,6 +46,8 @@ vi.mock('@/hooks/useChatStream', () => ({
     currentRound: 0,
     isAutoContinuing: false,
     activeBackgroundTasks: [],
+    deferredBackgroundTaskIds: [],
+    bgAutoWakeSuppressed: false,
     beginTurn: vi.fn(),
     hardReset: vi.fn(),
     restore: vi.fn(),
@@ -53,6 +56,7 @@ vi.mock('@/hooks/useChatStream', () => ({
     dismissBulkDeleteConfirm: vi.fn(),
     stopBackgroundTask: vi.fn(),
     syncBackgroundTasks: vi.fn(),
+    clearDeferredBackgroundTasks: vi.fn(),
   }),
 }))
 
@@ -199,5 +203,33 @@ describe('PanelChatView dashboard route session continuity', () => {
     await waitFor(() => {
       expect(screen.queryByText('Delete all dashboards')).not.toBeInTheDocument()
     })
+  })
+
+  it('syncPanelHistoryPreservingKeys refuses stale Phase 1 overwrite of Phase 1+2', async () => {
+    const { syncPanelHistoryPreservingKeys } = await import('../panel/panelMessageHelpers')
+    const prevMergedState = [
+      { id: 'u1', role: 'user' as const, content: 'run', timestamp: 1000 },
+      {
+        id: 'local-a1',
+        role: 'assistant' as const,
+        content: 'Phase 1',
+        tool_calls: [{ id: 'tc1', name: 'shell', arguments: {}, result: { background: true }, round: 1 }],
+        generationMs: 500,
+        timestamp: 1001,
+      },
+      {
+        id: 'local-a2',
+        role: 'assistant' as const,
+        content: 'Phase 2 final',
+        tool_calls: [{ id: 'bg_t1', name: 'task', arguments: { action: 'status', task_id: 't1' }, result: { exit_code: 0 }, round: 1 }],
+        generationMs: 700,
+        timestamp: 1002,
+      },
+    ]
+    const stalePhase1History = prevMergedState.slice(0, 2)
+    const result = syncPanelHistoryPreservingKeys(prevMergedState, stalePhase1History)
+    expect(result).toHaveLength(2)
+    expect(result[1].content).toBe('Phase 2 final')
+    expect(result[1].tool_calls).toHaveLength(2)
   })
 })

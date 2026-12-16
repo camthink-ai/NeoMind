@@ -6,6 +6,7 @@ import { WelcomeArea } from "@/components/chat/WelcomeArea"
 import { ChatMessages } from "@/components/chat/ChatMessages"
 import { ChatScrollPill } from "@/components/chat/ChatScrollPill"
 import type {
+  BackgroundTaskInfo,
   ChatAttachment,
   ChatReference,
   Message,
@@ -47,6 +48,9 @@ interface ChatViewportContentProps {
   onAttachReference: (ref: ChatReference) => void
   onInspectAttachment?: (attachment: ChatAttachment) => void
   activeAttachmentId: string | null
+  activeBackgroundTasks?: BackgroundTaskInfo[]
+  bgAutoWakeSuppressed?: boolean
+  onStopBackgroundTask?: (taskId: string) => void
   showScrollPill: boolean
   onScrollToBottom: () => void
 }
@@ -93,6 +97,9 @@ export function ChatViewportContent({
   onAttachReference,
   onInspectAttachment,
   activeAttachmentId,
+  activeBackgroundTasks,
+  bgAutoWakeSuppressed,
+  onStopBackgroundTask,
   showScrollPill,
   onScrollToBottom,
 }: ChatViewportContentProps) {
@@ -203,6 +210,9 @@ export function ChatViewportContent({
               onAttachReference={onAttachReference}
               onInspectAttachment={onInspectAttachment}
               activeAttachmentId={activeAttachmentId}
+              activeBackgroundTasks={activeBackgroundTasks}
+              bgAutoWakeSuppressed={bgAutoWakeSuppressed}
+              onStopBackgroundTask={onStopBackgroundTask}
             />
           </div>
           <ChatScrollPill

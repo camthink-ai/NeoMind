@@ -37,6 +37,7 @@ interface UseChatActionsOptions {
   addMessage: (message: Message) => void
   hardReset: () => void
   dismissBulkDeleteConfirm: () => void
+  clearDeferredBackgroundTasks?: () => void
   composerDraftRef: MutableRefObject<ChatComposerDraftSnapshot>
   setInput: Dispatch<SetStateAction<string>>
   setChatReferences: Dispatch<SetStateAction<ChatReference[]>>
@@ -59,6 +60,7 @@ export function useChatActions({
   addMessage,
   hardReset,
   dismissBulkDeleteConfirm,
+  clearDeferredBackgroundTasks,
   composerDraftRef,
   setInput,
   setChatReferences,
@@ -130,6 +132,7 @@ export function useChatActions({
     if (!sessionId || isCompacting || isStreaming) return
     try {
       await api.clearSessionHistory(sessionId)
+      clearDeferredBackgroundTasks?.()
       clearMessages()
       setInspectedAttachment(null)
       setLastTokenUsage(null)
@@ -138,7 +141,7 @@ export function useChatActions({
     } catch {
       toast({ title: t("chat:context.clearFailed"), variant: "destructive" })
     }
-  }, [clearMessages, isCompacting, isStreaming, sessionId, setInspectedAttachment, setLastTokenUsage, t, toast])
+  }, [clearMessages, clearDeferredBackgroundTasks, isCompacting, isStreaming, sessionId, setInspectedAttachment, setLastTokenUsage, t, toast])
 
   const handleAttachReference = useCallback((ref: ChatReference) => {
     const cur = composerDraftRef.current

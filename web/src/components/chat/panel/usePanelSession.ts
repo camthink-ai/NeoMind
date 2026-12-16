@@ -35,6 +35,7 @@ import {
 import type { ContextActionState } from "../ContextActionStatus"
 import {
   EMPTY_PANEL_COMPOSER,
+  PANEL_UNBOUND,
   matchSkills,
   parkPanelDraft,
   type PanelComposerState,
@@ -45,6 +46,7 @@ interface UsePanelSessionOptions {
   loadBackends: () => void
   panelSessionIdRef: MutableRefObject<string | null>
   filterSessionIdRef: MutableRefObject<string>
+  bindFilterSession?: (sid: string) => void
   panelDraftSessionRef: MutableRefObject<string | null>
   suppressPanelDraftSyncRef: MutableRefObject<boolean>
   panelComposerRef: MutableRefObject<PanelComposerState>
@@ -75,13 +77,16 @@ interface UsePanelSessionOptions {
   setContextAction: Dispatch<SetStateAction<ContextActionState | null>>
   setContextTokens: Dispatch<SetStateAction<ContextTokenUsage | null>>
   setResumedPendingPanel: Dispatch<SetStateAction<string | null>>
-  syncBackgroundTasks: (tasks?: BackgroundTaskInfo[]) => void
+  syncBackgroundTasks: (tasks?: BackgroundTaskInfo[], autoWakeSuppressed?: boolean) => void
+  clearDeferredBackgroundTasks?: () => void
+  bumpHistorySyncEpoch?: () => number
 }
 
 export function usePanelSession({
   loadBackends,
   panelSessionIdRef,
   filterSessionIdRef,
+  bindFilterSession,
   panelDraftSessionRef,
   suppressPanelDraftSyncRef,
   panelComposerRef,
@@ -113,6 +118,8 @@ export function usePanelSession({
   setContextTokens,
   setResumedPendingPanel,
   syncBackgroundTasks,
+  clearDeferredBackgroundTasks,
+  bumpHistorySyncEpoch,
 }: UsePanelSessionOptions) {
   const { i18n } = useTranslation(["chat", "common"])
   const location = useLocation()
@@ -160,7 +167,11 @@ export function usePanelSession({
         panelSessionIdRef.current = result.sessionId
         panelDraftSessionRef.current = result.sessionId
         setContextTokens(null)
-        filterSessionIdRef.current = result.sessionId
+        if (bindFilterSession) {
+          bindFilterSession(result.sessionId)
+        } else {
+          filterSessionIdRef.current = result.sessionId
+        }
         writeStoredPanelSession(currentPageKeyRef.current, result.sessionId, profileFingerprint(baseAssistant))
         ws.setSessionId(result.sessionId)
         isPinnedRef.current = true
@@ -177,6 +188,7 @@ export function usePanelSession({
     assistant,
     baseAssistant,
     filterSessionIdRef,
+    bindFilterSession,
     isPinnedRef,
     panelDraftSessionRef,
     panelSessionIdRef,
@@ -193,6 +205,7 @@ export function usePanelSession({
     cancelPendingReuse,
     panelSessionIdRef,
     filterSessionIdRef,
+    bindFilterSession,
     panelDraftSessionRef,
     suppressPanelDraftSyncRef,
     panelComposerRef,
@@ -212,6 +225,8 @@ export function usePanelSession({
     setIsHistoryLoading,
     setResumedPendingPanel,
     syncBackgroundTasks,
+    clearDeferredBackgroundTasks,
+    bumpHistorySyncEpoch,
   })
   initDepsRef.current = {
     loadBackends,
@@ -221,6 +236,7 @@ export function usePanelSession({
     cancelPendingReuse,
     panelSessionIdRef,
     filterSessionIdRef,
+    bindFilterSession,
     panelDraftSessionRef,
     suppressPanelDraftSyncRef,
     panelComposerRef,
@@ -240,18 +256,27 @@ export function usePanelSession({
     setIsHistoryLoading,
     setResumedPendingPanel,
     syncBackgroundTasks,
+    clearDeferredBackgroundTasks,
+    bumpHistorySyncEpoch,
   }
 
   useEffect(() => {
     const d = initDepsRef.current
+    d.bumpHistorySyncEpoch?.()
     d.loadBackends()
     currentPageKeyRef.current = pageKey
     matchedSkillIdsRef.current = []
 
     parkPanelDraft(d.panelDraftSessionRef.current, d.panelComposerRef.current)
 
+    const persistedId = readStoredPanelSession(pageKey, sessionFingerprint)
     d.panelSessionIdRef.current = null
     d.panelDraftSessionRef.current = null
+    if (d.bindFilterSession) {
+      d.bindFilterSession(persistedId ?? PANEL_UNBOUND)
+    } else {
+      d.filterSessionIdRef.current = persistedId ?? PANEL_UNBOUND
+    }
     d.suppressPanelDraftSyncRef.current = true
     d.panelComposerRef.current = { ...EMPTY_PANEL_COMPOSER }
     d.setContextTokens(null)
@@ -271,9 +296,10 @@ export function usePanelSession({
     d.setIsHistoryLoading(true)
     d.setResumedPendingPanel(null)
     d.hardReset()
+    d.syncBackgroundTasks([])
+    d.clearDeferredBackgroundTasks?.()
 
     let initCancelled = false
-    const persistedId = readStoredPanelSession(pageKey, sessionFingerprint)
     d.panelDraftSessionRef.current = persistedId ?? null
     if (persistedId) {
       const cur = d.panelComposerRef.current
@@ -298,14 +324,18 @@ export function usePanelSession({
         d.panelSessionIdRef.current = persistedId
         d.panelDraftSessionRef.current = persistedId
         d.setContextTokens(null)
-        d.filterSessionIdRef.current = persistedId
+        if (d.bindFilterSession) {
+          d.bindFilterSession(persistedId)
+        } else {
+          d.filterSessionIdRef.current = persistedId
+        }
         ws.setSessionId(persistedId)
         const merged = mergeAssistantMessages(result.messages || [])
         d.setPanelMessages(merged)
         d.setIsHistoryLoading(false)
         api.getPendingStream(persistedId).then((p) => {
           if (initCancelled) return
-          d.syncBackgroundTasks(p?.runningBackgroundTasks)
+          d.syncBackgroundTasks(p?.runningBackgroundTasks, p?.autoWakeSuppressed)
           if (p?.hasPending) {
             d.restore(p.content || "", p.thinking || "", {
               toolCalls: p.toolCalls,
@@ -326,6 +356,13 @@ export function usePanelSession({
         if (initCancelled) return
         localStorage.removeItem(panelSessionKey(pageKey))
         d.panelDraftSessionRef.current = null
+        if (d.bindFilterSession) {
+          d.bindFilterSession(PANEL_UNBOUND)
+        } else {
+          d.filterSessionIdRef.current = PANEL_UNBOUND
+        }
+        d.syncBackgroundTasks([])
+        d.clearDeferredBackgroundTasks?.()
         d.setIsHistoryLoading(false)
       })
     } else {

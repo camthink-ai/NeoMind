@@ -20,6 +20,7 @@ import {
   ChevronDown,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { isBackgroundResultToolCall } from "@/lib/assistantTurnSegments"
 import { formatElapsedMs } from "@/lib/utils/format"
 import type { ToolCall } from "@/types"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -109,8 +110,16 @@ function computeTimelineDurationMs(toolCalls: ToolCall[]): number {
     let minStart = Infinity
     let maxEnd = 0
     for (const c of withIntervals) {
-      minStart = Math.min(minStart, c.startedAt)
-      maxEnd = Math.max(maxEnd, c.startedAt + c.durationMs)
+      if (isBackgroundResultToolCall(c)) {
+        // Synthetic `bg_*` completion calls record `startedAt` at exit time
+        // (not launch time), so adding `durationMs` again would double span.
+        const start = Math.max(0, c.startedAt - c.durationMs)
+        minStart = Math.min(minStart, start)
+        maxEnd = Math.max(maxEnd, c.startedAt)
+      } else {
+        minStart = Math.min(minStart, c.startedAt)
+        maxEnd = Math.max(maxEnd, c.startedAt + c.durationMs)
+      }
     }
     const wall = maxEnd - minStart
     if (wall > 0) return wall
@@ -146,10 +155,12 @@ export function TurnTimeline({
   if (rounds.length === 0) return null
 
   const totalTools = toolCalls.length
+  const toolRoundsCount = rounds.filter(g => g.calls.length > 0).length
+  const displayRoundsCount = toolRoundsCount > 0 ? toolRoundsCount : rounds.length
   const hasError = toolCalls.some(isToolError)
   const activeRound = isStreaming ? (currentRound ?? 1) : undefined
   const counts = [
-    t("chat:toolCall.roundsCount", { count: rounds.length }),
+    t("chat:toolCall.roundsCount", { count: displayRoundsCount }),
     ...(totalTools > 0 ? [t("chat:toolCall.callsCount", { count: totalTools })] : []),
   ].join(" · ")
   const durationMs = computeTimelineDurationMs(toolCalls)
@@ -158,13 +169,7 @@ export function TurnTimeline({
     !isStreaming &&
     !finalContent?.trim() &&
     totalTools > 0 &&
-    toolCalls.every((tc) => {
-      const args = tc.arguments as Record<string, unknown> | undefined
-      return (
-        (typeof tc.id === "string" && tc.id.startsWith("bg_")) ||
-        args?.task_action === "result"
-      )
-    })
+    toolCalls.every(isBackgroundResultToolCall)
 
   const bgSummaryLabel = (() => {
     if (!isBgResultOnly) return null
@@ -252,8 +257,16 @@ export function TurnTimeline({
                   inline
                   defaultExpanded={false}
                   startedAt={streamStartedAt}
-                  // Shimmer on the thinking row itself while this round has no tools or output yet.
-                  isStreaming={isActive && group.calls.length === 0 && !group.content?.trim() && !finalContent?.trim()}
+                  // Shimmer on the thinking row itself while this round has no active tool calls or output yet.
+                  isStreaming={
+                    isActive &&
+                    (group.calls.length === 0 ||
+                      group.calls.every(
+                        (c) => isBackgroundResultToolCall(c) && c.result != null
+                      )) &&
+                    !group.content?.trim() &&
+                    !finalContent?.trim()
+                  }
                 />
               )
             }

@@ -8,6 +8,17 @@
 import type { Message, ToolCall } from "@/types"
 import { normalizeTimestampMs } from "@/lib/utils/format"
 import { normalizeContentNodes } from "@/lib/chat/contentProtocol"
+import {
+  combineFoldedSegments,
+  dedupeContentConcat,
+  foldSingleSegment,
+  hasTerminalMetadata,
+  isBackgroundResultToolCall,
+  splitAssistantSegments,
+  startsWithBackgroundResult,
+} from "@/lib/assistantTurnSegments"
+
+export { dedupeContentConcat }
 
 /**
  * Normalize a history batch to the store's canonical ms timestamps.
@@ -29,48 +40,10 @@ function normalizeTimestamps(messages: Message[]): Message[] {
 }
 
 /**
- * Combine two content strings without duplicating when backend sent the same content twice.
- */
-export function dedupeContentConcat(a: string, b: string): string {
-  const x = (a || '').trim()
-  const y = (b || '').trim()
-  if (!y) return a || ''
-  if (!x) return b || ''
-  if (x === y) return a
-  if (x.endsWith(y)) return a
-  if (y.startsWith(x)) return b
-  if (x.includes(y)) return a
-  return `${(a || '').trimEnd()}\n\n${(b || '').trimStart()}`
-}
-
-function isBackgroundResultToolCall(tc: ToolCall): boolean {
-  const args = tc.arguments as Record<string, unknown> | undefined
-  return (
-    (typeof tc.id === "string" && tc.id.startsWith("bg_")) ||
-    args?.task_action === "result"
-  )
-}
-
-function startsWithBackgroundResult(msg: Message): boolean {
-  return (
-    msg.role === "assistant" &&
-    Array.isArray(msg.tool_calls) &&
-    msg.tool_calls.length > 0 &&
-    isBackgroundResultToolCall(msg.tool_calls[0])
-  )
-}
-
-function hasTerminalMetadata(msg: Message): boolean {
-  const raw = msg as Message & { goal_status?: unknown; end_reason?: unknown }
-  return Boolean(msg.goalStatus || msg.endReason || raw.goal_status || raw.end_reason)
-}
-
-/**
  * Merge fragmented assistant messages for display.
  *
- * Same logic as sessionSlice.mergeAssistantMessages:
- * Reconstruct ONE message per user turn, combining all tool calls across rounds,
- * building round_contents, and using the final content as message content.
+ * Reconstructs ONE unified assistant message per user turn across all tool
+ * rounds AND any idle auto-continuations that resumed the same user turn.
  */
 export function mergeMessagesForDisplay(rawMessages: Message[]): Message[] {
   const messages = normalizeTimestamps(rawMessages)
@@ -92,150 +65,31 @@ export function mergeMessagesForDisplay(rawMessages: Message[]): Message[] {
       continue
     }
 
-    // Collect all assistant messages in this turn
+    // Collect all consecutive assistant messages belonging to the same logical turn.
+    // Do NOT absorb a standalone non-tool assistant message (e.g. cancelled/error
+    // notice or separate follow-up) after a message that already ended.
     const turnMessages: Message[] = [msg]
-    let turnHasCompletedReply =
-      !(msg.tool_calls && msg.tool_calls.length > 0) && !!(msg.content && msg.content.trim())
-    let turnHasAssembledToolReply =
-      !!(msg.tool_calls && msg.tool_calls.length > 0) && !!(msg.content && msg.content.trim())
-    let turnHasTerminalStatus = hasTerminalMetadata(msg)
     let j = i + 1
     while (j < messages.length) {
       const nextMsg = messages[j]
       if (nextMsg.role === "tool") { j++; continue }
       if (nextMsg.role !== "assistant") break
-      // An auto-continuation starts with a synthetic background-result batch AFTER
-      // the prior turn already finished (persisted trailing reply, live-assembled
-      // tool+reply bubble starting round 1, or terminal goalStatus/endReason).
-      // Mid-turn Path C injections have round >= 2 without a finished prior turn.
-      if (startsWithBackgroundResult(nextMsg)) {
-        const nextFirstRound = nextMsg.tool_calls![0]?.round ?? 1
-        if (
-          turnHasCompletedReply ||
-          turnHasTerminalStatus ||
-          (turnHasAssembledToolReply && nextFirstRound === 1)
-        ) {
-          break
-        }
+      const prevAssistant = turnMessages[turnMessages.length - 1]
+      const nextIsStandaloneNoTool =
+        !(nextMsg.tool_calls && nextMsg.tool_calls.length > 0) &&
+        !startsWithBackgroundResult(nextMsg)
+      if (nextIsStandaloneNoTool && hasTerminalMetadata(prevAssistant)) {
+        break
       }
       turnMessages.push(nextMsg)
-      if (
-        !(nextMsg.tool_calls && nextMsg.tool_calls.length > 0) &&
-        !!(nextMsg.content && nextMsg.content.trim())
-      ) {
-        turnHasCompletedReply = true
-      }
-      if (
-        !!(nextMsg.tool_calls && nextMsg.tool_calls.length > 0) &&
-        !!(nextMsg.content && nextMsg.content.trim())
-      ) {
-        turnHasAssembledToolReply = true
-      }
-      if (hasTerminalMetadata(nextMsg)) {
-        turnHasTerminalStatus = true
-      }
       j++
     }
 
-    const merged: Message = { ...msg, content: '' }
-    let allToolCalls: ToolCall[] = []
-    let roundContents: Record<number, string> = {}
-    let roundThinking: Record<number, string> = {}
-    let systemNotes: string[] = []
-    const attachmentMap = new Map<string, NonNullable<Message['attachments']>[number]>()
-    let roundCounter = 1
-    let finalContent = ''
-    let thinking: string | undefined
-    // Prefer the last fragment that carries system-judged goal status.
-    let goalStatus: Message['goalStatus']
-    let endReason: Message['endReason']
+    const foldedSegments = splitAssistantSegments(turnMessages).map(foldSingleSegment)
+    const unified = combineFoldedSegments(foldedSegments)
 
-    // Detect backend storage pattern
-    const hasTrailingContentMsg = turnMessages.some(m =>
-      !(m.tool_calls && m.tool_calls.length > 0) && !!(m.content && m.content.trim())
-    )
-
-    let lastToolCallMsgIndex = -1
-    for (let k = turnMessages.length - 1; k >= 0; k--) {
-      if (turnMessages[k].tool_calls && turnMessages[k].tool_calls!.length > 0) {
-        lastToolCallMsgIndex = k
-        break
-      }
-    }
-
-    for (let k = 0; k < turnMessages.length; k++) {
-      const cur = turnMessages[k]
-      const hasTools = !!(cur.tool_calls && cur.tool_calls.length > 0)
-      const hasContent = !!(cur.content && cur.content.trim())
-
-      if (cur.thinking) {
-        // Accumulate thinking across all messages in this turn (interleaved thinking pattern)
-        thinking = thinking ? thinking + '\n' + cur.thinking : cur.thinking
-      }
-      if (cur.round_contents) {
-        roundContents = { ...roundContents, ...cur.round_contents }
-      }
-      if (cur.round_thinking) {
-        roundThinking = { ...roundThinking, ...cur.round_thinking }
-      }
-      {
-        const raw = cur as Message & {
-          system_notes?: string[]
-          goal_status?: Message['goalStatus']
-          end_reason?: Message['endReason']
-        }
-        if (cur.goalStatus || raw.goal_status) {
-          goalStatus = cur.goalStatus ?? raw.goal_status
-        }
-        if (cur.endReason || raw.end_reason) {
-          endReason = cur.endReason ?? raw.end_reason
-        }
-        // Raw API messages carry the backend's snake_case field (Message's
-        // other history fields keep snake_case; systemNotes is the camelCase
-        // UI field).
-        if (raw.system_notes) {
-          systemNotes = [...systemNotes, ...raw.system_notes]
-        }
-        if (Array.isArray(cur.attachments)) {
-          for (const att of cur.attachments) {
-            if (att && typeof att === 'object' && typeof att.id === 'string') {
-              attachmentMap.set(att.id, att)
-            }
-          }
-        }
-      }
-
-      if (hasTools) {
-        const roundNum = cur.tool_calls![0]?.round ?? roundCounter
-        allToolCalls = [...allToolCalls, ...cur.tool_calls!.map(tc => ({ ...tc, round: tc.round ?? roundNum }))]
-        roundCounter = roundNum + 1
-
-        if (hasContent) {
-          if (hasTrailingContentMsg) {
-            roundContents[roundNum] = cur.content!
-          } else if (k === lastToolCallMsgIndex) {
-            finalContent = cur.content!
-          } else {
-            roundContents[roundNum] = cur.content!
-          }
-        }
-      } else if (hasContent) {
-        finalContent = dedupeContentConcat(finalContent, cur.content!)
-      }
-    }
-
-    merged.content = finalContent
-    merged.thinking = thinking || undefined
-    merged.tool_calls = allToolCalls.length > 0 ? allToolCalls : undefined
-    merged.round_contents = Object.keys(roundContents).length > 0 ? roundContents : undefined
-    merged.round_thinking = Object.keys(roundThinking).length > 0 ? roundThinking : undefined
-    merged.systemNotes = systemNotes.length > 0 ? systemNotes : undefined
-    merged.goalStatus = goalStatus
-    merged.endReason = endReason
-    merged.attachments = attachmentMap.size > 0 ? [...attachmentMap.values()] : undefined
-
-    if (merged.content || merged.thinking || merged.tool_calls || merged.attachments) {
-      result.push(merged)
+    if (unified.content || unified.thinking || unified.tool_calls || unified.attachments) {
+      result.push(unified)
     }
 
     i = j - 1
@@ -266,6 +120,79 @@ export function dropInFlightTurn(messages: Message[]): Message[] {
 }
 
 /**
+ * Strip only an in-flight trailing `bg_*` auto-continuation segment from raw
+ * (or multi-message) history while keeping all completed phases of the turn
+ * intact so they stay rendered in the single unified assistant bubble.
+ */
+export function stripInFlightAutoContinueRaw(
+  rawMessages: Message[],
+  streamingToolCalls?: ToolCall[],
+): Message[] {
+  if (rawMessages.length === 0) return rawMessages
+
+  let lastNonAssistant = -1
+  for (let i = rawMessages.length - 1; i >= 0; i--) {
+    const r = rawMessages[i].role
+    if (r !== "assistant" && r !== "tool") {
+      lastNonAssistant = i
+      break
+    }
+  }
+
+  const prefix = rawMessages.slice(0, lastNonAssistant + 1)
+  const tail = rawMessages.slice(lastNonAssistant + 1)
+  const assistantOnly = tail.filter((m) => m.role === "assistant")
+  if (assistantOnly.length === 0) return rawMessages
+
+  const segments = splitAssistantSegments(assistantOnly)
+  const lastSeg = segments[segments.length - 1]
+  if (!startsWithBackgroundResult(lastSeg[0])) {
+    return rawMessages
+  }
+
+  const streamingIds = new Set(
+    (streamingToolCalls ?? [])
+      .map((tc) => tc.id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0),
+  )
+  const overlapsStreaming =
+    streamingIds.size > 0 &&
+    lastSeg.some((m) => (m.tool_calls ?? []).some((tc) => Boolean(tc.id) && streamingIds.has(tc.id!)))
+
+  const foldedLast = foldSingleSegment(lastSeg)
+  const isUnfinishedLast =
+    !foldedLast.hasTerminalStatus && !foldedLast.finalContent.trim()
+
+  const firstSegMsg = lastSeg[0]
+  const firstBgRound = firstSegMsg.tool_calls?.[0]?.round ?? 1
+  const hasPriorBridgeBeforeBg = Object.entries(firstSegMsg.round_contents ?? {}).some(([k, v]) => {
+    const r = Number(k)
+    return Number.isFinite(r) && r < firstBgRound && Boolean(v?.trim())
+  })
+  const hasNonToolPriorContent =
+    firstBgRound === 1 &&
+    !hasTerminalMetadata(firstSegMsg) &&
+    Boolean(firstSegMsg.content?.trim()) &&
+    overlapsStreaming
+  const carriesPriorNonBgContent =
+    lastSeg.length === 1 && (hasPriorBridgeBeforeBg || hasNonToolPriorContent)
+
+  const lastSegBgIds = lastSeg
+    .flatMap((m) => m.tool_calls ?? [])
+    .filter(isBackgroundResultToolCall)
+    .map((tc) => tc.id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0)
+  const hasDisjointStreamingBgIds =
+    streamingIds.size > 0 && lastSegBgIds.length > 0 && !overlapsStreaming
+
+  if (!carriesPriorNonBgContent && (overlapsStreaming || (isUnfinishedLast && !hasDisjointStreamingBgIds))) {
+    const keptAssistantMsgs = segments.slice(0, -1).flat()
+    return [...prefix, ...keptAssistantMsgs]
+  }
+  return rawMessages
+}
+
+/**
  * During an idle auto-continuation, preserve the completed assistant reply that
  * preceded it and drop only the in-flight background-continuation fragment
  * (if already recorded in live backend history before its final reply lands).
@@ -274,26 +201,197 @@ export function dropInFlightAutoContinue(
   messages: Message[],
   streamingToolCalls?: ToolCall[],
 ): Message[] {
-  if (messages.length === 0) return messages
-  const last = messages[messages.length - 1]
-  if (!startsWithBackgroundResult(last)) return messages
+  return stripInFlightAutoContinueRaw(messages, streamingToolCalls)
+}
 
+/**
+ * Combine an already-completed prior assistant phase (possibly spanning
+ * multiple previous phases) with the currently streaming auto-continuation
+ * bubble into ONE unified assistant Message with monotonic round indices and
+ * the original React `id`. Also handles the reconnect edge case where the
+ * store's pre-merged turn already absorbed an in-flight `bg_*` suffix from
+ * live `/history`.
+ */
+export function mergePriorTurnWithStreaming(
+  priorTurn: Message,
+  streamingMsg: Message,
+  streamingCurrentRound: number,
+): { message: Message; activeRound: number } {
   const streamingIds = new Set(
-    (streamingToolCalls ?? [])
-      .map(tc => tc.id)
+    (streamingMsg.tool_calls ?? [])
+      .map((tc) => tc.id)
       .filter((id): id is string => typeof id === "string" && id.length > 0),
   )
-  const overlapsStreaming =
-    streamingIds.size > 0 &&
-    last.tool_calls!.some(tc => Boolean(tc.id) && streamingIds.has(tc.id!))
+
+  let priorTools = [...(priorTurn.tool_calls ?? [])]
+  let priorRoundContents: Record<number, string> = { ...(priorTurn.round_contents ?? {}) }
+  let priorRoundThinking: Record<number, string> = { ...(priorTurn.round_thinking ?? {}) }
+  const priorHadRoundThinking = Object.keys(priorRoundThinking).length > 0
+  let priorBridgeContent = priorTurn.content || ""
+  let didTrimTail = false
+
+  // If `sessionSlice` pre-merged live `/history` while auto-continue was in flight,
+  // `priorTurn` already contains the incoming `bg_*` segment at `round >= cutRound`.
+  // Trim that overlapping tail so `streamingMsg` stays the single live owner.
+  if (priorTools.length > 0) {
+    let cutIdx = -1
+    if (streamingIds.size > 0) {
+      cutIdx = priorTools.findIndex((tc) => Boolean(tc.id) && streamingIds.has(tc.id!))
+    } else if (!hasTerminalMetadata(priorTurn)) {
+      for (let idx = priorTools.length - 1; idx >= 0; idx--) {
+        if (isBackgroundResultToolCall(priorTools[idx])) {
+          const candRound = priorTools[idx].round ?? 1
+          const hasTrailingToolsAfterCand = priorTools.slice(idx + 1).some((tc) => (tc.round ?? 1) > candRound)
+          const hasBridgeDirectlyBeforeCand =
+            Boolean(priorRoundContents[candRound - 1]?.trim()) &&
+            !priorTools.some((tc) => (tc.round ?? 1) === candRound - 1)
+          const candAlreadyProducedReply =
+            hasBridgeDirectlyBeforeCand && Boolean(priorTurn.content?.trim())
+          if (!hasTrailingToolsAfterCand && !priorRoundContents[candRound]?.trim() && !candAlreadyProducedReply) {
+            cutIdx = idx
+          }
+          break
+        }
+      }
+    }
+
+    if (cutIdx !== -1) {
+      didTrimTail = true
+      const cutRound = priorTools[cutIdx].round ?? 1
+      const hadToolsStrictlyAfterCut = priorTools.some((tc) => (tc.round ?? 1) > cutRound)
+      priorTools = priorTools.filter((tc) => (tc.round ?? 1) < cutRound)
+      const trimmedContents: Record<number, string> = {}
+      for (const [k, text] of Object.entries(priorRoundContents)) {
+        const r = Number(k)
+        if (Number.isFinite(r) && r < cutRound) trimmedContents[r] = text
+      }
+      const trimmedThinking: Record<number, string> = {}
+      for (const [k, text] of Object.entries(priorRoundThinking)) {
+        const r = Number(k)
+        if (Number.isFinite(r) && r < cutRound) trimmedThinking[r] = text
+      }
+      const hadBridgeBeforeCut =
+        Boolean(trimmedContents[cutRound - 1]?.trim()) &&
+        !priorTools.some((tc) => (tc.round ?? 1) === cutRound - 1)
+      const cleanedBridge = cleanToolCallJson(priorBridgeContent).trim()
+      const cleanedStreamContent = cleanToolCallJson(streamingMsg.content || "").trim()
+      const streamRoundTextDup =
+        Boolean(cleanedBridge) &&
+        (cleanedBridge === cleanedStreamContent ||
+          (cleanedStreamContent.length > 0 &&
+            (cleanedBridge.startsWith(cleanedStreamContent) ||
+              cleanedStreamContent.startsWith(cleanedBridge))) ||
+          Object.values(streamingMsg.round_contents ?? {}).some((v) => {
+            const cv = cleanToolCallJson(v).trim()
+            return (
+              cv === cleanedBridge ||
+              (cv.length > 0 && (cleanedBridge.startsWith(cv) || cv.startsWith(cleanedBridge)))
+            )
+          }))
+      if (hadBridgeBeforeCut || streamRoundTextDup || hadToolsStrictlyAfterCut) {
+        priorBridgeContent = ""
+      }
+      priorRoundContents = trimmedContents
+      priorRoundThinking = trimmedThinking
+    }
+  }
+
+  let priorMaxRound = 0
+  for (const tc of priorTools) {
+    priorMaxRound = Math.max(priorMaxRound, tc.round ?? 1)
+  }
+  for (const k of Object.keys(priorRoundContents)) {
+    const r = Number(k)
+    if (Number.isFinite(r)) priorMaxRound = Math.max(priorMaxRound, r)
+  }
+  for (const k of Object.keys(priorRoundThinking)) {
+    const r = Number(k)
+    if (Number.isFinite(r)) priorMaxRound = Math.max(priorMaxRound, r)
+  }
 
   if (
-    overlapsStreaming ||
-    (!last.goalStatus && !last.endReason && !(last.content && last.content.trim()))
+    !priorHadRoundThinking &&
+    priorTurn.thinking?.trim() &&
+    Object.keys(priorRoundThinking).length === 0
   ) {
-    return messages.slice(0, -1)
+    const priorFirstRound =
+      priorTools.length > 0 ? Math.min(...priorTools.map((tc) => tc.round ?? 1)) : 1
+    priorRoundThinking[priorFirstRound] = priorTurn.thinking
+    priorMaxRound = Math.max(priorMaxRound, priorFirstRound)
   }
-  return messages
+
+  let offset = priorMaxRound
+  const combinedRoundContents: Record<number, string> = { ...priorRoundContents }
+  const streamingHasTools = (streamingMsg.tool_calls?.length ?? 0) > 0
+  const willHaveAnyTools = priorTools.length > 0 || streamingHasTools
+  let visibleFallbackContent = streamingMsg.content
+  if (priorBridgeContent.trim()) {
+    if (willHaveAnyTools) {
+      offset += 1
+      combinedRoundContents[offset] = priorBridgeContent
+    } else if (!streamingMsg.content.trim()) {
+      visibleFallbackContent = priorBridgeContent
+    } else {
+      visibleFallbackContent = dedupeContentConcat(priorBridgeContent, streamingMsg.content)
+    }
+  }
+
+  const combinedRoundThinking: Record<number, string> = { ...priorRoundThinking }
+  const streamingRoundThinkingEntries = Object.entries(streamingMsg.round_thinking ?? {})
+  for (const [k, text] of streamingRoundThinkingEntries) {
+    const r = Number(k)
+    if (Number.isFinite(r)) {
+      combinedRoundThinking[offset + r] = text
+    }
+  }
+  if (streamingMsg.thinking?.trim() && streamingRoundThinkingEntries.length === 0) {
+    const streamFirstRound = streamingHasTools
+      ? Math.min(...streamingMsg.tool_calls!.map((tc) => tc.round ?? 1))
+      : 1
+    combinedRoundThinking[offset + streamFirstRound] = streamingMsg.thinking
+  }
+
+  for (const [k, text] of Object.entries(streamingMsg.round_contents ?? {})) {
+    const r = Number(k)
+    if (Number.isFinite(r)) {
+      combinedRoundContents[offset + r] = text
+    }
+  }
+
+  const shiftedStreamingTools = (streamingMsg.tool_calls ?? []).map((tc) => ({
+    ...tc,
+    round: offset + (tc.round ?? 1),
+  }))
+  const combinedTools = [...priorTools, ...shiftedStreamingTools]
+
+  const effectivePriorThinking = didTrimTail
+    ? Object.entries(priorRoundThinking)
+        .sort(([a], [b]) => Number(a) - Number(b))
+        .map(([, v]) => v)
+        .join("\n")
+    : priorTurn.thinking
+  const combinedThinking =
+    [effectivePriorThinking, streamingMsg.thinking]
+      .filter((t) => Boolean(t?.trim()))
+      .join("\n") || undefined
+
+  return {
+    message: {
+      ...streamingMsg,
+      id: priorTurn.id,
+      content: visibleFallbackContent,
+      thinking: combinedThinking,
+      tool_calls: combinedTools.length > 0 ? combinedTools : undefined,
+      round_contents:
+        Object.keys(combinedRoundContents).length > 0 ? combinedRoundContents : undefined,
+      round_thinking:
+        Object.keys(combinedRoundThinking).length > 0 ? combinedRoundThinking : undefined,
+      systemNotes: priorTurn.systemNotes,
+      attachments: priorTurn.attachments,
+      timestamp: streamingMsg.timestamp,
+    },
+    activeRound: offset + streamingCurrentRound,
+  }
 }
 
 /**

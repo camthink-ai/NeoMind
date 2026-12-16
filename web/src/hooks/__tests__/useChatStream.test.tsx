@@ -999,13 +999,67 @@ describe('useChatStream', () => {
     })
     expect(latest.activeBackgroundTasks).toHaveLength(1)
 
-    // Sentinel sessionId (__welcome_detached__) must not be passed to ws.stopTask
+    // Sentinel sessionId (__welcome_detached__ and \u0000__panel_unbound__) must not be passed to ws.stopTask
+    mockStopTask.mockReturnValue(true)
     mockStopTask.mockClear()
     rerender(<Harness sessionId="__welcome_detached__" onEnd={onEnd} />)
     act(() => {
       latest.stopBackgroundTask('t9')
     })
     expect(mockStopTask).toHaveBeenCalledWith('t9', undefined)
+
+    mockStopTask.mockClear()
+    rerender(<Harness sessionId={'\u0000__panel_unbound__'} onEnd={onEnd} />)
+    act(() => {
+      latest.stopBackgroundTask('t10')
+    })
+    expect(mockStopTask).toHaveBeenCalledWith('t10', undefined)
+  })
+
+  it('preserves streaming state across sentinel-to-real session bind during first send', async () => {
+    const onEnd = vi.fn()
+    const { rerender } = render(<Harness sessionId={'\u0000__panel_unbound__'} onEnd={onEnd} />)
+
+    act(() => {
+      latest.beginTurn('msg-1', 'new-sess-1')
+    })
+    expect(latest.isStreaming).toBe(true)
+
+    // Prop catches up asynchronously to real sessionId after React commit.
+    rerender(<Harness sessionId="new-sess-1" onEnd={onEnd} />)
+    expect(latest.isStreaming).toBe(true)
+
+    await act(async () => {
+      emit({ type: 'Content', sessionId: 'new-sess-1', content: 'Hello world' })
+      await nextFrame()
+    })
+    expect(latest.streamingContent).toBe('Hello world')
+
+    act(() => {
+      emit({ type: 'end', sessionId: 'new-sess-1' })
+    })
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(Boolean(onEnd.mock.calls[0][0].interrupted)).toBe(false)
+    expect(onEnd.mock.calls[0][0].content).toBe('Hello world')
+  })
+
+  it('tracks bgAutoWakeSuppressed across cancelled, syncBackgroundTasks, and auto_continue_start', () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+    expect(latest.bgAutoWakeSuppressed).toBe(false)
+
+    act(() => {
+      latest.syncBackgroundTasks(
+        [{ id: 't1', sessionId: 's1', command: 'sleep 10', status: 'running', startedAtMs: 1, elapsedMs: 100 }],
+        false,
+      )
+      emit({ type: 'cancelled', sessionId: 's1', autoWakeSuppressed: true })
+    })
+    expect(latest.bgAutoWakeSuppressed).toBe(true)
+
+    act(() => {
+      emit({ type: 'auto_continue_start', sessionId: 's1', taskIds: ['t1'] })
+    })
+    expect(latest.bgAutoWakeSuppressed).toBe(false)
   })
 
   it('invokes onStreamResync when stream_resync arrives', () => {

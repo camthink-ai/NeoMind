@@ -3,7 +3,7 @@
 /// layout (thinking / tool process / final answer), the streaming synthetic
 /// message, and the load-earlier pagination affordance.
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { ChatMessages } from '../ChatMessages'
 import {
   isDefaultGoalStatusNoise,
@@ -410,5 +410,120 @@ describe('ChatMessages', () => {
     const chip = document.querySelector('.nm-mention[data-id="d1"]')
     expect(chip).toBeTruthy()
     expect(chip!.textContent).toContain('摄像头')
+  })
+
+  it('merges live auto-continuation into a single assistant bubble with one timeline and one timestamp', () => {
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: '编写计时器脚本并验证', timestamp: 1000 },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 't1 已转入后台运行。',
+        timestamp: 1002,
+        tool_calls: [
+          {
+            id: 'call_1',
+            name: 'shell',
+            arguments: { command: 'bash count.sh', description: '运行计数脚本' },
+            result: { background: true, task_id: 't1', status: 'running' },
+            round: 1,
+          },
+        ],
+        endReason: 'normal',
+      },
+    ]
+
+    render(
+      <ChatMessages
+        messages={messages}
+        user={null}
+        isStreaming={true}
+        isAutoContinuing={true}
+        streamingContent="正在汇总结果..."
+        streamingThinking=""
+        streamingRoundThinking={{}}
+        streamingToolCalls={[
+          {
+            id: 'bg_t1_1001',
+            name: 'task',
+            arguments: { action: 'status', task_id: 't1' },
+            result: { task_id: 't1', status: 'completed', exit_code: 0, stdout: '100', background_result: true },
+            round: 1,
+          },
+        ]}
+        roundContents={{}}
+        currentRound={1}
+      />,
+    )
+
+    expect(screen.getAllByTestId('assistant-message')).toHaveLength(1)
+    expect(screen.getAllByTestId('turn-timeline')).toHaveLength(1)
+    expect(screen.getByText('t1 已转入后台运行。')).toBeTruthy()
+    expect(screen.getByText('正在汇总结果...')).toBeTruthy()
+    expect(screen.getByText('运行计数脚本')).toBeTruthy()
+    expect(screen.getByTestId('assistant-message').querySelectorAll('time')).toHaveLength(1)
+  })
+
+  it('shows pending-conclusion notice on trailing assistant bubble only when idle with running bg tasks', () => {
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: '运行脚本', timestamp: 1000 },
+      { id: 'a1', role: 'assistant', content: '后台任务运行中。', timestamp: 1002 },
+    ]
+    const onStopTask = vi.fn()
+    const activeTasks = [
+      { id: 't1', sessionId: 's1', command: 'bash count.sh', status: 'running' as const, startedAtMs: 1001, elapsedMs: 2000, outputTail: '' },
+      { id: 't0', sessionId: 's1', command: 'bash done.sh', status: 'completed' as const, startedAtMs: 900, elapsedMs: 1000, outputTail: '' },
+    ]
+    const baseProps = {
+      messages,
+      user: null,
+      streamingThinking: '',
+      streamingRoundThinking: {},
+      streamingToolCalls: [],
+      roundContents: {},
+      currentRound: 1,
+      onStopBackgroundTask: onStopTask,
+    }
+
+    const { rerender } = render(
+      <ChatMessages {...baseProps} isStreaming={false} streamingContent="" activeBackgroundTasks={activeTasks} />,
+    )
+    const notice = screen.getByTestId('bg-pending-conclusion')
+    expect(notice.textContent).toContain('chat:backgroundTask.pendingConclusion')
+    expect(screen.getByTestId('inline-bg-task-t1')).toBeTruthy()
+    expect(screen.queryByTestId('inline-bg-task-t0')).toBeNull()
+    expect(screen.getByTestId('inline-bg-task-elapsed-t1').textContent).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /t1/i }))
+    expect(onStopTask).toHaveBeenCalledWith('t1')
+
+    // Keeps running tasks visible and stoppable even while streaming (e.g. sibling running)
+    rerender(
+      <ChatMessages
+        {...baseProps}
+        isStreaming
+        isAutoContinuing
+        streamingContent="更新结论"
+        activeBackgroundTasks={activeTasks}
+      />,
+    )
+    expect(screen.getByTestId('bg-pending-conclusion')).toBeTruthy()
+    expect(screen.getByTestId('inline-bg-task-t1')).toBeTruthy()
+
+    // Shows paused auto-resume copy when cancelled suppressed auto-wake
+    rerender(
+      <ChatMessages
+        {...baseProps}
+        isStreaming={false}
+        streamingContent=""
+        activeBackgroundTasks={activeTasks}
+        bgAutoWakeSuppressed
+      />,
+    )
+    expect(screen.getByTestId('bg-pending-conclusion').textContent).toContain(
+      'chat:backgroundTask.runningAutoWakePaused',
+    )
+
+    rerender(<ChatMessages {...baseProps} isStreaming={false} streamingContent="" activeBackgroundTasks={[]} />)
+    expect(screen.queryByTestId('bg-pending-conclusion')).toBeNull()
   })
 })

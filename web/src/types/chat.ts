@@ -305,7 +305,7 @@ export type ServerMessage =
     }
   // Cancel acknowledged (server-side reply to __CANCEL__); no trailing
   // 'end' is guaranteed on this path, so stream state must reset HERE.
-  | { type: 'cancelled'; message?: string; sessionId?: string }
+  | { type: 'cancelled'; message?: string; sessionId?: string; autoWakeSuppressed?: boolean }
   // Intermediate end for multi-round tool calling (indicates more content coming)
   | { type: 'intermediate_end'; sessionId: string; transient?: boolean }
   // Non-streaming response (fallback)

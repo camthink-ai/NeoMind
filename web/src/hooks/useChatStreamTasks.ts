@@ -1,4 +1,6 @@
 import { useCallback, useState } from "react"
+import { useTranslation } from "react-i18next"
+import { useToast } from "@/hooks/use-toast"
 import {
   filterActivePendingConfirms,
   removePendingConfirm,
@@ -9,7 +11,13 @@ import type { PendingBulkDeleteConfirm } from "@/components/chat/BulkDeleteConfi
 import { ws } from "@/lib/websocket"
 import type { BackgroundTaskInfo, ServerMessage } from "@/types"
 
+export function isSentinelSessionId(sid: string | null | undefined): boolean {
+  return !sid || sid.startsWith("__") || sid.startsWith("\u0000")
+}
+
 export function useChatStreamTasks(sessionIdRef: React.MutableRefObject<string | null | undefined>) {
+  const { t } = useTranslation("chat")
+  const { toast } = useToast()
   const [pendingAuthorizeConfirms, setPendingAuthorizeConfirms] = useState<
     AuthorizeNewOperationConfirm[]
   >([])
@@ -17,6 +25,7 @@ export function useChatStreamTasks(sessionIdRef: React.MutableRefObject<string |
     useState<PendingBulkDeleteConfirm | null>(null)
   const [activeBackgroundTasks, setActiveBackgroundTasks] = useState<BackgroundTaskInfo[]>([])
   const [deferredBackgroundTaskIds, setDeferredBackgroundTaskIds] = useState<string[]>([])
+  const [bgAutoWakeSuppressed, setBgAutoWakeSuppressed] = useState(false)
 
   const dismissAuthorizeConfirm = useCallback((requestId: string) => {
     setPendingAuthorizeConfirms((prev) => removePendingConfirm(prev, requestId))
@@ -39,21 +48,39 @@ export function useChatStreamTasks(sessionIdRef: React.MutableRefObject<string |
     setPendingBulkDeleteConfirm(null)
     setActiveBackgroundTasks([])
     setDeferredBackgroundTaskIds([])
+    setBgAutoWakeSuppressed(false)
   }, [])
 
   const stopBackgroundTask = useCallback(
     (taskId: string) => {
       const sid = sessionIdRef.current
-      const validSid = sid && !sid.startsWith("__") ? sid : undefined
-      ws.stopTask(taskId, validSid)
+      const validSid = sid && !isSentinelSessionId(sid) ? sid : undefined
+      if (ws.stopTask(taskId, validSid) === false) {
+        toast({
+          title: t("chat:backgroundTask.stopDisconnected", "连接已断开，无法停止后台任务"),
+          variant: "destructive",
+        })
+      }
     },
-    [sessionIdRef],
+    [sessionIdRef, toast, t],
   )
 
-  const syncBackgroundTasks = useCallback((tasks?: BackgroundTaskInfo[]) => {
-    if (!Array.isArray(tasks)) return
-    setActiveBackgroundTasks(tasks.filter((t) => t.status === "running"))
-  }, [])
+  const syncBackgroundTasks = useCallback(
+    (tasks?: BackgroundTaskInfo[], autoWakeSuppressed?: boolean) => {
+      if (Array.isArray(tasks)) {
+        const running = tasks.filter((t) => t.status === "running")
+        setActiveBackgroundTasks(running)
+        if (running.length === 0) {
+          setBgAutoWakeSuppressed(false)
+        } else if (typeof autoWakeSuppressed === "boolean") {
+          setBgAutoWakeSuppressed(autoWakeSuppressed)
+        }
+      } else if (typeof autoWakeSuppressed === "boolean") {
+        setBgAutoWakeSuppressed(autoWakeSuppressed)
+      }
+    },
+    [],
+  )
 
   const handleTaskControlEvent = useCallback((data: ServerMessage): boolean => {
     switch (data.type) {
@@ -89,23 +116,30 @@ export function useChatStreamTasks(sessionIdRef: React.MutableRefObject<string |
         )
         return true
 
-      case "bg_tasks_snapshot":
-        setActiveBackgroundTasks(
-          Array.isArray(data.tasks) ? data.tasks.filter((t) => t.status === "running") : [],
-        )
+      case "bg_tasks_snapshot": {
+        const running = Array.isArray(data.tasks)
+          ? data.tasks.filter((t) => t.status === "running")
+          : []
+        setActiveBackgroundTasks(running)
+        if (running.length === 0) setBgAutoWakeSuppressed(false)
         return true
+      }
 
       case "bg_task_update":
         if (data.task) {
           const incoming = data.task
           setActiveBackgroundTasks((prev) => {
-            if (incoming.status !== "running") {
-              return prev.filter((t) => t.id !== incoming.id)
-            }
-            const idx = prev.findIndex((t) => t.id === incoming.id)
-            if (idx === -1) return [...prev, incoming]
-            const next = [...prev]
-            next[idx] = incoming
+            const next =
+              incoming.status !== "running"
+                ? prev.filter((t) => t.id !== incoming.id)
+                : (() => {
+                    const idx = prev.findIndex((t) => t.id === incoming.id)
+                    if (idx === -1) return [...prev, incoming]
+                    const copy = [...prev]
+                    copy[idx] = incoming
+                    return copy
+                  })()
+            if (next.length === 0) setBgAutoWakeSuppressed(false)
             return next
           })
         }
@@ -133,6 +167,8 @@ export function useChatStreamTasks(sessionIdRef: React.MutableRefObject<string |
     pendingBulkDeleteConfirm,
     activeBackgroundTasks,
     deferredBackgroundTaskIds,
+    bgAutoWakeSuppressed,
+    setBgAutoWakeSuppressed,
     dismissAuthorizeConfirm,
     dismissBulkDeleteConfirm,
     clearBulkDeleteConfirm,

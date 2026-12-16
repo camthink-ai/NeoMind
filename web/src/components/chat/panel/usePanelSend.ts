@@ -69,8 +69,9 @@ interface UsePanelSendOptions {
   addPanelMessage: (msg: Message) => void
   setPanelMessages: Dispatch<SetStateAction<Message[]>>
   createPanelSession: () => Promise<string | null>
-  beginTurn: (messageId?: string) => void
+  beginTurn: (messageId?: string, boundSessionId?: string) => void
   hardReset: () => void
+  bumpHistorySyncEpoch?: () => number
   setIsCompacting: Dispatch<SetStateAction<boolean>>
   setContextAction: Dispatch<SetStateAction<ContextActionState | null>>
   pendingAuthorizeConfirms: AuthorizeNewOperationConfirm[]
@@ -111,6 +112,7 @@ export function usePanelSend({
   createPanelSession,
   beginTurn,
   hardReset,
+  bumpHistorySyncEpoch,
   setIsCompacting,
   setContextAction,
   pendingAuthorizeConfirms,
@@ -187,6 +189,7 @@ export function usePanelSend({
     const pendingAssistantMessageId = generateId()
     pendingAssistantMessageIdRef.current = pendingAssistantMessageId
     cancelPendingReuse()
+    bumpHistorySyncEpoch?.()
     const sendEpoch = sendEpochRef.current
     const sentImages = !isOverrideSend && attachedImages.length > 0 ? [...attachedImages] : undefined
     sendInProgressRef.current = true
@@ -257,7 +260,7 @@ export function usePanelSend({
       return false
     }
 
-    beginTurn(pendingAssistantMessageId)
+    beginTurn(pendingAssistantMessageId, sessionId)
     setSendPhase("waiting")
     const mergedSkillIds = Array.from(
       new Set([
@@ -364,6 +367,7 @@ export function usePanelSend({
     createPanelSession,
     beginTurn,
     hardReset,
+    bumpHistorySyncEpoch,
     pendingAuthorizeConfirms,
     cancelPendingReuse,
     editorHostRef,

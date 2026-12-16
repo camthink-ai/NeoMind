@@ -5,8 +5,8 @@ import { useLiveElapsed } from "@/hooks/useLiveElapsed"
 import type { BackgroundTaskInfo } from "@/types"
 
 interface ActiveBackgroundTasksBarProps {
-  tasks: BackgroundTaskInfo[]
-  onStop: (taskId: string) => void
+  tasks?: BackgroundTaskInfo[]
+  onStop?: (taskId: string) => void
   deferredTaskIds?: string[]
   onContinueDeferred?: () => void
   continueDisabled?: boolean
@@ -96,7 +96,7 @@ function ActiveBackgroundTaskRow({
  * Renders nothing once all background tasks complete or are stopped.
  */
 export function ActiveBackgroundTasksBar({
-  tasks,
+  tasks = [],
   onStop,
   deferredTaskIds,
   onContinueDeferred,
@@ -115,7 +115,7 @@ export function ActiveBackgroundTasksBar({
         <ActiveBackgroundTaskRow
           key={`${task.sessionId}:${task.id}:${task.startedAtMs}`}
           task={task}
-          onStop={onStop}
+          onStop={onStop ?? (() => {})}
         />
       ))}
       {hasDeferred && (

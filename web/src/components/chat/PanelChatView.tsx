@@ -14,10 +14,9 @@ import { useStore } from "@/store"
 import { contextUsageSnapshot, type ContextTokenUsage } from "@/lib/contextUsage"
 import { generateId } from "@/lib/id"
 import { ws } from "@/lib/websocket"
-import { api } from "@/lib/api"
 import type { ChatContentNode, ChatImage, ChatReference, Message } from "@/types"
 import type { SkillSummary } from "@/types/skill"
-import { filterPartialMessages, mergeMessagesForDisplay as mergeAssistantMessages } from "@/lib/messageUtils"
+import { filterPartialMessages } from "@/lib/messageUtils"
 import { useChatStream } from "@/hooks/useChatStream"
 import { useReuseUserMessage } from "@/hooks/useReuseUserMessage"
 import { selectLlmBackendState, selectChatActions } from "@/store/selectors"
@@ -33,6 +32,7 @@ import {
   PanelWelcomeEmptyState,
 } from "./panel/PanelEmptyStates"
 import { PANEL_UNBOUND, type PanelSendPhase } from "./panel/panelTypes"
+import { applyPanelStreamEnd } from "./panel/panelMessageHelpers"
 import { usePanelConnectionGuards } from "./panel/usePanelConnectionGuards"
 import { usePanelSession } from "./panel/usePanelSession"
 import { usePanelActions } from "./panel/usePanelActions"
@@ -70,6 +70,11 @@ export function PanelChatView({
   const [attachedImages, setAttachedImages] = useState<ChatImage[]>([])
   const panelSessionIdRef = useRef<string | null>(null)
   const filterSessionIdRef = useRef<string>(PANEL_UNBOUND)
+  const [filterSessionId, setFilterSessionId] = useState<string>(PANEL_UNBOUND)
+  const bindFilterSession = useCallback((sid: string) => {
+    filterSessionIdRef.current = sid
+    setFilterSessionId(sid)
+  }, [])
 
   const [contextTokens, setContextTokens] = useState<ContextTokenUsage | null>(null)
   const [isCompacting, setIsCompacting] = useState(false)
@@ -88,6 +93,11 @@ export function PanelChatView({
   }, [])
 
   const onStreamResyncRef = useRef<() => void>(() => {})
+  const historySyncEpochRef = useRef(0)
+  const bumpHistorySyncEpoch = useCallback(() => {
+    historySyncEpochRef.current += 1
+    return historySyncEpochRef.current
+  }, [])
 
   const {
     isStreaming,
@@ -106,6 +116,7 @@ export function PanelChatView({
     streamStartedAt,
     activeBackgroundTasks,
     deferredBackgroundTaskIds,
+    bgAutoWakeSuppressed,
     beginTurn,
     hardReset,
     restore,
@@ -131,44 +142,20 @@ export function PanelChatView({
       }
     },
     onTokenUsage: (usage) => setContextTokens(usage),
-    sessionId: filterSessionIdRef.current,
-    onCancelled: () => {
-      setResumedPendingPanel(null)
-    },
+    sessionId: filterSessionId,
+    onCancelled: () => setResumedPendingPanel(null),
     onEnd: (result) => {
       setResumedPendingPanel(null)
-      if (result.interrupted) {
-        const sid = panelSessionIdRef.current
-        if (sid) {
-          api.getSessionHistory(sid, undefined, { skipErrorToast: true }).then((r) => {
-            if (isStreamingRef.current) return
-            setPanelMessages(mergeAssistantMessages(r.messages || []))
-          }).catch(() => {})
-        }
-        return
-      }
-      addPanelMessage({
-        id: result.id,
-        role: "assistant",
-        content: result.content,
-        timestamp: Math.floor(Date.now() / 1000),
-        thinking: result.thinking,
-        tool_calls: result.toolCalls.length > 0 ? result.toolCalls : undefined,
-        round_contents: result.roundContents,
-        systemNotes: result.systemNotes,
-        goalStatus: result.goalStatus,
-        endReason: result.endReason,
-        round_thinking: result.roundThinking,
-        attachments: result.attachments,
+      applyPanelStreamEnd({
+        result,
+        panelSessionIdRef,
+        historySyncEpochRef,
+        bumpHistorySyncEpoch,
+        isStreamingRef,
+        sendInProgressRef,
+        addPanelMessage,
+        setPanelMessages,
       })
-      const sid = panelSessionIdRef.current
-      if (sid) {
-        api.getSessionHistory(sid, undefined, { skipErrorToast: true }).then((r) => {
-          if (isStreamingRef.current) return
-          const merged = mergeAssistantMessages(r.messages || [])
-          setPanelMessages((prev) => (merged.length === prev.length ? prev : merged))
-        }).catch(() => {})
-      }
     },
     onError: (message) => {
       addPanelMessage({
@@ -240,10 +227,8 @@ export function PanelChatView({
 
   useEffect(() => {
     if (!isPinnedRef.current) return
-    messagesEndRef.current?.scrollIntoView({
-      behavior: isStreaming ? "smooth" : "instant",
-    })
-  }, [panelMessages, streamingContent, isStreaming])
+    messagesEndRef.current?.scrollIntoView({ behavior: isStreaming ? "smooth" : "instant" })
+  }, [panelMessages, streamingContent, streamingToolCalls.length, isAutoContinuing, activeBackgroundTasks.length, isStreaming])
 
   const { handleReuseUserMessage, cancelPendingReuse } = useReuseUserMessage({
     getGuardSessionKey: () => panelSessionIdRef.current,
@@ -267,6 +252,7 @@ export function PanelChatView({
     loadBackends,
     panelSessionIdRef,
     filterSessionIdRef,
+    bindFilterSession,
     panelDraftSessionRef,
     suppressPanelDraftSyncRef,
     panelComposerRef,
@@ -298,6 +284,8 @@ export function PanelChatView({
     setContextTokens,
     setResumedPendingPanel,
     syncBackgroundTasks,
+    clearDeferredBackgroundTasks,
+    bumpHistorySyncEpoch,
   })
 
   const {
@@ -330,6 +318,10 @@ export function PanelChatView({
     hardReset,
     dismissBulkDeleteConfirm,
     createPanelSession,
+    bindFilterSession,
+    syncBackgroundTasks,
+    clearDeferredBackgroundTasks,
+    bumpHistorySyncEpoch,
   })
 
   const activeBackend = llmBackends.find((b) => b.id === activeBackendId)
@@ -340,6 +332,9 @@ export function PanelChatView({
     setResumedPendingPanel,
     panelSessionIdRef,
     isStreamingRef,
+    sendInProgressRef,
+    historySyncEpochRef,
+    bumpHistorySyncEpoch,
     restore,
     restoreIfBehind,
     syncBackgroundTasks,
@@ -396,6 +391,7 @@ export function PanelChatView({
     createPanelSession,
     beginTurn,
     hardReset,
+    bumpHistorySyncEpoch,
     setIsCompacting,
     setContextAction,
     pendingAuthorizeConfirms,
@@ -470,6 +466,9 @@ export function PanelChatView({
               endRef={messagesEndRef}
               onReuseUserMessage={handleReuseUserMessage}
               onAttachReference={handleAttachReference}
+              activeBackgroundTasks={activeBackgroundTasks}
+              bgAutoWakeSuppressed={bgAutoWakeSuppressed}
+              onStopBackgroundTask={stopBackgroundTask}
             />
           )}
 
@@ -489,8 +488,6 @@ export function PanelChatView({
         pendingBulkDeleteConfirm={pendingBulkDeleteConfirm}
         onConfirmBulkDelete={handleConfirmBulkDelete}
         onCancelBulkDelete={handleCancelBulkDelete}
-        activeBackgroundTasks={activeBackgroundTasks}
-        onStopBackgroundTask={stopBackgroundTask}
         deferredBackgroundTaskIds={deferredBackgroundTaskIds}
         clearDeferredBackgroundTasks={clearDeferredBackgroundTasks}
         isHistoryLoading={isHistoryLoading}

@@ -72,7 +72,7 @@ interface UseChatSendOptions {
   imagesAllowed: boolean
   createSession: () => Promise<string | null>
   addMessage: (message: Message) => void
-  beginTurn: () => void
+  beginTurn: (messageId?: string, boundSessionId?: string) => void
   hardReset: () => void
   pendingAuthorizeConfirms: AuthorizeNewOperationConfirm[]
   dismissAuthorizeConfirm: (requestId: string) => void
@@ -288,7 +288,7 @@ export function useChatSend({
     }
 
     ws.setSessionId(targetSessionId)
-    beginTurn()
+    beginTurn(undefined, targetSessionId)
 
     const authorizeNewOperation =
       overrides?.authorizeNewOperation ??

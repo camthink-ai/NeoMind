@@ -19,8 +19,6 @@ export interface PanelComposerFooterProps extends ComposerPassThroughProps {
   pendingBulkDeleteConfirm: PendingBulkDeleteConfirm | null
   onConfirmBulkDelete: ComponentProps<typeof BulkDeleteConfirmCard>["onConfirm"]
   onCancelBulkDelete: ComponentProps<typeof BulkDeleteConfirmCard>["onCancel"]
-  activeBackgroundTasks: ComponentProps<typeof ActiveBackgroundTasksBar>["tasks"]
-  onStopBackgroundTask: ComponentProps<typeof ActiveBackgroundTasksBar>["onStop"]
   deferredBackgroundTaskIds: string[]
   clearDeferredBackgroundTasks: () => void
   isHistoryLoading: boolean
@@ -37,8 +35,6 @@ export function PanelComposerFooter({
   pendingBulkDeleteConfirm,
   onConfirmBulkDelete,
   onCancelBulkDelete,
-  activeBackgroundTasks,
-  onStopBackgroundTask,
   deferredBackgroundTaskIds,
   clearDeferredBackgroundTasks,
   isHistoryLoading,
@@ -67,8 +63,7 @@ export function PanelComposerFooter({
         />
       )}
       <ActiveBackgroundTasksBar
-        tasks={activeBackgroundTasks}
-        onStop={onStopBackgroundTask}
+        tasks={[]}
         deferredTaskIds={deferredBackgroundTaskIds}
         continueDisabled={busy || isCompacting}
         onContinueDeferred={() => {

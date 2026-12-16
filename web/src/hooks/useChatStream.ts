@@ -40,7 +40,7 @@ import {
   type RestoreExtras, type StreamEndResult, type StreamTokenUsage, type UseChatStreamOptions,
 } from "./chatStreamHelpers"
 import { useChatStreamWatchdog } from "./useChatStreamWatchdog"
-import { useChatStreamTasks } from "./useChatStreamTasks"
+import { isSentinelSessionId, useChatStreamTasks } from "./useChatStreamTasks"
 
 export {
   tipUsageRatioFromTruncation,
@@ -86,9 +86,11 @@ export function useChatStream(options: UseChatStreamOptions) {
   const interruptedRef = useRef(false)
   const epochRef = useRef(0)
   const flushScheduledRef = useRef(false)
+  const pendingBindSessionRef = useRef<string | null>(null)
 
   const {
     pendingAuthorizeConfirms, pendingBulkDeleteConfirm, activeBackgroundTasks, deferredBackgroundTaskIds,
+    bgAutoWakeSuppressed, setBgAutoWakeSuppressed,
     dismissAuthorizeConfirm, dismissBulkDeleteConfirm, clearBulkDeleteConfirm, clearDeferredBackgroundTasks,
     resetAllTaskState, stopBackgroundTask, syncBackgroundTasks, handleTaskControlEvent,
   } = useChatStreamTasks(sessionIdRef)
@@ -122,6 +124,7 @@ export function useChatStream(options: UseChatStreamOptions) {
   const hardReset = useCallback(() => {
     epochRef.current += 1 // kills any scheduled flush
     interruptedRef.current = true
+    pendingBindSessionRef.current = null
     accRef.current = { content: "", thinking: "", toolCalls: [] }
     currentRoundRef.current = 1
     roundContentsAccRef.current = {}
@@ -160,11 +163,13 @@ export function useChatStream(options: UseChatStreamOptions) {
 
   /** Start a turn — call right before ws.sendMessage. Returns the id the
    *  finished message will keep (pass to nothing; it rides the result). */
-  const beginTurn = useCallback((messageId?: string): string => {
+  const beginTurn = useCallback((messageId?: string, boundSessionId?: string): string => {
     hardReset()
     clearBulkDeleteConfirm()
+    pendingBindSessionRef.current = boundSessionId ?? null
     interruptedRef.current = false // fresh turn — accumulator is continuous
     clearDeferredBackgroundTasks()
+    setBgAutoWakeSuppressed(false)
     const id = messageId || generateId()
     const now = Date.now()
     streamStartRef.current = now
@@ -175,7 +180,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     setStreamingMessageId(id)
     startWatchdog()
     return id
-  }, [hardReset, startWatchdog, clearBulkDeleteConfirm, clearDeferredBackgroundTasks])
+  }, [hardReset, startWatchdog, clearBulkDeleteConfirm, clearDeferredBackgroundTasks, setBgAutoWakeSuppressed])
 
   /** Restore a detached turn after reconnect (pending-stream recovery).
    *  `extras` carries the snapshot's tool calls and per-round narration —
@@ -291,12 +296,21 @@ export function useChatStream(options: UseChatStreamOptions) {
   const prevSessionRef = useRef(options.sessionId)
   useEffect(() => {
     const current = optionsRef.current.sessionId
-    if (prevSessionRef.current !== current) {
-      if (isStreamingRef.current || streamingMessageIdRef.current) {
-        hardReset()
+    const prev = prevSessionRef.current
+    if (prev !== current) {
+      const isInitialBindFromSentinel = isSentinelSessionId(prev) && !isSentinelSessionId(current)
+      if (!isInitialBindFromSentinel) {
+        if (isStreamingRef.current || streamingMessageIdRef.current) {
+          hardReset()
+        }
+        // Session-scoped: drop confirm chips and background task bar on every switch.
+        resetAllTaskState()
+      } else {
+        if (!isStreamingRef.current && pendingBindSessionRef.current !== current) {
+          resetAllTaskState()
+        }
+        pendingBindSessionRef.current = null
       }
-      // Session-scoped: drop confirm chips and background task bar on every switch.
-      resetAllTaskState()
       prevSessionRef.current = current
     }
     // hardReset & resetAllTaskState are stable useCallbacks (empty deps).
@@ -308,7 +322,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     // a sessionId (legacy variants) always pass; session_created/switched are
     // exempt — they are control-plane events whose sessionId names the NEW
     // session to switch TO, i.e. the whole point is that it differs.
-    const boundSession = optionsRef.current.sessionId
+    const boundSession = pendingBindSessionRef.current || optionsRef.current.sessionId
     const eventSession = (data as { sessionId?: string }).sessionId
     if (
       boundSession && eventSession && eventSession !== boundSession &&
@@ -516,6 +530,7 @@ export function useChatStream(options: UseChatStreamOptions) {
         stopWatchdog()
         clearBulkDeleteConfirm()
         hardReset()
+        setBgAutoWakeSuppressed(data.autoWakeSuppressed ?? true)
         optionsRef.current.onCancelled?.()
         break
 
@@ -541,6 +556,7 @@ export function useChatStream(options: UseChatStreamOptions) {
         }
         isAutoContinuingRef.current = true
         clearDeferredBackgroundTasks()
+        setBgAutoWakeSuppressed(false)
         setIsAutoContinuing(true)
         break
 
@@ -554,7 +570,7 @@ export function useChatStream(options: UseChatStreamOptions) {
         }
         break
     }
-  }, [beginTurn, hardReset, scheduleFlush, flushNow, stopWatchdog, clearBulkDeleteConfirm, clearDeferredBackgroundTasks, handleTaskControlEvent, recordWatchdogEvent, markWatchdogError])
+  }, [beginTurn, hardReset, scheduleFlush, flushNow, stopWatchdog, clearBulkDeleteConfirm, clearDeferredBackgroundTasks, setBgAutoWakeSuppressed, handleTaskControlEvent, recordWatchdogEvent, markWatchdogError])
 
   // Subscribe for the hook's lifetime; the handler is stable.
   useEffect(() => {
@@ -587,6 +603,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     streamStartedAt,
     activeBackgroundTasks,
     deferredBackgroundTaskIds,
+    bgAutoWakeSuppressed,
     // actions
     beginTurn,
     hardReset,
