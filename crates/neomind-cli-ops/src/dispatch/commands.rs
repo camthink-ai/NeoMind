@@ -1483,6 +1483,12 @@ pub enum RuleCommand {
         /// Rule name.
         #[arg(short, long, required_unless_present = "body")]
         name: Option<String>,
+        /// Optional rule description.
+        #[arg(long)]
+        description: Option<String>,
+        /// Whether the created rule starts enabled (`true` / `false`; server default: true).
+        #[arg(long)]
+        enabled: Option<bool>,
         /// Device whose metric the rule watches. Builds source `device:<ID>:<metric>`.
         #[arg(long, requires = "metric")]
         trigger_device: Option<String>,
@@ -1550,14 +1556,17 @@ pub enum RuleCommand {
             short,
             long,
             conflicts_with_all = [
-                "name", "enabled", "trigger_device", "source", "metric", "operator", "threshold",
-                "notify", "severity", "cooldown", "for_duration",
+                "name", "description", "enabled", "trigger_device", "source", "metric",
+                "operator", "threshold", "notify", "severity", "cooldown", "for_duration",
             ]
         )]
         body: Option<String>,
         /// New rule name.
         #[arg(short, long)]
         name: Option<String>,
+        /// New rule description.
+        #[arg(long)]
+        description: Option<String>,
         /// Re-target: device whose metric the rule watches (with --metric, or inherits existing metric).
         #[arg(long, conflicts_with = "source")]
         trigger_device: Option<String>,

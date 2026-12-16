@@ -758,6 +758,8 @@ pub async fn run_rule_cmd_with_context(
         RuleCommand::Create {
             body,
             name,
+            description,
+            enabled,
             trigger_device,
             metric,
             source,
@@ -789,6 +791,8 @@ pub async fn run_rule_cmd_with_context(
                                         .unwrap_or("rule");
                                     let fast = crate::rule::RuleFastPathArgs {
                                         name: rule_name,
+                                        description: description.as_deref(),
+                                        enabled,
                                         trigger_device: trigger_device.as_deref(),
                                         metric: metric.as_deref(),
                                         source: source.as_deref(),
@@ -824,6 +828,19 @@ pub async fn run_rule_cmd_with_context(
                                         }]),
                                     );
                                 }
+                                if !obj.contains_key("description")
+                                    && let Some(desc) = description
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                {
+                                    obj.insert("description".to_string(), serde_json::json!(desc));
+                                }
+                                if !obj.contains_key("enabled")
+                                    && let Some(en) = enabled
+                                {
+                                    obj.insert("enabled".to_string(), serde_json::json!(en));
+                                }
                                 if !obj.contains_key("cooldown")
                                     && !obj.contains_key("cooldown_ms")
                                     && let Some(cd) = cooldown
@@ -858,6 +875,8 @@ pub async fn run_rule_cmd_with_context(
                     };
                     let fast = crate::rule::RuleFastPathArgs {
                         name: &name,
+                        description: description.as_deref(),
+                        enabled,
                         trigger_device: trigger_device.as_deref(),
                         metric: metric.as_deref(),
                         source: source.as_deref(),
@@ -878,6 +897,7 @@ pub async fn run_rule_cmd_with_context(
             id_flag,
             body,
             name,
+            description,
             trigger_device,
             metric,
             source,
@@ -896,6 +916,7 @@ pub async fn run_rule_cmd_with_context(
                 Some(b) => update_rule(&client, &rule_id, &b).await?,
                 None => {
                     let has_any = name.is_some()
+                        || description.is_some()
                         || enabled.is_some()
                         || trigger_device.is_some()
                         || metric.is_some()
@@ -916,6 +937,7 @@ pub async fn run_rule_cmd_with_context(
                     }
                     let patch = crate::rule::RuleFastPatchArgs {
                         name: name.as_deref(),
+                        description: description.as_deref(),
                         enabled,
                         trigger_device: trigger_device.as_deref(),
                         metric: metric.as_deref(),

@@ -183,6 +183,8 @@ pub async fn get_rule(client: &ApiClient, id: &str) -> Result<CliResponse> {
 /// Flat flags from `rule create`'s fast path (single-metric threshold rule).
 pub struct RuleFastPathArgs<'a> {
     pub name: &'a str,
+    pub description: Option<&'a str>,
+    pub enabled: Option<bool>,
     pub trigger_device: Option<&'a str>,
     pub metric: Option<&'a str>,
     pub source: Option<&'a str>,
@@ -356,6 +358,16 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
             "severity": severity,
         }],
     });
+    if let Some(desc) = args.description.map(str::trim).filter(|s| !s.is_empty()) {
+        body.as_object_mut()
+            .expect("rule body is an object")
+            .insert("description".into(), json!(desc));
+    }
+    if let Some(enabled) = args.enabled {
+        body.as_object_mut()
+            .expect("rule body is an object")
+            .insert("enabled".into(), json!(enabled));
+    }
     if let Some(fd) = args.for_duration {
         body.as_object_mut()
             .expect("rule body is an object")
@@ -368,6 +380,7 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
 /// condition flag triggers a full condition rebuild).
 pub struct RuleFastPatchArgs<'a> {
     pub name: Option<&'a str>,
+    pub description: Option<&'a str>,
     pub enabled: Option<bool>,
     pub trigger_device: Option<&'a str>,
     pub metric: Option<&'a str>,
@@ -428,6 +441,11 @@ pub fn compose_rule_update_body(
         body.as_object_mut()
             .expect("projected body is an object")
             .insert("name".into(), json!(name));
+    }
+    if let Some(desc) = patch.description {
+        body.as_object_mut()
+            .expect("projected body is an object")
+            .insert("description".into(), json!(desc));
     }
     if let Some(enabled) = patch.enabled {
         body.as_object_mut()
@@ -1041,6 +1059,7 @@ mod tests {
     ) -> RuleFastPatchArgs<'a> {
         RuleFastPatchArgs {
             name,
+            description: None,
             enabled: None,
             trigger_device: device,
             metric,
@@ -1107,6 +1126,8 @@ mod tests {
     fn operator_trims_whitespace_and_case() {
         let args = RuleFastPathArgs {
             name: "co2",
+            description: None,
+            enabled: None,
             trigger_device: Some("room-1"),
             metric: Some("co2_ppm"),
             source: None,
@@ -1185,6 +1206,7 @@ mod tests {
         ]);
         let p = RuleFastPatchArgs {
             name: None,
+            description: None,
             enabled: None,
             trigger_device: None,
             metric: None,
@@ -1221,6 +1243,7 @@ mod tests {
     fn name_and_cooldown_patch_without_condition_touch() {
         let p = RuleFastPatchArgs {
             name: Some("renamed"),
+            description: Some("updated description"),
             enabled: Some(true),
             trigger_device: None,
             metric: None,
@@ -1234,6 +1257,7 @@ mod tests {
         };
         let body = compose_rule_update_body(&existing_rule(), &p).unwrap();
         assert_eq!(body["name"], "renamed");
+        assert_eq!(body["description"], "updated description");
         assert_eq!(body["enabled"], true);
         assert_eq!(body["cooldown"], 120000);
         assert_eq!(body["for_duration"], 180000);
@@ -1245,6 +1269,8 @@ mod tests {
     fn fast_args() -> RuleFastPathArgs<'static> {
         RuleFastPathArgs {
             name: "High CO2",
+            description: None,
+            enabled: None,
             trigger_device: Some("meeting-room-a"),
             metric: Some("co2_ppm"),
             source: None,
@@ -1496,6 +1522,8 @@ mod tests {
         ] {
             let args = RuleFastPathArgs {
                 name: "Test Source",
+                description: None,
+                enabled: None,
                 trigger_device: None,
                 metric: None,
                 source: Some(source),
@@ -1512,11 +1540,17 @@ mod tests {
 
         let mut for_dur_args = fast_args();
         for_dur_args.for_duration = Some(180_000);
+        for_dur_args.description = Some("Sustained CO2 breach");
+        for_dur_args.enabled = Some(false);
         let for_dur_body = build_rule_body(&for_dur_args).unwrap();
         assert_eq!(for_dur_body["for_duration"], 180_000);
+        assert_eq!(for_dur_body["description"], "Sustained CO2 breach");
+        assert_eq!(for_dur_body["enabled"], false);
 
         let transport_args = RuleFastPathArgs {
             name: "Transport Down",
+            description: None,
+            enabled: None,
             trigger_device: Some("cam01"),
             metric: Some("__transport_connected"),
             source: None,
