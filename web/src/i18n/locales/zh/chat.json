@@ -122,7 +122,9 @@
     "stoppedOnlyTitle": "后台任务 {{ids}} 已停止",
     "pendingConclusion": "后台任务 {{ids}} 运行中，完成后将自动更新结论",
     "runningAutoWakePaused": "后台任务 {{ids}} 运行中（自动续写已暂停）",
-    "stopDisconnected": "连接已断开，无法停止后台任务"
+    "stopDisconnected": "连接已断开，无法停止后台任务",
+    "waitingOutput": "等待输出…",
+    "toggleOutput": "展开或收起实时输出"
   },
   "timeline": {
     "title": "执行过程",

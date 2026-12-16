@@ -47,7 +47,7 @@ function ActiveBackgroundTaskRow({
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
           <span
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning chat-breath-dot"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-info chat-breath-dot"
             aria-hidden="true"
           />
           <span className="shrink-0 font-mono text-xs font-medium text-foreground">

@@ -230,7 +230,7 @@ export function ToolCallItem({
           {status === "running" && (
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
               <span
-                className="h-1.5 w-1.5 rounded-full bg-warning chat-breath-dot"
+                className="h-1.5 w-1.5 rounded-full bg-info chat-breath-dot"
                 aria-hidden="true"
               />
               {liveElapsed ? (
@@ -239,7 +239,7 @@ export function ToolCallItem({
                   <span className="sr-only">{t("toolCall.status.running")}</span>
                 </>
               ) : (
-                <span className="text-warning">{t("toolCall.status.running")}</span>
+                <span className="text-info">{t("toolCall.status.running")}</span>
               )}
             </span>
           )}
