@@ -48,11 +48,19 @@ pub async fn get_image_handler(
     serve_image_request(&state.data_dir, &path).await
 }
 
-/// Parse + validate an `/api/images/` sub-path, then serve the file.
+/// Resolve + validate an `/api/images/` URL or sub-path to its canonical file path.
 ///
-/// Split from the HTTP handler so tests can exercise both path layouts
-/// without constructing a full `ServerState`.
-async fn serve_image_request(data_dir: &std::path::Path, path: &str) -> Response {
+/// Accepts either a raw sub-path (`"abc.png"`, `"cam-001/image/123.jpg"`) or a
+/// relative URL (`"/api/images/..."`). Verifies layout (1 or 3 segments),
+/// safe path characters, allowed extensions, canonical directory containment,
+/// and that the target exists on disk as a regular file.
+pub(crate) fn resolve_served_image_path(
+    data_dir: &std::path::Path,
+    url_or_subpath: &str,
+) -> Result<std::path::PathBuf, (StatusCode, &'static str)> {
+    let trimmed = url_or_subpath.trim();
+    let path = trimmed.strip_prefix("/api/images/").unwrap_or(trimmed);
+
     // 1. Split path into components and validate structure. Both the flat
     //    tool-output layout (`<filename>`) and the structured snapshot layout
     //    (`<device_id>/<metric>/<filename>`) are accepted.
@@ -61,22 +69,21 @@ async fn serve_image_request(data_dir: &std::path::Path, path: &str) -> Response
     let rel: &[&str] = match components.len() {
         1 | 3 => &components,
         _ => {
-            return (
+            return Err((
                 StatusCode::BAD_REQUEST,
                 "invalid path format, expected: /api/images/<filename> or /api/images/device_id/metric/timestamp.ext",
-            )
-                .into_response()
+            ));
         }
     };
 
     // 2. Validate path components to prevent traversal
     if rel.len() == 3 && (!is_safe_component(rel[0]) || !is_safe_component(rel[1])) {
-        return (StatusCode::BAD_REQUEST, "invalid device_id or metric").into_response();
+        return Err((StatusCode::BAD_REQUEST, "invalid device_id or metric"));
     }
 
     let filename = rel[rel.len() - 1];
     if !is_safe_filename(filename) {
-        return (StatusCode::BAD_REQUEST, "invalid filename").into_response();
+        return Err((StatusCode::BAD_REQUEST, "invalid filename"));
     }
 
     // 3. Build file path: <data_dir>/images/[<device_id>/<metric>/]<filename>
@@ -90,22 +97,52 @@ async fn serve_image_request(data_dir: &std::path::Path, path: &str) -> Response
     //    images_dir. This defeats symlinks: if `images_dir/...` is a
     //    symlink to `/etc/passwd`, canonicalize() resolves it and the
     //    starts_with check fails.
-    let canon_images = match images_dir.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return (StatusCode::NOT_FOUND, "images dir not present").into_response(),
-    };
-    let canon_file = match file_path.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return (StatusCode::NOT_FOUND, "image not found").into_response(),
-    };
+    let canon_images = images_dir
+        .canonicalize()
+        .map_err(|_| (StatusCode::NOT_FOUND, "images dir not present"))?;
+    let canon_file = file_path
+        .canonicalize()
+        .map_err(|_| (StatusCode::NOT_FOUND, "image not found"))?;
     if !canon_file.starts_with(&canon_images) {
         // Symlink escape attempt.
         tracing::warn!(
             path = %path,
             "rejected image path outside images dir"
         );
-        return (StatusCode::NOT_FOUND, "image not found").into_response();
+        return Err((StatusCode::NOT_FOUND, "image not found"));
     }
+    if !canon_file.is_file() {
+        return Err((StatusCode::NOT_FOUND, "image not found"));
+    }
+
+    Ok(canon_file)
+}
+
+/// Return true if `url` is a safe `/api/images/...` renderable image URL whose
+/// backing regular file exists under `<data_dir>/images/` (excluding `.bin`).
+pub(crate) fn is_served_image_present(data_dir: &std::path::Path, url: &str) -> bool {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("/api/images/") {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".bin") {
+        return false;
+    }
+    resolve_served_image_path(data_dir, trimmed).is_ok()
+}
+
+/// Parse + validate an `/api/images/` sub-path, then serve the file.
+///
+/// Split from the HTTP handler so tests can exercise both path layouts
+/// without constructing a full `ServerState`.
+async fn serve_image_request(data_dir: &std::path::Path, path: &str) -> Response {
+    let canon_file = match resolve_served_image_path(data_dir, path) {
+        Ok(p) => p,
+        Err((status, msg)) => return (status, msg).into_response(),
+    };
+
+    let filename = path.rsplit('/').next().unwrap_or("");
 
     // 5. Read bytes from canonicalized path (closes TOCTOU window).
     let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&canon_file)).await {
@@ -392,5 +429,39 @@ mod tests {
             bin_resp.headers().get(header::CACHE_CONTROL).unwrap(),
             "private, max-age=2592000, immutable"
         );
+    }
+
+    #[test]
+    fn resolve_and_is_served_image_present_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("images");
+        let structured = images.join("cam-001").join("image");
+        std::fs::create_dir_all(&structured).unwrap();
+        std::fs::write(images.join("flat.png"), b"png").unwrap();
+        std::fs::write(structured.join("123.jpg"), b"jpg").unwrap();
+        std::fs::write(images.join("frame.bin"), b"bin").unwrap();
+
+        // Both flat and 3-segment paths resolve & pass presence checks
+        assert!(resolve_served_image_path(dir.path(), "flat.png").is_ok());
+        assert!(resolve_served_image_path(dir.path(), "/api/images/flat.png").is_ok());
+        assert!(resolve_served_image_path(dir.path(), "/api/images/cam-001/image/123.jpg").is_ok());
+        assert!(is_served_image_present(dir.path(), "/api/images/flat.png"));
+        assert!(is_served_image_present(
+            dir.path(),
+            "/api/images/cam-001/image/123.jpg"
+        ));
+
+        // Missing file, 2-segment path, traversal, and .bin are rejected by is_served_image_present
+        assert!(!is_served_image_present(dir.path(), "/api/images/nope.png"));
+        assert!(!is_served_image_present(dir.path(), "/api/images/a/b.png"));
+        assert!(!is_served_image_present(
+            dir.path(),
+            "/api/images/../secret.png"
+        ));
+        assert!(!is_served_image_present(
+            dir.path(),
+            "/api/images/frame.bin"
+        ));
+        assert!(!is_served_image_present(dir.path(), "flat.png"));
     }
 }

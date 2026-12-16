@@ -145,10 +145,17 @@ struct EntityCandidate {
     order: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageOrigin {
+    Produced,
+    Queried,
+}
+
 #[derive(Debug, Clone)]
 struct ImageCandidate {
     url: String,
     source_label: Option<String>,
+    origin: ImageOrigin,
     order: usize,
 }
 
@@ -176,10 +183,40 @@ pub struct TurnAttachmentCollector {
     in_flight: Vec<PendingToolCall>,
     entities: HashMap<String, EntityCandidate>,
     images: HashMap<String, ImageCandidate>,
+    superseded_sources: HashSet<String>,
     edit_lineage: HashMap<String, String>,
     edit_latest_by_root: HashMap<String, String>,
     files: HashMap<String, FileCandidate>,
     seq: usize,
+}
+
+fn is_resumed_operation_result(parsed: Option<&Value>) -> bool {
+    let Some(v) = parsed else {
+        return false;
+    };
+    let flag_true = |obj: &Value, key: &str| obj.get(key).and_then(Value::as_bool) == Some(true);
+    let data = v.get("data");
+    flag_true(v, "_operation_resume")
+        || flag_true(v, "_not_reexecuted")
+        || data
+            .is_some_and(|d| flag_true(d, "_operation_resume") || flag_true(d, "_not_reexecuted"))
+}
+
+fn is_zero_pixel_image_edit(parsed: Option<&Value>) -> bool {
+    let Some(v) = parsed else {
+        return false;
+    };
+    let Some(details) = v
+        .get("operations_detail")
+        .or_else(|| v.get("data").and_then(|d| d.get("operations_detail")))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    !details.is_empty()
+        && details
+            .iter()
+            .all(|d| d.get("pixels_changed").and_then(Value::as_u64) == Some(0))
 }
 
 impl TurnAttachmentCollector {
@@ -206,29 +243,52 @@ impl TurnAttachmentCollector {
             return;
         }
 
+        let parsed = serde_json::from_str::<Value>(result).ok();
+        if is_resumed_operation_result(parsed.as_ref()) {
+            return;
+        }
+
         // 1. Extract durable `/api/images/...` outputs from tool results,
-        //    skipping bulk exploratory `list`/`types` CLI commands so finding an
-        //    entity ID never dumps unrelated camera thumbnails under the reply.
+        //    skipping non-visual tools, metadata/input echoes, bulk exploratory
+        //    CLI queries, and pre-edit sources superseded by `image_edit`.
         fn normalize_image_lineage_key(raw: &str) -> String {
             let trimmed = raw.trim();
             if trimmed.starts_with("/api/images/") {
-                return trimmed.to_string();
+                return trimmed
+                    .split(['?', '#'])
+                    .next()
+                    .unwrap_or(trimmed)
+                    .to_string();
             }
             let normalized = trimmed.replace('\\', "/");
-            if let Some(pos) = normalized.find("/images/") {
-                let rest = normalized[pos + "/images/".len()..].trim_start_matches('/');
-                if !rest.is_empty() && !rest.contains('/') && !rest.contains("..") {
-                    return format!("/api/images/{rest}");
+            let normalize_rel = |rest: &str| -> Option<String> {
+                let clean = rest.trim_matches('/');
+                if clean.is_empty() {
+                    return None;
                 }
+                let parts: Vec<&str> = clean.split('/').collect();
+                if !(parts.len() == 1 || parts.len() == 3) {
+                    return None;
+                }
+                if parts
+                    .iter()
+                    .any(|p| p.is_empty() || *p == "." || *p == ".." || p.starts_with('.'))
+                {
+                    return None;
+                }
+                Some(format!("/api/images/{clean}"))
+            };
+            if let Some(pos) = normalized.find("/images/")
+                && let Some(url) = normalize_rel(&normalized[pos + "/images/".len()..])
+            {
+                return url;
             }
             if let Some(rest) = normalized
                 .strip_prefix("$NEOMIND_IMAGES_DIR/")
                 .or_else(|| normalized.strip_prefix("${NEOMIND_IMAGES_DIR}/"))
+                && let Some(url) = normalize_rel(rest)
             {
-                let clean = rest.trim_start_matches('/');
-                if !clean.is_empty() && !clean.contains('/') && !clean.contains("..") {
-                    return format!("/api/images/{clean}");
-                }
+                return url;
             }
             trimmed.to_string()
         }
@@ -265,7 +325,9 @@ impl TurnAttachmentCollector {
             "__default_image_edit__".to_string()
         }
         if tool == "image_edit" {
-            let parsed = serde_json::from_str::<Value>(result).ok();
+            if is_zero_pixel_image_edit(parsed.as_ref()) {
+                return;
+            }
             let out_url = parsed
                 .as_ref()
                 .and_then(|v| {
@@ -276,10 +338,18 @@ impl TurnAttachmentCollector {
                 .map(str::trim)
                 .filter(|u| is_valid_image_url(u))
                 .map(str::to_string)
-                .or_else(|| extract_image_urls(result).into_iter().next());
+                .or_else(|| {
+                    extract_image_urls_from_tool_result(result)
+                        .into_iter()
+                        .next()
+                });
             if let Some(out_url) = out_url {
                 let src_key = derive_image_edit_source_key(parsed.as_ref(), &args);
-                let root_key = self.edit_lineage.get(&src_key).cloned().unwrap_or(src_key);
+                let root_key = self
+                    .edit_lineage
+                    .get(&src_key)
+                    .cloned()
+                    .unwrap_or_else(|| src_key.clone());
                 self.edit_lineage.insert(out_url.clone(), root_key.clone());
                 if let Some(out_path) = parsed
                     .as_ref()
@@ -296,23 +366,47 @@ impl TurnAttachmentCollector {
                         .insert(out_path.to_string(), root_key.clone());
                     self.edit_lineage.insert(norm_path, root_key.clone());
                 }
+                if src_key != out_url {
+                    self.images.remove(&src_key);
+                    self.superseded_sources.insert(src_key);
+                }
+                if root_key != out_url {
+                    self.images.remove(&root_key);
+                    self.superseded_sources.insert(root_key.clone());
+                }
                 if let Some(prev_url) = self.edit_latest_by_root.insert(root_key, out_url.clone())
                     && prev_url != out_url
                 {
                     self.images.remove(&prev_url);
+                    self.superseded_sources.insert(prev_url);
                 }
-                self.upsert_image(out_url, derive_image_source_label(tool, &args));
+                self.upsert_image(
+                    out_url,
+                    derive_image_source_label(tool, &args),
+                    ImageOrigin::Produced,
+                );
             }
-        } else {
-            let is_bulk_discovery = tool == "shell"
-                && args
-                    .get("command")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(is_bulk_discovery_shell_command);
-            if !is_bulk_discovery {
+        } else if !tool_skips_image_extraction(tool) {
+            let cmd_opt = if tool == "shell" {
+                args.get("command").and_then(Value::as_str)
+            } else {
+                None
+            };
+            let skip_shell = cmd_opt.is_some_and(should_skip_shell_image_extraction);
+            if !skip_shell {
+                let input_urls: HashSet<String> = match cmd_opt {
+                    Some(cmd) if shell_command_is_extension_invoke(cmd) => {
+                        extract_image_urls(cmd).into_iter().collect()
+                    }
+                    _ => HashSet::new(),
+                };
                 let source_label = derive_image_source_label(tool, &args);
-                for url in extract_image_urls(result) {
-                    self.upsert_image(url, source_label.clone());
+                for url in extract_image_urls_from_tool_result(result) {
+                    if input_urls.contains(&url) {
+                        continue;
+                    }
+                    let origin = classify_image_origin(tool, &args, &url);
+                    self.upsert_image(url, source_label.clone(), origin);
                 }
             }
         }
@@ -498,8 +592,19 @@ impl TurnAttachmentCollector {
         }
     }
 
-    fn upsert_image(&mut self, url: String, source_label: Option<String>) {
-        if self.images.contains_key(&url) {
+    fn upsert_image(&mut self, url: String, source_label: Option<String>, origin: ImageOrigin) {
+        if origin == ImageOrigin::Queried && self.superseded_sources.contains(&url) {
+            return;
+        }
+        if let Some(existing) = self.images.get_mut(&url) {
+            if origin == ImageOrigin::Produced {
+                existing.origin = ImageOrigin::Produced;
+                if source_label.is_some() {
+                    existing.source_label = source_label;
+                }
+            } else if existing.source_label.is_none() {
+                existing.source_label = source_label;
+            }
             return;
         }
         self.seq += 1;
@@ -508,6 +613,7 @@ impl TurnAttachmentCollector {
             ImageCandidate {
                 url,
                 source_label,
+                origin,
                 order: self.seq,
             },
         );
@@ -528,12 +634,22 @@ pub async fn finalize_turn_attachments(
         return Vec::new();
     }
 
-    // 1. Media attachments — dedupe against images already rendered in markdown.
+    // 1. Media attachments — verify disk existence, dedupe against images
+    //    already rendered in markdown, and when the model already selected valid
+    //    markdown image(s) inline, keep only un-inlined `Produced` outputs so
+    //    exploratory `Queried` thumbnails do not clutter the footer.
     let inlined_images = extract_markdown_image_urls(final_content);
+    let has_valid_inlined_image = inlined_images
+        .iter()
+        .any(|u| super::images::is_served_image_present(&state.data_dir, u));
     let mut image_candidates: Vec<ImageCandidate> = collector
         .images
         .into_values()
-        .filter(|img| !inlined_images.contains(&img.url))
+        .filter(|img| {
+            super::images::is_served_image_present(&state.data_dir, &img.url)
+                && !inlined_images.contains(&img.url)
+                && (!has_valid_inlined_image || img.origin == ImageOrigin::Produced)
+        })
         .collect();
     image_candidates.sort_by_key(|c| c.order);
 
@@ -542,11 +658,15 @@ pub async fn finalize_turn_attachments(
         .take(MAX_MEDIA_ATTACHMENTS)
         .map(|img| {
             let filename = img.url.rsplit('/').next().unwrap_or("image").to_string();
+            let action = match img.origin {
+                ImageOrigin::Produced => ChatAttachmentAction::Created,
+                ImageOrigin::Queried => ChatAttachmentAction::Queried,
+            };
             ChatAttachment {
                 id: format!("image:{}", img.url),
                 version: ATTACHMENT_VERSION_V1,
                 kind: ChatAttachmentKind::Image,
-                action: ChatAttachmentAction::Created,
+                action,
                 display: ChatAttachmentDisplay::Media,
                 entity_id: None,
                 title: img.source_label.clone().unwrap_or(filename),
@@ -1223,20 +1343,281 @@ fn neomind_domain_index(tokens: &[String]) -> Option<usize> {
     None
 }
 
-fn is_bulk_discovery_shell_command(cmd: &str) -> bool {
-    let Some(tokens) = tokenize_simple_command(cmd.trim()) else {
-        return false;
-    };
-    let Some(dom_idx) = neomind_domain_index(&tokens) else {
-        return false;
-    };
-    let Some(verb) = tokens.get(dom_idx + 1).map(String::as_str) else {
-        return false;
-    };
+fn tool_skips_image_extraction(tool: &str) -> bool {
+    matches!(
+        tool,
+        "file_read"
+            | "file_write"
+            | "file_edit"
+            | "memory"
+            | "skill"
+            | "vision"
+            | "web_search"
+            | "web_fetch"
+            | "task"
+    )
+}
+
+fn is_shell_formatting_wrapper(first_tok: &str) -> bool {
+    let bin = first_tok.rsplit('/').next().unwrap_or(first_tok);
+    matches!(
+        bin,
+        "echo"
+            | "printf"
+            | "head"
+            | "tail"
+            | "cat"
+            | "jq"
+            | "grep"
+            | "rg"
+            | "sed"
+            | "awk"
+            | "wc"
+            | "sort"
+            | "uniq"
+            | "tr"
+            | "cut"
+            | "true"
+            | "false"
+            | ":"
+    )
+}
+
+fn is_non_visual_neomind_verb(verb: &str) -> bool {
     matches!(
         verb,
-        "list" | "types" | "virtual-metrics" | "data-sources" | "plan-preview"
+        "list"
+            | "types"
+            | "virtual-metrics"
+            | "data-sources"
+            | "plan-preview"
+            | "drafts"
+            | "control"
+            | "send-command"
+            | "command"
+            | "delete"
+            | "remove"
+            | "enable"
+            | "disable"
+            | "create"
+            | "update"
+            | "add"
+            | "add-components"
+            | "update-component"
+            | "remove-components"
+            | "executions"
+            | "latest-execution"
+            | "conversation"
+            | "memory"
+            | "explain"
+            | "status"
+            | "send-message"
+            | "write-metric"
+            | "share"
     )
+}
+
+fn should_skip_shell_image_extraction(cmd: &str) -> bool {
+    let segments = split_shell_segments(cmd);
+    if segments.is_empty() {
+        return false;
+    }
+    let mut has_neomind = false;
+    for seg in segments {
+        let Some(tokens) = tokenize_simple_command(seg.trim()) else {
+            return false;
+        };
+        let Some(first) = tokens.first().map(String::as_str) else {
+            continue;
+        };
+        if let Some(dom_idx) = neomind_domain_index(&tokens) {
+            has_neomind = true;
+            let verb = tokens.get(dom_idx + 1).map(String::as_str).unwrap_or("");
+            if !is_non_visual_neomind_verb(verb) {
+                return false;
+            }
+        } else if !is_shell_formatting_wrapper(first) {
+            return false;
+        }
+    }
+    has_neomind
+}
+
+fn shell_command_is_extension_invoke(cmd: &str) -> bool {
+    split_shell_segments(cmd).into_iter().any(|seg| {
+        tokenize_simple_command(seg.trim()).is_some_and(|tokens| {
+            neomind_domain_index(&tokens).is_some_and(|dom_idx| {
+                tokens[dom_idx] == "extension"
+                    && tokens.get(dom_idx + 1).map(String::as_str) == Some("invoke")
+            })
+        })
+    })
+}
+
+fn classify_image_origin(tool: &str, args: &Value, url: &str) -> ImageOrigin {
+    if tool == "image_edit" {
+        return ImageOrigin::Produced;
+    }
+    if tool == "device" {
+        return ImageOrigin::Queried;
+    }
+    if tool == "shell"
+        && let Some(cmd) = args.get("command").and_then(Value::as_str)
+    {
+        let mut saw_neomind = false;
+        let mut saw_custom = false;
+        for seg in split_shell_segments(cmd) {
+            let Some(tokens) = tokenize_simple_command(seg.trim()) else {
+                saw_custom = true;
+                continue;
+            };
+            let Some(first) = tokens.first().map(String::as_str) else {
+                continue;
+            };
+            if let Some(dom_idx) = neomind_domain_index(&tokens) {
+                saw_neomind = true;
+                let dom = tokens[dom_idx].as_str();
+                let verb = tokens.get(dom_idx + 1).map(String::as_str).unwrap_or("");
+                if (dom == "dashboard" && verb == "snapshot")
+                    || (dom == "extension" && verb == "invoke")
+                {
+                    return ImageOrigin::Produced;
+                }
+            } else if !is_shell_formatting_wrapper(first) {
+                saw_custom = true;
+            }
+        }
+        if saw_neomind && !saw_custom {
+            return ImageOrigin::Queried;
+        }
+        // Custom shell command/script: 1-segment `/api/images/<file>` is produced,
+        // 3-segment `/api/images/<dev>/<metric>/<file>` is a device capture.
+        let is_three_segment = url
+            .strip_prefix("/api/images/")
+            .is_some_and(|rest| rest.split('/').count() == 3);
+        return if is_three_segment {
+            ImageOrigin::Queried
+        } else {
+            ImageOrigin::Produced
+        };
+    }
+    ImageOrigin::Produced
+}
+
+fn looks_like_failed_json_fragment(s: &str) -> bool {
+    let mut search_from = 0usize;
+    while let Some(rel) = s[search_from..].find("\"success\"") {
+        let after_key = s[search_from + rel + "\"success\"".len()..].trim_start();
+        if let Some(after_colon) = after_key.strip_prefix(':')
+            && after_colon.trim_start().starts_with("false")
+        {
+            return true;
+        }
+        search_from += rel + "\"success\"".len();
+    }
+    let mut err_from = 0usize;
+    while let Some(rel) = s[err_from..].find("\"error\"") {
+        let after_key = s[err_from + rel + "\"error\"".len()..].trim_start();
+        if let Some(after_colon) = after_key.strip_prefix(':')
+            && !after_colon.trim_start().starts_with("null")
+        {
+            return true;
+        }
+        err_from += rel + "\"error\"".len();
+    }
+    false
+}
+
+fn push_extracted_urls(raw: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    for url in extract_image_urls(raw) {
+        if seen.insert(url.clone()) {
+            out.push(url);
+        }
+    }
+}
+
+fn collect_image_urls_from_json(val: &Value, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    match val {
+        Value::String(s) => push_extracted_urls(s, out, seen),
+        Value::Array(arr) => {
+            for item in arr {
+                collect_image_urls_from_json(item, out, seen);
+            }
+        }
+        Value::Object(map) => {
+            if map.get("success").and_then(Value::as_bool) == Some(false)
+                || map.get("timed_out").and_then(Value::as_bool) == Some(true)
+                || map
+                    .get("exit_code")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|c| c != 0)
+            {
+                return;
+            }
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "command"
+                        | "stderr"
+                        | "error"
+                        | "suggestion"
+                        | "usage_hint"
+                        | "_note"
+                        | "note"
+                        | "description"
+                        | "domain_index"
+                        | "working_dir"
+                        | "full_output_path"
+                        | "source_image"
+                        | "input_image"
+                ) {
+                    continue;
+                }
+                if k == "stdout"
+                    && let Some(s) = v.as_str()
+                {
+                    let trimmed = s.trim();
+                    if let Ok(inner) = serde_json::from_str::<Value>(trimmed) {
+                        collect_image_urls_from_json(&inner, out, seen);
+                        continue;
+                    }
+                    if s.contains("\n--- ; ---\n") || s.contains("\n--- && ---\n") {
+                        for seg in s
+                            .split("\n--- ; ---\n")
+                            .flat_map(|p| p.split("\n--- && ---\n"))
+                        {
+                            let seg_t = seg.trim();
+                            if let Ok(inner) = serde_json::from_str::<Value>(seg_t) {
+                                collect_image_urls_from_json(&inner, out, seen);
+                            } else if !looks_like_failed_json_fragment(seg_t) {
+                                push_extracted_urls(seg_t, out, seen);
+                            }
+                        }
+                        continue;
+                    }
+                    if !looks_like_failed_json_fragment(s) {
+                        push_extracted_urls(s, out, seen);
+                    }
+                    continue;
+                }
+                collect_image_urls_from_json(v, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_image_urls_from_tool_result(result: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Ok(val) = serde_json::from_str::<Value>(result) {
+        collect_image_urls_from_json(&val, &mut out, &mut seen);
+        return out;
+    }
+    if !looks_like_failed_json_fragment(result) {
+        push_extracted_urls(result, &mut out, &mut seen);
+    }
+    out
 }
 
 fn derive_image_source_label(tool: &str, args: &Value) -> Option<String> {
@@ -1533,6 +1914,72 @@ fn has_unquoted_shell_operator(cmd: &str) -> bool {
         }
     }
     false
+}
+
+/// Split `cmd` into top-level segments separated by unquoted shell chain/pipe
+/// operators (`|`, `&&`, `||`, `;`).
+fn split_shell_segments(cmd: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                cur.push(c);
+                if c == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    cur.push(c);
+                }
+                '\\' => {
+                    cur.push(c);
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                }
+                ';' => {
+                    let t = cur.trim();
+                    if !t.is_empty() {
+                        segments.push(t.to_string());
+                    }
+                    cur.clear();
+                }
+                '|' => {
+                    if matches!(chars.peek(), Some('|')) {
+                        chars.next();
+                    }
+                    let t = cur.trim();
+                    if !t.is_empty() {
+                        segments.push(t.to_string());
+                    }
+                    cur.clear();
+                }
+                '&' if matches!(chars.peek(), Some('&')) => {
+                    chars.next();
+                    let t = cur.trim();
+                    if !t.is_empty() {
+                        segments.push(t.to_string());
+                    }
+                    cur.clear();
+                }
+                _ => cur.push(c),
+            },
+        }
+    }
+    let t = cur.trim();
+    if !t.is_empty() {
+        segments.push(t.to_string());
+    }
+    segments
 }
 
 /// Simple shell tokenizer handling single/double quotes and POSIX line
@@ -2298,15 +2745,33 @@ mod tests {
         assert_eq!(att.snapshot["edits"].as_array().unwrap().len(), 1);
     }
 
+    fn seed_served_images(data_dir: &std::path::Path, urls: &[&str]) {
+        let images_dir = data_dir.join("images");
+        for url in urls {
+            let rel = url.strip_prefix("/api/images/").unwrap_or(url);
+            let p = images_dir.join(rel);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(p, b"img-bytes").unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn image_edit_collapses_same_source_and_chained_retries_but_keeps_distinct_sources() {
-        let state = ServerState::new_for_testing().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = tmp.path().to_path_buf();
         let orig_a = "/api/images/2222222/image_data/orig_a.jpg";
         let orig_b = "/api/images/9999/image_data/orig_b.jpg";
         let edit_a1 = "/api/images/11111111-1111-1111-1111-111111111111.jpg";
         let edit_a2 = "/api/images/22222222-2222-2222-2222-222222222222.jpg";
         let edit_a3 = "/api/images/33333333-3333-3333-3333-333333333333.jpg";
         let edit_b1 = "/api/images/44444444-4444-4444-4444-444444444444.jpg";
+        seed_served_images(
+            &state.data_dir,
+            &[orig_a, orig_b, edit_a1, edit_a2, edit_a3, edit_b1],
+        );
 
         let mut c = TurnAttachmentCollector::new();
         // Edit 1 on orig_a
@@ -2455,5 +2920,432 @@ mod tests {
                 && titles.iter().any(|t| t.contains("keep.py")),
             "non-root nested subdirectories named tmp must still be collected: {titles:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn shell_command_echo_and_non_visual_tools_do_not_attach_images() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = tmp.path().to_path_buf();
+
+        let old_cam = "/api/images/cam1/image/old.jpg";
+        let chat_img = "/api/images/chat-1.jpg";
+        let annotated = "/api/images/annotated-1.jpg";
+        seed_served_images(&state.data_dir, &[old_cam, chat_img, annotated]);
+
+        let mut c = TurnAttachmentCollector::new();
+        // 1. display_url command echoing prior image URL in `command` (even if stdout repeats command)
+        let cmd1 = format!("neomind device control ek410 display_url --param url={old_cam}");
+        c.record_tool_start("shell", &json!({"command": cmd1}));
+        c.record_tool_end(
+            "shell",
+            &json!({
+                "exit_code": 0,
+                "command": cmd1,
+                "stdout": json!({"success": true, "data": {"sent": true}}).to_string(),
+                "note": format!("dispatched {old_cam}")
+            })
+            .to_string(),
+            true,
+        );
+
+        // 2. extension invoke echoing its input URL in stdout only -> ignored
+        let cmd2 = format!(
+            "neomind extension invoke paddle-ocr-v6 ocr --params '{{\"image\":\"{chat_img}\"}}'"
+        );
+        c.record_tool_start("shell", &json!({"command": cmd2}));
+        c.record_tool_end(
+            "shell",
+            &json!({
+                "exit_code": 0,
+                "command": cmd2,
+                "stdout": json!({"success": true, "data": {"input": chat_img, "text": "hello"}}).to_string(),
+            })
+            .to_string(),
+            true,
+        );
+
+        // 3. non-visual tools mentioning chat_img
+        c.record_tool_start("file_read", &json!({"path": "notes.md"}));
+        c.record_tool_end(
+            "file_read",
+            &json!({"path": "notes.md", "content": format!("see {chat_img}")}).to_string(),
+            true,
+        );
+        c.record_tool_start("memory", &json!({"action": "read"}));
+        c.record_tool_end("memory", &format!("remembered {chat_img}"), true);
+        c.record_tool_start("skill", &json!({"action": "load", "id": "my-skill"}));
+        c.record_tool_end(
+            "skill",
+            &json!({"id": "my-skill", "guide": format!("example {chat_img}")}).to_string(),
+            true,
+        );
+        c.record_tool_start("vision", &json!({"image": chat_img, "prompt": "describe"}));
+        c.record_tool_end(
+            "vision",
+            &json!({"analysis": format!("image {chat_img} shows a room")}).to_string(),
+            true,
+        );
+
+        // 4. compound bulk discovery command
+        c.record_tool_start(
+            "shell",
+            &json!({"command": "echo \"=== devices ===\"; neomind device list --json"}),
+        );
+        c.record_tool_end(
+            "shell",
+            &json!({
+                "exit_code": 0,
+                "stdout": format!("=== devices ===\n{{\"success\":true,\"data\":[{{\"image\":\"{old_cam}\"}}]}}\n")
+            })
+            .to_string(),
+            true,
+        );
+
+        let none_attached = finalize_turn_attachments(&state, c, "Done").await;
+        let none_media: Vec<_> = none_attached
+            .iter()
+            .filter(|a| a.kind == ChatAttachmentKind::Image)
+            .collect();
+        assert!(
+            none_media.is_empty(),
+            "echoed inputs / non-visual tools / compound list must attach 0 images: {none_media:?}"
+        );
+
+        // 5. extension invoke echoing input AND returning a NEW output image -> only new output attaches
+        let mut c2 = TurnAttachmentCollector::new();
+        c2.record_tool_start("shell", &json!({"command": cmd2}));
+        c2.record_tool_end(
+            "shell",
+            &json!({
+                "exit_code": 0,
+                "command": cmd2,
+                "stdout": json!({"success": true, "data": {"input": chat_img, "output_image": annotated}}).to_string(),
+            })
+            .to_string(),
+            true,
+        );
+        let produced = finalize_turn_attachments(&state, c2, "OCR complete.").await;
+        assert_eq!(produced.len(), 1);
+        assert_eq!(produced[0].kind, ChatAttachmentKind::Image);
+        assert_eq!(produced[0].action, ChatAttachmentAction::Created);
+        assert_eq!(produced[0].image_url.as_deref(), Some(annotated));
+    }
+
+    #[tokio::test]
+    async fn image_edit_folds_same_turn_device_source_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = tmp.path().to_path_buf();
+
+        let orig = "/api/images/cam1/image/orig.jpg";
+        let edited = "/api/images/edited-999.jpg";
+        seed_served_images(&state.data_dir, &[orig, edited]);
+
+        // Forward order: device get -> image_edit
+        let mut c = TurnAttachmentCollector::new();
+        c.record_tool_start(
+            "shell",
+            &json!({"command": "neomind device get cam1 --json"}),
+        );
+        c.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": json!({"success": true, "data": {"image": orig}}).to_string()})
+                .to_string(),
+            true,
+        );
+        c.record_tool_start("image_edit", &json!({"image": orig}));
+        c.record_tool_end(
+            "image_edit",
+            &json!({"url": edited, "source_image": orig, "status": "success"}).to_string(),
+            true,
+        );
+
+        let fallback = finalize_turn_attachments(&state, c, "已标注好。").await;
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].image_url.as_deref(), Some(edited));
+
+        // When final prose already inlines edited image, orig must NOT leak into footer!
+        let mut c_inlined = TurnAttachmentCollector::new();
+        c_inlined.record_tool_start(
+            "shell",
+            &json!({"command": "neomind device get cam1 --json"}),
+        );
+        c_inlined.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": json!({"success": true, "data": {"image": orig}}).to_string()})
+                .to_string(),
+            true,
+        );
+        c_inlined.record_tool_start("image_edit", &json!({"image": orig}));
+        c_inlined.record_tool_end(
+            "image_edit",
+            &json!({"url": edited, "source_image": orig, "status": "success"}).to_string(),
+            true,
+        );
+        let inlined_res =
+            finalize_turn_attachments(&state, c_inlined, &format!("结果：\n![result]({edited})"))
+                .await;
+        assert!(
+            inlined_res.is_empty(),
+            "superseded source image must not leak when edited output is inlined: {inlined_res:?}"
+        );
+
+        // Reverse order: image_edit -> device get on same orig
+        let mut c_rev = TurnAttachmentCollector::new();
+        c_rev.record_tool_start("image_edit", &json!({"image": orig}));
+        c_rev.record_tool_end(
+            "image_edit",
+            &json!({"url": edited, "source_image": orig, "status": "success"}).to_string(),
+            true,
+        );
+        c_rev.record_tool_start(
+            "shell",
+            &json!({"command": "neomind device get cam1 --json"}),
+        );
+        c_rev.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": json!({"success": true, "data": {"image": orig}}).to_string()})
+                .to_string(),
+            true,
+        );
+        let rev_res = finalize_turn_attachments(&state, c_rev, "Done").await;
+        assert_eq!(rev_res.len(), 1);
+        assert_eq!(rev_res[0].image_url.as_deref(), Some(edited));
+    }
+
+    #[tokio::test]
+    async fn inlined_markdown_image_suppresses_queried_images_but_keeps_produced_and_empty_fallback()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = tmp.path().to_path_buf();
+
+        let cam1 = "/api/images/cam1/image/1.jpg";
+        let cam2 = "/api/images/cam2/image/2.jpg";
+        let dash = "/api/images/dashboard-snap.png";
+        seed_served_images(&state.data_dir, &[cam1, cam2, dash]);
+
+        // 1. Model queried 2 cameras and inlined cam1 -> cam2 (Queried) is suppressed
+        let mut c1 = TurnAttachmentCollector::new();
+        c1.record_tool_start(
+            "shell",
+            &json!({"command": "neomind device get cam1 --json"}),
+        );
+        c1.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": json!({"success": true, "data": {"image": cam1}}).to_string()})
+                .to_string(),
+            true,
+        );
+        c1.record_tool_start(
+            "shell",
+            &json!({"command": "neomind device get cam2 --json"}),
+        );
+        c1.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": json!({"success": true, "data": {"image": cam2}}).to_string()})
+                .to_string(),
+            true,
+        );
+        let res1 =
+            finalize_turn_attachments(&state, c1, &format!("目标在 cam1：\n![cam1]({cam1})")).await;
+        assert!(
+            res1.is_empty(),
+            "unselected Queried cam2 must be suppressed once model inlined valid image: {res1:?}"
+        );
+
+        // 2. Queried cam1 + Produced dash.png; prose only inlines cam1 -> dash.png still attaches
+        let mut c2 = TurnAttachmentCollector::new();
+        c2.record_tool_start(
+            "shell",
+            &json!({"command": "neomind device get cam1 --json"}),
+        );
+        c2.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": json!({"success": true, "data": {"image": cam1}}).to_string()})
+                .to_string(),
+            true,
+        );
+        c2.record_tool_start(
+            "shell",
+            &json!({"command": "neomind dashboard snapshot main-dash"}),
+        );
+        c2.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": json!({"success": true, "data": {"image_url": dash}}).to_string()})
+                .to_string(),
+            true,
+        );
+        let res2 = finalize_turn_attachments(&state, c2, &format!("![cam1]({cam1})")).await;
+        assert_eq!(res2.len(), 1);
+        assert_eq!(res2[0].image_url.as_deref(), Some(dash));
+        assert_eq!(res2[0].action, ChatAttachmentAction::Created);
+
+        // 3. Single device get without inline markdown -> Queried fallback still appears
+        let mut c3 = TurnAttachmentCollector::new();
+        c3.record_tool_start(
+            "shell",
+            &json!({"command": "neomind device get cam1 --json"}),
+        );
+        c3.record_tool_end(
+            "shell",
+            &json!({"exit_code": 0, "stdout": json!({"success": true, "data": {"image": cam1}}).to_string()})
+                .to_string(),
+            true,
+        );
+        let res3 = finalize_turn_attachments(&state, c3, "No people detected.").await;
+        assert_eq!(res3.len(), 1);
+        assert_eq!(res3[0].image_url.as_deref(), Some(cam1));
+        assert_eq!(res3[0].action, ChatAttachmentAction::Queried);
+    }
+
+    #[tokio::test]
+    async fn finalize_drops_missing_and_invalid_image_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = tmp.path().to_path_buf();
+
+        let real_flat = "/api/images/real-flat.png";
+        let real_dev = "/api/images/cam1/image/real.jpg";
+        let missing = "/api/images/ghost.png";
+        let invalid_two_seg = "/api/images/a/b.png";
+        seed_served_images(&state.data_dir, &[real_flat, real_dev]);
+
+        let mut c = TurnAttachmentCollector::new();
+        c.record_tool_start("image_edit", &json!({"image": "x"}));
+        c.record_tool_end(
+            "image_edit",
+            &json!({"url": real_flat, "status": "success"}).to_string(),
+            true,
+        );
+        c.record_tool_start(
+            "shell",
+            &json!({"command": "neomind device get cam1 --json"}),
+        );
+        c.record_tool_end(
+            "shell",
+            &json!({
+                "exit_code": 0,
+                "stdout": json!({
+                    "success": true,
+                    "data": {
+                        "real": real_dev,
+                        "missing": missing,
+                        "invalid": invalid_two_seg
+                    }
+                })
+                .to_string()
+            })
+            .to_string(),
+            true,
+        );
+
+        let res = finalize_turn_attachments(&state, c, "Done").await;
+        let urls: Vec<&str> = res.iter().filter_map(|a| a.image_url.as_deref()).collect();
+        assert_eq!(urls, vec![real_flat, real_dev]);
+    }
+
+    #[tokio::test]
+    async fn image_edit_ignores_prefer_known_resumes_and_zero_pixel_noops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = tmp.path().to_path_buf();
+
+        let orig = "/api/images/orig.jpg";
+        let good = "/api/images/good-boxed.jpg";
+        let blank_resumed = "/api/images/blank-resumed.jpg";
+        let blank_zero_px = "/api/images/blank-zero-px.jpg";
+        let cropped = "/api/images/cropped.jpg";
+        seed_served_images(
+            &state.data_dir,
+            &[orig, good, blank_resumed, blank_zero_px, cropped],
+        );
+
+        // Turn 4 regression: Round 3 draws visible boxes (`good`), Round 5 hits a
+        // PreferKnown cross-turn cache resume (`blank_resumed`), and Round 6 produces
+        // a 0-pixel no-op (`blank_zero_px`). Neither may evict `good`.
+        let mut c = TurnAttachmentCollector::new();
+        c.record_tool_start("image_edit", &json!({"image": orig}));
+        c.record_tool_end(
+            "image_edit",
+            &json!({
+                "url": good,
+                "source_image": orig,
+                "status": "success",
+                "operations_detail": [{"index": 0, "type": "draw_rect", "pixels_changed": 912}]
+            })
+            .to_string(),
+            true,
+        );
+        c.record_tool_start("image_edit", &json!({"image": orig}));
+        c.record_tool_end(
+            "image_edit",
+            &json!({
+                "_operation_resume": true,
+                "_not_reexecuted": true,
+                "status": "success",
+                "data": {
+                    "url": blank_resumed,
+                    "source_image": orig,
+                    "operations_detail": [{"index": 0, "type": "draw_rect", "pixels_changed": 0}]
+                }
+            })
+            .to_string(),
+            true,
+        );
+        c.record_tool_start("image_edit", &json!({"image": orig}));
+        c.record_tool_end(
+            "image_edit",
+            &json!({
+                "url": blank_zero_px,
+                "source_image": orig,
+                "status": "success",
+                "operations_detail": [{"index": 0, "type": "draw_rect", "pixels_changed": 0}]
+            })
+            .to_string(),
+            true,
+        );
+
+        let res = finalize_turn_attachments(&state, c, "Done").await;
+        let urls: Vec<&str> = res.iter().filter_map(|a| a.image_url.as_deref()).collect();
+        assert_eq!(urls, vec![good]);
+
+        // Standalone 0-pixel edit does not attach; `crop` (`pixels_changed: null`) still attaches.
+        let mut c2 = TurnAttachmentCollector::new();
+        c2.record_tool_start("image_edit", &json!({"image": orig}));
+        c2.record_tool_end(
+            "image_edit",
+            &json!({
+                "url": blank_zero_px,
+                "source_image": orig,
+                "status": "success",
+                "operations_detail": [{"index": 0, "type": "draw_rect", "pixels_changed": 0}]
+            })
+            .to_string(),
+            true,
+        );
+        assert!(
+            finalize_turn_attachments(&state, c2, "No-op")
+                .await
+                .is_empty()
+        );
+
+        let mut c3 = TurnAttachmentCollector::new();
+        c3.record_tool_start("image_edit", &json!({"image": orig}));
+        c3.record_tool_end(
+            "image_edit",
+            &json!({
+                "url": cropped,
+                "source_image": orig,
+                "status": "success",
+                "operations_detail": [{"index": 0, "type": "crop", "pixels_changed": null}]
+            })
+            .to_string(),
+            true,
+        );
+        let res3 = finalize_turn_attachments(&state, c3, "Cropped").await;
+        let urls3: Vec<&str> = res3.iter().filter_map(|a| a.image_url.as_deref()).collect();
+        assert_eq!(urls3, vec![cropped]);
     }
 }
