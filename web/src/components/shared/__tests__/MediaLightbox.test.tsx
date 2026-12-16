@@ -75,9 +75,8 @@ describe('MediaLightbox & ZoomableImage', () => {
     expect(lightbox).not.toBeNull()
     expect(lightbox?.textContent).toContain('Sample Snapshot')
 
-    const downloadLink = lightbox?.querySelector('a[download]') as HTMLAnchorElement | null
-    expect(downloadLink).not.toBeNull()
-    expect(downloadLink?.getAttribute('href')).toBe('https://example.com/photo.png')
+    expect(lightbox?.querySelector('a[download]')).toBeNull()
+    expect(screen.getByLabelText('download')).toBeInTheDocument()
 
     fireEvent.click(screen.getByLabelText('close'))
     expect(document.querySelector('[data-media-lightbox="true"]')).toBeNull()

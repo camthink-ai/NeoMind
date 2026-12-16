@@ -215,7 +215,8 @@
     "alt": "Image {{index}}",
     "onlyImagesSupported": "Only image files are supported",
     "tooLarge": "Image {{name}} is too large (max {{max}}MB)",
-    "maxCountReached": "You can attach up to {{max}} images per message"
+    "maxCountReached": "You can attach up to {{max}} images per message",
+    "unavailable": "Image unavailable"
   },
   "message": {
     "charsPerSecond": "chars/s",

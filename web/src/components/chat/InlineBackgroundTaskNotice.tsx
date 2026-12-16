@@ -6,25 +6,12 @@ import { copyToClipboard } from "@/lib/clipboard"
 import { useLiveElapsed } from "@/hooks/useLiveElapsed"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import type { BackgroundTaskInfo } from "@/types"
+import { getLatestOutputLine } from "./backgroundTaskUtils"
 
 interface InlineBackgroundTaskNoticeProps {
   task: BackgroundTaskInfo
   autoWakeSuppressed?: boolean
   onStop?: (taskId: string) => void
-}
-
-/** Extract the last non-empty trimmed line in O(last line) without full splits. */
-export function getLatestOutputLine(outputTail?: string): string | null {
-  if (!outputTail) return null
-  let end = outputTail.length
-  while (end > 0) {
-    const nl = outputTail.lastIndexOf("\n", end - 1)
-    const slice = (nl === -1 ? outputTail.slice(0, end) : outputTail.slice(nl + 1, end)).trim()
-    if (slice) return slice
-    if (nl === -1) break
-    end = nl
-  }
-  return null
 }
 
 function LiveTaskElapsed({
@@ -72,6 +59,7 @@ export function InlineBackgroundTaskNotice({
   const { t } = useTranslation("chat")
   const [isExpanded, setIsExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const [autoScroll, setAutoScroll] = useState(true)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const outputRef = useRef<HTMLPreElement>(null)
@@ -82,6 +70,10 @@ export function InlineBackgroundTaskNotice({
   const isRunning = task.status === "running"
   const outputText = useMemo(() => (task.outputTail ?? "").trim(), [task.outputTail])
   const latestLine = useMemo(() => getLatestOutputLine(task.outputTail), [task.outputTail])
+
+  useEffect(() => {
+    setStopping(false)
+  }, [task.id, isRunning])
 
   useEffect(() => {
     isMountedRef.current = true
@@ -191,13 +183,17 @@ export function InlineBackgroundTaskNotice({
               )}
               title={task.command}
             >
-              {t(
-                autoWakeSuppressed
-                  ? "chat:backgroundTask.runningAutoWakePaused"
-                  : "chat:backgroundTask.pendingConclusion",
-                {
-                  ids: task.id,
-                },
+              {!isRunning ? (
+                `${t("chat:backgroundTask.stopped")} · ${task.id}`
+              ) : (
+                t(
+                  autoWakeSuppressed
+                    ? "chat:backgroundTask.runningAutoWakePaused"
+                    : "chat:backgroundTask.pendingConclusion",
+                  {
+                    ids: task.id,
+                  },
+                )
               )}
             </span>
             <LiveTaskElapsed
@@ -216,12 +212,16 @@ export function InlineBackgroundTaskNotice({
           </button>
         </CollapsibleTrigger>
 
-        {onStop && (
+        {isRunning && onStop && (
           <button
             type="button"
-            onClick={() => onStop(task.id)}
+            disabled={stopping}
+            onClick={() => {
+              setStopping(true)
+              onStop(task.id)
+            }}
             aria-label={`${t("chat:backgroundTask.stop")} ${task.id}`}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-muted-30 px-2 py-0.5 text-xs font-medium leading-4 text-foreground transition-colors hover:border-error hover:bg-error-light hover:text-error active:scale-[0.98] focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1"
+            className="inline-flex h-6 min-h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-muted-30 px-2 py-0.5 text-xs font-medium leading-4 text-foreground transition-colors hover:border-error hover:bg-error-light hover:text-error active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1"
           >
             <Square className="h-2.5 w-2.5 shrink-0 fill-current" aria-hidden="true" />
             <span>{t("chat:backgroundTask.stop")}</span>

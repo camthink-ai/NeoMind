@@ -98,17 +98,24 @@ export function useChatStreamController({
         result.toolCalls.length === 0 &&
         (result.goalStatus != null || result.endReason != null)
       if (result.interrupted || emptyStatusOnly) {
+        const originSessionId = useStore.getState().sessionId
         void (async () => {
           const turnStart = useStore
             .getState()
             .messages.filter((m) => m.role === "user")
             .pop()?.timestamp
           await refreshCurrentSession()
+          if (originSessionId && useStore.getState().sessionId !== originSessionId) {
+            return
+          }
           if (turnStart == null) return
           const turnStartMs = normalizeTimestampMs(turnStart)
           if (turnStartMs == null) return
           const generationMs = Date.now() - turnStartMs
           useStore.setState((s) => {
+            if (originSessionId && s.sessionId !== originSessionId) {
+              return s
+            }
             const messages = [...s.messages]
             for (let i = messages.length - 1; i >= 0; i--) {
               if (messages[i].role === "assistant") {
@@ -286,8 +293,12 @@ export function useChatStreamController({
             } else {
               resumePending(sessionId, result.content || "", result.thinking || "", extras)
             }
-          } else if (!stream.isStreamingRef.current) {
-            // An idle auto-continuation may have finished while disconnected.
+          } else {
+            if (stream.isStreamingRef.current) {
+              setResumedPendingStream(null)
+              hardReset()
+            }
+            // An idle or recently completed auto-continuation may have finished while disconnected.
             void refreshCurrentSession()
           }
         }).catch(() => {})
@@ -297,7 +308,7 @@ export function useChatStreamController({
       cancelled = true
       void unsubscribe()
     }
-  }, [sessionId, urlSessionId, resumePending, restoreIfBehind, syncBackgroundTasks, refreshCurrentSession, stream.isStreamingRef])
+  }, [sessionId, urlSessionId, resumePending, restoreIfBehind, hardReset, syncBackgroundTasks, refreshCurrentSession, stream.isStreamingRef])
 
   // Pending-stream recovery, path 2: session enter / mount / switch
   useEffect(() => {
@@ -307,13 +318,15 @@ export function useChatStreamController({
     const optimisticTurn = useStore.getState().pendingTurnHint === sessionId
     if (optimisticTurn) {
       useStore.getState().setPendingTurnHint(null)
-      restore("", "", {})
+      if (!stream.isStreamingRef.current) {
+        restore("", "", {})
+      }
     }
     const OPTIMISTIC_PENDING_RETRIES = 5
     let attempts = 0
     let retryTimer: ReturnType<typeof setTimeout> | null = null
     const settleDeadTurn = () => {
-      if (optimisticTurn) {
+      if (optimisticTurn && (!stream.isStreamingRef.current || stream.interruptedRef.current)) {
         hardReset()
         void refreshCurrentSession()
       }
@@ -323,15 +336,21 @@ export function useChatStreamController({
         if (cancelled) return
         syncBackgroundTasks(result?.runningBackgroundTasks, result?.autoWakeSuppressed)
         if (result?.hasPending) {
-          resumePending(sessionId, result.content || "", result.thinking || "", {
+          const extras: RestoreExtras = {
             toolCalls: result.toolCalls,
             roundContents: result.roundContents,
             currentRound: result.currentRound,
             isAutoContinue: result.isAutoContinue,
-          })
+          }
+          if (stream.isStreamingRef.current && !stream.interruptedRef.current) {
+            restoreIfBehind(result.content || "", result.thinking || "", extras)
+            setResumedPendingStream(sessionId)
+          } else {
+            resumePending(sessionId, result.content || "", result.thinking || "", extras)
+          }
           return
         }
-        if (optimisticTurn && attempts < OPTIMISTIC_PENDING_RETRIES) {
+        if (optimisticTurn && !stream.isStreamingRef.current && attempts < OPTIMISTIC_PENDING_RETRIES) {
           attempts += 1
           retryTimer = setTimeout(checkPending, 1000)
           return
@@ -339,7 +358,7 @@ export function useChatStreamController({
         settleDeadTurn()
       }).catch(() => {
         if (cancelled) return
-        if (optimisticTurn && attempts < OPTIMISTIC_PENDING_RETRIES) {
+        if (optimisticTurn && !stream.isStreamingRef.current && attempts < OPTIMISTIC_PENDING_RETRIES) {
           attempts += 1
           retryTimer = setTimeout(checkPending, 1000)
           return
@@ -352,7 +371,7 @@ export function useChatStreamController({
       cancelled = true
       if (retryTimer) clearTimeout(retryTimer)
     }
-  }, [sessionId, urlSessionId, resumePending, restore, hardReset, refreshCurrentSession, syncBackgroundTasks])
+  }, [sessionId, urlSessionId, resumePending, restore, restoreIfBehind, hardReset, refreshCurrentSession, syncBackgroundTasks, stream.isStreamingRef, stream.interruptedRef])
 
   // Detached-turn poll (3s interval, 60s stall cap)
   useEffect(() => {

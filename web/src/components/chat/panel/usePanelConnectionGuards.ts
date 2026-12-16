@@ -137,23 +137,30 @@ export function usePanelConnectionGuards({
               restore(result.content || "", result.thinking || "", extras)
             }
             setResumedPendingPanel(sid)
-          } else if (!isStreamingRef.current && !sendInProgressRef.current) {
-            const epoch = bumpHistorySyncEpoch()
-            api
-              .getSessionHistory(sid, undefined, { skipErrorToast: true })
-              .then((r) => {
-                if (
-                  cancelled ||
-                  panelSessionIdRef.current !== sid ||
-                  historySyncEpochRef.current !== epoch ||
-                  isStreamingRef.current ||
-                  sendInProgressRef.current
-                ) {
-                  return
-                }
-                setPanelMessages((prev) => syncPanelHistoryPreservingKeys(prev, r.messages || []))
-              })
-              .catch(() => {})
+          } else {
+            const wasStreaming = isStreamingRef.current
+            if (wasStreaming && !sendInProgressRef.current) {
+              setResumedPendingPanel(null)
+              hardReset()
+            }
+            if ((wasStreaming || !isStreamingRef.current) && !sendInProgressRef.current) {
+              const epoch = bumpHistorySyncEpoch()
+              api
+                .getSessionHistory(sid, undefined, { skipErrorToast: true })
+                .then((r) => {
+                  if (
+                    cancelled ||
+                    panelSessionIdRef.current !== sid ||
+                    historySyncEpochRef.current !== epoch ||
+                    isStreamingRef.current ||
+                    sendInProgressRef.current
+                  ) {
+                    return
+                  }
+                  setPanelMessages((prev) => syncPanelHistoryPreservingKeys(prev, r.messages || []))
+                })
+                .catch(() => {})
+            }
           }
         })
         .catch(() => {})
@@ -166,6 +173,7 @@ export function usePanelConnectionGuards({
     panelSessionIdRef,
     restore,
     restoreIfBehind,
+    hardReset,
     syncBackgroundTasks,
     setResumedPendingPanel,
     isStreamingRef,
@@ -213,6 +221,22 @@ export function usePanelConnectionGuards({
           if (stallTicks >= 20) {
             setResumedPendingPanel(null)
             hardReset()
+            const epoch = bumpHistorySyncEpoch()
+            api
+              .getSessionHistory(resumedPendingPanel, undefined, { skipErrorToast: true })
+              .then((r) => {
+                if (
+                  stopped ||
+                  panelSessionIdRef.current !== resumedPendingPanel ||
+                  historySyncEpochRef.current !== epoch ||
+                  isStreamingRef.current ||
+                  sendInProgressRef.current
+                ) {
+                  return
+                }
+                setPanelMessages((prev) => syncPanelHistoryPreservingKeys(prev, r.messages || []))
+              })
+              .catch(() => {})
           }
         } else {
           setResumedPendingPanel(null)
@@ -222,6 +246,7 @@ export function usePanelConnectionGuards({
             .getSessionHistory(resumedPendingPanel, undefined, { skipErrorToast: true })
             .then((r) => {
               if (
+                stopped ||
                 panelSessionIdRef.current !== resumedPendingPanel ||
                 historySyncEpochRef.current !== epoch ||
                 isStreamingRef.current ||
@@ -239,6 +264,22 @@ export function usePanelConnectionGuards({
         if (stallTicks >= 20) {
           setResumedPendingPanel(null)
           hardReset()
+          const epoch = bumpHistorySyncEpoch()
+          api
+            .getSessionHistory(resumedPendingPanel, undefined, { skipErrorToast: true })
+            .then((r) => {
+              if (
+                stopped ||
+                panelSessionIdRef.current !== resumedPendingPanel ||
+                historySyncEpochRef.current !== epoch ||
+                isStreamingRef.current ||
+                sendInProgressRef.current
+              ) {
+                return
+              }
+              setPanelMessages((prev) => syncPanelHistoryPreservingKeys(prev, r.messages || []))
+            })
+            .catch(() => {})
         }
       })
     }, 3000)
@@ -281,6 +322,9 @@ export function usePanelConnectionGuards({
         clearKillTimer()
         return
       }
+      if (panelSessionIdRef.current) {
+        setResumedPendingPanel(panelSessionIdRef.current)
+      }
       if (killTimer) return
       killTimer = setTimeout(() => {
         killTimer = null
@@ -301,7 +345,7 @@ export function usePanelConnectionGuards({
       clearKillTimer()
       void unsubscribe()
     }
-  }, [addPanelMessage, t, hardReset, isStreamingRef])
+  }, [addPanelMessage, t, hardReset, isStreamingRef, panelSessionIdRef, setResumedPendingPanel])
 
   // Recovery & safety guard for panel `isCompacting` (180s cap + GET /api/sessions/:id reconcile)
   useEffect(() => {

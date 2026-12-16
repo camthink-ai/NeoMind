@@ -20,7 +20,6 @@ export interface PanelComposerFooterProps extends ComposerPassThroughProps {
   onConfirmBulkDelete: ComponentProps<typeof BulkDeleteConfirmCard>["onConfirm"]
   onCancelBulkDelete: ComponentProps<typeof BulkDeleteConfirmCard>["onCancel"]
   deferredBackgroundTaskIds: string[]
-  clearDeferredBackgroundTasks: () => void
   isHistoryLoading: boolean
   isCompacting: boolean
   sendPhase: PanelSendPhase
@@ -36,7 +35,6 @@ export function PanelComposerFooter({
   onConfirmBulkDelete,
   onCancelBulkDelete,
   deferredBackgroundTaskIds,
-  clearDeferredBackgroundTasks,
   isHistoryLoading,
   isCompacting,
   sendPhase,
@@ -69,8 +67,6 @@ export function PanelComposerFooter({
         onContinueDeferred={() => {
           void onSendMessage({
             message: t("backgroundTask.continuePrompt"),
-          }).then((ok) => {
-            if (ok) clearDeferredBackgroundTasks()
           })
         }}
       />

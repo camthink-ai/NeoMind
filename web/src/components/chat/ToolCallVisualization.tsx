@@ -19,6 +19,7 @@ import {
   Wrench,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { copyToClipboard } from "@/lib/clipboard"
 import { formatElapsedMs } from "@/lib/utils/format"
 import { useLiveElapsed } from "@/hooks/useLiveElapsed"
 import type { ToolCall } from "@/types"
@@ -116,10 +117,13 @@ export function ToolCallItem({
   const [isExpanded, setIsExpanded] = useState(false)
   const [copiedJson, setCopiedJson] = useState(false)
   const copyTimerRef = useRef<number | null>(null)
+  const isMountedRef = useRef(true)
   const detailsId = useId()
 
   useEffect(() => {
+    isMountedRef.current = true
     return () => {
+      isMountedRef.current = false
       if (copyTimerRef.current != null) {
         window.clearTimeout(copyTimerRef.current)
       }
@@ -181,15 +185,18 @@ export function ToolCallItem({
     ]
       .filter(Boolean)
       .join("\n\n")
-    if (!payload || !navigator.clipboard?.writeText) return
-    navigator.clipboard
-      .writeText(payload)
+    if (!payload) return
+    copyToClipboard(payload)
       .then(() => {
+        if (!isMountedRef.current) return
         setCopiedJson(true)
         if (copyTimerRef.current != null) {
           window.clearTimeout(copyTimerRef.current)
         }
-        copyTimerRef.current = window.setTimeout(() => setCopiedJson(false), 1600)
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null
+          if (isMountedRef.current) setCopiedJson(false)
+        }, 1600)
       })
       .catch(() => {})
   }

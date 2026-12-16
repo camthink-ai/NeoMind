@@ -7,9 +7,9 @@
  * interactive elements.
  */
 
-import { useState, type MouseEvent } from "react"
+import { useEffect, useState, type MouseEvent } from "react"
 import { useTranslation } from "react-i18next"
-import { Maximize2 } from "lucide-react"
+import { ImageOff, Maximize2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { MediaLightbox } from "./MediaLightbox"
 
@@ -40,7 +40,13 @@ export function ZoomableImage({
   const { t } = useTranslation("chat")
   const [open, setOpen] = useState(false)
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null)
+  const [failed, setFailed] = useState(false)
   const description = label || alt || t("image.view")
+
+  useEffect(() => {
+    setNaturalSize(null)
+    setFailed(false)
+  }, [src])
 
   const fittedStyle =
     fitBox && naturalSize && naturalSize.w > 0 && naturalSize.h > 0
@@ -63,6 +69,22 @@ export function ZoomableImage({
     e.preventDefault()
     e.stopPropagation()
     setOpen(true)
+  }
+
+  if (failed || !src) {
+    return (
+      <span
+        role="img"
+        aria-label={alt || t("image.unavailable")}
+        className={cn(
+          "my-2 inline-flex h-24 w-36 max-w-full flex-col items-center justify-center gap-1 rounded-xl border border-border bg-muted-20 text-xs text-muted-foreground",
+          className,
+        )}
+      >
+        <ImageOff className="h-4 w-4" aria-hidden="true" />
+        <span className="truncate px-2">{alt || t("image.unavailable")}</span>
+      </span>
+    )
   }
 
   return (
@@ -96,6 +118,10 @@ export function ZoomableImage({
             if (w > 0 && h > 0) {
               setNaturalSize((prev) => (prev?.w === w && prev?.h === h ? prev : { w, h }))
             }
+          }}
+          onError={() => {
+            setFailed(true)
+            setOpen(false)
           }}
           className={cn(
             fittedStyle

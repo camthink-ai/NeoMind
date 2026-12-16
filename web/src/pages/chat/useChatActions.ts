@@ -35,6 +35,7 @@ interface UseChatActionsOptions {
   setResumedPendingStream: Dispatch<SetStateAction<string | null>>
   clearMessages: () => void
   addMessage: (message: Message) => void
+  markCancelRequested?: () => void
   hardReset: () => void
   dismissBulkDeleteConfirm: () => void
   clearDeferredBackgroundTasks?: () => void
@@ -58,6 +59,7 @@ export function useChatActions({
   setResumedPendingStream,
   clearMessages,
   addMessage,
+  markCancelRequested,
   hardReset,
   dismissBulkDeleteConfirm,
   clearDeferredBackgroundTasks,
@@ -83,6 +85,7 @@ export function useChatActions({
 
   const handleCancelRequest = useCallback(() => {
     if (!isStreaming) return
+    markCancelRequested?.()
     ws.sendMessage("__CANCEL__", undefined)
     dismissBulkDeleteConfirm()
     hardReset()
@@ -91,9 +94,10 @@ export function useChatActions({
       id: generateId(),
       role: "assistant",
       content: t("chat:message.cancelledByUser"),
+      endReason: "cancelled",
       timestamp: Date.now(),
     })
-  }, [addMessage, dismissBulkDeleteConfirm, hardReset, isStreaming, setResumedPendingStream, t])
+  }, [addMessage, dismissBulkDeleteConfirm, hardReset, isStreaming, markCancelRequested, setResumedPendingStream, t])
 
   const handleCompact = useCallback(async () => {
     if (!sessionId || isCompacting || isStreaming) return

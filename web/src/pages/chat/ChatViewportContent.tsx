@@ -136,7 +136,7 @@ export function ChatViewportContent({
       ) : isLoadingSession || (urlSessionId && sessionId !== urlSessionId) ? (
         <div
           className={cn(
-            "min-h-0 flex-1 overflow-y-auto px-4 py-2 sm:py-4",
+            "min-h-0 flex-1 overflow-y-auto px-4",
             isDesktop
               ? "pt-12 pb-[calc(var(--chat-dock-height,7.5rem)+0.75rem)]"
               : "pt-[calc(4rem+env(safe-area-inset-top,0px)+var(--titlebar-inset,0px)+0.5rem)] pb-[calc(var(--chat-dock-height,5.5rem)+0.5rem)]",
@@ -229,8 +229,10 @@ export function ChatViewportContent({
       ) : (
         <div
           className={cn(
-            "flex min-h-0 flex-1 items-center justify-center px-4 py-4 sm:py-6",
-            !isDesktop && "pt-[calc(4rem+env(safe-area-inset-top,0px)+var(--titlebar-inset,0px))] pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))]",
+            "flex min-h-0 flex-1 items-center justify-center px-4",
+            isDesktop
+              ? "pt-6 pb-[calc(var(--chat-dock-height,7.5rem)+0.75rem)]"
+              : "pt-[calc(4rem+env(safe-area-inset-top,0px)+var(--titlebar-inset,0px))] pb-[calc(var(--chat-dock-height,5.5rem)+0.5rem)]",
           )}
           onClick={(e) => {
             if (isInteractiveTarget(e.target)) return

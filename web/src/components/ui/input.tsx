@@ -5,7 +5,7 @@ export interface InputProps
   extends React.InputHTMLAttributes<HTMLInputElement> {}
 
 const Input = React.forwardRef<HTMLInputElement, InputProps>(
-  ({ className, type, value: valueProp, onChange: onChangeProp, onCompositionStart: compStartProp, onCompositionEnd: compEndProp, ...props }, ref) => {
+  ({ className, type, value: valueProp, onChange: onChangeProp, onBlur: onBlurProp, onCompositionStart: compStartProp, onCompositionEnd: compEndProp, ...props }, ref) => {
     // IME-safe: buffer value locally during composition so the controlled
     // value doesn't interrupt CJK / pinyin input.  This is especially
     // needed in Tauri (WebKit) where React's built-in composition
@@ -39,6 +39,7 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
             e.preventDefault()
             compStartProp?.(e)
           }}
+          onBlur={onBlurProp}
           {...props}
         />
       )
@@ -71,12 +72,29 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
         onCompositionEnd={(e) => {
           if (isControlled) {
             composingRef.current = false
-            const v = (e.target as HTMLInputElement).value
+            const v = e.currentTarget.value
             setComposing(false)
             setCompositionBuffer(v)
-            onChangeProp?.({ target: { value: v } } as React.ChangeEvent<HTMLInputElement>)
+            const targetSnapshot = {
+              value: v,
+              name: e.currentTarget.name,
+              id: e.currentTarget.id,
+              type: e.currentTarget.type,
+            }
+            onChangeProp?.({
+              ...e,
+              target: targetSnapshot,
+              currentTarget: targetSnapshot,
+            } as unknown as React.ChangeEvent<HTMLInputElement>)
           }
           compEndProp?.(e)
+        }}
+        onBlur={(e) => {
+          if (isControlled && composingRef.current) {
+            composingRef.current = false
+            setComposing(false)
+          }
+          onBlurProp?.(e)
         }}
         {...props}
       />

@@ -5,7 +5,7 @@ export interface TextareaProps
   extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {}
 
 const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
-  ({ className, value: valueProp, onChange: onChangeProp, onCompositionStart: compStartProp, onCompositionEnd: compEndProp, ...props }, ref) => {
+  ({ className, value: valueProp, onChange: onChangeProp, onBlur: onBlurProp, onCompositionStart: compStartProp, onCompositionEnd: compEndProp, ...props }, ref) => {
     // IME-safe: buffer value locally during composition so the controlled
     // value doesn't interrupt CJK / pinyin input.
     const isControlled = valueProp !== undefined
@@ -39,12 +39,29 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
         onCompositionEnd={(e) => {
           if (isControlled) {
             composingRef.current = false
-            const v = (e.target as HTMLTextAreaElement).value
+            const v = e.currentTarget.value
             setComposing(false)
             setCompositionBuffer(v)
-            onChangeProp?.({ target: { value: v } } as React.ChangeEvent<HTMLTextAreaElement>)
+            const targetSnapshot = {
+              value: v,
+              name: e.currentTarget.name,
+              id: e.currentTarget.id,
+              type: e.currentTarget.type,
+            }
+            onChangeProp?.({
+              ...e,
+              target: targetSnapshot,
+              currentTarget: targetSnapshot,
+            } as unknown as React.ChangeEvent<HTMLTextAreaElement>)
           }
           compEndProp?.(e)
+        }}
+        onBlur={(e) => {
+          if (isControlled && composingRef.current) {
+            composingRef.current = false
+            setComposing(false)
+          }
+          onBlurProp?.(e)
         }}
         {...props}
       />

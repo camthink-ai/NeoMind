@@ -36,7 +36,8 @@ import { ws } from "@/lib/websocket"
 import type { ServerMessage, ToolCall } from "@/types"
 import {
   appendToolCallStart, appendToolOutputDelta, applyToolCallEnd, buildStreamEndResult,
-  extractPlausibleEndUsage, isSnapshotAhead, shouldEmitStreamEndResult, tipUsageRatioFromTruncation,
+  extractPlausibleEndUsage, isCancelledIgnoredEvent, isSnapshotAhead, isWatchdogProgressEvent,
+  shouldEmitStreamEndResult, tipUsageRatioFromTruncation,
   type RestoreExtras, type StreamEndResult, type StreamTokenUsage, type UseChatStreamOptions,
 } from "./chatStreamHelpers"
 import { useChatStreamWatchdog } from "./useChatStreamWatchdog"
@@ -84,6 +85,7 @@ export function useChatStream(options: UseChatStreamOptions) {
   const restoredThinkingFloorRef = useRef(0)
   const hadLiveDeltaSinceRestoreRef = useRef(false)
   const interruptedRef = useRef(false)
+  const cancelRequestedRef = useRef(false)
   const epochRef = useRef(0)
   const flushScheduledRef = useRef(false)
   const pendingBindSessionRef = useRef<string | null>(null)
@@ -168,7 +170,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     clearBulkDeleteConfirm()
     pendingBindSessionRef.current = boundSessionId ?? null
     interruptedRef.current = false // fresh turn — accumulator is continuous
-    clearDeferredBackgroundTasks()
+    cancelRequestedRef.current = false
     setBgAutoWakeSuppressed(false)
     const id = messageId || generateId()
     const now = Date.now()
@@ -180,7 +182,11 @@ export function useChatStream(options: UseChatStreamOptions) {
     setStreamingMessageId(id)
     startWatchdog()
     return id
-  }, [hardReset, startWatchdog, clearBulkDeleteConfirm, clearDeferredBackgroundTasks, setBgAutoWakeSuppressed])
+  }, [hardReset, startWatchdog, clearBulkDeleteConfirm, setBgAutoWakeSuppressed])
+
+  const markCancelRequested = useCallback(() => {
+    cancelRequestedRef.current = true
+  }, [])
 
   /** Restore a detached turn after reconnect (pending-stream recovery).
    *  `extras` carries the snapshot's tool calls and per-round narration —
@@ -195,6 +201,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     setIsStreaming(true)
     setHasReceivedEvent(!!(content || thinking || extras?.toolCalls?.length))
     interruptedRef.current = true // reattached turn: the end event will be partial
+    cancelRequestedRef.current = false
     accRef.current.content = content
     // The snapshot's thinking is the WHOLE turn's accumulation (the server
     // never rotates it into rounds). Keep the invariant "effective thinking
@@ -300,6 +307,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     if (prev !== current) {
       const isInitialBindFromSentinel = isSentinelSessionId(prev) && !isSentinelSessionId(current)
       if (!isInitialBindFromSentinel) {
+        cancelRequestedRef.current = false
         if (isStreamingRef.current || streamingMessageIdRef.current) {
           hardReset()
         }
@@ -328,13 +336,9 @@ export function useChatStream(options: UseChatStreamOptions) {
       boundSession && eventSession && eventSession !== boundSession &&
       data.type !== "session_created" && data.type !== "session_switched"
     ) return
+    if (cancelRequestedRef.current && isCancelledIgnoredEvent(data.type)) return
 
-    const isProgress =
-      ((data.type === "Content" || data.type === "Thinking") && Boolean(data.content)) ||
-      data.type === "ToolCallStart" ||
-      data.type === "ToolOutputDelta" ||
-      data.type === "ToolCallEnd"
-    recordWatchdogEvent(isProgress)
+    recordWatchdogEvent(isWatchdogProgressEvent(data))
 
     switch (data.type) {
       case "ContextCompacting":
@@ -482,6 +486,7 @@ export function useChatStream(options: UseChatStreamOptions) {
 
       case "end": {
         stopWatchdog()
+        cancelRequestedRef.current = false
         const endUsage = extractPlausibleEndUsage(data.tokenUsage)
         if (endUsage) {
           optionsRef.current.onTokenUsage?.(endUsage, data.sessionId)
@@ -528,6 +533,7 @@ export function useChatStream(options: UseChatStreamOptions) {
         // composer stays locked and the bubble spins forever. Also discard any
         // deferred bulk-delete confirmation queued during the aborted turn.
         stopWatchdog()
+        cancelRequestedRef.current = false
         clearBulkDeleteConfirm()
         hardReset()
         setBgAutoWakeSuppressed(data.autoWakeSuppressed ?? true)
@@ -554,6 +560,7 @@ export function useChatStream(options: UseChatStreamOptions) {
         if (!isStreamingRef.current || !isAutoContinuingRef.current) {
           beginTurn(generateId())
         }
+        cancelRequestedRef.current = false
         isAutoContinuingRef.current = true
         clearDeferredBackgroundTasks()
         setBgAutoWakeSuppressed(false)
@@ -587,6 +594,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     isStreaming,
     hasReceivedEvent,
     isStreamingRef,
+    interruptedRef,
     streamingMessageId,
     streamingContent,
     streamingThinking,
@@ -606,6 +614,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     bgAutoWakeSuppressed,
     // actions
     beginTurn,
+    markCancelRequested,
     hardReset,
     restore,
     restoreIfBehind,

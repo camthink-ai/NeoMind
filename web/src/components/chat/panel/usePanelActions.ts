@@ -43,6 +43,7 @@ interface UsePanelActionsOptions {
   setAttachedImages: Dispatch<SetStateAction<ChatImage[]>>
   setSelectedSkill: Dispatch<SetStateAction<SkillSummary | null>>
   setResumedPendingPanel: Dispatch<SetStateAction<string | null>>
+  markCancelRequested?: () => void
   hardReset: () => void
   dismissBulkDeleteConfirm: () => void
   createPanelSession: () => Promise<string | null>
@@ -74,6 +75,7 @@ export function usePanelActions({
   setAttachedImages,
   setSelectedSkill,
   setResumedPendingPanel,
+  markCancelRequested,
   hardReset,
   dismissBulkDeleteConfirm,
   createPanelSession,
@@ -188,6 +190,7 @@ export function usePanelActions({
 
   const handleCancelRequest = useCallback(() => {
     if (!isStreaming) return
+    markCancelRequested?.()
     ws.sendMessage("__CANCEL__", undefined)
     dismissBulkDeleteConfirm()
     hardReset()
@@ -196,9 +199,10 @@ export function usePanelActions({
       id: generateId(),
       role: "assistant",
       content: t("chat:message.cancelledByUser"),
+      endReason: "cancelled",
       timestamp: Math.floor(Date.now() / 1000),
     })
-  }, [isStreaming, addPanelMessage, dismissBulkDeleteConfirm, hardReset, setResumedPendingPanel, t])
+  }, [isStreaming, addPanelMessage, dismissBulkDeleteConfirm, hardReset, markCancelRequested, setResumedPendingPanel, t])
 
   return {
     handleNewConversation,

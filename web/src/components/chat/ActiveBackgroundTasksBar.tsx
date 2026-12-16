@@ -3,6 +3,7 @@ import { ArrowRight, Square } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useLiveElapsed } from "@/hooks/useLiveElapsed"
 import type { BackgroundTaskInfo } from "@/types"
+import { getLatestOutputLine } from "./backgroundTaskUtils"
 
 interface ActiveBackgroundTasksBarProps {
   tasks?: BackgroundTaskInfo[]
@@ -10,15 +11,6 @@ interface ActiveBackgroundTasksBarProps {
   deferredTaskIds?: string[]
   onContinueDeferred?: () => void
   continueDisabled?: boolean
-}
-
-function getLatestOutputLine(outputTail?: string): string | null {
-  if (!outputTail) return null
-  const lines = outputTail
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-  return lines.length > 0 ? lines[lines.length - 1] : null
 }
 
 function ActiveBackgroundTaskRow({

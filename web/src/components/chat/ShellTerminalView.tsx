@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowDown, Check, Copy, WrapText } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { copyToClipboard } from "@/lib/clipboard"
 import { formatElapsedMs } from "@/lib/utils/format"
 
 export interface ShellTerminalViewProps {
@@ -42,6 +43,9 @@ export function ShellTerminalView({
   const [autoScroll, setAutoScroll] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
   const copyTimerRef = useRef<number | null>(null)
+  const programmaticScrollTimerRef = useRef<number | null>(null)
+  const programmaticScrollRef = useRef(false)
+  const isMountedRef = useRef(true)
 
   const combinedText = [stdout, stderr].filter(Boolean).join("\n")
   const lineCount = combinedText ? combinedText.split("\n").length : 0
@@ -50,19 +54,29 @@ export function ShellTerminalView({
     if (!isLive || !autoScroll || tailCollapsed) return
     const el = scrollRef.current
     if (el) {
+      programmaticScrollRef.current = true
       el.scrollTop = el.scrollHeight
+      window.requestAnimationFrame(() => {
+        programmaticScrollRef.current = false
+      })
     }
   }, [stdout, stderr, isLive, autoScroll, tailCollapsed])
 
   useEffect(() => {
+    isMountedRef.current = true
     return () => {
+      isMountedRef.current = false
       if (copyTimerRef.current != null) {
         window.clearTimeout(copyTimerRef.current)
+      }
+      if (programmaticScrollTimerRef.current != null) {
+        window.clearTimeout(programmaticScrollTimerRef.current)
       }
     }
   }, [])
 
   const handleScroll = () => {
+    if (programmaticScrollRef.current) return
     const el = scrollRef.current
     if (!el) return
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 16
@@ -75,20 +89,31 @@ export function ShellTerminalView({
     setAutoScroll(true)
     const el = scrollRef.current
     if (el) {
+      programmaticScrollRef.current = true
+      if (programmaticScrollTimerRef.current != null) {
+        window.clearTimeout(programmaticScrollTimerRef.current)
+      }
+      programmaticScrollTimerRef.current = window.setTimeout(() => {
+        programmaticScrollRef.current = false
+        programmaticScrollTimerRef.current = null
+      }, 600)
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
     }
   }
 
   const handleCopy = () => {
-    if (!combinedText || !navigator.clipboard?.writeText) return
-    navigator.clipboard
-      .writeText(combinedText)
+    if (!combinedText) return
+    copyToClipboard(combinedText)
       .then(() => {
+        if (!isMountedRef.current) return
         setCopied(true)
         if (copyTimerRef.current != null) {
           window.clearTimeout(copyTimerRef.current)
         }
-        copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600)
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null
+          if (isMountedRef.current) setCopied(false)
+        }, 1600)
       })
       .catch(() => {})
   }

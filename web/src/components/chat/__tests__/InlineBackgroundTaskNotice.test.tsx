@@ -133,4 +133,26 @@ describe("InlineBackgroundTaskNotice", () => {
     })
     expect(screen.getByText("chat:code.copy")).toBeInTheDocument()
   })
+
+  it("hides Stop button, disables double-click stop while stopping, and renders stopped text when not running", () => {
+    const onStop = vi.fn()
+    const { rerender } = render(
+      <InlineBackgroundTaskNotice task={baseTask} onStop={onStop} />,
+    )
+    const stopBtn = screen.getByRole("button", { name: /^chat:backgroundTask\.stop t1$/i })
+    expect(stopBtn.className).toContain("min-h-[24px]")
+    fireEvent.click(stopBtn)
+    expect(stopBtn).toBeDisabled()
+    fireEvent.click(stopBtn)
+    expect(onStop).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <InlineBackgroundTaskNotice
+        task={{ ...baseTask, status: "stopped" }}
+        onStop={onStop}
+      />,
+    )
+    expect(screen.queryByRole("button", { name: /^chat:backgroundTask\.stop t1$/i })).toBeNull()
+    expect(screen.getByText(/chat:backgroundTask\.stopped.*t1/)).toBeInTheDocument()
+  })
 })

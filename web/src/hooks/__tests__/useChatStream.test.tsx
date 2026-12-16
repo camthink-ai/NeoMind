@@ -1332,4 +1332,49 @@ describe('useChatStream', () => {
       vi.useRealTimers()
     }
   })
+
+  it('useLiveElapsed does not start interval when startedAt is undefined', () => {
+    vi.useFakeTimers()
+    const setSpy = vi.spyOn(window, 'setInterval')
+    try {
+      const TimerHarness = () => {
+        const val = useLiveElapsed(undefined, true)
+        return <span>{val}</span>
+      }
+      const { container } = render(<TimerHarness />)
+      expect(setSpy).not.toHaveBeenCalled()
+      expect(container.textContent).toBe('')
+    } finally {
+      setSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('suppresses late in-flight chunks after markCancelRequested and keeps deferred tasks across failed beginTurn', () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+    act(() => {
+      emit({ type: 'auto_continue_deferred', sessionId: 's1', taskIds: ['t9'] })
+      latest.beginTurn()
+    })
+    // Deferred task IDs survive beginTurn until server ACK confirms acceptance.
+    expect(latest.deferredBackgroundTaskIds).toEqual(['t9'])
+
+    act(() => {
+      emit({ type: 'Content', sessionId: 's1', content: 'hello ' })
+      latest.markCancelRequested()
+      latest.hardReset()
+      emit({ type: 'Content', sessionId: 's1', content: 'stale trailing chunk' })
+      emit({ type: 'Thinking', sessionId: 's1', content: 'stale thinking' })
+    })
+    expect(latest.isStreaming).toBe(false)
+    expect(latest.streamingContent).toBe('')
+
+    // Cancelled ack re-arms for future turns.
+    act(() => {
+      emit({ type: 'cancelled', sessionId: 's1', autoWakeSuppressed: true })
+      latest.beginTurn()
+      emit({ type: 'Content', sessionId: 's1', content: 'fresh turn' })
+    })
+    expect(latest.isStreaming).toBe(true)
+  })
 })

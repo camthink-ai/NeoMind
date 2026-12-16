@@ -14,7 +14,7 @@ export function useLiveElapsed(startedAt: number | undefined, active: boolean): 
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    if (!active) return
+    if (!active || startedAt == null) return
     setNow(Date.now())
     const timer = window.setInterval(() => {
       setNow(Date.now())

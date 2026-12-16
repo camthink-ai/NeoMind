@@ -31,7 +31,7 @@ import { textMini } from "@/design-system/tokens/typography"
 import { formatTimestamp, formatElapsedMs } from "@/lib/utils/format"
 import { cleanToolCallJson, mergeMessagesForDisplay, dropInFlightTurn, stripInFlightAutoContinueRaw, mergePriorTurnWithStreaming } from "@/lib/messageUtils"
 import { contentNodesHaveReferences } from "@/lib/chat/contentProtocol"
-import { getServerOrigin } from "@/lib/api"
+import { resolveImageSrc } from "@/lib/imageUtils"
 import { isThinkingDuplicate } from "./toolCallUtils"
 import { MarkdownMessage } from "./MarkdownMessage"
 import { UserMessageContent } from "./UserMessageContent"
@@ -100,24 +100,27 @@ function MessageImages({ images }: { images: ChatImage[] }) {
   const { t } = useTranslation("chat")
   if (!images || images.length === 0) return null
 
+  const resolvedImages = images
+    .map((img) => {
+      const raw = typeof img?.data === "string" ? img.data : ""
+      if (!raw) return ""
+      return resolveImageSrc(raw) ?? ""
+    })
+    .filter((src) => src.length > 0)
+
+  if (resolvedImages.length === 0) return null
+
   return (
-    <div className={images.length === 1 ? "mb-2" : "mb-2 grid grid-cols-2 gap-2"}>
-      {images.map((img, idx) => {
-        const src = img.data.startsWith('/api/images/')
-          // Persisted reference form — prepend the server origin (the
-          // webview origin differs from the API in Tauri / Vite dev).
-          ? getServerOrigin() + img.data
-          : img.data
-        return (
-          <ZoomableImage
-            key={idx}
-            src={src}
-            alt={t("chat:image.alt", { index: idx + 1 })}
-            className={images.length === 1 ? "my-0" : "my-0 block w-full"}
-            imgClassName={images.length === 1 ? "max-h-72" : "h-40 w-full object-cover"}
-          />
-        )
-      })}
+    <div className={resolvedImages.length === 1 ? "mb-2" : "mb-2 grid grid-cols-2 gap-2"}>
+      {resolvedImages.map((src, idx) => (
+        <ZoomableImage
+          key={idx}
+          src={src}
+          alt={t("chat:image.alt", { index: idx + 1 })}
+          className={resolvedImages.length === 1 ? "my-0" : "my-0 block w-full"}
+          imgClassName={resolvedImages.length === 1 ? "max-h-72" : "h-40 w-full object-cover"}
+        />
+      ))}
     </div>
   )
 }

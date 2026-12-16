@@ -37,6 +37,7 @@ import type { ChatAttachment, ChatAttachmentKind, ChatReference } from "@/types"
 import { cn } from "@/lib/utils"
 import { textNano } from "@/design-system/tokens/typography"
 import { resolveImageSrc } from "@/lib/imageUtils"
+import { downloadImage } from "@/lib/downloadImage"
 import { ErrorBoundary } from "@/components/shared/ErrorBoundary"
 import { ZoomableImage } from "@/components/shared/ZoomableImage"
 import { EntityDetailDialog } from "./EntityDetailDialog"
@@ -535,16 +536,18 @@ function MessageAttachmentsInner({
                     fitBox={{ maxWidth: 520, maxHeight: 300 }}
                     className="my-0 block"
                   />
-                  <a
-                    href={src}
-                    download={downloadFilenameFromUrl(img.imageUrl || src)}
-                    onClick={(e) => e.stopPropagation()}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void downloadImage(src, downloadFilenameFromUrl(img.imageUrl || src))
+                    }}
                     aria-label={isZh ? "下载图片" : "Download image"}
                     title={isZh ? "下载图片" : "Download image"}
                     className="absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/55 text-white opacity-0 backdrop-blur-sm transition-opacity duration-fast hover:bg-black/75 focus-visible:opacity-100 group-hover/media:opacity-100"
                   >
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  </a>
+                  </button>
                   {caption && (
                     <span className="pointer-events-none absolute bottom-2 left-2 z-10 max-w-[80%] truncate rounded-md bg-black/55 px-2 py-0.5 text-[11px] text-white opacity-0 backdrop-blur-sm transition-opacity duration-fast group-hover/media:opacity-100">
                       {caption}
@@ -587,16 +590,18 @@ function MessageAttachmentsInner({
                       className="my-0 block h-full w-full rounded-none border-0"
                       imgClassName="block h-full w-full max-h-none object-cover"
                     />
-                    <a
-                      href={src}
-                      download={downloadFilenameFromUrl(img.imageUrl || src)}
-                      onClick={(e) => e.stopPropagation()}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void downloadImage(src, downloadFilenameFromUrl(img.imageUrl || src))
+                      }}
                       aria-label={isZh ? "下载图片" : "Download image"}
                       title={isZh ? "下载图片" : "Download image"}
                       className="absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/55 text-white opacity-0 backdrop-blur-sm transition-opacity duration-fast hover:bg-black/75 focus-visible:opacity-100 group-hover/media:opacity-100"
                     >
                       <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    </a>
+                    </button>
                     {caption && (
                       <span className="pointer-events-none absolute bottom-2 left-2 z-10 max-w-[80%] truncate rounded-md bg-black/55 px-2 py-0.5 text-[11px] text-white opacity-0 backdrop-blur-sm transition-opacity duration-fast group-hover/media:opacity-100">
                         {caption}

@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } fr
 import { useTranslation } from "react-i18next"
 import { useParams, useNavigate, useSearchParams } from "react-router-dom"
 import { shallow } from "zustand/shallow"
-import { Loader2 } from "lucide-react"
 import { useStore } from "@/store"
 import { usePageSidebarSlot } from "@/hooks/usePageSidebarSlot"
 import { useErrorHandler } from "@/hooks/useErrorHandler"
@@ -14,11 +13,7 @@ import { mentionKey } from "@/lib/api/mentions"
 import { cn } from "@/lib/utils"
 import { getSessionDisplayTitle } from "@/lib/utils/sessionTitle"
 import { ChatComposer } from "@/components/chat/ChatComposer"
-import { ConnectionStatus } from "@/components/chat/ConnectionStatus"
-import { ContextActionStatus, type ContextActionState } from "@/components/chat/ContextActionStatus"
-import { AuthorizeConfirmBar } from "@/components/chat/AuthorizeConfirmBar"
-import { BulkDeleteConfirmCard } from "@/components/chat/BulkDeleteConfirmCard"
-import { ActiveBackgroundTasksBar } from "@/components/chat/ActiveBackgroundTasksBar"
+import { type ContextActionState } from "@/components/chat/ContextActionStatus"
 import { LoadingState } from "@/components/shared"
 import { LlmSetupGuide } from "@/components/llm/LlmSetupGuide"
 import type { ChatAttachment, ChatContentNode, ChatImage, ChatReference } from "@/types"
@@ -37,6 +32,7 @@ import { useChatActions } from "./chat/useChatActions"
 import { ChatSidebarHost } from "./chat/ChatSidebarHost"
 import { ChatMobileHeader } from "./chat/ChatMobileHeader"
 import { ChatViewportContent } from "./chat/ChatViewportContent"
+import { ChatComposerDock } from "./chat/ChatComposerDock"
 import { ChatInspectorHost } from "./chat/ChatInspectorHost"
 
 export function ChatPage() {
@@ -130,6 +126,7 @@ export function ChatPage() {
     deferredBackgroundTaskIds,
     bgAutoWakeSuppressed,
     beginTurn,
+    markCancelRequested,
     hardReset,
     dismissAuthorizeConfirm,
     dismissBulkDeleteConfirm,
@@ -237,6 +234,7 @@ export function ChatPage() {
     createSession,
     addMessage,
     beginTurn,
+    clearDeferredBackgroundTasks,
     hardReset,
     pendingAuthorizeConfirms,
     dismissAuthorizeConfirm,
@@ -263,6 +261,7 @@ export function ChatPage() {
     setResumedPendingStream,
     clearMessages,
     addMessage,
+    markCancelRequested,
     hardReset,
     dismissBulkDeleteConfirm,
     clearDeferredBackgroundTasks,
@@ -379,9 +378,19 @@ export function ChatPage() {
     }
     const dock = composerDockRef.current
     if (!dock) return
+    let prevDockHeight = Math.ceil(dock.getBoundingClientRect().height)
     const syncDockHeight = () => {
       const h = Math.ceil(dock.getBoundingClientRect().height)
       col.style.setProperty("--chat-dock-height", `${h}px`)
+      if (h > prevDockHeight && isPinnedToBottomRef.current) {
+        requestAnimationFrame(() => {
+          const el = scrollContainerRef.current
+          if (el && isPinnedToBottomRef.current) {
+            el.scrollTop = el.scrollHeight
+          }
+        })
+      }
+      prevDockHeight = h
     }
     syncDockHeight()
     if (typeof ResizeObserver === "undefined") return
@@ -390,7 +399,7 @@ export function ChatPage() {
     return () => {
       ro.disconnect()
     }
-  }, [showComposerDock])
+  }, [showComposerDock, isPinnedToBottomRef, scrollContainerRef])
 
   return (
     <>
@@ -474,59 +483,26 @@ export function ChatPage() {
           />
 
           {showComposerDock && (
-            <div
-              ref={composerDockRef}
-              className="chat-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-20 overflow-visible border-0 px-4 pt-6 sm:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:pt-7"
-            >
-              <div className="max-w-3xl mx-auto pointer-events-auto">
-                {(connectionState.status === "error" || connectionState.status === "disconnected") && (
-                  <div className="flex justify-center mb-2">
-                    <ConnectionStatus
-                      state={connectionState}
-                      onManualReconnect={() => ws.manualReconnect()}
-                    />
-                  </div>
-                )}
-
-                {isStreaming && activeToolRound !== null && (
-                  <div className="flex justify-center mb-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      {t("chat:toolLoopProgress", { round: activeToolRound })}
-                    </span>
-                  </div>
-                )}
-
-                <ContextActionStatus action={contextAction} />
-
-                {!isStreaming && !isLoadingSession && (
-                  <BulkDeleteConfirmCard
-                    pending={pendingBulkDeleteConfirm}
-                    onConfirm={handleConfirmBulkDelete}
-                    onCancel={handleCancelBulkDelete}
-                  />
-                )}
-
-                <AuthorizeConfirmBar
-                  pending={pendingAuthorizeConfirms}
-                  disabled={isStreaming || isLoadingSession}
-                  onConfirm={handleConfirmAuthorize}
-                />
-
-                <ActiveBackgroundTasksBar
-                  tasks={[]}
-                  deferredTaskIds={deferredBackgroundTaskIds}
-                  continueDisabled={isStreaming || isLoadingSession || isCompacting}
-                  onContinueDeferred={() => {
-                    void handleSend(undefined, { message: t("chat:backgroundTask.continuePrompt") }).then((ok) => {
-                      if (ok) clearDeferredBackgroundTasks()
-                    })
-                  }}
-                />
-
-                {composerEl}
-              </div>
-            </div>
+            <ChatComposerDock
+              dockRef={composerDockRef}
+              connectionState={connectionState}
+              onManualReconnect={() => ws.manualReconnect()}
+              isStreaming={isStreaming}
+              isLoadingSession={isLoadingSession}
+              isCompacting={isCompacting}
+              activeToolRound={activeToolRound}
+              contextAction={contextAction}
+              pendingBulkDeleteConfirm={pendingBulkDeleteConfirm}
+              onConfirmBulkDelete={handleConfirmBulkDelete}
+              onCancelBulkDelete={handleCancelBulkDelete}
+              pendingAuthorizeConfirms={pendingAuthorizeConfirms}
+              onConfirmAuthorize={handleConfirmAuthorize}
+              deferredBackgroundTaskIds={deferredBackgroundTaskIds}
+              onContinueDeferred={() => {
+                void handleSend(undefined, { message: t("chat:backgroundTask.continuePrompt") })
+              }}
+              composerEl={composerEl}
+            />
           )}
         </div>
       </div>

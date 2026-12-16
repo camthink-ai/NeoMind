@@ -71,6 +71,7 @@ interface UsePanelSendOptions {
   createPanelSession: () => Promise<string | null>
   beginTurn: (messageId?: string, boundSessionId?: string) => void
   hardReset: () => void
+  clearDeferredBackgroundTasks?: () => void
   bumpHistorySyncEpoch?: () => number
   setIsCompacting: Dispatch<SetStateAction<boolean>>
   setContextAction: Dispatch<SetStateAction<ContextActionState | null>>
@@ -112,6 +113,7 @@ export function usePanelSend({
   createPanelSession,
   beginTurn,
   hardReset,
+  clearDeferredBackgroundTasks,
   bumpHistorySyncEpoch,
   setIsCompacting,
   setContextAction,
@@ -306,6 +308,7 @@ export function usePanelSend({
     }
     void ws.waitForReceiveAck(requestId).then((ack) => {
       if (ack.status === "accepted") {
+        clearDeferredBackgroundTasks?.()
         if (hasDraftStash) {
           settlePendingDraft(requestId, "accepted")
         }
@@ -367,6 +370,7 @@ export function usePanelSend({
     createPanelSession,
     beginTurn,
     hardReset,
+    clearDeferredBackgroundTasks,
     bumpHistorySyncEpoch,
     pendingAuthorizeConfirms,
     cancelPendingReuse,

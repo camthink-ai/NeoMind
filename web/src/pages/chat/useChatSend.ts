@@ -74,6 +74,7 @@ interface UseChatSendOptions {
   addMessage: (message: Message) => void
   beginTurn: (messageId?: string, boundSessionId?: string) => void
   hardReset: () => void
+  clearDeferredBackgroundTasks?: () => void
   pendingAuthorizeConfirms: AuthorizeNewOperationConfirm[]
   dismissAuthorizeConfirm: (requestId: string) => void
   dismissBulkDeleteConfirm: () => void
@@ -113,6 +114,7 @@ export function useChatSend({
   addMessage,
   beginTurn,
   hardReset,
+  clearDeferredBackgroundTasks,
   pendingAuthorizeConfirms,
   dismissAuthorizeConfirm,
   dismissBulkDeleteConfirm,
@@ -328,6 +330,7 @@ export function useChatSend({
     } else {
       void ws.waitForReceiveAck(requestId).then((ack) => {
         if (ack.status === "accepted") {
+          clearDeferredBackgroundTasks?.()
           if (!isOverrideSend && draftStash) {
             settlePendingDraft(requestId, "accepted")
           }
@@ -408,6 +411,7 @@ export function useChatSend({
     inputRef,
     editorHostRef,
     beginTurn,
+    clearDeferredBackgroundTasks,
     pendingAuthorizeConfirms,
     hardReset,
     setIsCompacting,

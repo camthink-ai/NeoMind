@@ -346,3 +346,27 @@ export function isSnapshotAhead(params: {
       !localContent.startsWith(content))
   )
 }
+
+const CANCELLED_IGNORED_EVENTS = new Set([
+  "Thinking",
+  "Content",
+  "ToolCallStart",
+  "ToolOutputDelta",
+  "ToolCallEnd",
+  "IntermediateEnd",
+  "intermediate_end",
+  "SystemNote",
+])
+
+export function isCancelledIgnoredEvent(type: string): boolean {
+  return CANCELLED_IGNORED_EVENTS.has(type)
+}
+
+export function isWatchdogProgressEvent(data: ServerMessage): boolean {
+  return (
+    ((data.type === "Content" || data.type === "Thinking") && Boolean(data.content)) ||
+    data.type === "ToolCallStart" ||
+    data.type === "ToolOutputDelta" ||
+    data.type === "ToolCallEnd"
+  )
+}

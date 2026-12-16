@@ -386,6 +386,7 @@
   "hint": "提示",
   "actionFailed": "操作失败",
   "imageProcessFailed": "图片处理失败，请重试",
+  "imageUnavailable": "图片不可用",
   "info": "信息",
   "createdAt": "创建时间",
   "updatedAt": "更新时间",

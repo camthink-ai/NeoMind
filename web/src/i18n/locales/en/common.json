@@ -390,6 +390,7 @@
   "hint": "Hint",
   "actionFailed": "Action failed",
   "imageProcessFailed": "Failed to process images. Please try again.",
+  "imageUnavailable": "Image unavailable",
   "info": "Info",
   "createdAt": "Created",
   "updatedAt": "Updated",

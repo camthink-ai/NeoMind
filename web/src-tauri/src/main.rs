@@ -419,6 +419,11 @@ fn start_axum_server(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Initialize NEOMIND_DATA_DIR, cwd, and LAN env overrides BEFORE any Tokio
+    // runtime, Tauri builder, or plugin worker threads are spawned (single-threaded
+    // `env::set_var` safety).
+    init_early_process_env();
+
     // Create runtime with proper error handling
     let rt = match Runtime::new() {
         Ok(rt) => rt,
@@ -519,24 +524,73 @@ struct DesktopSettings {
     lan_compat_notice_shown: bool,
 }
 
-fn desktop_settings_path(app_handle: &AppHandle) -> PathBuf {
-    get_app_data_dir(app_handle).join(DESKTOP_SETTINGS_FILE)
+fn resolve_early_app_data_dir() -> PathBuf {
+    const IDENTIFIER: &str = "com.neomind.neomind";
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join(IDENTIFIER);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata).join(IDENTIFIER);
+        }
+        if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return PathBuf::from(profile)
+                .join("AppData")
+                .join("Roaming")
+                .join(IDENTIFIER);
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            return xdg.join(IDENTIFIER);
+        }
+        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join(IDENTIFIER);
+        }
+    }
+    PathBuf::from(".").join(".neomind")
 }
 
-fn read_desktop_settings(app_handle: &AppHandle) -> DesktopSettings {
-    fs::read_to_string(desktop_settings_path(app_handle))
+fn desktop_settings_path_in(app_data_dir: &std::path::Path) -> PathBuf {
+    app_data_dir.join(DESKTOP_SETTINGS_FILE)
+}
+
+fn read_desktop_settings_in(app_data_dir: &std::path::Path) -> DesktopSettings {
+    fs::read_to_string(desktop_settings_path_in(app_data_dir))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn write_desktop_settings(app_handle: &AppHandle, settings: &DesktopSettings) {
-    let path = desktop_settings_path(app_handle);
+fn write_desktop_settings_in(app_data_dir: &std::path::Path, settings: &DesktopSettings) {
+    let path = desktop_settings_path_in(app_data_dir);
     if let Ok(json) = serde_json::to_string_pretty(settings)
         && let Err(e) = fs::write(&path, json)
     {
         eprintln!("Failed to write desktop settings: {}", e);
     }
+}
+
+fn read_desktop_settings(app_handle: &AppHandle) -> DesktopSettings {
+    read_desktop_settings_in(&get_app_data_dir(app_handle))
+}
+
+fn write_desktop_settings(app_handle: &AppHandle, settings: &DesktopSettings) {
+    write_desktop_settings_in(&get_app_data_dir(app_handle), settings)
 }
 
 /// Resolve this launch's LAN policy.
@@ -545,8 +599,8 @@ fn write_desktop_settings(app_handle: &AppHandle, settings: &DesktopSettings) {
 /// devices must keep connecting out of the box (product call
 /// 2026-09-15, superseding the fresh-install-loopback plan that never
 /// shipped). Turning it off is one explicit toggle and sticky.
-fn resolve_lan_policy(app_handle: &AppHandle) -> (bool, &'static str) {
-    let settings = read_desktop_settings(app_handle);
+fn resolve_lan_policy_in(app_data_dir: &std::path::Path) -> (bool, &'static str) {
+    let settings = read_desktop_settings_in(app_data_dir);
     if let Some(explicit) = settings.allow_lan {
         return (explicit, "user");
     }
@@ -556,29 +610,29 @@ fn resolve_lan_policy(app_handle: &AppHandle) -> (bool, &'static str) {
     (true, "default")
 }
 
-/// Apply the LAN decision to the embedded server for THIS process. Session
-/// env only — NEOMIND_HOST is already honored by the server config, and
-/// NEOMIND_MQTT_BIND is a session-level override of the broker listen
-/// address (deliberately never persisted into the server's own settings,
-/// so this side stays authoritative per launch).
-fn apply_lan_binding(enabled: bool) {
+fn init_early_process_env() {
+    let app_data_dir = resolve_early_app_data_dir();
+    let _ = fs::create_dir_all(&app_data_dir);
+    let data_dir = app_data_dir.join("data");
+    let _ = fs::create_dir_all(&data_dir);
+    let _ = env::set_current_dir(&app_data_dir);
+
+    let (enabled, source) = resolve_lan_policy_in(&app_data_dir);
+    let mut settings = read_desktop_settings_in(&app_data_dir);
+    if settings.allow_lan.is_none() {
+        settings.allow_lan = Some(enabled);
+        settings.lan_source = Some(source.to_string());
+        write_desktop_settings_in(&app_data_dir, &settings);
+    }
     let bind = if enabled { "0.0.0.0" } else { "127.0.0.1" };
-    // NEOMIND_HOST alone loses to a config.toml in the working directory
-    // (the app-data dir); NEOMIND_BIND_OVERRIDE is checked FIRST in
-    // get_server_config so the toggle is actually authoritative.
-    // NOTE: Tauri's async runtime / plugins are already initialized when `.setup()` runs;
-    // these session overrides are read later by the embedded server spawned after `setup_app`
-    // (follow-up: move before `Builder::default()` or pass through server config directly).
+    // SAFETY: Called from `run()` before Tokio `Runtime::new()` or Tauri
+    // builders/plugins start any worker threads.
     unsafe {
+        env::set_var("NEOMIND_DATA_DIR", &data_dir);
         env::set_var("NEOMIND_HOST", bind);
         env::set_var("NEOMIND_BIND_OVERRIDE", bind);
         env::set_var("NEOMIND_MQTT_BIND", bind);
     }
-    info!(
-        bind,
-        lan = enabled,
-        "LAN access policy applied to embedded server"
-    );
 }
 
 #[tauri::command]
@@ -645,49 +699,30 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let _ = win.set_theme(None);
     }
 
-    // Get and set up data directory
+    // Env vars (`NEOMIND_DATA_DIR`, `NEOMIND_HOST`, `NEOMIND_BIND_OVERRIDE`,
+    // `NEOMIND_MQTT_BIND`) and initial cwd were already set single-threaded in
+    // `init_early_process_env()` at the top of `run()`. Reconcile against
+    // Tauri's resolved `app_data_dir` without mutating `environ`.
     let app_data_dir = get_app_data_dir(app.handle());
     fs::create_dir_all(&app_data_dir)?;
-
-    // Change to app data directory for relative paths (e.g., data/devices.redb)
     let _ = env::set_current_dir(&app_data_dir);
 
-    // Set NEOMIND_DATA_DIR environment variable for consistent path handling
-    // This ensures extensions are installed to the correct directory
     let data_dir = app_data_dir.join("data");
     fs::create_dir_all(&data_dir)?;
 
-    // Unified data directory strategy for both development and production
-    //
-    // CRITICAL: Always use app data directory to ensure extension paths are consistent
-    // Extensions are installed to $NEOMIND_DATA_DIR/extensions/, and the API reads from
-    // the same location. Using different paths causes "extensions not found" errors.
-    //
-    // Development mode considerations:
-    // - Database files (redb) should still be in app data directory
-    // - Use RUST_LOG or environment variables for debugging if needed
-    // - Do NOT use ./data in development as it causes path inconsistencies
-    // NOTE: Tauri's async runtime / plugins are already initialized when `.setup()` runs;
-    // `NEOMIND_DATA_DIR` is read later when launching the embedded server after `setup_app`
-    // (follow-up: move before `Builder::default()` or pass through server config directly).
-    unsafe {
-        env::set_var("NEOMIND_DATA_DIR", &data_dir);
-    }
-
-    // LAN access policy must be resolved BEFORE the embedded server starts
-    // (it reads NEOMIND_HOST at boot). Upgrade compat: an install that has
-    // run before keeps LAN on unless the user explicitly opts out; fresh
-    // installs default to loopback with a one-toggle opt-in.
     {
-        let (enabled, source) = resolve_lan_policy(app.handle());
-        let mut settings = read_desktop_settings(app.handle());
-        let first_resolution = settings.allow_lan.is_none();
-        if first_resolution {
+        let (enabled, source) = resolve_lan_policy_in(&app_data_dir);
+        let mut settings = read_desktop_settings_in(&app_data_dir);
+        if settings.allow_lan.is_none() {
             settings.allow_lan = Some(enabled);
             settings.lan_source = Some(source.to_string());
-            write_desktop_settings(app.handle(), &settings);
+            write_desktop_settings_in(&app_data_dir, &settings);
         }
-        apply_lan_binding(enabled);
+        info!(
+            bind = if enabled { "0.0.0.0" } else { "127.0.0.1" },
+            lan = enabled,
+            "LAN access policy applied to embedded server"
+        );
     }
 
     #[cfg(debug_assertions)]

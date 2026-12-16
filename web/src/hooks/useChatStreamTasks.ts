@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useToast } from "@/hooks/use-toast"
 import {
@@ -26,6 +26,12 @@ export function useChatStreamTasks(sessionIdRef: React.MutableRefObject<string |
   const [activeBackgroundTasks, setActiveBackgroundTasks] = useState<BackgroundTaskInfo[]>([])
   const [deferredBackgroundTaskIds, setDeferredBackgroundTaskIds] = useState<string[]>([])
   const [bgAutoWakeSuppressed, setBgAutoWakeSuppressed] = useState(false)
+
+  useEffect(() => {
+    if (activeBackgroundTasks.length === 0) {
+      setBgAutoWakeSuppressed(false)
+    }
+  }, [activeBackgroundTasks.length])
 
   const dismissAuthorizeConfirm = useCallback((requestId: string) => {
     setPendingAuthorizeConfirms((prev) => removePendingConfirm(prev, requestId))
@@ -128,20 +134,17 @@ export function useChatStreamTasks(sessionIdRef: React.MutableRefObject<string |
       case "bg_task_update":
         if (data.task) {
           const incoming = data.task
-          setActiveBackgroundTasks((prev) => {
-            const next =
-              incoming.status !== "running"
-                ? prev.filter((t) => t.id !== incoming.id)
-                : (() => {
-                    const idx = prev.findIndex((t) => t.id === incoming.id)
-                    if (idx === -1) return [...prev, incoming]
-                    const copy = [...prev]
-                    copy[idx] = incoming
-                    return copy
-                  })()
-            if (next.length === 0) setBgAutoWakeSuppressed(false)
-            return next
-          })
+          setActiveBackgroundTasks((prev) =>
+            incoming.status !== "running"
+              ? prev.filter((t) => t.id !== incoming.id)
+              : (() => {
+                  const idx = prev.findIndex((t) => t.id === incoming.id)
+                  if (idx === -1) return [...prev, incoming]
+                  const copy = [...prev]
+                  copy[idx] = incoming
+                  return copy
+                })(),
+          )
         }
         return true
 

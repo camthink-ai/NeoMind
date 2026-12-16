@@ -118,6 +118,7 @@ export function PanelChatView({
     deferredBackgroundTaskIds,
     bgAutoWakeSuppressed,
     beginTurn,
+    markCancelRequested,
     hardReset,
     restore,
     restoreIfBehind,
@@ -315,6 +316,7 @@ export function PanelChatView({
     setAttachedImages,
     setSelectedSkill,
     setResumedPendingPanel,
+    markCancelRequested,
     hardReset,
     dismissBulkDeleteConfirm,
     createPanelSession,
@@ -391,6 +393,7 @@ export function PanelChatView({
     createPanelSession,
     beginTurn,
     hardReset,
+    clearDeferredBackgroundTasks,
     bumpHistorySyncEpoch,
     setIsCompacting,
     setContextAction,
@@ -489,7 +492,6 @@ export function PanelChatView({
         onConfirmBulkDelete={handleConfirmBulkDelete}
         onCancelBulkDelete={handleCancelBulkDelete}
         deferredBackgroundTaskIds={deferredBackgroundTaskIds}
-        clearDeferredBackgroundTasks={clearDeferredBackgroundTasks}
         isHistoryLoading={isHistoryLoading}
         isCompacting={isCompacting}
         sendPhase={sendPhase}
