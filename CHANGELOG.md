@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.5.2] - 2026-12-17 — Production hardening: builtin LLM/VLM lifecycle, EK410 & array commands, BLE discovery, shell/attach guards & readiness eval
+
+Patch and production-hardening release following `v1.5.1`. Hardens built-in LLM/VLM lifecycle and SIGTERM shutdown, MQTT/broker presence and SSRF safety, EK410 command arrays and validation, Web BLE/EK410 discovery, agent shell/vision/attach guardrails, and runtime readiness/log-audit CI gates. Workspace/Web/Tauri at **1.5.2** (SDK stays **0.8.1**, `.nep` **v3**).
+
+### Added
+- **Production readiness & runtime hygiene audit suite (`eval/production_readiness.py`, `eval/audit_logs.py`, `eval/lib/log_audit.py`, `eval/lib/test_log_audit.py`, `eval/scorecard.py`, `.github/workflows/eval.yml`)**:
+  - Added deterministic plumbing checks (`sigterm_graceful_shutdown`, `migration_sentinel_idempotent`, `rest_image_materialization_and_cli_shape`, `fleet_40_recency_and_system_health`) plus real-model Cases A–D E2E verification, ANSI-stripped multi-boot log & reply hygiene auditing (including `prepared_invoke_missing`, `extension_crash_loop`, `cached_zero_match_storm`, and dangling-promise / internal-marker checks), round-preserving `cases.jsonl` aggregation in `scorecard.py`, and CI artifact upload in `.github/workflows/eval.yml`.
+- **EK410 `Array` command parameters & typed template serialization (`neomind-storage`, `neomind-devices`)**:
+  - Added `MetricDataType::Array`, typed `TemplateParamValue` / `render_json_values` command rendering, untyped `Value::Object` array support (enabling `ek410_Eink` `render_canvas.items` round-trips), explicit empty-string enum option matching in `DeviceService::validate_command_params`, and removed fail-open defaults on `ek410_Eink` `set_security.lanHttpEnabled`.
+
+### Fixed
+- **Core, storage, broker presence & outbound MQTT SSRF (`neomind-core`, `neomind-storage`, `neomind-devices`, `neomind-data-push`)**:
+  - Fixed isolated extension loading-lock cleanup and shutdown race (`isolated/manager.rs`); marked new `TimeSeriesStore` databases with `DEVICE_PREFIX_MIGRATED_KEY` on creation so restarts skip full scans (`catalog.rs`, `server/types.rs`); tracked `passthrough_online` across all `DevicePresenceHook` registrations and client-migration disconnects (`embedded_broker.rs`); rejected empty/null required command parameters while omitting unsafe synthetic `params_example` payloads (`command_validation.rs`, `service.rs`); and added dual-stack reachability fallback, IPv6 bracket formatting, hostname consecutive-error slot resets, and tightened SSRF CIDR/non-canonical IPv4 checks (`targets/mqtt.rs`).
+- **API server, builtin LLM/VLM lifecycle & CLI dispatch (`neomind-api`, `neomind-cli-ops`)**:
+  - Moved `libc` to `[target.'cfg(unix)'.dependencies]` for cross-Unix process reaping; split `main_degraded` / `vlm_degraded` watchdog state with a `300s` VLM companion wedge timer and long-running route timeout exemptions; offloaded base64 image externalization to `spawn_blocking`; wired `neomind device latest` to `get_latest_metrics` and rejected `n <= 0` in `device_last_seen_epoch_ms`; and scoped `device control` `write-metric` hints to unknown/unsupported command errors only.
+- **Agent harness, shell/masked-error guards, extension attach & vision (`neomind-agent`)**:
+  - Added `wrapped_mutating_neomind_refusal` (handling `for`/`while`/`until`/`xargs`, environment assignments, subshells, and same-target multi-mutations while exempting proven read-only loops); extended masked-error detection across `[Hint:]` annotations and Python chained tracebacks (`tool.rs`, `shell/exec.rs`); unified `attach_chat_prepared_invoke` sanitization/peek idempotency and structured `HOST_ATTACH_ERROR_ARG` errors (`task_continuity/protocol.rs`); bounded `stream_core` loop guards, history selection, and multimodal/vision candidate retries, downscaling, and concurrency serialization.
+- **Web BLE/EK410 provisioning & release upgrade scripts (`web/src/lib/ct-prov/`, `BleProvisionTab.tsx`, `scripts/verify-upgrade.sh`)**:
+  - Preserved `'EK'`/`'NE'` Web Bluetooth prefix matching alongside `CT_PROV_SERVICE_UUID`, fixed Web BLE MTU sizing, bounded GATT disconnects/cleanup and `ble-channel` timeouts/race guards, added `EK410` template metadata (`models.ts`), and parameterized `scripts/verify-upgrade.sh` defaults for `1.5.1 → 1.5.2`.
+
+### Verification
+- **Version, Changelog & Workspace Format / Lint (`1.5.2`)**:
+  - `python3 scripts/extract_changelog.py --version 1.5.2 --check` & `--mode short`: passed
+  - `node scripts/sync-version.js --dry-run`: workspace/Web/Tauri synchronized at `v1.5.2`
+  - `cargo fmt --all -- --check`: passed (`0` diffs)
+  - `cargo clippy --workspace --all-targets --locked -- -D warnings`: passed (`0` warnings)
+  - `(cd web/src-tauri && cargo check --locked)`: passed
+- **Rust, Web, Python & Real-Model Readiness Gate (`--locked`)**:
+  - Targeted Rust suites: `neomind-core --lib extension::` (`139` passed, `2` ignored), `neomind-storage --lib timeseries` (`53` passed), `neomind-storage --lib device_registry` (`14` passed), `neomind-devices --lib` (`269` passed) + `--test unified_pipeline_test` (`10` passed), `neomind-data-push --lib` (`47` passed), `neomind-cli-ops --lib` (`302` passed), `neomind-api --lib` (`833` passed), `neomind-agent --lib` (`1460` passed) — `0` failed.
+  - Web (`web/`): `npx tsc --noEmit`, `npm run lint` (`--max-warnings 0`), `npx vitest run src/lib/ct-prov/` (`10` files, `54/54` tests passed), `bash -n scripts/verify-upgrade.sh`.
+  - Python & CI drift checks: `.venv/bin/python3 -m compileall -q eval` + all `eval/lib/test_*.py` suites passed (`test_log_audit.py` `19/19`), `check_skill_flag_syntax.py` (`813` commands across `176` leaf commands, `0` problems), `check_cli_api_drift.py` (`492` declared / `52` written, `0` orphans), `check_llama_pin_sync.py` (`b12977`, `4` sites), `eval/check_cli_drift.py` (`2,372` expectations, `27` widget types, `0` drift).
+  - Mac real-model readiness gate (`cargo build -p neomind-cli --release --locked` + `.venv/bin/python3 eval/production_readiness.py --with-llm`): **8/8 checks passed** (`4/4` plumbing + real-model Cases A–D: `case_a` `42.38s`, `case_b` `70.08s`, `case_c` `30.18s`, `case_d` `49.89s`).
+
+---
+
 ## [1.5.1] - 2026-12-16 — Background shell task harness, redesigned Chat UI, multi-image vision & loop-guard hardening, Rust 2024 migration & Composite-Pro eval suite
 
 Patch and reliability release following `v1.5.0`. Introduces an interruptible background shell task harness (`task` tool, live output streaming, and session-scoped auto-continue) paired with a redesigned inline Chat execution timeline and desktop composer dock, adds multi-image `vision` comparison with normalized `0..1` coordinate support and end-to-end VLM hardening, disambiguates simulated telemetry (`device write-metric`) from outbound `push` and passive `transform` workflows while closing shell/continuation loop-guard blind spots, migrates the Rust workspace and Tauri desktop shell to **Rust 2024** edition (`rust-version = "1.91"`), and expands the bilingual evaluation suite with `composite-pro` hard/sandbox/VLM scenarios. Version **1.5.1** across workspace/Web/Tauri/OpenAPI (Extension SDK stays **0.8.1**, `.nep` ABI stays **v3**).
