@@ -282,6 +282,9 @@ pub(super) fn run_tool_loop_end<'a>(
                         }
 
                         if summary_interrupted {
+                            if needs_retry_or_fallback {
+                                cleaned_final.clear();
+                            }
                             rt.stream_aborted_on_error = true;
                             final_content = cleaned_final;
                         } else if needs_retry_or_fallback {
@@ -326,8 +329,10 @@ pub(super) fn run_tool_loop_end<'a>(
                     if let Some(prev) = rt.transient_guard_assistant.take() {
                         state.pop_trailing_transient_assistant(&prev);
                     }
-                    state.register_response(&final_content);
-                    state.push_message(final_msg);
+                    if !(summary_interrupted && final_content.trim().is_empty()) {
+                        state.register_response(&final_content);
+                        state.push_message(final_msg);
+                    }
                 } else {
                     // LLM produced some content before tools in this last round
                     // Clean and save it as the final response

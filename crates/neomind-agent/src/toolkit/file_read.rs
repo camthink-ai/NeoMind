@@ -581,9 +581,9 @@ impl QueryHitBucket {
     }
 }
 
-/// Two-tier query collector for `file_read`: prefers exact phrase or `|` OR-clauses
-/// across all scanned lines, falling back to multi-term matching only when the
-/// primary pass yields zero matches.
+/// Three-tier query collector for `file_read`: prefers exact phrase or `|` OR-clauses
+/// across all scanned lines, falls back to multi-term AND matching, and finally single-term
+/// OR matching only when earlier passes yield zero matches.
 struct FileQueryCollector {
     or_clauses: Option<Vec<String>>,
     phrase: String,

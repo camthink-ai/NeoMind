@@ -3761,41 +3761,52 @@ impl LlmInterface {
                 Content::Parts(parts) => !parts.is_empty(),
             }
         };
-        let compact_fallback_messages = if let Some(hist) = history {
+        let (compact_fallback_messages, compact_has_history) = if let Some(hist) = history {
             let mut compact = vec![Message::system(&compact_fallback_system)];
             let non_system: Vec<&Message> = hist
                 .iter()
                 .filter(|m| m.role != neomind_core::MessageRole::System)
                 .collect();
-            let keep = non_system.len().saturating_sub(4);
-            for msg in &non_system[keep..] {
+            let mut keep = non_system.len().saturating_sub(4);
+            while keep < non_system.len()
+                && non_system[keep].role == neomind_core::MessageRole::Tool
+            {
+                keep += 1;
+            }
+            let kept_slice = &non_system[keep..];
+            for msg in kept_slice {
                 compact.push((*msg).clone());
             }
             if is_msg_nonempty(&user_message) {
                 compact.push(user_message.clone());
+            } else if compact.len() == 1 {
+                compact.push(Message::user("Continue based on the context above."));
             }
-            compact
-        } else if is_msg_nonempty(&user_message) {
-            vec![
-                Message::system(&compact_fallback_system),
-                user_message.clone(),
-            ]
+            (compact, !kept_slice.is_empty())
         } else {
-            vec![Message::system(&compact_fallback_system)]
+            let mut compact = vec![Message::system(&compact_fallback_system)];
+            if is_msg_nonempty(&user_message) {
+                compact.push(user_message.clone());
+            } else {
+                compact.push(Message::user("Continue based on the context above."));
+            }
+            (compact, false)
         };
         let mut minimal_fallback_messages: Vec<Message> =
             vec![Message::system(&minimal_fallback_system)];
         if is_msg_nonempty(&user_message) {
             minimal_fallback_messages.push(user_message.clone());
-        }
-
-        // Helper function to check if a message has empty content
-        fn is_message_empty(msg: &Message) -> bool {
-            use neomind_core::Content;
-            match &msg.content {
-                Content::Text(s) => s.is_empty(),
-                Content::Parts(parts) => parts.is_empty(),
-            }
+        } else {
+            let last_non_sys_user = history.and_then(|h| {
+                h.iter()
+                    .rev()
+                    .find(|m| m.role == neomind_core::MessageRole::User && is_msg_nonempty(m))
+                    .cloned()
+            });
+            minimal_fallback_messages
+                .push(last_non_sys_user.unwrap_or_else(|| {
+                    Message::user("Please respond based on the context above.")
+                }));
         }
 
         // Build messages with history if provided, truncated to fit context window
@@ -3845,7 +3856,7 @@ impl LlmInterface {
             if let Some(ctx_msg) = turn_context_msg {
                 msgs.push(ctx_msg);
             }
-            if !is_message_empty(&user_message) {
+            if is_msg_nonempty(&user_message) {
                 msgs.push(user_message);
             }
             msgs
@@ -3854,7 +3865,7 @@ impl LlmInterface {
             if let Some(ctx_msg) = turn_context_msg {
                 msgs.push(ctx_msg);
             }
-            if !is_message_empty(&user_message) {
+            if is_msg_nonempty(&user_message) {
                 msgs.push(user_message);
             }
             msgs
@@ -4028,6 +4039,9 @@ impl LlmInterface {
                     }
                     Err(neomind_core::llm::backend::LlmError::ContextOverflow { prompt_tokens, max_context }) => {
                         retry_stage += 1;
+                        if retry_stage == 1 && !compact_has_history {
+                            retry_stage = 2;
+                        }
                         if retry_stage <= 2 {
                             let (retry_messages, retry_label) = if retry_stage == 1 {
                                 (compact_fallback_messages.clone(), "compact (recent tool round)")
@@ -4045,6 +4059,7 @@ impl LlmInterface {
                             drop(stream);
                             stream_tool_tracker.lock().await.clear();
                             *finish_tracker.lock().await = None;
+                            *token_tracker.lock().await = None;
                             *token_tracker.lock().await = None;
                             let retry_kept_history = retry_messages.len().saturating_sub(2);
                             let retry_inner_dropped =
@@ -4293,8 +4308,14 @@ impl LlmInterface {
                 .iter()
                 .filter(|m| m.role != neomind_core::MessageRole::System)
                 .collect();
-            // Take last 4 messages max (covers: user → assistant tool_call → tool result → assistant response)
-            let keep = non_system.len().saturating_sub(4);
+            // Take last 4 messages max (covers: user → assistant tool_call → tool result → assistant response),
+            // advancing past any leading Tool message so Stage 1 never sends an orphan tool result.
+            let mut keep = non_system.len().saturating_sub(4);
+            while keep < non_system.len()
+                && non_system[keep].role == neomind_core::MessageRole::Tool
+            {
+                keep += 1;
+            }
             for msg in &non_system[keep..] {
                 compact.push((*msg).clone());
             }
@@ -4651,6 +4672,7 @@ impl LlmInterface {
                             drop(stream);
                             stream_tool_tracker.lock().await.clear();
                             *finish_tracker.lock().await = None;
+                            *token_tracker.lock().await = None;
                             tracing::debug!(reason = "context_overflow_recovery",
                                 enabled = ?retry_thinking.0, effort = ?retry_thinking.1,
                                 "Applying recovery thinking policy");

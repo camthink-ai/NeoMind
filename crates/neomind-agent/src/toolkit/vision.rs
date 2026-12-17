@@ -644,41 +644,49 @@ impl VisionTool {
                         let retry_remaining = overall_deadline
                             .saturating_duration_since(tokio::time::Instant::now())
                             .min(candidate_budget);
-                        match tokio::time::timeout(
-                            retry_remaining.max(std::time::Duration::from_secs(1)),
-                            runtime.generate(build_vlm_input(&parts, retry_max_tokens)),
-                        )
-                        .await
-                        {
-                            Err(_) => {
-                                if retry_remaining >= std::time::Duration::from_secs(15) {
-                                    self.health.write().await.record_failure(id, "timeout");
+                        if retry_remaining >= std::time::Duration::from_secs(5) {
+                            match tokio::time::timeout(
+                                retry_remaining,
+                                runtime.generate(build_vlm_input(&parts, retry_max_tokens)),
+                            )
+                            .await
+                            {
+                                Err(_) => {
+                                    if retry_remaining >= std::time::Duration::from_secs(15) {
+                                        self.health.write().await.record_failure(id, "timeout");
+                                    }
+                                    tracing::warn!(
+                                        backend_id = %id,
+                                        timeout_secs = retry_remaining.as_secs(),
+                                        "VLM candidate retry timed out, trying next"
+                                    );
+                                    errors.push(format!(
+                                        "{id}: retry timed out after {}s",
+                                        retry_remaining.as_secs()
+                                    ));
+                                    continue;
                                 }
-                                tracing::warn!(
-                                    backend_id = %id,
-                                    timeout_secs = retry_remaining.as_secs(),
-                                    "VLM candidate retry timed out, trying next"
-                                );
-                                errors.push(format!(
-                                    "{id}: retry timed out after {}s",
-                                    retry_remaining.as_secs()
-                                ));
-                                continue;
-                            }
-                            Ok(Ok(retry_output)) => {
-                                if is_usable_analysis(&retry_output.text) {
-                                    self.health.write().await.clear(id);
-                                    return Ok(retry_output.text);
+                                Ok(Ok(retry_output)) => {
+                                    if is_usable_analysis(&retry_output.text) {
+                                        self.health.write().await.clear(id);
+                                        return Ok(retry_output.text);
+                                    }
+                                    output = retry_output;
                                 }
-                                output = retry_output;
+                                Ok(Err(e)) => {
+                                    let m = e.to_string();
+                                    self.health.write().await.record_failure(id, &m);
+                                    tracing::warn!(backend_id = %id, error = %m, "VLM candidate retry failed, trying next");
+                                    errors.push(format!("{id}: {m}"));
+                                    continue;
+                                }
                             }
-                            Ok(Err(e)) => {
-                                let m = e.to_string();
-                                self.health.write().await.record_failure(id, &m);
-                                tracing::warn!(backend_id = %id, error = %m, "VLM candidate retry failed, trying next");
-                                errors.push(format!("{id}: {m}"));
-                                continue;
-                            }
+                        } else {
+                            tracing::warn!(
+                                backend_id = %id,
+                                remaining_ms = retry_remaining.as_millis() as u64,
+                                "Skipping VLM candidate retry due to insufficient remaining budget"
+                            );
                         }
                     }
 

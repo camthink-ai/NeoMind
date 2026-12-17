@@ -93,18 +93,36 @@ impl ToolOutput {
     }
 }
 
-fn is_shell_command_not_found_line(line: &str) -> bool {
+fn is_shell_binary_prefix(prefix: &str) -> bool {
+    let bin = prefix
+        .trim()
+        .trim_start_matches('-')
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    matches!(
+        bin,
+        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "busybox" | "env"
+    )
+}
+
+fn is_shell_command_not_found_line(line: &str, require_shell_prefix: bool) -> bool {
     let low = line.trim().to_ascii_lowercase();
     if low.contains(": command not found")
         || low.contains("command not found:")
         || low.ends_with("command not found")
     {
-        return true;
+        if !require_shell_prefix {
+            return true;
+        }
+        return low
+            .split_once(':')
+            .is_some_and(|(prefix, _)| is_shell_binary_prefix(prefix));
     }
     // POSIX /bin/sh (dash, ash, ksh, busybox) reports missing binaries as
     // `sh: 1: cmd: not found` without the word "command". Only match when the
     // prefix before the first colon names one of those shells so business errors
-    // like `Error: item: not found` are never misclassified.
+    // like `Error: item: not found` or `app.log:42: ...` are never misclassified.
     if low.ends_with(": not found")
         && let Some((prefix, _)) = low.split_once(':')
     {
@@ -157,7 +175,7 @@ fn is_python_exception_line(trimmed: &str) -> bool {
             || head == "Warning")
 }
 
-fn scan_stream_for_masked_errors(text: &str) -> (bool, bool) {
+fn scan_stream_for_masked_errors(text: &str, require_shell_prefix_for_cnf: bool) -> (bool, bool) {
     let lines: Vec<&str> = text.lines().collect();
     let mut has_masked_err = false;
     let mut has_substantive = false;
@@ -173,7 +191,7 @@ fn scan_stream_for_masked_errors(text: &str) -> (bool, bool) {
             i += 1;
             continue;
         }
-        if is_shell_command_not_found_line(trimmed) {
+        if is_shell_command_not_found_line(trimmed, require_shell_prefix_for_cnf) {
             has_masked_err = true;
             i += 1;
             continue;
@@ -208,6 +226,27 @@ fn scan_stream_for_masked_errors(text: &str) -> (bool, bool) {
                 }
                 if saw_frame && is_python_exception_line(next_trim) {
                     i += 1;
+                    // Consume indented/field continuation lines belonging to the exception footer.
+                    while i < lines.len() {
+                        let cont_raw = lines[i];
+                        let cont_trim = cont_raw.trim();
+                        if cont_trim.is_empty() {
+                            i += 1;
+                            continue;
+                        }
+                        if cont_raw.starts_with(' ')
+                            || cont_raw.starts_with('\t')
+                            || cont_trim.starts_with('[')
+                            || cont_trim.contains(": ")
+                                && cont_trim
+                                    .split_once(':')
+                                    .is_some_and(|(k, _)| !k.trim().contains(' '))
+                        {
+                            i += 1;
+                            continue;
+                        }
+                        break;
+                    }
                 }
                 break;
             }
@@ -244,8 +283,8 @@ fn scan_stream_for_masked_errors(text: &str) -> (bool, bool) {
 }
 
 pub(crate) fn is_masked_command_not_found(stdout: &str, stderr: &str) -> bool {
-    let (err_out, sub_out) = scan_stream_for_masked_errors(stdout);
-    let (err_err, sub_err) = scan_stream_for_masked_errors(stderr);
+    let (err_out, sub_out) = scan_stream_for_masked_errors(stdout, true);
+    let (err_err, sub_err) = scan_stream_for_masked_errors(stderr, false);
     (err_out || err_err) && !(sub_out || sub_err)
 }
 
@@ -1003,6 +1042,28 @@ mod tests {
         assert!(effective_success(
             "shell",
             &ToolOutput::success(masked_ok_with_data)
+        ));
+
+        // Grep match against log file must NOT be treated as a masked command-not-found.
+        let grep_log_match = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "app.log:42: user error: command not found\n",
+            "stderr": ""
+        });
+        assert!(effective_success(
+            "shell",
+            &ToolOutput::success(grep_log_match)
+        ));
+
+        // Multi-line Python traceback with indented detail after exception header must fail.
+        let masked_py_multiline = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "Traceback (most recent call last):\n  File \"a.py\", line 1\nValueError: bad payload\n  field: temperature\n  detail: expected number\n",
+            "stderr": ""
+        });
+        assert!(!effective_success(
+            "shell",
+            &ToolOutput::success(masked_py_multiline)
         ));
     }
 }

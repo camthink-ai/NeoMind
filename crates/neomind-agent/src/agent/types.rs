@@ -2135,7 +2135,7 @@ impl LargeDataCache {
         )
     }
 
-    fn unwrap_shell_envelope_payload(raw: &str) -> Option<String> {
+    fn unwrap_shell_envelope_parts(raw: &str) -> Option<(Option<String>, String)> {
         let outer = serde_json::from_str::<serde_json::Value>(raw).ok()?;
         let is_shell_envelope = (outer.get("stdout").is_some() || outer.get("stderr").is_some())
             && (outer.get("exit_code").is_some() || outer.get("command").is_some());
@@ -2148,12 +2148,18 @@ impl LargeDataCache {
             Some(code) if code != 0 => format!("[exit_code: {code}]\n"),
             _ => String::new(),
         };
-        match (!stdout.trim().is_empty(), !stderr.trim().is_empty()) {
-            (true, true) => Some(format!("{exit_prefix}{stdout}\n--- stderr ---\n{stderr}")),
-            (true, false) => Some(stdout.to_string()),
-            (false, true) => Some(format!("{exit_prefix}{stderr}")),
-            (false, false) => None,
-        }
+        let stdout_opt = (!stdout.trim().is_empty()).then(|| stdout.to_string());
+        let combined = match (!stdout.trim().is_empty(), !stderr.trim().is_empty()) {
+            (true, true) => format!("{exit_prefix}{stdout}\n--- stderr ---\n{stderr}"),
+            (true, false) => format!("{exit_prefix}{stdout}"),
+            (false, true) => format!("{exit_prefix}{stderr}"),
+            (false, false) => return None,
+        };
+        Some((stdout_opt, combined))
+    }
+
+    fn unwrap_shell_envelope_payload(raw: &str) -> Option<String> {
+        Self::unwrap_shell_envelope_parts(raw).map(|(_, combined)| combined)
     }
 
     fn read_cached_window_with_caps(
@@ -2320,11 +2326,18 @@ impl LargeDataCache {
         }
 
         // Unwrap shell tool JSON envelopes (`{"command":..., "exit_code":..., "stdout": "..."}`)
-        // so `$cached:op:...` / `$cached:obs_shell#...` search operates on the unescaped
-        // `stdout` (or `stderr`) payload rather than failing on JSON-escaped `\n` lines.
-        let unwrapped_payload = Self::unwrap_shell_envelope_payload(&entry.data);
+        // so `$cached:op:...` / `$cached:obs_shell#...` search parses `stdout` JSON cleanly
+        // even when `stderr` or `[exit_code: N]` prefixes are present in the combined payload.
+        let envelope_parts = Self::unwrap_shell_envelope_parts(&entry.data);
+        let (shell_stdout, unwrapped_payload) = match envelope_parts {
+            Some((stdout_opt, combined)) => (stdout_opt, Some(combined)),
+            None => (None, None),
+        };
         let search_data: &str = unwrapped_payload.as_deref().unwrap_or(&entry.data);
-        let parsed_json = serde_json::from_str::<serde_json::Value>(search_data).ok();
+        let parsed_json = shell_stdout
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .or_else(|| serde_json::from_str::<serde_json::Value>(search_data).ok());
 
         let total_chars = search_data.chars().count();
         let data_lower = search_data.to_lowercase();
@@ -2334,34 +2347,36 @@ impl LargeDataCache {
         {
             let cap = max_matches.unwrap_or(15).clamp(1, 40);
             let hit_indices = Self::match_json_array_indices_ranked(&arr, trimmed);
-            let total_matches = hit_indices.len();
-            let mut matches = Vec::new();
-            let mut used_bytes = 0usize;
-            for idx in hit_indices.into_iter().take(cap) {
-                let rendered = Self::truncate_chars(&arr[idx].to_string(), 800);
-                let item_bytes = rendered.len();
-                if !matches.is_empty() && used_bytes + item_bytes > CACHED_SEARCH_MAX_BYTES {
-                    break;
+            if !hit_indices.is_empty() {
+                let total_matches = hit_indices.len();
+                let mut matches = Vec::new();
+                let mut used_bytes = 0usize;
+                for idx in hit_indices.into_iter().take(cap) {
+                    let rendered = Self::truncate_chars(&arr[idx].to_string(), 800);
+                    let item_bytes = rendered.len();
+                    if !matches.is_empty() && used_bytes + item_bytes > CACHED_SEARCH_MAX_BYTES {
+                        break;
+                    }
+                    used_bytes += item_bytes;
+                    matches.push(CachedSearchMatch {
+                        kind: "json_item".to_string(),
+                        index: Some(idx),
+                        line: None,
+                        char_offset: None,
+                        content: rendered,
+                    });
                 }
-                used_bytes += item_bytes;
-                matches.push(CachedSearchMatch {
-                    kind: "json_item".to_string(),
-                    index: Some(idx),
-                    line: None,
-                    char_offset: None,
-                    content: rendered,
+                let returned_matches = matches.len();
+                let truncated = returned_matches < total_matches;
+                return Ok(CachedSearchResult {
+                    content_type: entry.content_type.clone(),
+                    total_chars,
+                    total_matches,
+                    returned_matches,
+                    truncated,
+                    matches,
                 });
             }
-            let returned_matches = matches.len();
-            let truncated = returned_matches < total_matches;
-            return Ok(CachedSearchResult {
-                content_type: entry.content_type.clone(),
-                total_chars,
-                total_matches,
-                returned_matches,
-                truncated,
-                matches,
-            });
         }
 
         if search_data.contains('\n') {
@@ -2380,7 +2395,7 @@ impl LargeDataCache {
             let mut matches = Vec::new();
             let mut used_bytes = 0usize;
             for (line_idx, char_offset, line_str) in hit_lines.into_iter().take(cap) {
-                let rendered = Self::truncate_chars(line_str, 400);
+                let rendered = Self::render_matched_line_snippet(line_str, trimmed);
                 let item_bytes = rendered.len();
                 if !matches.is_empty() && used_bytes + item_bytes > CACHED_SEARCH_MAX_BYTES {
                     break;
@@ -3365,33 +3380,49 @@ impl LargeDataCache {
         }
 
         let obj = value.as_object()?;
-        // 3. Known array keys (direct or `<key>.list`) on root or `data`
+        // Prose-dominated payloads (e.g., `vision` results with a long `analysis`
+        // and a small/empty `images`/`detections` array) must preserve the prose
+        // instead of collapsing to metadata items.
+        if Self::dominant_prose_field(value).is_some() {
+            return None;
+        }
+
+        // 3. Known non-empty array keys (direct or `<key>.list`) on root or `data`
         for container in [Some(obj), obj.get("data").and_then(|v| v.as_object())]
             .into_iter()
             .flatten()
         {
             for key in KNOWN_KEYS {
-                if let Some(arr) = container.get(*key).and_then(|v| v.as_array()) {
+                if *key == "commands"
+                    && let Some(cmd_val) = container.get("commands")
+                {
+                    let cmd_len = cmd_val.to_string().len();
+                    let sibling_larger = ["metrics", "device"].iter().any(|sib| {
+                        container
+                            .get(*sib)
+                            .is_some_and(|v| v.to_string().len() > cmd_len)
+                    });
+                    if sibling_larger {
+                        continue;
+                    }
+                }
+                if let Some(arr) = container.get(*key).and_then(|v| v.as_array())
+                    && !arr.is_empty()
+                {
                     return Some((key, arr.iter().collect()));
                 }
                 if let Some(arr) = container
                     .get(*key)
                     .and_then(|v| v.get("list"))
                     .and_then(|l| l.as_array())
+                    && !arr.is_empty()
                 {
                     return Some((key, arr.iter().collect()));
                 }
             }
         }
 
-        // Prose-dominated payloads (e.g., `vision` results with a long `analysis`
-        // and a small `images` metadata array) must preserve the prose instead
-        // of collapsing to metadata items.
-        if Self::dominant_prose_field(value).is_some() {
-            return None;
-        }
-
-        // 4. Fallback: largest array recursively up to depth 3
+        // 4. Fallback: largest non-empty array recursively up to depth 3
         Self::find_largest_array(value, 0).map(|a| ("items", a.iter().collect()))
     }
 
@@ -3400,7 +3431,7 @@ impl LargeDataCache {
             return None;
         }
         match value {
-            serde_json::Value::Array(arr) => Some(arr.as_slice()),
+            serde_json::Value::Array(arr) => (!arr.is_empty()).then_some(arr.as_slice()),
             serde_json::Value::Object(map) => {
                 let mut best: Option<&[serde_json::Value]> = None;
                 for v in map.values() {
@@ -3823,10 +3854,44 @@ impl LargeDataCache {
             .collect()
     }
 
+    fn render_matched_line_snippet(line_str: &str, query: &str) -> String {
+        if line_str.chars().count() <= 400 {
+            return line_str.to_string();
+        }
+        let lower = line_str.to_lowercase();
+        let terms = if !query.contains('|') {
+            let q_lower = query.to_lowercase();
+            if lower.contains(&q_lower) {
+                vec![q_lower]
+            } else {
+                Self::parse_search_terms(query)
+            }
+        } else {
+            Self::parse_search_terms(query)
+        };
+        if let Some((_, snippet)) =
+            Self::collect_single_line_match_spans_with_radius(line_str, &lower, &terms, 200)
+                .into_iter()
+                .next()
+        {
+            return snippet;
+        }
+        Self::truncate_chars(line_str, 400)
+    }
+
     fn collect_single_line_match_spans(
         data: &str,
         data_lower: &str,
         terms: &[String],
+    ) -> Vec<(usize, String)> {
+        Self::collect_single_line_match_spans_with_radius(data, data_lower, terms, 160)
+    }
+
+    fn collect_single_line_match_spans_with_radius(
+        data: &str,
+        data_lower: &str,
+        terms: &[String],
+        half_window: usize,
     ) -> Vec<(usize, String)> {
         let mut byte_positions: Vec<usize> = Vec::new();
         for term in terms {
@@ -3874,8 +3939,13 @@ impl LargeDataCache {
             if last_end_char.is_some_and(|prev_end| match_char < prev_end) {
                 continue;
             }
-            let win_start_char = match_char.saturating_sub(160);
-            let win_end_char = (win_start_char + 320).min(total_chars);
+            let win_len = half_window.saturating_mul(2);
+            let mut win_start_char = match_char.saturating_sub(half_window);
+            let mut win_end_char = (win_start_char + win_len).min(total_chars);
+            if win_end_char == total_chars && total_chars > win_len {
+                win_start_char = total_chars - win_len;
+                win_end_char = total_chars;
+            }
             let snippet =
                 data[orig_char_bytes[win_start_char]..orig_char_bytes[win_end_char]].to_string();
             last_end_char = Some(win_end_char);
@@ -6615,6 +6685,77 @@ mod image_reference_tests {
             search_res.total_matches >= 1 && search_res.matches[0].content.contains("water leak"),
             "cached search must hit analysis prose, got: {:?}",
             search_res
+        );
+    }
+
+    #[test]
+    fn device_get_with_commands_and_large_metrics_searches_image_url_past_offset_400() {
+        let mut cache = LargeDataCache::default();
+        let padding = "x".repeat(520);
+        let payload = serde_json::json!({
+            "device": {"id": "cam-99", "name": "Lobby Cam", "padding": padding},
+            "commands": [{"name": "capture", "display_name": "Capture"}],
+            "metrics": {
+                "battery": 88,
+                "image_url": "/api/images/cam-99/image_data/1797469205_abc.jpg"
+            }
+        });
+        let raw_single_line = serde_json::to_string(&payload).unwrap();
+        let shell_envelope = serde_json::json!({
+            "command": "neomind device get cam-99",
+            "exit_code": 0,
+            "stdout": raw_single_line,
+            "stderr": "WARN: slow broker\nWARN: second line"
+        })
+        .to_string();
+        let ref_key = cache.store_masked_observation("shell", &shell_envelope);
+
+        let res = cache
+            .search_cached(&ref_key, "/api/images/", None)
+            .expect("cached search must fall through to text and hit centered snippet");
+        assert!(
+            res.total_matches >= 1
+                && res.matches[0]
+                    .content
+                    .contains("/api/images/cam-99/image_data/1797469205_abc.jpg"),
+            "expected centered snippet containing full image URL past offset 400, got: {:?}",
+            res
+        );
+    }
+
+    #[test]
+    fn search_cached_empty_known_array_falls_through_and_nonzero_exit_preserves_prefix() {
+        let mut cache = LargeDataCache::default();
+        let inner = serde_json::json!({
+            "commands": [],
+            "metrics": {"latest_frame": "/api/images/dev1/image_data/frame_77.jpg"},
+            "note": "padded ".repeat(80)
+        });
+        let envelope = serde_json::json!({
+            "command": "neomind device get dev1",
+            "exit_code": 2,
+            "stdout": serde_json::to_string(&inner).unwrap(),
+            "stderr": ""
+        })
+        .to_string();
+        let ref_key = cache.store_masked_observation("shell", &envelope);
+
+        let win = cache
+            .read_cached_window(&ref_key, 0, Some(200))
+            .expect("window read should succeed");
+        assert!(
+            win.content.starts_with("[exit_code: 2]\n"),
+            "non-zero exit_code with empty stderr must still surface [exit_code: 2]: {}",
+            win.content
+        );
+
+        let res = cache.search_cached(&ref_key, "frame_77.jpg", None).expect(
+            "search must parse stdout JSON despite exit_prefix and fall through empty commands[]",
+        );
+        assert!(
+            res.total_matches >= 1 && res.matches[0].content.contains("frame_77.jpg"),
+            "expected frame_77.jpg match, got: {:?}",
+            res
         );
     }
 }

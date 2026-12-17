@@ -454,22 +454,28 @@ pub fn derive_tool_capability_resolved(
 ///
 /// Returns the capability for write-gate decisions. Call before fingerprint /
 /// gate / execute on the stream path.
-fn sanitize_attach_arguments(arguments: &mut serde_json::Value) {
+fn sanitize_attach_arguments(real_tool_name: &str, arguments: &mut serde_json::Value) {
     let Some(obj) = arguments.as_object_mut() else {
         return;
     };
     obj.remove(HOST_ATTACH_ERROR_ARG);
     obj.remove(HOST_TICKET_STRIPPED_ARG);
-    for key in [HOST_PREPARED_OPERATION_ARG, PREPARED_OPERATION_ARG] {
-        let keep = obj
-            .get(key)
-            .and_then(|v| v.as_str())
-            .is_some_and(|id| neomind_core::extension::peek_prepared_invoke(id).is_some());
-        if !keep {
-            obj.remove(key);
-        }
+    let is_shell = real_tool_name == "shell";
+    let (allowed_key, forbidden_key) = if is_shell {
+        (HOST_PREPARED_OPERATION_ARG, PREPARED_OPERATION_ARG)
+    } else {
+        (PREPARED_OPERATION_ARG, HOST_PREPARED_OPERATION_ARG)
+    };
+    obj.remove(forbidden_key);
+    let keep = obj
+        .get(allowed_key)
+        .and_then(|v| v.as_str())
+        .is_some_and(|id| neomind_core::extension::peek_prepared_invoke(id).is_some());
+    if !keep {
+        obj.remove(allowed_key);
     }
-    if let Some(cmd) = obj.get("command").and_then(|v| v.as_str())
+    if is_shell
+        && let Some(cmd) = obj.get("command").and_then(|v| v.as_str())
         && let Some(stripped) = strip_prepared_id_from_shell_command(cmd)
     {
         obj.insert("command".into(), serde_json::Value::String(stripped));
@@ -480,8 +486,8 @@ pub fn attach_chat_prepared_invoke(
     tool_name: &str,
     arguments: &mut serde_json::Value,
 ) -> ToolCapability {
-    sanitize_attach_arguments(arguments);
     let real = crate::tools::resolve_tool_name(tool_name);
+    sanitize_attach_arguments(real.as_str(), arguments);
     match real.as_str() {
         "shell" => attach_shell_prepared_invoke(arguments),
         other => {
@@ -510,31 +516,19 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
         return crate::toolkit::shell::classify_shell_capability_with_args(&cmd, arguments);
     }
 
-    // NM-247: host ticket already on this dispatch — peek only (no remint).
-    if let Some(op_id) = arguments
-        .get(HOST_PREPARED_OPERATION_ARG)
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        && let Some(prep) = neomind_core::extension::peek_prepared_invoke(&op_id)
-    {
-        return match prep.contract.effect {
-            neomind_core::extension::CommandEffect::ReadOnly => {
-                ToolCapability::read_query().with_prepared_operation_id(Some(op_id))
-            }
-            neomind_core::extension::CommandEffect::Mutating => {
-                ToolCapability::mutating_write().with_prepared_operation_id(Some(op_id))
-            }
-        };
-    }
-    // Stale host ticket — fall through to re-classify from business call.
-
-    // Non-extension shell: ordinary CLI classify (no PreparedInvoke token).
+    // Non-extension shell: strip any spoofed/stale host ticket and classify ordinary CLI call.
     if !shell_cmd_is_extension_invoke(&cmd) {
+        if let Some(obj) = arguments.as_object_mut() {
+            obj.remove(HOST_PREPARED_OPERATION_ARG);
+        }
         return crate::toolkit::shell::classify_shell_capability_with_args(&cmd, arguments);
     }
 
     // `neomind extension invoke --help` / `-h` (or `neomind --help` forms) are read-only discovery.
     if shell_cmd_has_help_flag(&cmd) {
+        if let Some(obj) = arguments.as_object_mut() {
+            obj.remove(HOST_PREPARED_OPERATION_ARG);
+        }
         return ToolCapability::read_query();
     }
 
@@ -543,15 +537,14 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
     if let Err(msg) = crate::toolkit::shell::validate_extension_params_sources(arguments) {
         tracing::warn!(error = %msg, "extension invoke params conflict at attach");
         if let Some(obj) = arguments.as_object_mut() {
+            obj.remove(HOST_PREPARED_OPERATION_ARG);
             obj.insert(HOST_ATTACH_ERROR_ARG.into(), serde_json::Value::String(msg));
         }
         return ToolCapability::mutating_unknown_sensitive();
     }
 
-    // Extension invoke: classify once from business command+params. Host ticket
-    // stays in `_host_prepared_operation_id` — never append to model-visible
-    // command. Legacy `--prepared-operation-id` in the command string is ignored
-    // for remint (compat execute path may still claim it if host field absent).
+    // Extension invoke: tokenize and resolve business `(ext_id, command, params)`
+    // before validating any pre-existing host ticket.
     let argv = match crate::toolkit::shell::tokenize_neomind_command(cmd.trim()) {
         Ok(a) => a,
         Err(e) => {
@@ -564,6 +557,7 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
                 "{msg}"
             );
             if let Some(obj) = arguments.as_object_mut() {
+                obj.remove(HOST_PREPARED_OPERATION_ARG);
                 obj.insert(HOST_ATTACH_ERROR_ARG.into(), serde_json::Value::String(msg));
             }
             return ToolCapability::mutating_unknown_sensitive();
@@ -584,11 +578,40 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
                 "extension invoke attach could not resolve business params — no PreparedInvoke ticket minted"
             );
             if let Some(obj) = arguments.as_object_mut() {
+                obj.remove(HOST_PREPARED_OPERATION_ARG);
                 obj.insert(HOST_ATTACH_ERROR_ARG.into(), serde_json::Value::String(msg));
             }
             return ToolCapability::mutating_unknown_sensitive();
         }
     };
+
+    // NM-247: host ticket already on this dispatch — reuse only if bound to the exact
+    // `(ext_id, command, canonical_params)` of this invocation.
+    if let Some(op_id) = arguments
+        .get(HOST_PREPARED_OPERATION_ARG)
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    {
+        if let Some(prep) = neomind_core::extension::peek_prepared_invoke(&op_id)
+            && prep.target.instance_id == ext_id
+            && prep.command == command
+            && neomind_core::extension::validate_and_normalize(&prep.contract.input_schema, &raw)
+                .is_ok_and(|c| c == prep.canonical_params)
+        {
+            return match prep.contract.effect {
+                neomind_core::extension::CommandEffect::ReadOnly => {
+                    ToolCapability::read_query().with_prepared_operation_id(Some(op_id))
+                }
+                neomind_core::extension::CommandEffect::Mutating => {
+                    ToolCapability::mutating_write().with_prepared_operation_id(Some(op_id))
+                }
+            };
+        }
+        if let Some(obj) = arguments.as_object_mut() {
+            obj.remove(HOST_PREPARED_OPERATION_ARG);
+        }
+    }
+
     let bind = neomind_core::extension::classify_and_bind_chat_invoke(&ext_id, &command, &raw);
     if let Some(op_id) = bind.prepared_operation_id.clone() {
         tracing::debug!(
@@ -603,10 +626,6 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
                 HOST_PREPARED_OPERATION_ARG.into(),
                 serde_json::Value::String(op_id),
             );
-            // Keep command free of tickets for history / PreferKnown clarity.
-            if let Some(stripped) = strip_prepared_id_from_shell_command(&cmd) {
-                obj.insert("command".into(), serde_json::Value::String(stripped));
-            }
         }
     } else {
         tracing::warn!(
@@ -665,19 +684,36 @@ fn attach_extension_tool_prepared_invoke(
     if let Some(op_id) = arguments
         .get(PREPARED_OPERATION_ARG)
         .and_then(|v| v.as_str())
+        .map(str::to_string)
     {
-        if let Some(prep) = neomind_core::extension::peek_prepared_invoke(op_id) {
+        let mut clean_args = arguments.clone();
+        if let Some(obj) = clean_args.as_object_mut() {
+            obj.remove(PREPARED_OPERATION_ARG);
+            obj.remove(HOST_PREPARED_OPERATION_ARG);
+            obj.remove(HOST_ATTACH_ERROR_ARG);
+            obj.remove(HOST_TICKET_STRIPPED_ARG);
+        }
+        if let Some(prep) = neomind_core::extension::peek_prepared_invoke(&op_id)
+            && prep.target.instance_id == ext_id
+            && prep.command == cmd
+            && neomind_core::extension::validate_and_normalize(
+                &prep.contract.input_schema,
+                &clean_args,
+            )
+            .is_ok_and(|c| c == prep.canonical_params)
+        {
             return match prep.contract.effect {
                 neomind_core::extension::CommandEffect::ReadOnly => {
-                    ToolCapability::read_query().with_prepared_operation_id(Some(op_id.to_string()))
+                    ToolCapability::read_query().with_prepared_operation_id(Some(op_id))
                 }
                 neomind_core::extension::CommandEffect::Mutating => {
-                    ToolCapability::mutating_write()
-                        .with_prepared_operation_id(Some(op_id.to_string()))
+                    ToolCapability::mutating_write().with_prepared_operation_id(Some(op_id))
                 }
             };
         }
-        return ToolCapability::mutating_write();
+        if let Some(obj) = arguments.as_object_mut() {
+            obj.remove(PREPARED_OPERATION_ARG);
+        }
     }
     let bind = neomind_core::extension::classify_and_bind_chat_invoke(ext_id, cmd, arguments);
     if let Some(op_id) = &bind.prepared_operation_id
@@ -741,10 +777,11 @@ fn format_extension_bind_attach_error(
     }
 }
 
-fn scan_unquoted_shell_tokens(cmd: &str) -> Vec<String> {
+fn scan_shell_tokens_with_quoted(cmd: &str) -> Vec<(String, bool)> {
     let mut toks = Vec::new();
     let mut cur = String::new();
     let mut in_tok = false;
+    let mut was_quoted = false;
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
@@ -763,17 +800,20 @@ fn scan_unquoted_shell_tokens(cmd: &str) -> Vec<String> {
         if ch == '\'' && !in_double {
             in_single = !in_single;
             in_tok = true;
+            was_quoted = true;
             continue;
         }
         if ch == '"' && !in_single {
             in_double = !in_double;
             in_tok = true;
+            was_quoted = true;
             continue;
         }
         if !in_single && !in_double && ch.is_whitespace() {
             if in_tok {
-                toks.push(std::mem::take(&mut cur));
+                toks.push((std::mem::take(&mut cur), was_quoted));
                 in_tok = false;
+                was_quoted = false;
             }
             continue;
         }
@@ -781,15 +821,54 @@ fn scan_unquoted_shell_tokens(cmd: &str) -> Vec<String> {
         in_tok = true;
     }
     if in_tok {
-        toks.push(cur);
+        toks.push((cur, was_quoted));
     }
     toks
 }
 
+fn scan_unquoted_shell_tokens(cmd: &str) -> Vec<String> {
+    scan_shell_tokens_with_quoted(cmd)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect()
+}
+
 fn shell_cmd_has_help_flag(cmd: &str) -> bool {
-    scan_unquoted_shell_tokens(cmd)
-        .iter()
-        .any(|t| matches!(t.as_str(), "--help" | "-h"))
+    if crate::toolkit::shell::exec::has_unquoted_shell_chain_or_redirect(cmd) {
+        return false;
+    }
+    let toks = scan_shell_tokens_with_quoted(cmd);
+    let mut i = 0usize;
+    while i < toks.len() {
+        let (ref tok, quoted) = toks[i];
+        if !quoted {
+            if tok == "--" {
+                break;
+            }
+            if matches!(tok.as_str(), "--help" | "-h") {
+                return true;
+            }
+            if matches!(
+                tok.as_str(),
+                "--format"
+                    | "-f"
+                    | "--url"
+                    | "--api-base"
+                    | "--api-key"
+                    | "--token"
+                    | "--timeout"
+                    | "--params"
+                    | "-p"
+                    | "--params-file"
+                    | "--prepared-operation-id"
+            ) {
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 pub(crate) fn shell_cmd_is_extension_invoke(cmd: &str) -> bool {

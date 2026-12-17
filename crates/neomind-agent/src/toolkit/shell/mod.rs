@@ -348,7 +348,7 @@ impl ShellTool {
 mod argv_normalize;
 mod classify;
 mod dispatch;
-mod exec;
+pub(crate) mod exec;
 mod extension_bind;
 mod subprocess;
 pub mod tasks;

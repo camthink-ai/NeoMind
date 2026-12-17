@@ -306,7 +306,7 @@ pub(super) fn run_tool_commit<'a>(
                         rt.failed_tool_signatures
                             .lock()
                             .unwrap()
-                            .retain(|k, _| !is_workspace_shell_failure_key(k));
+                            .retain(|k, _| !super::tool_batch::is_workspace_shell_failure_key(k));
                         if let Some(shell) = rt.tools.get("shell").and_then(|t| {
                             t.try_as_any()
                                 .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
@@ -452,9 +452,14 @@ pub(super) fn run_tool_commit<'a>(
                             out.data.get("reference").and_then(|v| v.as_str()).is_some_and(|r| r.starts_with("$cached:"))
                                 && out.data.get("match_count").and_then(|v| v.as_u64()) == Some(0)
                         });
+                    let is_vision_repeat_advisory = real_name == "vision"
+                        && execution.result.as_ref().is_ok_and(|out| {
+                            out.data.get("reused_summary") == Some(&serde_json::Value::Bool(true))
+                        });
                     if succeeded {
                         if !is_identical_noop_write
                             && !is_empty_cached_search
+                            && !is_vision_repeat_advisory
                             && (real_name != "skill" || is_skill_mutation)
                         {
                             round_had_recovery_success = true;
@@ -517,7 +522,9 @@ pub(super) fn run_tool_commit<'a>(
                                 edit_is_reused = is_reused;
                             }
                         } else if real_name == "vision" {
-                            rt.consecutive_unverified_image_edits = 0;
+                            if !is_vision_repeat_advisory {
+                                rt.consecutive_unverified_image_edits = 0;
+                            }
                             if let Some(img_ref) =
                                 exec_arguments.get("image").and_then(|v| v.as_str())
                             {
@@ -577,6 +584,13 @@ pub(super) fn run_tool_commit<'a>(
                             if let Ok(output) = &execution.result {
                                 rt.skill_exploration.observe(&exec_arguments, &output.data);
                             }
+                        } else if is_vision_repeat_advisory {
+                            // Repeat-vision advisories must normalize across reworded prompts
+                            // without supplying new evidence toward `round_other_progress`.
+                            let img_key = super::loop_guards::canonical_vision_image_set(&exec_arguments)
+                                .unwrap_or_else(|| canonical_sig.clone());
+                            rt.seen_non_skill_outcomes
+                                .insert(format!("vision_repeat:{img_key}|already_analyzed"));
                         } else {
                             let command = exec_arguments.get("command").and_then(|v| v.as_str()).unwrap_or("");
                             // Re-reading volatile host status does not supply
@@ -600,10 +614,20 @@ pub(super) fn run_tool_commit<'a>(
                         rt.recent_failed_tool_calls += 1;
                     }
                     let image_failure = image_failure_progress(&name, &exec_arguments, &execution.result);
-                    if is_new_call && image_failure.is_none() {
+                    if is_new_call && image_failure.is_none() && !is_vision_repeat_advisory {
                         rt.round_new_calls += 1;
                     }
-                    round_progress_results.push(image_failure.unwrap_or((canonical_sig.clone(), progress_outcome)));
+                    let normalized_progress = if is_vision_repeat_advisory {
+                        let img_key = super::loop_guards::canonical_vision_image_set(&exec_arguments)
+                            .unwrap_or_else(|| canonical_sig.clone());
+                        (
+                            format!("vision_repeat:{img_key}"),
+                            "already_analyzed".to_string(),
+                        )
+                    } else {
+                        image_failure.unwrap_or((canonical_sig.clone(), progress_outcome))
+                    };
+                    round_progress_results.push(normalized_progress);
 
                     match execution.result {
                         Ok(output) => {
@@ -1345,12 +1369,4 @@ fn shell_cmd_references_path(cmd: &str, path: &str) -> bool {
         .is_some_and(|name| {
             name.len() >= 4 && crate::agent::task_continuity::contains_path_token(cmd, name)
         })
-}
-
-pub(super) fn is_workspace_shell_failure_key(k: &str) -> bool {
-    let body = k
-        .strip_prefix("family:")
-        .unwrap_or(k)
-        .strip_prefix("shell|");
-    matches!(body, Some(cmd) if !cmd.trim_start().starts_with("neomind "))
 }

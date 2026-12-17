@@ -4752,5 +4752,101 @@ mod p0_2_envelope_help_session_tests {
             )
             .is_some()
         );
+
+        // Read-only loops with valid CLI flags must be ALLOWED:
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do neomind device get \"$id\" --metric values.battery; done"
+            )
+            .is_none()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do neomind device get \"$id\" --commands; done"
+            )
+            .is_none()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do neomind device history \"$id\" -t 24h --metric temp --compress=true; done"
+            )
+            .is_none()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for st in online offline; do neomind device list --device-type sensor --status \"$st\" --summary; done"
+            )
+            .is_none()
+        );
+
+        // Mutating/variable loops and bypasses must be REFUSED:
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do neomind device $act \"$id\"; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do sh -c \"neomind device delete $id\"; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "echo d1 | xargs sh -ce 'neomind device delete \"$1\"' _"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "if true; then for id in d1 d2; do neomind device delete \"$id\"; done; fi"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for i in 1; do for id in d1 d2; do neomind device delete \"$id\"; done; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do neomind device delete \"$id\" & done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do x=$(neomind device delete \"$id\"); done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do \"neomind\" device delete \"$id\"; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do nice -10 neomind device delete \"$id\"; done"
+            )
+            .is_some()
+        );
+
+        // Condition B edge cases (`FOO=neomind`, subshells, redirections, 3-level subcommands):
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "FOO=neomind neomind device control dev1 cmd1 >/tmp/a; (neomind device control dev1 cmd2)"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "neomind device types delete t1; neomind device types delete t1"
+            )
+            .is_some()
+        );
     }
 }

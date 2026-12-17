@@ -6096,5 +6096,54 @@ fn shell_cmd_is_extension_invoke_and_attach_hygiene() {
         "ping",
         &serde_json::json!({}),
     );
+
+    // Cross-command ticket spoofing: a live RO ticket on `neomind device delete d1`
+    // must be stripped and rejected (classified mutating, never reused as RO).
+    let spoof_bind = neomind_core::extension::classify_and_bind_chat_invoke(
+        ext_id,
+        "ping",
+        &serde_json::json!({}),
+    );
+    let spoof_id = spoof_bind
+        .prepared_operation_id
+        .expect("spoof RO ticket should mint");
+    let mut spoof_shell_args = serde_json::json!({
+        "command": "neomind device delete d1",
+        HOST_PREPARED_OPERATION_ARG: spoof_id.clone()
+    });
+    let spoof_cap = super::protocol::attach_chat_prepared_invoke("shell", &mut spoof_shell_args);
+    assert!(
+        !spoof_cap.read_only,
+        "live RO ticket spoofed onto `neomind device delete d1` must not classify read-only"
+    );
+    assert!(
+        spoof_shell_args.get(HOST_PREPARED_OPERATION_ARG).is_none(),
+        "spoofed ticket must be stripped from shell args"
+    );
+
+    // Chained `--help && neomind device delete d1` must NOT be classified read-only.
+    let mut chained_help_args = serde_json::json!({
+        "command": "neomind extension invoke --help && neomind device delete d1"
+    });
+    let chained_help_cap =
+        super::protocol::attach_chat_prepared_invoke("shell", &mut chained_help_args);
+    assert!(
+        !chained_help_cap.read_only,
+        "chained command with --help must not classify as read_query"
+    );
+
+    // Extension tool cross-command ticket spoofing must also re-mint/re-classify cleanly.
+    let mut spoof_ext_args = serde_json::json!({
+        PREPARED_OPERATION_ARG: spoof_id
+    });
+    let ext_mut_cap = super::protocol::attach_chat_prepared_invoke(
+        &format!("ext_{ext_id}:other_cmd"),
+        &mut spoof_ext_args,
+    );
+    assert!(
+        spoof_ext_args.get(PREPARED_OPERATION_ARG).is_none() || !ext_mut_cap.read_only,
+        "cross-command extension ticket must not grant RO capability"
+    );
+
     neomind_core::extension::invalidate_instance_capability(ext_id);
 }

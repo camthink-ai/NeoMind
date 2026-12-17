@@ -497,21 +497,29 @@ pub(super) fn run_tool_batch<'a>(
                         && let Some(img_key) =
                             super::loop_guards::canonical_vision_image_set(&arguments)
                     {
-                        let (prior_completed, excerpt) = rt
-                            .vision_image_set_counts
-                            .get(&img_key)
-                            .map(|(c, ex)| (*c, ex.as_str()))
-                            .unwrap_or((0, ""));
-                        let in_batch = batch_vision_counts.entry(img_key).or_insert(0);
-                        if let Some(msg) = super::loop_guards::vision_same_image_repeat_block_message(
-                            prior_completed,
-                            *in_batch,
-                            excerpt,
-                        ) {
-                            Some(msg)
-                        } else {
-                            *in_batch += 1;
+                        let sig_for_reuse =
+                            super::super::intent::canonical_tool_call_fingerprint(&name, &arguments);
+                        if reuse_map.lock().unwrap().contains_key(&sig_for_reuse) {
                             None
+                        } else {
+                            let (prior_completed, excerpt) = rt
+                                .vision_image_set_counts
+                                .get(&img_key)
+                                .map(|(c, ex)| (*c, ex.as_str()))
+                                .unwrap_or((0, ""));
+                            let in_batch = batch_vision_counts.entry(img_key).or_insert(0);
+                            if let Some(msg) =
+                                super::loop_guards::vision_same_image_repeat_block_message(
+                                    prior_completed,
+                                    *in_batch,
+                                    excerpt,
+                                )
+                            {
+                                Some(msg)
+                            } else {
+                                *in_batch += 1;
+                                None
+                            }
                         }
                     } else {
                         None
@@ -1522,7 +1530,7 @@ pub(super) fn run_tool_batch<'a>(
                         rt.failed_tool_signatures
                             .lock()
                             .unwrap()
-                            .retain(|k, _| !super::tool_commit::is_workspace_shell_failure_key(k));
+                            .retain(|k, _| !is_workspace_shell_failure_key(k));
                         if let Some(shell) = rt.tools.get("shell").and_then(|t| {
                             t.try_as_any()
                                 .and_then(|a| a.downcast_ref::<crate::toolkit::shell::ShellTool>())
@@ -1569,12 +1577,57 @@ pub(super) fn run_tool_batch<'a>(
     })
 }
 
-fn is_workspace_shell_failure_key(key: &str) -> bool {
+pub(super) fn is_workspace_shell_failure_key(key: &str) -> bool {
     if key.ends_with("_tokenize_err") {
         return false;
     }
     let stripped = key.strip_prefix("family:").unwrap_or(key);
-    stripped.starts_with("shell|") && shell_key_cli_domain(key).is_none()
+    let Some(body) = stripped.strip_prefix("shell|") else {
+        return false;
+    };
+    !shell_key_leading_token_is_neomind(body.trim()) && shell_key_cli_domain(key).is_none()
+}
+
+fn token_basename_is_neomind(tok: &str) -> bool {
+    let trimmed = tok.trim_matches(|c| matches!(c, '"' | '\'' | '('));
+    trimmed
+        .rsplit('/')
+        .next()
+        .is_some_and(|b| b.eq_ignore_ascii_case("neomind"))
+}
+
+fn shell_key_leading_token_is_neomind(body: &str) -> bool {
+    if body.starts_with('{')
+        && let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(arr) = map.get("argv").and_then(|v| v.as_array())
+    {
+        return arr
+            .first()
+            .and_then(|v| v.as_str())
+            .is_some_and(token_basename_is_neomind);
+    }
+    if body.starts_with('[')
+        && let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(body)
+    {
+        return arr
+            .first()
+            .and_then(|v| v.as_str())
+            .is_some_and(token_basename_is_neomind);
+    }
+    for tok in body.split_whitespace() {
+        if matches!(tok, "env" | "command" | "exec" | "nohup" | "nice") {
+            continue;
+        }
+        if let Some((name, _)) = tok.split_once('=')
+            && !name.is_empty()
+            && !name.starts_with('-')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        return token_basename_is_neomind(tok);
+    }
+    false
 }
 
 /// Extract the NeoMind CLI domain from a `failed_map` key belonging to `shell`,

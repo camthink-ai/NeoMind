@@ -360,7 +360,16 @@ pub(super) fn run_round_prep<'a>(
                                     } else {
                                         neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned_raw)
                                     };
-                                    if super::final_reply::is_acceptable_forced_summary(&cleaned) {
+                                    if !interrupted
+                                        && super::final_reply::is_acceptable_forced_summary(
+                                            &cleaned,
+                                        )
+                                    {
+                                        if !rt.content_before_tools.is_empty() {
+                                            yield PhaseItem::Event(
+                                                AgentEvent::TransientIntermediateEnd,
+                                            );
+                                        }
                                         yield PhaseItem::Event(AgentEvent::content(cleaned.clone()));
                                         let mut state = rt.internal_state.write().await;
                                         state.register_response(&cleaned);

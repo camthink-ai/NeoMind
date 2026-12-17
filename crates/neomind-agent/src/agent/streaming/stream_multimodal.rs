@@ -46,46 +46,50 @@ pub async fn process_multimodal_stream_events_with_safeguards(
     // Build multimodal message content with images
     const MAX_CHAT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
     const CHAT_IMAGE_MAX_DIM: u32 = 1280;
-    let http_client = reqwest::Client::new();
+    let images_data_dir = neomind_core::paths::data_dir();
     let mut parts = vec![ContentPart::text(&user_message)];
     let mut resolved_mimes: Vec<Option<String>> = vec![None; images.len()];
+    fn encode_resized_image(
+        bytes: Vec<u8>,
+        orig_mime: String,
+        max_dim: u32,
+    ) -> (String, String, String) {
+        let (final_bytes, model_mime) =
+            crate::toolkit::vision::resize_image_if_needed(bytes, &orig_mime, max_dim);
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &final_bytes);
+        (b64, model_mime, orig_mime)
+    }
+
     for (i, image_data) in images.iter().enumerate() {
         if image_data.starts_with("/api/images/") {
-            match crate::image_utils::resolve_image(image_data, &http_client, MAX_CHAT_IMAGE_BYTES)
-                .await
-            {
-                Ok((bytes, mime)) => {
-                    let resized = tokio::task::spawn_blocking(move || {
-                        let (final_bytes, final_mime) =
-                            crate::toolkit::vision::resize_image_if_needed(
-                                bytes,
-                                &mime,
-                                CHAT_IMAGE_MAX_DIM,
-                            );
-                        let b64 = base64::Engine::encode(
-                            &base64::engine::general_purpose::STANDARD,
-                            &final_bytes,
-                        );
-                        (b64, final_mime)
-                    })
-                    .await;
-                    match resized {
-                        Ok((b64, final_mime)) => {
-                            resolved_mimes[i] = Some(final_mime.clone());
-                            parts.push(ContentPart::image_base64(b64, final_mime));
-                        }
-                        Err(e) => {
-                            tracing::warn!(url = %image_data, error = %e, "Failed to process hydrated attachment");
-                            parts.push(ContentPart::text(format!(
-                                "[Note: image attachment #{} ({}) failed to process: {}]",
-                                i + 1,
-                                image_data,
-                                e
-                            )));
-                        }
+            let url = image_data.clone();
+            let dir = images_data_dir.clone();
+            let prepared = tokio::task::spawn_blocking(
+                move || -> std::result::Result<(String, String, String), String> {
+                    let (bytes, orig_mime) =
+                        neomind_devices::image_storage::read_internal_image_url(&url, &dir)
+                            .map_err(|e| e.to_string())?;
+                    if bytes.len() > MAX_CHAT_IMAGE_BYTES {
+                        return Err(format!(
+                            "image too large ({} bytes, max {} bytes)",
+                            bytes.len(),
+                            MAX_CHAT_IMAGE_BYTES
+                        ));
                     }
+                    Ok(encode_resized_image(
+                        bytes,
+                        orig_mime.to_string(),
+                        CHAT_IMAGE_MAX_DIM,
+                    ))
+                },
+            )
+            .await;
+            match prepared {
+                Ok(Ok((b64, model_mime, orig_mime))) => {
+                    resolved_mimes[i] = Some(orig_mime);
+                    parts.push(ContentPart::image_base64(b64, model_mime));
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     tracing::warn!(url = %image_data, error = %e, "Failed to hydrate /api/images/ attachment for multimodal prompt");
                     parts.push(ContentPart::text(format!(
                         "[Note: image attachment #{} ({}) could not be loaded: {}]",
@@ -94,14 +98,60 @@ pub async fn process_multimodal_stream_events_with_safeguards(
                         e
                     )));
                 }
+                Err(e) => {
+                    tracing::warn!(url = %image_data, error = %e, "Failed to process hydrated attachment");
+                    parts.push(ContentPart::text(format!(
+                        "[Note: image attachment #{} ({}) failed to process: {}]",
+                        i + 1,
+                        image_data,
+                        e
+                    )));
+                }
             }
-        } else if let Some(parsed) = crate::image_utils::parse_image_data(image_data) {
-            parts.push(ContentPart::image_base64(parsed.base64, parsed.mime_type));
         } else {
-            parts.push(ContentPart::text(format!(
-                "[Note: image attachment #{} has an unsupported/unreadable format]",
-                i + 1
-            )));
+            let raw_input = image_data.clone();
+            let prepared = tokio::task::spawn_blocking(
+                move || -> std::result::Result<(String, String, String), String> {
+                    let parsed = if raw_input
+                        .trim_start()
+                        .get(..5)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+                    {
+                        crate::image_utils::parse_data_image_url(&raw_input)
+                            .ok_or_else(|| "unsupported or malformed image data URL".to_string())?
+                    } else {
+                        crate::image_utils::parse_image_data(&raw_input)
+                            .ok_or_else(|| "empty or unreadable image data".to_string())?
+                    };
+                    let orig_mime = parsed.mime_type.to_string();
+                    let bytes = base64::Engine::decode(
+                        &base64::engine::general_purpose::STANDARD,
+                        parsed.base64,
+                    )
+                    .map_err(|e| format!("invalid base64 image data: {e}"))?;
+                    if bytes.is_empty() || bytes.len() > MAX_CHAT_IMAGE_BYTES {
+                        return Err(format!(
+                            "decoded image size invalid ({} bytes, max {} bytes)",
+                            bytes.len(),
+                            MAX_CHAT_IMAGE_BYTES
+                        ));
+                    }
+                    Ok(encode_resized_image(bytes, orig_mime, CHAT_IMAGE_MAX_DIM))
+                },
+            )
+            .await;
+            match prepared {
+                Ok(Ok((b64, model_mime, orig_mime))) => {
+                    resolved_mimes[i] = Some(orig_mime);
+                    parts.push(ContentPart::image_base64(b64, model_mime));
+                }
+                _ => {
+                    parts.push(ContentPart::text(format!(
+                        "[Note: image attachment #{} has an unsupported/unreadable format]",
+                        i + 1
+                    )));
+                }
+            }
         }
     }
 
