@@ -4432,6 +4432,7 @@ dependencies = [
  "hmac",
  "hostname",
  "image",
+ "libc",
  "neomind-agent",
  "neomind-ai-agent",
  "neomind-cli-ops",

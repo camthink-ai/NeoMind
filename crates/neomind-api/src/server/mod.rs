@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use neomind_storage::ExtensionStore;
-use tower_http::timeout::{RequestBodyTimeoutLayer, TimeoutLayer};
+use tower_http::timeout::RequestBodyTimeoutLayer;
 
 /// Start the web server on a specific address.
 /// This is the main entry point for running the server.
@@ -301,22 +301,31 @@ pub async fn run_with_shutdown(
     // P0: Spawn pending stream cleanup task (runs every 5 minutes)
     // Cleans up stale pending stream states that weren't properly cleared
     let state_for_cleanup_task = state.clone();
+    let cleanup_shutdown = state.shutdown_token.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(300));
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = cleanup_shutdown.cancelled() => break,
+                _ = interval.tick() => {}
+            }
             let session_store = state_for_cleanup_task
                 .agents
                 .session_manager
                 .session_store();
-            match session_store.cleanup_stale_pending_streams() {
-                Ok(count) => {
+            match tokio::task::spawn_blocking(move || session_store.cleanup_stale_pending_streams())
+                .await
+            {
+                Ok(Ok(count)) => {
                     if count > 0 {
                         tracing::info!("Cleaned up {} stale pending stream states", count);
                     }
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     tracing::warn!("Failed to cleanup stale pending streams: {}", e);
+                }
+                Err(e) => {
+                    tracing::warn!("Pending stream cleanup task failed: {}", e);
                 }
             }
         }
@@ -326,10 +335,7 @@ pub async fn run_with_shutdown(
 
     let app = app
         .layer(RequestBodyTimeoutLayer::new(Duration::from_secs(20)))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(120),
-        ));
+        .layer(axum::middleware::from_fn(selective_request_timeout));
 
     // TCP_NODELAY on the LISTENING socket: accepted connections inherit it on
     // Linux/macOS. Without it, per-message WebSocket writes on the video push
@@ -423,16 +429,23 @@ pub async fn run_with_shutdown(
         let session_store = state.agents.session_manager.session_store();
         let agent_store = state.agents.agent_store.clone();
         let telemetry_storage = state.devices.telemetry.clone();
+        let retention_shutdown = state.shutdown_token.clone();
         tokio::spawn(async move {
             use neomind_storage::SettingsStore;
 
             // Wait for server to initialize and for deferred persistent
             // telemetry.redb load to resolve so retention shares the singleton
             // TimeSeriesStore handle instead of racing redb's exclusive lock.
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            tokio::select! {
+                _ = retention_shutdown.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+            }
             telemetry_storage.wait_for_storage_load().await;
 
             loop {
+                if retention_shutdown.is_cancelled() {
+                    break;
+                }
                 // Load config on each cycle so runtime changes take effect.
                 // [observability] Both reopen failures used to be silent —
                 // retention could no-op forever with no trace of why.
@@ -510,7 +523,10 @@ pub async fn run_with_shutdown(
                     }
                 }
 
-                tokio::time::sleep(Duration::from_secs(interval_secs)).await;
+                tokio::select! {
+                    _ = retention_shutdown.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
+                }
             }
         });
     }
@@ -521,14 +537,21 @@ pub async fn run_with_shutdown(
     // every 24h. Failures are logged and retried next cycle — non-fatal.
     {
         let dp_state = state.clone();
+        let dp_shutdown = state.shutdown_token.clone();
         tokio::spawn(async move {
             // Wait for server to initialize (matches telemetry retention task)
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            tokio::select! {
+                _ = dp_shutdown.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(15)) => {}
+            }
 
             const DATA_PUSH_LOG_RETENTION_DAYS: u32 = 30;
             const RUN_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
             loop {
+                if dp_shutdown.is_cancelled() {
+                    break;
+                }
                 let push_manager_guard = dp_state.data_push.read().await;
                 if let Some(pm) = push_manager_guard.as_ref() {
                     match pm.cleanup_logs(DATA_PUSH_LOG_RETENTION_DAYS) {
@@ -549,7 +572,10 @@ pub async fn run_with_shutdown(
                     }
                 }
                 drop(push_manager_guard);
-                tokio::time::sleep(Duration::from_secs(RUN_INTERVAL_SECS)).await;
+                tokio::select! {
+                    _ = dp_shutdown.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(RUN_INTERVAL_SECS)) => {}
+                }
             }
         });
     }
@@ -961,6 +987,8 @@ pub async fn run_with_shutdown(
                     // offload / CPU) — the systemd file is NOT modified, so a
                     // service restart still honors the operator's pin.
                     let mut pinned_failures: u32 = 0;
+                    let mut vlm_wedged_cycles: u32 = 0;
+                    let mut vlm_backoff_until: Option<tokio::time::Instant> = None;
                     let mut recovery = crate::builtin_llm::config::WatchdogRecovery::new(&cfg);
                     loop {
                         tokio::select! {
@@ -983,6 +1011,78 @@ pub async fn run_with_shutdown(
                             // must not respawn what the user turned off.
                             continue;
                         }
+                        // Monitor the VLM companion independently on every tick (supports
+                        // cloud-LLM + local-VLM deployments as well as dual-local hosts).
+                        let mdir = crate::builtin_llm::handlers::models_dir(&data_dir);
+                        if cfg.vlm_enabled
+                            && crate::builtin_llm::handlers::installed_companion(&mdir).is_some()
+                        {
+                            if crate::builtin_llm::server::health_check(cfg.vlm_port).await {
+                                vlm_wedged_cycles = 0;
+                            } else {
+                                let vlm_alive =
+                                    crate::builtin_llm::server::is_llama_server_alive_on_port(
+                                        cfg.vlm_port,
+                                    );
+                                let should_respawn = if vlm_alive {
+                                    vlm_wedged_cycles += 1;
+                                    if vlm_wedged_cycles >= 10 {
+                                        tracing::warn!(
+                                            port = cfg.vlm_port,
+                                            "builtin llm watchdog: vision companion unresponsive for ~5min — killing and respawning"
+                                        );
+                                        crate::builtin_llm::server::stop_llama_server_on_port_and_wait(
+                                            cfg.vlm_port,
+                                            Duration::from_secs(5),
+                                        )
+                                        .await;
+                                        vlm_wedged_cycles = 0;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    vlm_wedged_cycles = 0;
+                                    true
+                                };
+                                if should_respawn
+                                    && vlm_backoff_until
+                                        .is_none_or(|t| tokio::time::Instant::now() >= t)
+                                    && let Ok(manager) = neomind_agent::get_instance_manager()
+                                {
+                                    tracing::warn!(
+                                        port = cfg.vlm_port,
+                                        "builtin llm watchdog: vision companion down — attempting respawn"
+                                    );
+                                    match crate::builtin_llm::handlers::ensure_companion(
+                                        &data_dir, &cfg, &manager,
+                                    )
+                                    .await
+                                    {
+                                        Ok(ep) => {
+                                            tracing::info!(
+                                                endpoint = %ep,
+                                                "builtin llm watchdog: vision companion revived"
+                                            );
+                                            vlm_backoff_until = None;
+                                        }
+                                        Err(reason) => {
+                                            tracing::warn!(
+                                                ?reason,
+                                                "builtin llm watchdog: vision companion respawn skipped/failed"
+                                            );
+                                            vlm_backoff_until = Some(
+                                                tokio::time::Instant::now()
+                                                    + Duration::from_secs(120),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            vlm_wedged_cycles = 0;
+                        }
+
                         if crate::builtin_llm::server::health_check(cfg.port).await {
                             poll = Duration::from_secs(30);
                             backoff = Duration::from_secs(30);
@@ -992,7 +1092,6 @@ pub async fn run_with_shutdown(
                         // Port dead. Only an incident when a model is
                         // actually installed — otherwise "stopped" is the
                         // normal not-configured state.
-                        let mdir = crate::builtin_llm::handlers::models_dir(&data_dir);
                         if crate::builtin_llm::handlers::installed_model(&mdir).is_none() {
                             continue;
                         }
@@ -1011,13 +1110,20 @@ pub async fn run_with_shutdown(
                                 port = cfg.port,
                                 "builtin llm watchdog: llama-server alive but unresponsive for ~5min — killing and respawning"
                             );
-                            crate::builtin_llm::server::stop_llama_server_on_port(cfg.port);
+                            crate::builtin_llm::server::stop_llama_server_on_port_and_wait(
+                                cfg.port,
+                                Duration::from_secs(5),
+                            )
+                            .await;
                             wedged_cycles = 0;
                         } else {
                             wedged_cycles = 0;
-                            // Process gone (the OOM case): clear its stale
-                            // registry entry before the replacement lands.
-                            crate::builtin_llm::server::stop_llama_server_on_port(cfg.port);
+                            // Process gone (the OOM case): wait cleanly for handle cleanup.
+                            crate::builtin_llm::server::stop_llama_server_on_port_and_wait(
+                                cfg.port,
+                                Duration::from_secs(2),
+                            )
+                            .await;
                         }
                         let Ok(manager) = neomind_agent::get_instance_manager() else {
                             continue;
@@ -1234,6 +1340,7 @@ pub async fn run_with_shutdown(
     // `ConnectInfo` extractors silently receive `None` and every IP-based security
     // control degrades to no-op.
     let shutdown_token = state.shutdown_token.clone();
+    let ext_runtime_for_shutdown = state.extensions.runtime.clone();
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -1245,9 +1352,11 @@ pub async fn run_with_shutdown(
                 tracing::info!("Received external shutdown signal, starting graceful shutdown");
             }
         }
-        // Cancel shutdown token immediately so long-lived WS/SSE streams and
-        // background tasks close promptly, letting `axum::serve` drain quickly.
+        // Cancel shutdown token and pre-mark isolated extensions as stopping
+        // immediately (before axum drains) so systemd group SIGTERM cannot race
+        // with ExtensionDeathMonitor and respawn extensions mid-shutdown.
         shutdown_token.cancel();
+        ext_runtime_for_shutdown.mark_all_stopping().await;
     })
     .await?;
 
@@ -1276,12 +1385,10 @@ fn spawn_backup_scheduler(
         // path used to be hardcoded "data/settings.redb", so a deployment
         // with NEOMIND_DATA_DIR pointing elsewhere read one directory's
         // config while backing up another (found by the pre-release audit).
-        let settings_dir = data_dir.clone();
         let read_config = move || {
-            let settings_path = settings_dir.join("settings.redb");
             tokio::task::spawn_blocking(move || {
                 use neomind_storage::settings::BackupConfig;
-                neomind_storage::SettingsStore::open(settings_path)
+                crate::config::open_settings_store()
                     .ok()
                     .and_then(|s| s.load_backup_config().ok().flatten())
                     .unwrap_or_else(BackupConfig::from_env_or_default)
@@ -1489,6 +1596,34 @@ pub(crate) fn should_defer_background_summary(
     }
 }
 
+fn is_long_running_http_route(path: &str) -> bool {
+    path == "/api/extensions/upload/file"
+        || path == "/api/extensions/market/install"
+        || path == "/api/builtin-llm/upload-model"
+        || path == "/api/builtin-llm/import-local"
+        || path == "/api/builtin-llm/restart"
+        || path == "/api/settings/backup"
+        || path == "/api/chat"
+        || path.starts_with("/api/events/ws")
+        || (path.starts_with("/api/extensions/")
+            && (path.ends_with("/command") || path.ends_with("/stream")))
+        || (path.starts_with("/api/sessions/")
+            && (path.ends_with("/compact") || path.ends_with("/chat")))
+}
+
+async fn selective_request_timeout(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, StatusCode> {
+    if is_long_running_http_route(req.uri().path()) {
+        return Ok(next.run(req).await);
+    }
+    match tokio::time::timeout(Duration::from_secs(120), next.run(req)).await {
+        Ok(resp) => Ok(resp),
+        Err(_) => Err(StatusCode::REQUEST_TIMEOUT),
+    }
+}
+
 #[cfg(test)]
 mod server_tests {
     use super::*;
@@ -1590,5 +1725,26 @@ mod server_tests {
             should_defer_background_summary(true, false, false, 0, 90_000),
             None
         );
+    }
+
+    #[test]
+    fn selective_request_timeout_exempts_large_uploads_and_long_routes() {
+        assert!(is_long_running_http_route("/api/builtin-llm/upload-model"));
+        assert!(is_long_running_http_route("/api/builtin-llm/import-local"));
+        assert!(is_long_running_http_route("/api/builtin-llm/restart"));
+        assert!(is_long_running_http_route("/api/extensions/upload/file"));
+        assert!(is_long_running_http_route("/api/extensions/market/install"));
+        assert!(is_long_running_http_route(
+            "/api/extensions/yolo-video/command"
+        ));
+        assert!(is_long_running_http_route(
+            "/api/extensions/yolo-video/stream"
+        ));
+        assert!(is_long_running_http_route("/api/settings/backup"));
+        assert!(is_long_running_http_route("/api/sessions/abc/compact"));
+        assert!(is_long_running_http_route("/api/sessions/abc/chat"));
+        assert!(is_long_running_http_route("/api/chat"));
+        assert!(!is_long_running_http_route("/api/devices"));
+        assert!(!is_long_running_http_route("/api/health/ready"));
     }
 }

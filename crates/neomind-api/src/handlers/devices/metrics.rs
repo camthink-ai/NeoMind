@@ -401,6 +401,50 @@ fn resolve_metric_writes(
     })
 }
 
+/// Externalize base64 image payloads to `<data_dir>/images/...` on a blocking thread
+/// so neither normal nor virtual telemetry writes bloat `telemetry.redb` or block Tokio workers.
+async fn maybe_materialize_image_value(
+    data_dir: std::path::PathBuf,
+    device_id: String,
+    metric_name: String,
+    timestamp_secs: i64,
+    metric_value: neomind_devices::mdl::MetricValue,
+) -> neomind_devices::mdl::MetricValue {
+    let raw = match &metric_value {
+        neomind_devices::mdl::MetricValue::String(s) => s.clone(),
+        _ => return metric_value,
+    };
+    if neomind_devices::image_storage::try_decode_base64_image(&raw).is_none() {
+        return metric_value;
+    }
+    let dev_for_log = device_id.clone();
+    let met_for_log = metric_name.clone();
+    match tokio::task::spawn_blocking(move || {
+        let bytes = neomind_devices::image_storage::try_decode_base64_image(&raw)?;
+        Some(neomind_devices::image_storage::save_image_binary(
+            &device_id,
+            &metric_name,
+            timestamp_secs,
+            &bytes,
+            &data_dir,
+        ))
+    })
+    .await
+    {
+        Ok(Some(Ok(url))) => neomind_devices::mdl::MetricValue::String(url),
+        Ok(Some(Err(e))) => {
+            tracing::warn!(
+                device_id = %dev_for_log,
+                metric = %met_for_log,
+                error = %e,
+                "Failed to externalize base64 image metric; keeping inline value"
+            );
+            metric_value
+        }
+        Ok(None) | Err(_) => metric_value,
+    }
+}
+
 /// Write one or a batch of metric data points for a device.
 ///
 /// POST /api/devices/:id/metrics
@@ -553,7 +597,14 @@ pub async fn write_metric_handler(
             // The API contract documents milliseconds, but telemetry storage uses
             // SECONDS (every other write path uses Utc::now().timestamp()).
             let timestamp_secs = ts_ms / 1000;
-            let metric_value = json_to_metric_value(&val);
+            let metric_value = maybe_materialize_image_value(
+                state.data_dir.clone(),
+                device_id.clone(),
+                metric_name.clone(),
+                timestamp_secs,
+                json_to_metric_value(&val),
+            )
+            .await;
             let core_value = metric_publish::devices_to_core(&metric_value);
             if let Some(bus) = &state.core.event_bus {
                 let publisher = metric_publish::VirtualMetricPublisher {
@@ -635,7 +686,14 @@ pub async fn write_metric_handler(
     let mut written_events = Vec::with_capacity(writes.len());
     for (ts_ms, metric_name, val) in writes {
         let timestamp_secs = ts_ms / 1000;
-        let metric_value = json_to_metric_value(&val);
+        let metric_value = maybe_materialize_image_value(
+            state.data_dir.clone(),
+            device_id.clone(),
+            metric_name.clone(),
+            timestamp_secs,
+            json_to_metric_value(&val),
+        )
+        .await;
         let point = DataPoint::new(timestamp_secs, metric_value.clone());
         state
             .devices

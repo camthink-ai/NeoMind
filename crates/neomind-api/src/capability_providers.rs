@@ -128,7 +128,7 @@ impl DeviceCapabilityProvider {
             ))?;
 
         use neomind_devices::mdl::MetricValue;
-        let metric_value = if value.is_number() {
+        let mut metric_value = if value.is_number() {
             MetricValue::Float(value.as_f64().unwrap_or(0.0))
         } else if value.is_string() {
             MetricValue::String(value.as_str().unwrap_or("").to_string())
@@ -137,6 +137,37 @@ impl DeviceCapabilityProvider {
         } else {
             MetricValue::String(value.to_string())
         };
+        if let MetricValue::String(ref raw) = metric_value
+            && neomind_devices::image_storage::try_decode_base64_image(raw).is_some()
+        {
+            let raw_owned = raw.clone();
+            let dev_id = device_id.to_string();
+            let met_name = metric.to_string();
+            let data_dir = neomind_core::paths::data_dir();
+            match tokio::task::spawn_blocking(move || {
+                let bytes = neomind_devices::image_storage::try_decode_base64_image(&raw_owned)?;
+                Some(neomind_devices::image_storage::save_image_binary(
+                    &dev_id,
+                    &met_name,
+                    timestamp_secs,
+                    &bytes,
+                    &data_dir,
+                ))
+            })
+            .await
+            {
+                Ok(Some(Ok(url))) => metric_value = MetricValue::String(url),
+                Ok(Some(Err(e))) => {
+                    tracing::warn!(
+                        device_id = %device_id,
+                        metric = %metric,
+                        error = %e,
+                        "Failed to externalize capability base64 image metric; keeping inline value"
+                    );
+                }
+                Ok(None) | Err(_) => {}
+            }
+        }
 
         // Store with seconds timestamp (internal storage unit is seconds)
         let data_point = neomind_devices::telemetry::DataPoint {

@@ -194,7 +194,8 @@ pub async fn list_devices_handler(
     let all_statuses = state.devices.service.get_all_device_statuses().await;
     let all_templates = state.devices.service.list_templates();
     // Use the globally-configured offline timeout (instead of hardcoded 5 min)
-    let global_offline_timeout = state.devices.service.heartbeat_config().offline_timeout;
+    let global_offline_timeout =
+        neomind_storage::DeviceDefaults::get().default_offline_timeout_secs;
     // Build device_type → template map for per-device offline-timeout resolution
     let template_map: std::collections::HashMap<&str, &neomind_devices::DeviceTypeTemplate> =
         all_templates
@@ -394,7 +395,7 @@ pub async fn get_device_handler(
     let effective_timeout = effective_offline_timeout(
         config.offline_timeout_secs,
         template.default_offline_timeout_secs,
-        state.devices.service.heartbeat_config().offline_timeout,
+        neomind_storage::DeviceDefaults::get().default_offline_timeout_secs,
     );
     let online = device_status.is_connected_within(effective_timeout);
 
@@ -493,7 +494,7 @@ pub async fn get_device_current_handler(
     let effective_timeout = effective_offline_timeout(
         config.offline_timeout_secs,
         template.default_offline_timeout_secs,
-        state.devices.service.heartbeat_config().offline_timeout,
+        neomind_storage::DeviceDefaults::get().default_offline_timeout_secs,
     );
     let online = device_status.is_connected_within(effective_timeout);
     let status = if online {

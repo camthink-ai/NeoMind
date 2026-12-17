@@ -86,6 +86,11 @@ fn collect_referenced_image_files_blocking(
                     if let Some(ref round_contents) = msg.round_contents {
                         extract_image_refs_from_json(round_contents, &mut referenced);
                     }
+                    if let Some(ref tool_calls) = msg.tool_calls {
+                        for tc in tool_calls {
+                            extract_image_refs_from_json(tc, &mut referenced);
+                        }
+                    }
                     if let Some(ref attachments) = msg.attachments {
                         for att in attachments {
                             if let Some(url) = att.get("imageUrl").and_then(|v| v.as_str())
@@ -374,8 +379,10 @@ fn extract_timestamp_from_filename(path: &Path) -> Option<i64> {
     let timestamp_str = parts.get(1)?;
     let ts_segment = timestamp_str.split('_').next()?;
 
-    // Parse as i64 (seconds)
-    ts_segment.parse::<i64>().ok()
+    // Parse as i64 and normalize 13-digit millisecond timestamps to seconds so
+    // ms-named files still expire alongside seconds-named files.
+    let ts = ts_segment.parse::<i64>().ok()?;
+    Some(if ts > 10_000_000_000 { ts / 1000 } else { ts })
 }
 
 /// File mtime in seconds since Unix epoch (for temp files that have no
@@ -478,10 +485,10 @@ mod tests {
 
     #[test]
     fn test_extract_timestamp_from_filename() {
-        // Valid timestamps
+        // Valid timestamps (13-digit ms normalized to 10-digit seconds)
         assert_eq!(
             extract_timestamp_from_filename(Path::new("1634567890000.jpg")),
-            Some(1634567890000)
+            Some(1634567890)
         );
         assert_eq!(
             extract_timestamp_from_filename(Path::new("123456789.png")),
@@ -896,6 +903,46 @@ mod tests {
             !orphan_snap.exists(),
             "unreferenced expired 3-segment snapshot must be deleted"
         );
+        assert_eq!(deleted, 1);
+    }
+
+    #[tokio::test]
+    async fn test_cleanup_protects_tool_call_images_and_expires_ms_filenames() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let images_dir = temp_dir.path().join("images");
+        let cam_dir = images_dir.join("cam-ms").join("image");
+        std::fs::create_dir_all(&cam_dir).unwrap();
+
+        let old_ms_ts = (chrono::Utc::now().timestamp() - 72 * 3600) * 1000;
+        let ms_expired = cam_dir.join(format!("{old_ms_ts}.jpg"));
+        std::fs::write(&ms_expired, b"expired-ms").unwrap();
+
+        let tc_protected_name = format!("{}.jpg", chrono::Utc::now().timestamp() - 72 * 3600);
+        let tc_protected = cam_dir.join(&tc_protected_name);
+        std::fs::write(&tc_protected, b"tool-call-protected").unwrap();
+
+        let session_store =
+            neomind_storage::SessionStore::open(temp_dir.path().join("sessions.redb")).unwrap();
+        let agent_store =
+            neomind_storage::AgentStore::open(temp_dir.path().join("agents.redb")).unwrap();
+        let mut assistant_msg = neomind_storage::SessionMessage::assistant("inspected");
+        assistant_msg.tool_calls = Some(vec![serde_json::json!({
+            "name": "vision",
+            "arguments": {"image": format!("/api/images/cam-ms/image/{tc_protected_name}")},
+            "result": {"analysis": "ok"},
+        })]);
+        session_store
+            .save_history("sess-tc-protect", &[assistant_msg])
+            .unwrap();
+
+        let protected = collect_referenced_image_files(&session_store, &agent_store).await;
+        assert!(protected.contains(&format!("cam-ms/image/{tc_protected_name}")));
+
+        let (deleted, _) = cleanup_expired_images_with_protection(&images_dir, 2, &protected)
+            .await
+            .unwrap();
+        assert!(tc_protected.exists());
+        assert!(!ms_expired.exists());
         assert_eq!(deleted, 1);
     }
 }

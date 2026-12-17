@@ -407,7 +407,18 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
         })
     });
 
-    let degraded = !errors.is_empty();
+    let health_not_ready = health
+        .as_ref()
+        .and_then(|h| h.get("ready"))
+        .and_then(|v| v.as_bool())
+        == Some(false);
+    let extensions_failed = extensions
+        .as_ref()
+        .and_then(|e| e.get("failed"))
+        .and_then(|v| v.as_u64())
+        .is_some_and(|n| n > 0);
+    let has_errors = !errors.is_empty();
+    let degraded = has_errors || health_not_ready || extensions_failed;
     let mut info = json!({
         "degraded": degraded,
         "platform": platform,
@@ -419,12 +430,14 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
         "network": network,
         "mqtt": mqtt,
     });
-    if degraded {
+    if has_errors {
         info["errors"] = Value::Object(errors);
     }
 
-    let message = if degraded {
+    let message = if has_errors {
         "System info retrieved (partial — see `errors`)"
+    } else if degraded {
+        "System info retrieved (degraded — check `health` / `extensions`)"
     } else {
         "System info retrieved"
     };
@@ -695,7 +708,8 @@ mod tests {
         assert!(resp.success);
         assert!(resp.suggestion.is_none());
         let data = resp.data.as_ref().expect("data");
-        assert_eq!(data["degraded"], json!(false));
+        // Fixture includes a failed extension (`ext2`), so `degraded` must reflect that.
+        assert_eq!(data["degraded"], json!(true));
         assert_eq!(data["platform"]["version"], json!("1.3.1"));
         assert_eq!(data["host"]["platform"], json!("macos"));
         assert_eq!(data["llm"]["active"]["max_context"], json!(32768));

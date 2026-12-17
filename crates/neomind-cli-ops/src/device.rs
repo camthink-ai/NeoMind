@@ -348,21 +348,23 @@ fn sanitize_device_current(data: &serde_json::Value, device_id: &str) -> serde_j
         .and_then(|v| v.as_object_mut())
     {
         for (name, info) in m.iter_mut() {
-            if let Some(obj) = info.as_object_mut()
-                && let Some(val) = obj.get_mut("value")
-            {
-                *val = sanitize_metric_value(val);
-                // Materialize both `data:image/...;base64,...` and bare base64
-                // image blobs (BMP/PNG/JPEG/GIF/WebP) as `/api/images/...` files
-                // so the agent gets a compact URL instead of 160KB of base64.
-                if let Some(s) = val.as_str()
-                    && let Some(url) = materialize_data_url(s, device_id, name)
-                        .or_else(|| materialize_bare_base64_image(s, device_id, name))
-                {
-                    *val = json!(url);
+            if let Some(obj) = info.as_object_mut() {
+                if let Some(val) = obj.get_mut("value") {
+                    *val = sanitize_metric_value(val);
+                    // Materialize both `data:image/...;base64,...` and bare base64
+                    // image blobs (BMP/PNG/JPEG/GIF/WebP) as `/api/images/...` files
+                    // so the agent gets a compact URL instead of 160KB of base64.
+                    if let Some(s) = val.as_str()
+                        && let Some(url) = materialize_data_url(s, device_id, name)
+                            .or_else(|| materialize_bare_base64_image(s, device_id, name))
+                    {
+                        *val = json!(url);
+                    }
                 }
+                compact_metric_entry_fields(name, obj);
             }
         }
+        reorder_metrics_image_first(m);
     }
     // CLI discovery must match the invoke input contract. Raw API
     // `/devices/:id/current` still returns full protocol defs (samples /
@@ -375,6 +377,65 @@ fn sanitize_device_current(data: &serde_json::Value, device_id: &str) -> serde_j
     // metric lists or truncated by `head`/byte-budget slices.
     reorder_device_current_keys(&mut result);
     result
+}
+
+/// Strip redundant/empty boilerplate keys from each metric entry in `device get`
+/// / `device latest` so large telemetry objects fit comfortably in LLM context
+/// without needing brittle `head`/`tail` pipes.
+fn compact_metric_entry_fields(
+    metric_key: &str,
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    if obj.get("name").and_then(|v| v.as_str()) == Some(metric_key) {
+        obj.shift_remove("name");
+    }
+    if obj
+        .get("unit")
+        .is_some_and(|v| v.is_null() || v.as_str() == Some(""))
+    {
+        obj.shift_remove("unit");
+    }
+    if obj.get("is_virtual").and_then(|v| v.as_bool()) == Some(false) {
+        obj.shift_remove("is_virtual");
+    }
+}
+
+fn metric_is_non_empty_for_sort(val: Option<&serde_json::Value>) -> bool {
+    match val {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::String(s)) => !s.trim().is_empty(),
+        Some(serde_json::Value::Array(a)) => !a.is_empty(),
+        Some(serde_json::Value::Object(m)) => !m.is_empty(),
+        _ => true,
+    }
+}
+
+fn metric_is_image_priority(info: &serde_json::Value) -> bool {
+    info.get("value")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.starts_with("/api/images/") || is_image_value(s))
+}
+
+/// Sort `metrics` deterministically so image metrics appear FIRST, followed by
+/// populated metrics alphabetically, and empty/null metrics last.
+fn reorder_metrics_image_first(metrics: &mut serde_json::Map<String, serde_json::Value>) {
+    let mut entries: Vec<(String, serde_json::Value)> =
+        std::mem::take(metrics).into_iter().collect();
+    entries.sort_by(|(ka, va), (kb, vb)| {
+        let rank = |v: &serde_json::Value| -> u8 {
+            if metric_is_image_priority(v) {
+                0
+            } else if metric_is_non_empty_for_sort(v.get("value")) {
+                1
+            } else {
+                2
+            }
+        };
+        rank(va).cmp(&rank(vb)).then_with(|| ka.cmp(kb))
+    });
+    for (k, v) in entries {
+        metrics.insert(k, v);
+    }
 }
 
 /// Reorder top-level keys of a `/devices/{id}/current` payload so `device` and
@@ -751,16 +812,51 @@ fn is_priority_anomaly_device(d: &serde_json::Value) -> bool {
     false
 }
 
+/// Extract a descending sort key for `last_seen` (handles RFC3339 strings and
+/// integer Unix timestamps in seconds or milliseconds).
+fn device_last_seen_epoch_ms(d: &serde_json::Value) -> Option<i64> {
+    let v = d.get("last_seen")?;
+    if let Some(n) = v.as_i64() {
+        // Normalize seconds (< 1e12) vs milliseconds (>= 1e12).
+        return Some(if n.abs() < 1_000_000_000_000 {
+            n.saturating_mul(1000)
+        } else {
+            n
+        });
+    }
+    if let Some(s) = v.as_str()
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s.trim())
+    {
+        return Some(dt.timestamp_millis());
+    }
+    None
+}
+
 /// Build device list for a type group, prioritizing abnormal/offline devices
-/// first and capping at MAX_DEVICES_PER_TYPE.
+/// first (and most recently seen first within each bucket) while capping at
+/// MAX_DEVICES_PER_TYPE.
 fn build_device_list(devs: &[serde_json::Value]) -> serde_json::Value {
     let total = devs.len();
-    let mut prioritized: Vec<&serde_json::Value> = devs
+    let mut anomalies: Vec<&serde_json::Value> = devs
         .iter()
         .filter(|d| is_priority_anomaly_device(d))
         .collect();
-    prioritized.extend(devs.iter().filter(|d| !is_priority_anomaly_device(d)));
-    let list: Vec<serde_json::Value> = prioritized
+    let mut healthy: Vec<&serde_json::Value> = devs
+        .iter()
+        .filter(|d| !is_priority_anomaly_device(d))
+        .collect();
+    let cmp_recency = |a: &&serde_json::Value, b: &&serde_json::Value| -> std::cmp::Ordering {
+        match (device_last_seen_epoch_ms(a), device_last_seen_epoch_ms(b)) {
+            (Some(ta), Some(tb)) => tb.cmp(&ta),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+    };
+    anomalies.sort_by(cmp_recency);
+    healthy.sort_by(cmp_recency);
+    anomalies.extend(healthy);
+    let list: Vec<serde_json::Value> = anomalies
         .into_iter()
         .take(MAX_DEVICES_PER_TYPE)
         .map(compact_device_entry)
@@ -1105,10 +1201,13 @@ pub async fn delete_device(client: &ApiClient, id: &str) -> Result<CliResponse> 
     Ok(CliResponse::success(json!({ "id": id }), "Device deleted"))
 }
 
-/// Get latest metrics for a device
+/// Get latest metrics for a device (compact metrics view without command schemas).
 pub async fn get_latest_metrics(client: &ApiClient, id: &str) -> Result<CliResponse> {
     let data = client.get(&format!("/devices/{}/current", id)).await?;
-    let sanitized = sanitize_device_current(&data, id);
+    let mut sanitized = sanitize_device_current(&data, id);
+    if let Some(obj) = device_current_root_mut(&mut sanitized).and_then(|r| r.as_object_mut()) {
+        obj.shift_remove("commands");
+    }
     Ok(CliResponse::success(sanitized, "Latest metrics retrieved"))
 }
 
@@ -1546,12 +1645,16 @@ pub async fn control_device(
         .await
         .map_err(|e| {
             let msg = e.to_string();
-            if msg.contains("write-metric") {
-                e
-            } else {
+            let is_unknown_cmd = msg.contains("not in this device type's template")
+                || msg.contains("not found in template")
+                || msg.contains("Unknown command")
+                || msg.contains("no commands");
+            if is_unknown_cmd && !msg.contains("write-metric") {
                 anyhow::anyhow!(
                     "{msg}\nHint: 'device control' is ONLY for downlink device commands (check supported commands with 'neomind device get {id} --commands'). To report/push telemetry data to a device, use 'neomind device write-metric {id} --data '{{\"temp\":25}}'' (or HTTP POST to 'neomind device webhook-url {id}' for webhook devices)."
                 )
+            } else {
+                e
             }
         })?;
     let dispatched = data
@@ -3994,5 +4097,152 @@ mod tests {
             super::extract_unique_device_types(&devs),
             vec!["cnc_spindle", "coldroom_sensor", "process_pump"]
         );
+    }
+
+    #[test]
+    fn sanitize_device_current_places_image_metrics_first_and_compacts_boilerplate() {
+        let raw = json!({
+            "device": {"id": "79A215"},
+            "metrics": {
+                "ai_result.empty": {"name": "ai_result.empty", "value": null, "unit": "", "is_virtual": false},
+                "device_info.firmware": {"name": "device_info.firmware", "value": "4.3.1", "unit": "", "is_virtual": false},
+                "frame_rate": {"name": "frame_rate", "value": 30, "unit": "", "is_virtual": false},
+                "image_data": {"name": "image_data", "value": "/api/images/79A215/image_data/1.jpg", "unit": "", "is_virtual": false},
+                "metadata.quality": {"name": "metadata.quality", "value": 60, "unit": "%", "is_virtual": false}
+            },
+            "commands": []
+        });
+        let out = sanitize_device_current(&raw, "79A215");
+        let metrics = out["metrics"].as_object().unwrap();
+        let keys: Vec<&str> = metrics.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "image_data",
+                "device_info.firmware",
+                "frame_rate",
+                "metadata.quality",
+                "ai_result.empty",
+            ]
+        );
+        let img = metrics["image_data"].as_object().unwrap();
+        assert!(img.get("name").is_none());
+        assert!(img.get("unit").is_none());
+        assert!(img.get("is_virtual").is_none());
+        assert_eq!(metrics["metadata.quality"]["unit"], "%");
+    }
+
+    #[test]
+    fn build_device_list_sorts_recency_within_anomaly_and_online_buckets() {
+        let devs = vec![
+            json!({"id": "on-old", "status": "online", "online": true, "last_seen": "2026-12-16T01:00:00Z"}),
+            json!({"id": "off-old", "status": "offline", "online": false, "last_seen": "2026-12-15T01:00:00Z"}),
+            json!({"id": "on-new", "status": "online", "online": true, "last_seen": "2026-12-17T01:00:00Z"}),
+            json!({"id": "off-new", "status": "offline", "online": false, "last_seen": "2026-12-16T23:58:00Z"}),
+        ];
+        let built = build_device_list(&devs);
+        let ids: Vec<&str> = built["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["off-new", "off-old", "on-new", "on-old"]);
+    }
+
+    #[tokio::test]
+    async fn get_latest_metrics_strips_commands_and_keeps_compacted_image_first_metrics() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = json!({
+                "success": true,
+                "data": {
+                    "device": {"id": "cam-1", "name": "Camera 1"},
+                    "commands": [{"name": "capture"}, {"name": "sleep"}],
+                    "metrics": {
+                        "z_temp": {"name": "z_temp", "value": 21.5, "unit": "", "is_virtual": false},
+                        "image_data": {"name": "image_data", "value": "/api/images/cam-1/frame.png", "unit": "", "is_virtual": false}
+                    }
+                }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
+        let out = get_latest_metrics(&client, "cam-1").await.unwrap();
+        assert!(out.success);
+        let data = out.data.unwrap();
+        assert!(
+            data.get("commands").is_none(),
+            "device latest must strip commands: {data:?}"
+        );
+        let metrics = data["metrics"].as_object().unwrap();
+        let keys: Vec<&String> = metrics.keys().collect();
+        assert_eq!(keys.first().map(|s| s.as_str()), Some("image_data"));
+        assert!(metrics["z_temp"].get("unit").is_none());
+        assert!(metrics["z_temp"].get("is_virtual").is_none());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn control_device_attaches_write_metric_hint_only_on_unknown_command() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let responses = [
+                "Command 'bogus' was NOT sent: it is not in this device type's template. Available commands: render_text.",
+                "Command 'render_text' was NOT sent: missing required top-level params: text.",
+            ];
+            for msg in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let body = json!({
+                    "success": false,
+                    "error": msg
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
+        let unknown_err = control_device(&client, "ek-1", "bogus", json!({}))
+            .await
+            .expect_err("unknown command must fail")
+            .to_string();
+        assert!(
+            unknown_err.contains("write-metric"),
+            "unknown command error should keep write-metric telemetry hint: {unknown_err}"
+        );
+
+        let param_err = control_device(&client, "ek-1", "render_text", json!({}))
+            .await
+            .expect_err("missing param must fail")
+            .to_string();
+        assert!(
+            !param_err.contains("write-metric"),
+            "param validation error on known command must NOT attach irrelevant write-metric hint: {param_err}"
+        );
+        server.await.unwrap();
     }
 }

@@ -3355,22 +3355,7 @@ async fn spawn_companion_server(
     if !installed.manifest.all_required_files_exist(&mdir) {
         return Err(CompanionSkip::NotInstalled);
     }
-    // Dedicated companion overrides DECOUPLE the engine knobs: without
-    // them the main-model NEOMIND_BUILTIN_LLM_CTX/KV/NGL silently moved the
-    // companion too (raising the main to 128K also raised the companion's
-    // KV bill for no describe-workload benefit).
-    let mut ccfg = cfg.clone();
-    if let Some(v) = cfg.vlm_ctx {
-        ccfg.ctx = Some(v);
-    }
-    if let Some(kv) = cfg.vlm_kv_quant {
-        ccfg.kv_quant = kv;
-    }
-    if cfg.vlm_ngl_auto {
-        ccfg.ngl = None;
-    } else if let Some(n) = cfg.vlm_ngl {
-        ccfg.ngl = Some(n);
-    }
+    let ccfg = build_companion_config(cfg);
     let (model_path, ctx, mmproj, mmproj_attached, rknn3_has_vision, ngl, rknn3) = if installed
         .manifest
         .is_rknn3()
@@ -3514,6 +3499,21 @@ async fn spawn_companion_server(
         "builtin llm: vision companion ready"
     );
     Ok(endpoint)
+}
+
+/// Build the effective `BuiltinConfig` for spawning the VLM companion.
+///
+/// Decouples engine knobs from the main text model so an unset `vlm_ctx`/`vlm_ngl`
+/// never inherits a large text `ctx` (e.g. 64K/128K) or `ngl` — leaving them `None`
+/// lets `guarded_ctx` and `resolve_spawn_ngl` size the companion safely.
+pub(crate) fn build_companion_config(cfg: &BuiltinConfig) -> BuiltinConfig {
+    let mut ccfg = cfg.clone();
+    ccfg.ctx = cfg.vlm_ctx;
+    if let Some(kv) = cfg.vlm_kv_quant {
+        ccfg.kv_quant = kv;
+    }
+    ccfg.ngl = if cfg.vlm_ngl_auto { None } else { cfg.vlm_ngl };
+    ccfg
 }
 
 /// Idempotent companion bring-up (bootstrap + restart): heal orphan/stale
@@ -6137,5 +6137,31 @@ mod quant_override_tests {
             effective_available_memory_bytes(16 * GIB, 4 * GIB, 20 * GIB, true),
             16 * GIB
         );
+    }
+
+    #[test]
+    fn companion_config_decouples_main_ctx_and_ngl() {
+        let mut cfg = BuiltinConfig {
+            ctx: Some(65_536),
+            ngl: Some(99),
+            vlm_ctx: None,
+            vlm_ngl: None,
+            vlm_ngl_auto: false,
+            ..Default::default()
+        };
+
+        let ccfg = build_companion_config(&cfg);
+        assert_eq!(ccfg.ctx, None, "companion must not inherit main ctx");
+        assert_eq!(ccfg.ngl, None, "companion must not inherit main ngl");
+
+        cfg.vlm_ctx = Some(16_384);
+        cfg.vlm_ngl = Some(20);
+        let ccfg = build_companion_config(&cfg);
+        assert_eq!(ccfg.ctx, Some(16_384));
+        assert_eq!(ccfg.ngl, Some(20));
+
+        cfg.vlm_ngl_auto = true;
+        let ccfg = build_companion_config(&cfg);
+        assert_eq!(ccfg.ngl, None, "vlm_ngl_auto must clear explicit vlm_ngl");
     }
 }

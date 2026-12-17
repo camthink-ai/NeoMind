@@ -3040,6 +3040,7 @@ dependencies = [
  "hmac",
  "hostname",
  "image",
+ "libc",
  "mime_guess",
  "neomind-agent",
  "neomind-ai-agent",

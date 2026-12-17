@@ -332,7 +332,7 @@ pub async fn run_device_cmd_with_context(
             )
         }
         DeviceCommand::Delete { id } => (delete_device(&client, &id).await?, base_format),
-        DeviceCommand::Latest { id } => (get_device(&client, &id, &[], false).await?, base_format),
+        DeviceCommand::Latest { id } => (get_latest_metrics(&client, &id).await?, base_format),
         DeviceCommand::History {
             id,
             metric,

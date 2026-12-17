@@ -128,17 +128,44 @@ pub async fn readiness_handler(State(state): State<ServerState>) -> Json<Readine
         .map(|store| store.load("health_probe").is_ok())
         .unwrap_or(false);
 
-    // LLM: an active backend is configured (cheap; no upstream probe).
-    let llm = neomind_agent::llm_backends::get_instance_manager()
+    // LLM: an active backend is configured, and if it is a managed builtin
+    // server, verify its OS child process / port is actually alive.
+    let active_instance = neomind_agent::llm_backends::get_instance_manager()
         .ok()
-        .and_then(|m| m.get_active_instance())
-        .is_some();
+        .and_then(|m| m.get_active_instance());
+    let mut notes = Vec::new();
+    let llm = match active_instance {
+        Some(inst) if inst.is_builtin || inst.id.starts_with("builtin-") => {
+            let port_opt = inst.endpoint.as_deref().and_then(|ep| {
+                ep.trim_end_matches('/')
+                    .rsplit(':')
+                    .next()
+                    .and_then(|p| p.split('/').next())
+                    .and_then(|p| p.parse::<u16>().ok())
+            });
+            let alive = match port_opt {
+                Some(port) => {
+                    crate::builtin_llm::server::is_llama_server_alive_on_port(port)
+                        || crate::builtin_llm::server::health_check(port).await
+                }
+                None => crate::builtin_llm::server::any_llama_server_alive(),
+            };
+            if !alive {
+                notes.push(format!(
+                    "builtin LLM instance '{}' is configured but its server process is not running",
+                    inst.id
+                ));
+            }
+            alive
+        }
+        Some(_) => true,
+        None => false,
+    };
 
     // MQTT: embedded broker actually running. `None` means either an
     // external-broker deployment or a broker that failed to start — the
     // two are indistinguishable without more plumbing, so `None` reports
     // false with an explanatory note instead of silently claiming ok.
-    let mut notes = Vec::new();
     let (mqtt, embedded_present) = match state.embedded_broker() {
         Some(broker) => (broker.is_running(), true),
         None => (false, false),
@@ -150,7 +177,7 @@ pub async fn readiness_handler(State(state): State<ServerState>) -> Json<Readine
                 .to_string(),
         );
     }
-    if !llm {
+    if !llm && notes.iter().all(|n| !n.contains("builtin LLM instance")) {
         notes.push("no active LLM backend configured".to_string());
     }
 

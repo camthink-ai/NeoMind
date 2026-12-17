@@ -234,15 +234,8 @@ pub fn stop_all_llama_servers() {
     }
 }
 
-/// Stop every llama-server this process spawned and wait up to `timeout` per
-/// child handle for the OS process to exit and release its listening socket /
-/// NPU device handles before a replacement spawns.
-pub async fn stop_all_llama_servers_and_wait(timeout: Duration) {
-    let servers: Vec<LlamaServerProcess> = {
-        let mut guard = LLAMA_SERVERS.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *guard)
-    };
-    for s in servers {
+async fn stop_llama_server_entries_and_wait(servers: Vec<LlamaServerProcess>, timeout: Duration) {
+    let futs = servers.into_iter().map(|s| async move {
         match s.child.try_lock() {
             Ok(mut child) => {
                 let _ = child.start_kill();
@@ -254,7 +247,40 @@ pub async fn stop_all_llama_servers_and_wait(timeout: Duration) {
                 }
             }
         }
-    }
+    });
+    futures::future::join_all(futs).await;
+}
+
+/// Stop every llama-server this process spawned and wait up to `timeout` per
+/// child handle for the OS process to exit and release its listening socket /
+/// NPU device handles before a replacement spawns.
+pub async fn stop_all_llama_servers_and_wait(timeout: Duration) {
+    let servers: Vec<LlamaServerProcess> = {
+        let mut guard = LLAMA_SERVERS.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    };
+    stop_llama_server_entries_and_wait(servers, timeout).await;
+}
+
+/// Stop every llama-server this process spawned on `port` and wait up to `timeout`
+/// per child handle for the OS process to exit and release its listening socket /
+/// VRAM before a replacement spawns.
+pub async fn stop_llama_server_on_port_and_wait(port: u16, timeout: Duration) {
+    let matching: Vec<LlamaServerProcess> = {
+        let mut guard = LLAMA_SERVERS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut to_stop = Vec::new();
+        let mut kept = Vec::new();
+        for s in std::mem::take(&mut *guard) {
+            if s.port == port {
+                to_stop.push(s);
+            } else {
+                kept.push(s);
+            }
+        }
+        *guard = kept;
+        to_stop
+    };
+    stop_llama_server_entries_and_wait(matching, timeout).await;
 }
 
 /// Stop every llama-server this process spawned on `port`, leaving servers on
@@ -477,6 +503,11 @@ fn build_llama_args(cfg: &LlamaServerConfig) -> Vec<String> {
         // capability probe turns into supports_multimodal.
         args.push("--mmproj".into());
         args.push(p.display().to_string());
+        if cfg.ngl == Some(0) {
+            // Keep the projector on CPU too when GPU offload is 0 (e.g. VRAM
+            // pressure); otherwise CUDA llama-server still allocates ~1.2 GB VRAM.
+            args.push("--no-mmproj-offload".into());
+        }
     }
     // Slot count, default 1. Why not leave it unspecified: upstream's
     // own default is 4 slots (verified on b11609: n_slots=4,
@@ -670,7 +701,7 @@ impl LlamaServerProcess {
         // handle is kept alive as long as the server runs, and kill_on_drop
         // makes process exit alone sufficient — SIGKILL included.
         cmd.kill_on_drop(true);
-        let child = cmd.spawn()?;
+        let child = spawn_llama_child_with_pdeathsig(cmd)?;
         let pid = child.id();
         let proc = LlamaServerProcess {
             port: cfg.port,
@@ -766,6 +797,79 @@ impl LlamaServerProcess {
         let _ = child.wait().await;
         Ok(())
     }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_llama_child_with_pdeathsig(
+    mut cmd: tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    let parent_pid = unsafe { libc::getpid() };
+    // SAFETY: `pre_exec` runs async-signal-safe `prctl`/`getppid`/`_exit` syscalls
+    // after `fork()` on our persistent spawner thread, binding child lifetime to
+    // the server process while preserving Tokio's `kill_on_drop(true)`.
+    unsafe {
+        cmd.pre_exec(move || {
+            if unsafe {
+                libc::prctl(
+                    libc::PR_SET_PDEATHSIG,
+                    libc::SIGTERM as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                )
+            } != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            if unsafe { libc::getppid() } != parent_pid {
+                unsafe { libc::_exit(1) };
+            }
+            Ok(())
+        });
+    }
+
+    let rt_handle =
+        tokio::runtime::Handle::try_current().map_err(|e| std::io::Error::other(e.to_string()))?;
+    type SpawnReq = (
+        tokio::process::Command,
+        tokio::runtime::Handle,
+        std::sync::mpsc::SyncSender<std::io::Result<tokio::process::Child>>,
+    );
+    static LLAMA_SPAWNER_TX: std::sync::OnceLock<std::sync::mpsc::Sender<SpawnReq>> =
+        std::sync::OnceLock::new();
+    let tx = LLAMA_SPAWNER_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<SpawnReq>();
+        std::thread::Builder::new()
+            .name("neomind-llama-spawner".to_string())
+            .spawn(move || {
+                while let Ok((mut c, handle, reply_tx)) = rx.recv() {
+                    let _enter = handle.enter();
+                    let _ = reply_tx.send(c.spawn());
+                }
+            })
+            .expect("failed to start persistent llama spawner thread");
+        tx
+    });
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    tx.send((cmd, rt_handle, reply_tx)).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "llama spawner thread exited unexpectedly",
+        )
+    })?;
+    reply_rx.recv().map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "llama spawner failed to deliver child handle",
+        )
+    })?
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_llama_child_with_pdeathsig(
+    mut cmd: tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    cmd.spawn()
 }
 
 #[cfg(test)]
@@ -919,6 +1023,24 @@ mod tests {
             ]
             .map(String::from)
         );
+        assert!(!args.iter().any(|a| a == "--no-mmproj-offload"));
+    }
+
+    #[test]
+    fn build_args_disables_mmproj_offload_when_ngl_zero() {
+        let mut cfg = test_server_config(Some(PathBuf::from("/data/models/vlm/mmproj.gguf")));
+        cfg.ngl = Some(0);
+        let args_cpu = build_llama_args(&cfg);
+        assert!(args_cpu.iter().any(|a| a == "--no-mmproj-offload"));
+
+        cfg.ngl = Some(24);
+        let args_gpu = build_llama_args(&cfg);
+        assert!(!args_gpu.iter().any(|a| a == "--no-mmproj-offload"));
+
+        let mut cfg_text = test_server_config(None);
+        cfg_text.ngl = Some(0);
+        let args_text = build_llama_args(&cfg_text);
+        assert!(!args_text.iter().any(|a| a == "--no-mmproj-offload"));
     }
 
     #[test]

@@ -51,35 +51,83 @@ pub struct GpuMemory {
 /// broken driver can wedge nvidia-smi and auto-sizing must not be able to
 /// break boot). `None` on Jetson too (no nvidia-smi on Tegra — unified
 /// memory is already budgeted by the RAM guard).
-pub fn probe_gpu_memory() -> Option<GpuMemory> {
-    let (tx, rx) = std::sync::mpsc::channel();
+fn run_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Option<std::process::Output> {
+    use std::io::Read;
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (out_tx, out_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
     std::thread::spawn(move || {
-        let out = std::process::Command::new("nvidia-smi")
-            .args([
-                "--query-gpu=memory.total,memory.free",
-                "--format=csv,noheader,nounits",
-            ])
-            .output();
-        let _ = tx.send(out);
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = out_tx.send(buf);
     });
-    let out = rx
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .ok()?
-        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout_bytes = out_rx
+                    .recv_timeout(std::time::Duration::from_millis(250))
+                    .unwrap_or_default();
+                return Some(std::process::Output {
+                    status,
+                    stdout: stdout_bytes,
+                    stderr: Vec::new(),
+                });
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+pub fn probe_gpu_memory() -> Option<GpuMemory> {
+    let out = run_command_with_timeout(
+        "nvidia-smi",
+        &[
+            "--query-gpu=memory.total,memory.free",
+            "--format=csv,noheader,nounits",
+        ],
+        std::time::Duration::from_secs(5),
+    )?;
     if !out.status.success() {
         return None;
     }
-    parse_gpu_memory_csv(&String::from_utf8_lossy(&out.stdout))
+    let visible = std::env::var("CUDA_VISIBLE_DEVICES").ok();
+    parse_gpu_memory_csv_with_visible(&String::from_utf8_lossy(&out.stdout), visible.as_deref())
 }
 
-/// "24576, 15876" per GPU row (MiB, noheader+nounits) → summed bytes.
-/// `None` when any row is unparseable — a wedged driver's garbage must not
-/// pass as a (wrong) budget. An empty output is also None: zero GPUs probed
-/// means we know nothing.
+#[cfg_attr(not(test), allow(dead_code))]
 fn parse_gpu_memory_csv(s: &str) -> Option<GpuMemory> {
-    let mut total = 0u64;
-    let mut free = 0u64;
-    let mut rows = 0u64;
+    parse_gpu_memory_csv_with_visible(s, None)
+}
+
+/// Parse `total, free` MiB lines from `nvidia-smi`, honoring `CUDA_VISIBLE_DEVICES`
+/// and selecting the single GPU with the most free VRAM (single-GPU llama-server
+/// without `--tensor-split` cannot pool free VRAM across multiple cards).
+fn parse_gpu_memory_csv_with_visible(
+    s: &str,
+    cuda_visible_devices: Option<&str>,
+) -> Option<GpuMemory> {
+    let mut rows_parsed: Vec<(u64, u64)> = Vec::new();
     for line in s.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -88,14 +136,52 @@ fn parse_gpu_memory_csv(s: &str) -> Option<GpuMemory> {
         let mut parts = line.split(',');
         let t: u64 = parts.next()?.trim().parse().ok()?;
         let f: u64 = parts.next()?.trim().parse().ok()?;
-        total += t;
-        free += f;
-        rows += 1;
+        rows_parsed.push((t, f));
     }
-    (rows > 0).then_some(GpuMemory {
-        total_bytes: total * MIB,
-        free_bytes: free * MIB,
-    })
+    if rows_parsed.is_empty() {
+        return None;
+    }
+
+    let selected: Vec<(u64, u64)> = if let Some(vis) = cuda_visible_devices {
+        let vis_trim = vis.trim();
+        if vis_trim.is_empty()
+            || vis_trim.eq_ignore_ascii_case("none")
+            || vis_trim == "-1"
+            || vis_trim.eq_ignore_ascii_case("void")
+        {
+            return None;
+        }
+        let mut indices: Vec<usize> = Vec::new();
+        for raw in vis_trim.split(',') {
+            let tok = raw.trim();
+            if let Ok(signed) = tok.parse::<i64>() {
+                if signed < 0 {
+                    // Per NVIDIA CUDA spec, the first negative device index stops enumeration.
+                    break;
+                }
+                indices.push(signed as usize);
+            }
+        }
+        if !indices.is_empty() {
+            indices
+                .into_iter()
+                .filter_map(|idx| rows_parsed.get(idx).copied())
+                .collect()
+        } else {
+            // UUID/MIG entries — cannot match by integer row index; pick best across visible rows.
+            rows_parsed
+        }
+    } else {
+        rows_parsed
+    };
+
+    selected
+        .into_iter()
+        .max_by_key(|&(_, free)| free)
+        .map(|(total, free)| GpuMemory {
+            total_bytes: total * MIB,
+            free_bytes: free * MIB,
+        })
 }
 
 /// VRAM currently held by the given llama-server pids, from
@@ -107,17 +193,14 @@ pub fn llama_vram_bytes(pids: &[u32]) -> u64 {
     if pids.is_empty() {
         return 0;
     }
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let out = std::process::Command::new("nvidia-smi")
-            .args([
-                "--query-compute-apps=pid,used_memory",
-                "--format=csv,noheader,nounits",
-            ])
-            .output();
-        let _ = tx.send(out);
-    });
-    let Ok(Ok(out)) = rx.recv_timeout(std::time::Duration::from_secs(5)) else {
+    let Some(out) = run_command_with_timeout(
+        "nvidia-smi",
+        &[
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader,nounits",
+        ],
+        std::time::Duration::from_secs(5),
+    ) else {
         return 0;
     };
     if !out.status.success() {
@@ -612,5 +695,29 @@ mod tests {
         );
         let rknn3_cache = Path::new("/x/v0.2.0-rknn3/neomind-rkllm-server");
         assert!(!binary_gpu_capable(rknn3_cache));
+    }
+
+    #[test]
+    fn gpu_memory_honors_cuda_visible_devices_and_picks_best_single_gpu() {
+        let csv = "16384, 8000\n24576, 15876\n";
+        // Without CUDA_VISIBLE_DEVICES: picks single card with most free VRAM (not summed 23876).
+        let best = parse_gpu_memory_csv_with_visible(csv, None).expect("best card");
+        assert_eq!(best.total_bytes, 24_576 * MIB);
+        assert_eq!(best.free_bytes, 15_876 * MIB);
+
+        // Pin to card 0 only:
+        let gpu0 = parse_gpu_memory_csv_with_visible(csv, Some("0")).expect("gpu0");
+        assert_eq!(gpu0.total_bytes, 16_384 * MIB);
+        assert_eq!(gpu0.free_bytes, 8_000 * MIB);
+
+        // Negative terminator stops CUDA enumeration (ignores GPU 1 after -1):
+        let terminated =
+            parse_gpu_memory_csv_with_visible(csv, Some("0,-1,1")).expect("terminated");
+        assert_eq!(terminated.total_bytes, 16_384 * MIB);
+        assert_eq!(terminated.free_bytes, 8_000 * MIB);
+
+        // Disabled GPUs:
+        assert!(parse_gpu_memory_csv_with_visible(csv, Some("-1")).is_none());
+        assert!(parse_gpu_memory_csv_with_visible(csv, Some("none")).is_none());
     }
 }

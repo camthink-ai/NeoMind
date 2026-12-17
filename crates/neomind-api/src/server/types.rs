@@ -864,17 +864,23 @@ impl ServerState {
                 // swap_store_with_drain.
                 let inner = persistent.inner_store();
 
-                // Migrate legacy bare device_id keys to unified "device:" prefix format.
-                // Must run here — after the DB is opened, before swap_store makes it live.
-                match inner.migrate_device_prefix() {
-                    Ok(count) => {
+                // Migrate legacy bare device_id keys to unified "device:" prefix format
+                // on a blocking pool thread so Tokio worker threads never stall.
+                let inner_for_migrate = inner.clone();
+                match tokio::task::spawn_blocking(move || inner_for_migrate.migrate_device_prefix())
+                    .await
+                {
+                    Ok(Ok(count)) => {
                         tracing::info!(
                             "Time-series key migration completed: {} keys migrated",
                             count
                         );
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         tracing::warn!("Time-series key migration failed: {}", e);
+                    }
+                    Err(e) => {
+                        tracing::warn!("Time-series key migration task failed: {}", e);
                     }
                 }
 

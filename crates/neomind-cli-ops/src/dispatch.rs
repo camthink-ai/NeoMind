@@ -104,6 +104,24 @@ impl std::fmt::Display for DispatchError {
 
 impl std::error::Error for DispatchError {}
 
+/// True when top-level CLI domain `name` is dispatched in-process (single source of
+/// truth shared with the agent shell domain index so operator-only `NotInProcess`
+/// subcommands are omitted automatically).
+pub fn is_in_process_top_level_command(name: &str) -> bool {
+    !matches!(
+        name,
+        "help"
+            | "serve"
+            | "prompt"
+            | "chat"
+            | "list-models"
+            | "logs"
+            | "check-update"
+            | "upgrade"
+            | "uninstall"
+    )
+}
+
 /// Dispatch a tokenized `neomind` command in-process using default environment
 /// resolution.
 ///

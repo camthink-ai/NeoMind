@@ -116,7 +116,7 @@ pub async fn cleanup_resources(state: &ServerState) {
     // observable instead of waiting for process-exit reap. Without it, every
     // `systemctl restart` left a model-loaded llama-server (~2 GB) orphaned
     // and relied on the NEXT boot's port-conflict detection to reclaim it.
-    crate::builtin_llm::server::stop_all_llama_servers();
+    crate::builtin_llm::server::stop_all_llama_servers_and_wait(Duration::from_secs(5)).await;
 
     // 1b. Stop isolated extension runner processes (with timeout).
     match tokio::time::timeout(Duration::from_secs(10), state.extensions.runtime.stop_all()).await {
