@@ -33,10 +33,15 @@ on:
       - "crates/neomind-agent/**"
       - "crates/neomind-llm-loop/**"
       - "crates/neomind-api/**"
+      - "crates/neomind-core/**"
+      - "crates/neomind-cli-ops/**"
+      - "crates/neomind-storage/**"
       - "crates/neomind-devices/**"
       - "crates/neomind-rules/**"
       - "crates/neomind-messages/**"
       - "crates/neomind-data-push/**"
+      - "web/src/**/builtInRegistry.ts"
+      - "web/src/**/ComponentRenderer.tsx"
       - ".github/workflows/eval.yml"
   push:
     branches: [main]
@@ -61,11 +66,15 @@ on:
     # Nightly business-chain E2E only — plumbing, no LLM, no model ranking.
     - cron: "0 19 * * *"
 
+permissions:
+  contents: read
+
 jobs:
   eval-harness:
     name: Eval harness (schema, unit tests, set integrity)
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -184,7 +193,16 @@ jobs:
         run: python eval/contention_soak_eval.py --plumbing-only
 
       - name: Production readiness plumbing gate (lifecycle, migration, image materialization, log audit)
-        run: python eval/production_readiness.py --plumbing-only
+        run: python eval/production_readiness.py --plumbing-only --out eval/runs/production-readiness.json
+
+      - name: Upload business-e2e artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: business-e2e-${{ github.run_id }}
+          path: eval/runs/production-readiness.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   model-eval:
     name: Model capability eval (manual — not a release gate)

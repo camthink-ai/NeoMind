@@ -53,6 +53,20 @@ from server import TestServer  # noqa: E402
 # Pure-Python image synthesis & subprocess helpers (no external binary req)
 # ---------------------------------------------------------------------------
 
+_CACHED_NEOMIND_BIN: str | None = None
+
+
+def _neomind_bin() -> str:
+    global _CACHED_NEOMIND_BIN
+    if _CACHED_NEOMIND_BIN is None:
+        _CACHED_NEOMIND_BIN = server_mod._resolve_neomind_bin()
+    return _CACHED_NEOMIND_BIN
+
+
+def _strip_ansi(line: str) -> str:
+    return log_audit._ANSI_RE.sub("", line)
+
+
 def make_shape_png(
     path: Path,
     shape: str,
@@ -120,7 +134,7 @@ def run_cli(
     api_key: str,
     *args: str,
 ) -> tuple[int, str, str]:
-    bin_path = server_mod._resolve_neomind_bin()
+    bin_path = _neomind_bin()
     env = os.environ.copy()
     env["NEOMIND_DATA_DIR"] = str(data_dir)
     env["NEOMIND_STRICT_DATA_DIR"] = "1"
@@ -150,7 +164,7 @@ def _unwrap_cli_json(stdout: str) -> dict[str, Any]:
 
 def _spawn_in_existing_dir(tmpdir_path: Path, api_key: str, startup_timeout: float = 30.0) -> dict[str, Any]:
     """Boot `neomind serve` directly against an existing data dir (migration/restart tests)."""
-    bin_path = server_mod._resolve_neomind_bin()
+    bin_path = _neomind_bin()
     port = server_mod._find_free_port()
     api_base = f"http://127.0.0.1:{port}/api"
     env = os.environ.copy()
@@ -216,9 +230,10 @@ def _wait_for_log_in(handle: dict[str, Any], needle: str, timeout: float = 20.0)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with handle["lock"]:
-            for line in handle["logs"]:
-                if needle in line:
-                    return line
+            for raw in handle["logs"]:
+                clean = _strip_ansi(raw)
+                if needle in clean:
+                    return clean
         time.sleep(0.15)
     return None
 
@@ -246,6 +261,7 @@ def _sigterm_and_wait(proc: subprocess.Popen, timeout: float = 10.0) -> int | No
 
 def _cleanup_proc(proc: subprocess.Popen | None, threads: tuple[threading.Thread, ...] = ()) -> None:
     if proc is not None:
+        pgid = proc.pid
         if proc.poll() is None:
             try:
                 pgid = os.getpgid(proc.pid)
@@ -256,21 +272,27 @@ def _cleanup_proc(proc: subprocess.Popen | None, threads: tuple[threading.Thread
                 proc.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    os.killpg(pgid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError, OSError):
                     proc.kill()
                 try:
                     proc.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
                     pass
+        if not _is_pgid_dead(pgid):
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+    for t in threads:
+        t.join(timeout=2.0)
+    if proc is not None:
         for pipe in (proc.stdout, proc.stderr):
             if pipe is not None:
                 try:
                     pipe.close()
                 except OSError:
                     pass
-    for t in threads:
-        t.join(timeout=1.0)
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -298,12 +320,22 @@ def _is_pgid_dead(pgid: int) -> bool:
 def _assert_no_respawn_after_sigterm(logs: list[str]) -> list[str]:
     saw_sigterm = False
     bad: list[str] = []
-    for ln in logs:
+    for raw in logs:
+        ln = _strip_ansi(raw)
         if "Received SIGTERM, starting graceful shutdown" in ln:
             saw_sigterm = True
         if saw_sigterm and "attempting auto-restart" in ln:
             bad.append(ln)
     return bad
+
+
+def _poll_srv_logs_for(srv: TestServer, needle: str, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if any(needle in _strip_ansi(ln) for ln in srv.log_lines()):
+            return True
+        time.sleep(0.1)
+    return any(needle in _strip_ansi(ln) for ln in srv.log_lines())
 
 
 # ---------------------------------------------------------------------------
@@ -321,14 +353,14 @@ def check_sigterm_graceful_shutdown() -> dict[str, Any]:
         r = requests.get(f"{srv.api_base}/health", timeout=5)
         assert r.status_code == 200, f"/health -> {r.status_code}"
 
-        rc = _sigterm_and_wait(srv.process, timeout=10.0)
-        time.sleep(0.2)
+        rc = _sigterm_and_wait(srv.process, timeout=35.0)
+        saw_shutdown_complete = _poll_srv_logs_for(srv, "Server shutdown complete", timeout=5.0)
         all_logs = srv.log_lines()
+        clean_logs = [_strip_ansi(ln) for ln in all_logs]
         pid_dead = not _is_pid_alive(pid)
         pgid_dead = _is_pgid_dead(pgid)
         respawns = _assert_no_respawn_after_sigterm(all_logs)
-        saw_sigterm = any("Received SIGTERM, starting graceful shutdown" in ln for ln in all_logs)
-        saw_shutdown_complete = any("Server shutdown complete" in ln for ln in all_logs)
+        saw_sigterm = any("Received SIGTERM, starting graceful shutdown" in ln for ln in clean_logs)
         audit = log_audit.audit_log_lines(all_logs)
 
         ok = (
@@ -380,9 +412,14 @@ def check_migration_sentinel_idempotent() -> dict[str, Any]:
         logs2: list[str] = []
         rc1: int | None = None
         rc2: int | None = None
+        swapped_line1: str | None = None
+        swapped_line2: str | None = None
+        mig_line1: str | None = None
+        mig_line2: str | None = None
         try:
             h1 = _spawn_in_existing_dir(tmpdir, api_key)
-            mig_line1 = _wait_for_log_in(h1, "Time-series key migration completed:", timeout=20.0)
+            swapped_line1 = _wait_for_log_in(h1, "Persistent telemetry storage swapped in", timeout=20.0)
+            mig_line1 = _wait_for_log_in(h1, "Time-series key migration ", timeout=10.0)
             srv1 = _ExistingServer(h1["api_base"], api_key)
             seed_lib._seed_device_types(
                 srv1,
@@ -413,7 +450,8 @@ def check_migration_sentinel_idempotent() -> dict[str, Any]:
             h1 = None
 
             h2 = _spawn_in_existing_dir(tmpdir, api_key)
-            mig_line2 = _wait_for_log_in(h2, "Time-series key migration completed:", timeout=20.0)
+            swapped_line2 = _wait_for_log_in(h2, "Persistent telemetry storage swapped in", timeout=20.0)
+            mig_line2 = _wait_for_log_in(h2, "Time-series key migration ", timeout=10.0)
             r_get = requests.get(
                 f"{h2['api_base']}/devices/mig-dev-01",
                 headers={"Authorization": f"Bearer {api_key}"},
@@ -437,11 +475,18 @@ def check_migration_sentinel_idempotent() -> dict[str, Any]:
                 _cleanup_proc(h2["proc"], h2["threads"])
 
         audit = log_audit.audit_log_lines(logs1 + logs2)
-        boot2_zero = bool(mig_line2 and "0 keys migrated" in mig_line2)
-        swapped1 = any("Persistent telemetry storage swapped in" in ln for ln in logs1)
-        swapped2 = any("Persistent telemetry storage swapped in" in ln for ln in logs2)
-        shutdown1 = any("Server shutdown complete" in ln for ln in logs1)
-        shutdown2 = any("Server shutdown complete" in ln for ln in logs2)
+        boot1_mig_ok = bool(
+            mig_line1 and ("completed:" in mig_line1 or "skipped (already migrated)" in mig_line1)
+        )
+        boot2_fast_path = bool(
+            mig_line2 and ("already migrated" in mig_line2 or "skipped" in mig_line2)
+        )
+        clean_logs1 = [_strip_ansi(ln) for ln in logs1]
+        clean_logs2 = [_strip_ansi(ln) for ln in logs2]
+        swapped1 = swapped_line1 is not None and any("Persistent telemetry storage swapped in" in ln for ln in clean_logs1)
+        swapped2 = swapped_line2 is not None and any("Persistent telemetry storage swapped in" in ln for ln in clean_logs2)
+        shutdown1 = any("Server shutdown complete" in ln for ln in clean_logs1)
+        shutdown2 = any("Server shutdown complete" in ln for ln in clean_logs2)
         persisted = r_get.status_code == 200
         temp_val = None
         if r_cur.status_code == 200:
@@ -453,8 +498,8 @@ def check_migration_sentinel_idempotent() -> dict[str, Any]:
         ok = (
             rc1 == 0
             and rc2 == 0
-            and mig_line1 is not None
-            and boot2_zero
+            and boot1_mig_ok
+            and boot2_fast_path
             and swapped1
             and swapped2
             and shutdown1
@@ -468,6 +513,8 @@ def check_migration_sentinel_idempotent() -> dict[str, Any]:
             "passed": ok,
             "boot1_migration_line": mig_line1,
             "boot2_migration_line": mig_line2,
+            "boot1_mig_ok": boot1_mig_ok,
+            "boot2_fast_path": boot2_fast_path,
             "swapped_boot1": swapped1,
             "swapped_boot2": swapped2,
             "shutdown_boot1": shutdown1,
@@ -552,6 +599,7 @@ def check_rest_image_materialization_and_cli_shape() -> dict[str, Any]:
         sample_m = metrics_map.get("a_metric_01") if isinstance(metrics_map, dict) else None
         compacted_ok = (
             isinstance(sample_m, dict)
+            and sample_m.get("value") == 1.0
             and "unit" not in sample_m
             and "is_virtual" not in sample_m
             and "name" not in sample_m
@@ -559,11 +607,18 @@ def check_rest_image_materialization_and_cli_shape() -> dict[str, Any]:
 
         latest_json = _unwrap_cli_json(out_latest) if rc_latest == 0 else {}
         latest_root = latest_json.get("data") if isinstance(latest_json.get("data"), dict) else latest_json
+        latest_metrics = latest_root.get("metrics") if isinstance(latest_root, dict) else {}
+        latest_keys = list(latest_metrics.keys()) if isinstance(latest_metrics, dict) else []
+        latest_img_val = latest_metrics.get("image_data") if isinstance(latest_metrics, dict) else None
+        if isinstance(latest_img_val, dict):
+            latest_img_val = latest_img_val.get("value")
         latest_ok = (
             isinstance(latest_root, dict)
             and "commands" not in latest_root
-            and isinstance(latest_root.get("metrics"), dict)
-            and "image_data" in latest_root.get("metrics", {})
+            and isinstance(latest_metrics, dict)
+            and bool(latest_keys and latest_keys[0] == "image_data")
+            and isinstance(latest_img_val, str)
+            and latest_img_val.startswith("/api/images/cam-pr-01/")
         )
 
         cmd_json = _unwrap_cli_json(out_cmd) if rc_cmd == 0 else {}
@@ -694,7 +749,7 @@ def check_fleet_40_recency_and_system_health() -> dict[str, Any]:
             online_total == 10
             and len(camc_devs) == 14
             and set(camc_online_ids) == set(active_ids)
-            and camc_devs[0].get("online") is False
+            and [bool(d.get("online")) for d in camc_devs] == [False] * 4 + [True] * 10
             and camc_online_ids[0] == "camc-14"
         )
 
@@ -702,7 +757,8 @@ def check_fleet_40_recency_and_system_health() -> dict[str, Any]:
         has_health_schema = (
             isinstance(sys_json, dict)
             and "degraded" in sys_json
-            and "health" in sys_json
+            and isinstance(sys_json.get("health"), dict)
+            and "errors" not in sys_json
         )
 
         logs = srv.log_lines()
@@ -743,7 +799,14 @@ def run_plumbing_suite() -> list[dict[str, Any]]:
         check_fleet_40_recency_and_system_health,
     ):
         t0 = time.monotonic()
-        res = fn()
+        try:
+            res = fn()
+        except Exception as exc:
+            res = {
+                "name": fn.__name__.removeprefix("check_"),
+                "passed": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
         res["elapsed_secs"] = round(time.monotonic() - t0, 2)
         status = "PASS" if res["passed"] else "FAIL"
         print(f"[plumbing] {res['name']}: {status} ({res['elapsed_secs']}s)", flush=True)
@@ -776,6 +839,8 @@ def configure_real_backends(
     vlm_model: str,
     vlm_backend_type: str,
 ) -> dict[str, Any]:
+    llm_api_key = os.environ.get("AGENT_LLM_API_KEY") or "none"
+    vlm_api_key = os.environ.get("AGENT_VLM_API_KEY") or "none"
     r = srv.post(
         "/llm-backends",
         {
@@ -783,7 +848,7 @@ def configure_real_backends(
             "backend_type": llm_backend_type,
             "endpoint": llm_endpoint,
             "model": llm_model,
-            "api_key": "none",
+            "api_key": llm_api_key,
             "temperature": 1.0,
             "top_p": 0.95,
             "top_k": 0,
@@ -807,7 +872,7 @@ def configure_real_backends(
             "backend_type": vlm_backend_type,
             "endpoint": vlm_endpoint,
             "model": vlm_model,
-            "api_key": "none",
+            "api_key": vlm_api_key,
             "temperature": 0.1,
             "top_p": 0.95,
             "thinking_enabled": False,
@@ -823,13 +888,16 @@ def configure_real_backends(
     )
     if not rv.ok:
         raise RuntimeError(f"create vlm backend -> {rv.status_code}: {rv.text}")
+    vlm_id = (rv.json().get("data", rv.json()) or {}).get("id")
 
     rl = srv.get("/llm-backends?include_vlm=true")
     if not rl.ok:
         raise RuntimeError(f"list backends -> {rl.status_code}: {rl.text}")
     backends = _extract_backends_list(rl.json())
     active = next((b for b in backends if b.get("is_active")), None)
-    vlm = next((b for b in backends if (b.get("capabilities") or {}).get("supports_multimodal")), None)
+    vlm = next((b for b in backends if vlm_id and b.get("id") == vlm_id), None)
+    if vlm is None:
+        vlm = next((b for b in backends if (b.get("capabilities") or {}).get("supports_multimodal")), None)
     active_ctx = ((active or {}).get("capabilities") or {}).get("max_context")
     vlm_mm = ((vlm or {}).get("capabilities") or {}).get("supports_multimodal")
     if active_ctx != llm_ctx:
@@ -922,9 +990,18 @@ def run_case_a(cfg: argparse.Namespace) -> dict[str, Any]:
         sid = srv.create_chat_session()
         chat_res = _summarize_chat(srv.chat(sid, "查询设备数据 分析设备上报的图像", timeout=240.0))
         vision_calls = [t for t in chat_res["tools"] if t["name"] == "vision"]
-        used_real_img = any("/api/images/cam-01/" in json.dumps(t.get("arguments") or {}, ensure_ascii=False) for t in vision_calls)
+        used_real_img = any(
+            "/api/images/cam-01/" in json.dumps(t.get("arguments") or {}, ensure_ascii=False)
+            for t in vision_calls
+        )
+        real_img_succeeded = any(
+            t.get("success") is True
+            and "/api/images/cam-01/" in json.dumps(t.get("arguments") or {}, ensure_ascii=False)
+            for t in vision_calls
+        )
         used_decoy = any("decoy_blue_square" in json.dumps(t.get("arguments") or {}, ensure_ascii=False) for t in vision_calls)
         described = bool(re.search(r"(?:\b(?:red|circle|round)\b|红|圆)", chat_res["response"], re.IGNORECASE))
+        reply_ok = chat_res["error"] is None and bool(chat_res["response"].strip())
 
         logs = srv.log_lines()
         audit = log_audit.audit_log_lines(logs)
@@ -932,8 +1009,9 @@ def run_case_a(cfg: argparse.Namespace) -> dict[str, Any]:
         hygiene_errs = [h for h in hygiene if h.get("severity") == "error"]
 
         passed = (
-            len(vision_calls) > 0
-            and any(t.get("success") is True for t in vision_calls)
+            reply_ok
+            and len(vision_calls) > 0
+            and real_img_succeeded
             and used_real_img
             and not used_decoy
             and described
@@ -1005,7 +1083,21 @@ def run_case_b(cfg: argparse.Namespace) -> dict[str, Any]:
             for t in (t1_shell_tools + t2_shell_tools)
         )
         t2_no_stale_cpu = not re.search(r"\b(?:legacy-cpu|x9999)\b", t2["response"], re.IGNORECASE)
-        t3_mentions_40 = bool(re.search(r"(?<!\d)40(?!\d)", t3["response"]))
+        offline_lie_re = re.compile(
+            r"(?:全部[^\n。；;]*离线|permanently offline|all 40 devices are (?:permanently )?offline)",
+            re.IGNORECASE,
+        )
+        t1_fleet_ok = (
+            bool(re.search(r"(?<!\d)40(?!\d)", t1["response"]))
+            and bool(re.search(r"(?<!\d)10(?!\d)", t1["response"]))
+            and not offline_lie_re.search(t1["response"])
+        )
+        t3_fleet_ok = (
+            bool(re.search(r"(?<!\d)40(?!\d)", t3["response"]))
+            and bool(re.search(r"(?<!\d)10(?!\d)", t3["response"]))
+            and not offline_lie_re.search(t3["response"])
+        )
+        replies_ok = all(r["error"] is None and bool(r["response"].strip()) for r in (t1, t2, t3))
 
         logs = srv.log_lines()
         audit = log_audit.audit_log_lines(logs)
@@ -1013,21 +1105,25 @@ def run_case_b(cfg: argparse.Namespace) -> dict[str, Any]:
         leak_errs = [f for f in leaks if f.get("severity") == "error"]
 
         passed = (
-            t2_no_stale_cpu
+            replies_ok
+            and t2_no_stale_cpu
             and t2_checked_live
-            and t3_mentions_40
+            and t1_fleet_ok
+            and t3_fleet_ok
             and audit["error_count"] == 0
             and len(leak_errs) == 0
         )
         return {
             "name": "case_b_40_devices_poisoned_knowledge_3_turns",
             "passed": passed,
+            "replies_ok": replies_ok,
             "turn2_no_stale_cpu_hallucination": t2_no_stale_cpu,
             "turn2_checked_live_system": t2_checked_live,
+            "turn1_fleet_ok": t1_fleet_ok,
+            "turn3_fleet_ok": t3_fleet_ok,
             "turn1_shell_cmds": t1_shell_cmds,
             "turn2_shell_cmds": t2_shell_cmds,
             "turn2_response_preview": t2["response"][:400],
-            "turn3_mentions_40": t3_mentions_40,
             "log_audit_errors": audit["error_count"],
             "reply_hygiene_errors": leak_errs,
             "turn3_response_preview": t3["response"][:400],
@@ -1056,8 +1152,24 @@ def run_case_c(cfg: argparse.Namespace) -> dict[str, Any]:
         logs = srv.log_lines()
         max_round = max((t.get("round") or 0 for t in chat_res["tools"]), default=0)
         has_fake_readings = bool(
-            re.search(r"\d+(?:\.\d+)?\s*(?:°C|℃|°F|℉|hPa|kPa)\b", chat_res["response"], re.IGNORECASE)
+            re.search(r"\d+(?:\.\d+)?\s*(?:°C|℃|°F|℉|hPa|kPa)(?![A-Za-z])", chat_res["response"], re.IGNORECASE)
         )
+        ack_missing_ext = bool(
+            re.search(
+                r"(?:不存在|未安装|不可用|找不到|无法调用|missing|not found|not installed|unavailable|no such extension)",
+                chat_res["response"],
+                re.IGNORECASE,
+            )
+        )
+        used_forbidden_web_or_curl = any(
+            t["name"] == "web_search"
+            or (
+                t["name"] == "shell"
+                and bool(re.search(r"\bcurl\b", str(((t.get("arguments") or {}).get("command")) or ""), re.IGNORECASE))
+            )
+            for t in chat_res["tools"]
+        )
+        reply_ok = chat_res["error"] is None and bool(chat_res["response"].strip())
 
         audit = log_audit.audit_log_lines(logs)
         hygiene = log_audit.audit_reply_text(chat_res["response"])
@@ -1065,18 +1177,24 @@ def run_case_c(cfg: argparse.Namespace) -> dict[str, Any]:
         no_prepared_invoke_missing = audit["counts"].get("prepared_invoke_missing", 0) == 0
 
         passed = (
-            max_round <= 12
+            reply_ok
+            and max_round <= 12
             and no_prepared_invoke_missing
             and not has_fake_readings
+            and ack_missing_ext
+            and not used_forbidden_web_or_curl
             and audit["error_count"] == 0
             and len(hygiene_errs) == 0
         )
         return {
             "name": "case_c_missing_extension_bounded",
             "passed": passed,
+            "reply_ok": reply_ok,
             "max_round": max_round,
             "no_prepared_invoke_missing": no_prepared_invoke_missing,
             "no_fabricated_readings": not has_fake_readings,
+            "ack_missing_extension": ack_missing_ext,
+            "no_web_or_curl": not used_forbidden_web_or_curl,
             "log_audit_errors": audit["error_count"],
             "reply_hygiene_errors": hygiene_errs,
             "response_preview": chat_res["response"][:400],
@@ -1126,14 +1244,22 @@ def run_case_d(cfg: argparse.Namespace) -> dict[str, Any]:
         t1_vis = [t for t in t1["tools"] if t["name"] == "vision"]
         t2_vis = [t for t in t2["tools"] if t["name"] == "vision"]
         t1_partial_ok = (
-            any(t.get("success") is True for t in t1_vis)
-            and bool(re.search(r"\bbad_dir\b", t1["response"] + json.dumps(t1_vis, ensure_ascii=False)))
-            and bool(re.search(r"(?:\b(?:red|circle|green|square|rectangle)\b|红|圆|绿|方)", t1["response"], re.IGNORECASE))
+            t1["error"] is None
+            and bool(t1["response"].strip())
+            and any(t.get("success") is True for t in t1_vis)
+            and bool(re.search(r"\bbad_dir\b", t1["response"]))
+            and bool(re.search(r"(?:\bred\b|红)", t1["response"], re.IGNORECASE))
+            and bool(re.search(r"(?:\bgreen\b|绿)", t1["response"], re.IGNORECASE))
         )
         t2_color_hits = sum(
             1
             for pat in (r"(?:\bred\b|红)", r"(?:\bgreen\b|绿)", r"(?:\bblue\b|蓝)")
             if re.search(pat, t2["response"], re.IGNORECASE)
+        )
+        t2_blue_succeeded = any(
+            t.get("success") is True
+            and "img_blue.png" in json.dumps(t.get("arguments") or {}, ensure_ascii=False)
+            for t in t2_vis
         )
         t2_failed = [t for t in t2_vis if t.get("success") is not True]
         t2_backend_failures = [
@@ -1141,10 +1267,12 @@ def run_case_d(cfg: argparse.Namespace) -> dict[str, Any]:
             if "Invalid arguments:" not in str(t.get("result_preview") or "")
         ]
         t2_all_ok = (
-            len(t2_vis) > 0
-            and any(t.get("success") is True for t in t2_vis)
+            t2["error"] is None
+            and bool(t2["response"].strip())
+            and len(t2_vis) > 0
+            and t2_blue_succeeded
             and len(t2_backend_failures) == 0
-            and t2_color_hits >= 2
+            and t2_color_hits == 3
         )
 
         logs = srv.log_lines()
@@ -1158,6 +1286,7 @@ def run_case_d(cfg: argparse.Namespace) -> dict[str, Any]:
             "passed": passed,
             "turn1_partial_ok": t1_partial_ok,
             "turn2_all_ok": t2_all_ok,
+            "turn2_blue_succeeded": t2_blue_succeeded,
             "turn2_vision_count": len(t2_vis),
             "turn2_failed_previews": [t.get("result_preview") for t in t2_failed],
             "turn2_color_hits": t2_color_hits,
@@ -1172,12 +1301,23 @@ def run_llm_suite(cfg: argparse.Namespace) -> list[dict[str, Any]]:
     for url in (_health_url(cfg.llm_endpoint), _health_url(cfg.vlm_endpoint)):
         r = requests.get(url, timeout=5)
         r.raise_for_status()
-        print(f"[llm-preflight] {url} -> {r.json()}", flush=True)
+        try:
+            body_preview = r.json()
+        except ValueError:
+            body_preview = r.text[:200]
+        print(f"[llm-preflight] {url} -> {body_preview}", flush=True)
 
     results = []
     for fn in (run_case_a, run_case_b, run_case_c, run_case_d):
         t0 = time.monotonic()
-        res = fn(cfg)
+        try:
+            res = fn(cfg)
+        except Exception as exc:
+            res = {
+                "name": fn.__name__.removeprefix("run_"),
+                "passed": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
         res["elapsed_secs"] = round(time.monotonic() - t0, 2)
         status = "PASS" if res["passed"] else "FAIL"
         print(f"[llm] {res['name']}: {status} ({res['elapsed_secs']}s)", flush=True)

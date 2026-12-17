@@ -171,8 +171,9 @@ class TestServer:
         startup_timeout: float = 30.0,
         case_id: Optional[str] = None,
         mqtt_port: Optional[int | str] = None,
+        dir_prefix: str = "neomind-eval-",
     ) -> "TestServer":
-        self.tmpdir = tempfile.TemporaryDirectory(prefix="neomind-eval-")
+        self.tmpdir = tempfile.TemporaryDirectory(prefix=dir_prefix)
         tmpdir_path = Path(self.tmpdir.name)
         data_dir = tmpdir_path / "data"
 
@@ -468,7 +469,8 @@ class TestServer:
 
     def chat(self, session_id: str, message: str, timeout: float | None = None,
              images: list[str] | None = None,
-             references: list[dict] | None = None) -> dict:
+             references: list[dict] | None = None,
+             cancel_after_secs: float | None = None) -> dict:
         # timeout: env-tunable (EVAL_CHAT_TIMEOUT, default 1400). Raised 900→1400
         # (2026-08-14) because the chat path's own turn bound is
         # max_stream_duration=1200s — a 900s outer bound killed turns the agent
@@ -522,6 +524,7 @@ class TestServer:
             history_fetch=lambda sid: self.get_history(sid),
             images=images,
             references=references,
+            cancel_after_secs=cancel_after_secs,
         )
         while _is_transient_stall(result) and retry_count < len(backoffs):
             retry_count += 1
@@ -574,6 +577,8 @@ def _is_transient_stall(result: dict) -> bool:
     before stalling; a transient rate-limit window or network blip produces
     zero events because the LLM HTTP call itself never returns.
     """
+    if result.get("cancelled"):
+        return False
     if not result.get("error"):
         return False
     err = result["error"]
@@ -610,6 +615,7 @@ def _ws_chat(
     history_fetch,
     images: list[str] | None = None,
     references: list[dict] | None = None,
+    cancel_after_secs: float | None = None,
 ) -> dict:
     """Synchronous wrapper around the async WS chat. Runs an event loop just
     for the duration of one chat call."""
@@ -625,6 +631,7 @@ def _ws_chat(
             history_fetch=history_fetch,
             images=images,
             references=references,
+            cancel_after_secs=cancel_after_secs,
         )
     )
 
@@ -695,6 +702,7 @@ async def _ws_chat_async(
     history_fetch,
     images: list[str] | None = None,
     references: list[dict] | None = None,
+    cancel_after_secs: float | None = None,
 ) -> dict:
     """Connect to /api/chat, send the message, drain events until terminal."""
     import websockets
@@ -712,6 +720,14 @@ async def _ws_chat_async(
     error_msg: str | None = None
     got_end = False  # terminal "end" event received (successful completion)
     server_msg_buffer: list[str] = []  # all raw event JSON, for forensic use
+    cancel_deadline: float | None = (
+        time.monotonic() + max(0.05, cancel_after_secs)
+        if cancel_after_secs is not None
+        else None
+    )
+    cancel_sent = False
+    cancel_ack = False
+    cancel_auto_wake_suppressed = None
 
     try:
         async with websockets.connect(
@@ -751,22 +767,6 @@ async def _ws_chat_async(
             await ws.send(payload)
 
             # Drain events until terminal.
-            # Inner gap timeout must exceed the server's Heartbeat interval
-            # (HEARTBEAT_INTERVAL_SECS = 30s in sessions.rs) so a thinking
-            # pause between tool rounds doesn't kill a long run. Outer
-            # `timeout` (900s) bounds total wall clock for very multi-tool
-            # runs. Inner gap raised to 240s (8x heartbeat) for thinking
-            # models on slow endpoints, then to 600s (2026-08-14): the chat
-            # path's own turn bound is max_stream_duration=1200s and long
-            # single tool executions (extension build/install, async agent
-            # exec waits) are legitimately silent >240s on local models —
-            # the stream_core heartbeat only fires between stream chunks,
-            # so a blocking tool phase emits nothing. 240s was killing
-            # turns the agent would have completed (~13% of 2.6B full-eval
-            # cases died with an empty-error gap timeout). 600s stays under
-            # the 900s outer deadline so a truly-hung attempt still
-            # terminates; the agent's own 1200s turn bound is the real
-            # completion mechanism.
             deadline = time.monotonic() + timeout
             inner_gap = 600.0
             max_repeat_failed = int(os.environ.get("EVAL_MAX_REPEAT_FAILED_CALLS", "0") or "0")
@@ -776,9 +776,19 @@ async def _ws_chat_async(
             thinking_char_count = 0
             while time.monotonic() < deadline:
                 remaining = max(0.0, deadline - time.monotonic())
+                recv_timeout = min(inner_gap, remaining)
+                if cancel_deadline is not None and not cancel_sent:
+                    recv_timeout = min(recv_timeout, max(0.05, cancel_deadline - time.monotonic()))
                 try:
-                    raw = await asyncio.wait_for(ws.recv(), timeout=min(inner_gap, remaining))
+                    raw = await asyncio.wait_for(ws.recv(), timeout=recv_timeout)
                 except asyncio.TimeoutError:
+                    if cancel_deadline is not None and not cancel_sent and time.monotonic() >= cancel_deadline:
+                        await ws.send(json.dumps({"message": "__CANCEL__", "sessionId": session_id}))
+                        cancel_sent = True
+                        deadline = min(deadline, time.monotonic() + 8.0)
+                        continue
+                    if cancel_sent:
+                        break
                     error_msg = f"WS recv gap timeout (no event for {inner_gap:.0f}s; total elapsed {time.monotonic() - t0:.0f}s)"
                     break
                 except websockets.ConnectionClosed as e:
@@ -803,7 +813,7 @@ async def _ws_chat_async(
                             f"early abort: thinking stream exceeded {max_thinking_chars} chars"
                         )
                         try:
-                            await ws.send(json.dumps({"type": "cancel"}))
+                            await ws.send(json.dumps({"message": "__CANCEL__", "sessionId": session_id}))
                         except Exception:
                             pass
                         break
@@ -835,7 +845,7 @@ async def _ws_chat_async(
                                     f"({repeat_failed_count}x): {sig[0]}"
                                 )
                                 try:
-                                    await ws.send(json.dumps({"type": "cancel"}))
+                                    await ws.send(json.dumps({"message": "__CANCEL__", "sessionId": session_id}))
                                 except Exception:
                                     pass
                                 break
@@ -848,6 +858,11 @@ async def _ws_chat_async(
                 elif etype == "end":
                     got_end = True
                     break
+                elif etype == "cancelled":
+                    if cancel_sent:
+                        cancel_ack = True
+                        cancel_auto_wake_suppressed = evt.get("autoWakeSuppressed")
+                        break
                 elif etype == "ContextUsage":
                     # Per-request measured context meter (context-fix round).
                     # Keep the LAST measurement per turn — the ring shows the
@@ -855,13 +870,17 @@ async def _ws_chat_async(
                     context_usage.append(evt.get("tokenUsage") or {})
                 elif etype in ("intermediate_end", "Intent", "Plan", "Progress",
                                "Warning", "Heartbeat", "system", "session_created",
-                               "session_switched", "history", "history_complete",
-                               "cancelled"):
+                               "session_switched", "history", "history_complete"):
                     # Informational / control — ignore for accumulation.
                     pass
                 else:
                     # Unknown event — already logged via server_msg_buffer.
                     pass
+
+                if cancel_deadline is not None and not cancel_sent and time.monotonic() >= cancel_deadline:
+                    await ws.send(json.dumps({"message": "__CANCEL__", "sessionId": session_id}))
+                    cancel_sent = True
+                    deadline = min(deadline, time.monotonic() + 8.0)
     except Exception as e:
         error_msg = f"WS chat failed: {e}"
 
@@ -870,7 +889,7 @@ async def _ws_chat_async(
     # error_msg — that left a None/empty error that surfaced upstream as
     # "turn failed (): " with no diagnosis (2026-08-14: 3 extension cases).
     # Distinguish it explicitly so the failure is diagnosable.
-    if error_msg is None and not got_end and time.monotonic() >= deadline:
+    if error_msg is None and not got_end and not cancel_sent and time.monotonic() >= deadline:
         error_msg = (
             f"chat deadline exceeded ({timeout:.0f}s) — the agent turn did not "
             f"complete within the outer bound (its own max_stream_duration is 1200s)"
@@ -899,7 +918,7 @@ async def _ws_chat_async(
     # Build tools_used (names) for parity with the old HTTP return shape.
     tools_used = [tc["name"] for tc in tool_calls_stream if tc.get("name")]
 
-    return {
+    out = {
         "response": final_response,
         "tools_used": tools_used,
         "processing_time_ms": elapsed_ms,
@@ -914,3 +933,8 @@ async def _ws_chat_async(
         "server_events": server_msg_buffer,
         "generation_complete": got_end,
     }
+    if cancel_after_secs is not None:
+        out["cancelled"] = cancel_sent
+        out["cancel_ack_received"] = cancel_ack
+        out["cancel_auto_wake_suppressed"] = cancel_auto_wake_suppressed
+    return out

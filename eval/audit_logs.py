@@ -3,6 +3,7 @@
 
 Usage:
     python3 eval/audit_logs.py [--json] [--fail-on-error] [--max-findings N] <log_path>...
+    python3 eval/audit_logs.py --local [--max-local-files 2] [--fail-on-error]
 """
 from __future__ import annotations
 
@@ -63,7 +64,18 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Read-only NeoMind log hygiene auditor",
     )
-    ap.add_argument("logs", nargs="+", help="Path(s) to neomind log file(s)")
+    ap.add_argument("logs", nargs="*", help="Path(s) to neomind log file(s)")
+    ap.add_argument(
+        "--local",
+        action="store_true",
+        help="Auto-discover local NeoMind desktop/CLI server log files",
+    )
+    ap.add_argument(
+        "--max-local-files",
+        type=int,
+        default=2,
+        help="Max local log files to inspect when --local is set (default 2)",
+    )
     ap.add_argument("--json", action="store_true", help="Emit JSON report")
     ap.add_argument(
         "--fail-on-error",
@@ -78,9 +90,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
+    log_paths: list[Path] = [Path(p) for p in args.logs]
+    if args.local:
+        discovered = log_audit.discover_local_log_files(max_files=args.max_local_files)
+        if not discovered and not log_paths:
+            print(
+                "No local NeoMind log files found in default locations "
+                "(set NEOMIND_DATA_DIR or pass explicit log paths).",
+                file=sys.stderr,
+            )
+            return 2
+        seen = {p.resolve() for p in log_paths if p.exists()}
+        for dp in discovered:
+            if dp.resolve() not in seen:
+                seen.add(dp.resolve())
+                log_paths.append(dp)
+
+    if not log_paths:
+        ap.error("provide at least one log path or pass --local")
+
     results: list[dict] = []
-    for raw_p in args.logs:
-        p = Path(raw_p)
+    for p in log_paths:
         if not p.is_file():
             print(f"error: log file not found: {p}", file=sys.stderr)
             return 2

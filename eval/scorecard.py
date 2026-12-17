@@ -33,7 +33,7 @@ import json
 import math
 import statistics
 import sys
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -55,19 +55,26 @@ def _percentile(vals: list[float], p: float) -> float | None:
     return s[idx]
 
 
-def _load_cases_by_key(run_dir: Path) -> dict[tuple[str, str], dict]:
+def _load_cases_by_key(
+    run_dir: Path,
+) -> tuple[dict[tuple[str, str, int], dict], dict[tuple[str, str], deque[dict]]]:
     cp = run_dir / "cases.jsonl"
-    out: dict[tuple[str, str], dict] = {}
+    by_round: dict[tuple[str, str, int], dict] = {}
+    by_key_fifo: dict[tuple[str, str], deque[dict]] = defaultdict(deque)
     if not cp.exists():
-        return out
+        return by_round, by_key_fifo
     for line in cp.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
         r = json.loads(line)
-        key = (str(r.get("case_id") or ""), str(r.get("lang") or ""))
-        out[key] = r
-    return out
+        cid = str(r.get("case_id") or "")
+        lang = str(r.get("lang") or "").lower()
+        rnd = r.get("round")
+        if rnd is not None:
+            by_round[(cid, lang, int(rnd))] = r
+        by_key_fifo[(cid, lang)].append(r)
+    return by_round, by_key_fifo
 
 
 def _mcnemar_exact_p(b: int, c: int) -> float:
@@ -148,7 +155,7 @@ def compute_scorecard(run_dir: Path) -> dict:
     sp = run_dir / "scores.jsonl"
     if not sp.exists():
         raise FileNotFoundError(f"scores.jsonl not found in {run_dir}")
-    records_by_key = _load_cases_by_key(run_dir)
+    cases_by_round, cases_fifo = _load_cases_by_key(run_dir)
     scores = [
         json.loads(line)
         for line in sp.read_text(encoding="utf-8").splitlines()
@@ -200,6 +207,7 @@ def compute_scorecard(run_dir: Path) -> dict:
     skill_loads_total = 0
     dup_skill_loads_total = 0
     irrelevant_skill_loads_cnt = 0
+    log_audit_checked = 0
     log_audit_errors = 0
     log_audit_warns = 0
     reply_hygiene_errors = 0
@@ -208,7 +216,10 @@ def compute_scorecard(run_dir: Path) -> dict:
         cid = str(sc.get("case_id") or "")
         lang = str(sc.get("lang") or "").lower()
         hard = sc.get("hard") or {}
-        rec = records_by_key.get((cid, lang))
+        rnd = sc.get("round")
+        rec = cases_by_round.get((cid, lang, int(rnd))) if rnd is not None else None
+        if rec is None and cases_fifo.get((cid, lang)):
+            rec = cases_fifo[(cid, lang)].popleft()
 
         # Correctness
         pv = hs.pass_for_case_product(hard)
@@ -297,8 +308,11 @@ def compute_scorecard(run_dir: Path) -> dict:
             guard_false_fire_cnt += len(gff)
             guard_false_fire_cases.append(f"{cid}[{lang}]:{','.join(gff)}")
 
-        la = sc.get("log_audit") or {}
-        if isinstance(la, dict):
+        la = sc.get("log_audit")
+        if not la and isinstance(rec, dict):
+            la = rec.get("log_audit")
+        if isinstance(la, dict) and la:
+            log_audit_checked += 1
             log_audit_errors += int(la.get("error_count") or 0)
             log_audit_warns += int(la.get("warn_count") or 0)
         if rec is not None:
@@ -418,6 +432,7 @@ def compute_scorecard(run_dir: Path) -> dict:
             "skill_loads_total": skill_loads_total,
             "duplicate_skill_loads": dup_skill_loads_total,
             "irrelevant_skill_loads": irrelevant_skill_loads_cnt,
+            "log_audit_checked": log_audit_checked,
             "log_audit_errors": log_audit_errors,
             "log_audit_warns": log_audit_warns,
             "reply_hygiene_errors": reply_hygiene_errors,

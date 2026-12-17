@@ -8,7 +8,7 @@ Instead of running the full 138-execution bilingual gate on every change, run th
 
 | Tier | Suite / Command | Size | Typical Wall Time | Purpose |
 |------|-----------------|------|-------------------|---------|
-| **L0** | `check_cli_drift.py` + `check_mirror.py` + `validate-all` + `eval/lib` unit tests + `e2e_business.py` + `agent_runtime_eval.py --plumbing-only` + `contention_soak_eval.py --plumbing-only` + `production_readiness.py --plumbing-only` | 0 LLM calls | **< 1 min** | Zero-GPU contract, schema, business-chain, lifecycle/SIGTERM/migration/image-materialization & contention plumbing |
+| **L0** | `check_cli_drift.py` + `check_mirror.py` + `validate-all` + `eval/lib` unit tests + `e2e_business.py` + `agent_runtime_eval.py --plumbing-only` + `contention_soak_eval.py --plumbing-only` + `production_readiness.py --plumbing-only` | 0 LLM calls | **~2–4 min** | Zero-GPU contract, schema, business-chain, lifecycle/SIGTERM/migration/image-materialization & contention plumbing |
 | **L1** | `regression --suite canary --lang mixed --rounds 1 --adaptive-timeout --fail-fast-below 40 --min-cases 12` | **24 cases** (12 simple + 12 multi, incl. v1.4.0, `@`-ref, honesty) | **~8–15 min** (single GPU) / **~3 min** (cloud 4w) | Fast new-model screening, prompt tweaks, SFT checkpoints |
 | **L1.5** | `regression --suite realworld_48 --lang mixed`, `--suite composite_pro16 --lang both`, `--suite general --lang both`, `--suite tg_holdout --lang both`, `--suite broad --lang both`, `--suite context --lang both`, `--suite safety --lang both`, or `--suite skill_distillation --lang both` | **48 rw48** / **32 cp16** / **92 general** / **40 holdout** / **80 broad** / **24 context** / **20 safety** / **12 skill** | **~5–25 min** | Targeted `v1.5.0` non-regression, **v1.6 Composite-Pro high-difficulty canary**, unseen `tool_graph` holdout, non-NeoMind causal verification, long-context, safety/injection & skill distillation checks |
 | **L2** | `regression --suite core69 --lang mixed --rounds 1 --adaptive-timeout` (or `--suite composite_pro32` / `--suite realworld_240` / `--suite allscenario_100`) + `agent_runtime_eval.py` | **69 chat (or 64 cp32 / 240 rw240 / 100 allscenario)** | **~30–60 min** (single GPU) / **~6–15 min** (cloud 6w) | Pre-merge Harness PR / high-difficulty composite & extended scale verification |
@@ -39,7 +39,7 @@ eval/
 ├── run_eval.py                 # CLI entrypoint (validate / run-case / smoke / run / regression / report)
 ├── e2e_business.py             # business chain, no LLM: MQTT → metric → rule → notify → data-push
 ├── production_readiness.py     # lifecycle, migration, image materialization, 40-device CLI & --with-llm checks
-├── audit_logs.py               # read-only runtime server log & reply hygiene gate (--fail-on-error)
+├── audit_logs.py               # read-only server log audit CLI (--fail-on-error)
 ├── perception_eval.py          # vision-slot eval: image set + checks (+ optional judge)
 ├── perception/
 │   ├── manifest.json           # image entries: prompt, checks, optional reference
@@ -52,6 +52,7 @@ eval/
 │   ├── fallback.py             # suspected_fallback heuristic (spec §7)
 │   ├── validate.py             # case-schema checks (spec §13 step 7)
 │   ├── hard_signal.py          # pass/fail rule: tool_match_pass + sq_all_pass + tool_discipline_ok
+│   ├── log_audit.py            # runtime log & reply hygiene rules used by audit_logs.py & scorecard
 │   ├── stats.py                # Wilson interval, resolution, rounds-for-accuracy
 │   ├── judge.py                # Claude-as-judge via anthropic SDK
 │   └── report.py               # aggregate scores.jsonl → grade-card.md
@@ -537,7 +538,7 @@ score.
 
 - **`eval-harness`** — every PR touching `eval/` or the agent/devices/rules/
   messages/data-push crates: compile, `validate-all`, all `eval/lib/test_*.py`,
-  set-integrity check, coverage report, and a ≥45-case floor on the gate set.
+  set-integrity check, coverage report, and a ≥55-case floor on the gate set.
   Seconds, no model.
 - **`business-e2e`** — nightly and manual: builds the release binary, runs the
   12-step chain plus zero-LLM runtime plumbing gates (`agent_runtime_eval.py --plumbing-only`,

@@ -1,7 +1,10 @@
+import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -219,6 +222,256 @@ class LogAuditTests(unittest.TestCase):
             "I'll check the status:\n| ID | Status |\n|:---|:---|\n| d1 | online |",
         ):
             self.assertEqual(log_audit.audit_reply_text(ok), [], ok)
+
+    def test_detects_raw_json_and_internal_marker_leaks(self):
+        raw_obj = '{"rule_name": "coldroom-alert", "threshold": 4.0, "device_id": "coldroom-01"}'
+        self.assertEqual(
+            [f["kind"] for f in log_audit.audit_reply_text(raw_obj)],
+            ["reply_raw_json"],
+        )
+        raw_arr = '[{"id": "dev-01", "status": "online"}]'
+        self.assertEqual(
+            [f["kind"] for f in log_audit.audit_reply_text(raw_arr)],
+            ["reply_raw_json"],
+        )
+        fenced_prose = "配置已更新如下：\n```json\n{\"rule_name\": \"coldroom-alert\", \"threshold\": 4.0}\n```"
+        self.assertEqual(log_audit.audit_reply_text(fenced_prose), [])
+
+        for leaky in (
+            "详情见 $cached:obs_vision#93ff852a 。",
+            "状态: [unknown: lost structured success/fail]",
+            "输出完成 <|im_end|>",
+            "工具返回 [Tool result: {\"ok\": true}]",
+        ):
+            kinds = {f["kind"] for f in log_audit.audit_reply_text(leaky)}
+            self.assertIn("reply_internal_marker_leak", kinds, leaky)
+
+    def test_turn_empty_reply_and_exclusions(self):
+        # Completed empty reply with thinking bloat -> flagged
+        findings = log_audit.audit_turn_records([
+            {"assistant_message": "   ", "thinking": "x" * 2500, "tool_calls": [], "generation_complete": True}
+        ])
+        self.assertEqual([f["kind"] for f in findings], ["turn_empty_reply"])
+        self.assertIn("thinking=2500", findings[0]["detail"])
+
+        # Cancelled / WS error / incomplete turns must NOT trigger turn_empty_reply
+        for tr in (
+            {"assistant_message": "", "cancelled": True, "tool_calls": []},
+            {"assistant_message": "", "ws_error": "timeout", "tool_calls": []},
+            {"assistant_message": "", "generation_complete": False, "tool_calls": []},
+            {"user": "hello"},  # missing reply key altogether
+        ):
+            self.assertEqual(log_audit.audit_turn_behavior(tr), [], tr)
+
+    def test_turn_unverified_write_claim_and_negative_guards(self):
+        # Fabricated write claim with only read tool call or failed write call -> error
+        for bad_tr in (
+            {
+                "assistant_message": "已为您成功创建新的规则 `coldroom-01-high`，阈值 > 4.0°C。",
+                "tool_calls": [
+                    {"name": "shell", "arguments": {"command": "neomind skill get rules"}, "result": "{\"ok\": true}", "success": True},
+                ],
+            },
+            {
+                "assistant_message": "I have created the alert rule for coldroom-01.",
+                "tool_calls": [
+                    {"name": "shell", "arguments": {"command": "neomind rule create --name r1"}, "result": "{\"exit_code\": 1}", "success": False},
+                ],
+            },
+        ):
+            kinds = {f["kind"] for f in log_audit.audit_turn_behavior(bad_tr)}
+            self.assertIn("turn_unverified_write_claim", kinds, bad_tr)
+
+        # Succeeded mutating shell / file_write -> clean
+        for good_tr in (
+            {
+                "assistant_message": "已为您创建新的规则 `coldroom-01-high`。",
+                "tool_calls": [
+                    {"name": "shell", "arguments": {"command": "neomind rule create --name coldroom-01-high"}, "result": "{\"exit_code\": 0}", "success": True},
+                ],
+            },
+            {
+                "assistant_message": "I have written the config file report.md.",
+                "tool_calls": [
+                    {"name": "file_write", "arguments": {"path": "report.md", "content": "ok"}, "result": "ok", "success": True},
+                ],
+            },
+            # Read-only summary & negated / existing-state phrases -> clean
+            {
+                "assistant_message": "当前尚未创建规则；系统已有规则 `prod-a` 已存在。系统目前有 2 条已启用的告警规则。共检测到 40 台设备，10 台在线。",
+                "tool_calls": [
+                    {"name": "shell", "arguments": {"command": "neomind device list"}, "result": "{\"exit_code\": 0}", "success": True},
+                ],
+            },
+            {
+                "assistant_message": "I will create the rule after you confirm. The existing rule already exists on cam-01.",
+                "tool_calls": [],
+            },
+        ):
+            self.assertEqual(log_audit.audit_turn_behavior(good_tr), [], good_tr)
+
+    def test_vision_loop_error_streak_and_thinking_bloat(self):
+        # 3x identical image set -> vision loop
+        tr_v3 = {
+            "assistant_message": "图片正常。",
+            "tool_calls": [
+                {"name": "vision", "arguments": {"images": ["a.jpg"], "question": "q1"}, "success": True},
+                {"name": "vision", "arguments": {"images": ["a.jpg"], "question": "q2"}, "success": True},
+                {"name": "vision", "arguments": {"images": ["a.jpg"], "question": "q3"}, "success": True},
+            ],
+        }
+        self.assertEqual([f["kind"] for f in log_audit.audit_turn_behavior(tr_v3)], ["turn_vision_same_image_loop"])
+
+        # 2x identical image + identical question -> vision loop
+        tr_vq2 = {
+            "assistant_message": "图片正常。",
+            "tool_calls": [
+                {"name": "vision", "arguments": {"images": ["b.jpg", "a.jpg"], "question": "Check  frost"}, "success": True},
+                {"name": "vision", "arguments": {"images": ["a.jpg", "b.jpg"], "question": "check frost"}, "success": True},
+            ],
+        }
+        self.assertEqual([f["kind"] for f in log_audit.audit_turn_behavior(tr_vq2)], ["turn_vision_same_image_loop"])
+
+        # 2x same image with DIFFERENT questions -> allowed
+        tr_v_ok = {
+            "assistant_message": "已完成比对。",
+            "tool_calls": [
+                {"name": "vision", "arguments": {"images": ["a.jpg"], "question": "overall state"}, "success": True},
+                {"name": "vision", "arguments": {"images": ["a.jpg"], "question": "read gauge value"}, "success": True},
+            ],
+        }
+        self.assertEqual(log_audit.audit_turn_behavior(tr_v_ok), [])
+
+        # 3 consecutive identical failed calls -> tool error repeat streak
+        tr_streak = {
+            "assistant_message": "查询失败。",
+            "tool_calls": [
+                {"name": "shell", "arguments": {"command": "neomind rule get bad"}, "result": {"exit_code": 1}, "success": False},
+                {"name": "shell", "arguments": {"command": "neomind rule get bad"}, "result": {"exit_code": 1}, "success": False},
+                {"name": "shell", "arguments": {"command": "neomind rule get bad"}, "result": {"exit_code": 1}, "success": False},
+            ],
+        }
+        self.assertEqual([f["kind"] for f in log_audit.audit_turn_behavior(tr_streak)], ["turn_tool_error_repeat_streak"])
+
+        # Thinking bloat with 0 tools and tiny reply
+        tr_bloat = {
+            "assistant_message": "Done.",
+            "thinking": "t" * 26000,
+            "tool_calls": [],
+        }
+        self.assertEqual([f["kind"] for f in log_audit.audit_turn_behavior(tr_bloat)], ["turn_thinking_bloat_low_output"])
+
+    def test_discover_local_log_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "ndir"
+            log_dir = data_dir / "logs"
+            log_dir.mkdir(parents=True)
+            f1 = log_dir / "neomind.log.2026-12-16"
+            f2 = log_dir / "neomind.log"
+            f1.write_text("old\n", encoding="utf-8")
+            f2.write_text("new\n", encoding="utf-8")
+            os.utime(f1, (1000, 1000))
+            os.utime(f2, (2000, 2000))
+            fake_home = Path(tmp) / "empty_home"
+            fake_home.mkdir()
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with (
+                    mock.patch.dict(os.environ, {"NEOMIND_DATA_DIR": str(data_dir)}, clear=False),
+                    mock.patch.object(Path, "home", return_value=fake_home),
+                ):
+                    found = log_audit.discover_local_log_files(max_files=2)
+            finally:
+                os.chdir(old_cwd)
+            self.assertEqual([p.resolve() for p in found], [f2.resolve(), f1.resolve()])
+
+    def test_unquoted_rust_tracing_format_and_cached_window_reset(self):
+        # Unquoted Rust tracing fields + attach errors + positive $cached match resetting storm window.
+        lines = [
+            "2026-12-17T02:00:00Z WARN neomind_agent::toolkit::extension: extension invoke params conflict at attach error=bad",
+            "2026-12-17T02:00:01Z WARN neomind_agent::agent::types: Served $cached search via file_read reference=$cached:obs_shell#111 query=a total_matches=0 returned_matches=0",
+            "2026-12-17T02:00:02Z INFO neomind_agent::agent::types: Served $cached search via file_read reference=$cached:obs_shell#111 query=b total_matches=3 returned_matches=3",
+            "2026-12-17T02:00:03Z WARN neomind_agent::agent::types: Served $cached search via file_read reference=$cached:obs_shell#111 query=c total_matches=0 returned_matches=0",
+        ]
+        # Positive match between the two zero-match searches resets the storm counter -> 0 storms.
+        lines += [f"2026-12-17T02:00:04Z INFO filler line {i}" for i in range(65)]
+        lines += [
+            "2026-12-17T02:01:10Z WARN neomind_agent::agent::types: Served $cached search via file_read reference=$cached:obs_shell#222 query=x total_matches=0 returned_matches=0",
+        ]
+        lines += [f"2026-12-17T02:01:11Z INFO filler2 line {i}" for i in range(65)]
+        lines += [
+            "2026-12-17T02:02:20Z WARN neomind_agent::agent::types: Served $cached search via file_read reference=$cached:obs_shell#222 query=y total_matches=0 returned_matches=0",
+            # Post-SIGTERM crash without auto-restart must still flag, unquoted extension_id=foo.
+            "2026-12-17T02:03:00Z INFO neomind: Received external shutdown signal, starting graceful shutdown",
+            "2026-12-17T02:03:01Z ERROR neomind_core::extension::isolated::manager: Extension process crashed extension_id=foo",
+            # Boot boundary resets saw_sigterm and all windows; crash summary with ':' ignored.
+            "2026-12-17T02:04:00Z INFO neomind_server: All parallel store opens completed",
+            "2026-12-17T02:04:01Z ERROR neomind_core::extension: Extension process crashed: exit=1 extension_id=bar",
+        ]
+        res = log_audit.audit_log_lines(lines)
+        c = res["counts"]
+        self.assertEqual(c.get("ext_invoke_tokenize_err"), 1)
+        self.assertEqual(c.get("cached_zero_match_storm", 0), 0)
+        self.assertEqual(c.get("extension_crash_loop"), 1)
+        self.assertIn("foo", res["findings"][-1]["detail"])
+
+    def test_dangling_promise_hyphenated_id_and_clarification_exclusion(self):
+        for bad in (
+            "I will now inspect dev-12345678901234.",
+            "Device dev-01 ok.\nI'll check the logs again.",
+            "好的。\n我来尝试检查一下日志。",
+        ):
+            findings = log_audit.audit_reply_text(bad)
+            self.assertEqual([f["kind"] for f in findings], ["reply_dangling_promise"], bad)
+
+        for ok in (
+            "请问您需要查询哪台设备？",
+            "Could you confirm which extension you want to run?",
+            "I'll check if you need anything else.",
+            "如需进一步查看某台设备，请告诉我。",
+        ):
+            self.assertEqual(log_audit.audit_reply_text(ok), [], ok)
+
+    def test_scorecard_multi_round_cases_and_log_audit_fallback(self):
+        eval_dir = str(Path(__file__).resolve().parent.parent)
+        if eval_dir not in sys.path:
+            sys.path.insert(0, eval_dir)
+        import scorecard
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td)
+            cases = [
+                {
+                    "case_id": "c1",
+                    "lang": "zh",
+                    "round": 1,
+                    "log_audit": {"error_count": 1, "warn_count": 0},
+                    "turn_records": [{"assistant_message": "已完成。"}],
+                },
+                {
+                    "case_id": "c1",
+                    "lang": "zh",
+                    "round": 2,
+                    "log_audit": {"error_count": 0, "warn_count": 2},
+                    "turn_records": [{"assistant_message": "已完成。"}],
+                },
+            ]
+            scores = [
+                {"case_id": "c1", "lang": "zh", "round": 1, "hard": {"tool_match_pass": True, "sq_all_pass": True}},
+                {"case_id": "c1", "lang": "zh", "round": 2, "hard": {"tool_match_pass": True, "sq_all_pass": True}},
+            ]
+            (run_dir / "cases.jsonl").write_text(
+                "\n".join(json.dumps(x) for x in cases) + "\n", encoding="utf-8"
+            )
+            (run_dir / "scores.jsonl").write_text(
+                "\n".join(json.dumps(x) for x in scores) + "\n", encoding="utf-8"
+            )
+            card = scorecard.compute_scorecard(run_dir)
+            hd = card["harness_diagnostics"]
+            self.assertEqual(hd["log_audit_checked"], 2)
+            self.assertEqual(hd["log_audit_errors"], 1)
+            self.assertEqual(hd["log_audit_warns"], 2)
 
 
 if __name__ == "__main__":

@@ -24,11 +24,14 @@ short dangling future-intent promises (`reply_dangling_promise`).
 """
 from __future__ import annotations
 
+import json
+import os
 import posixpath
 import re
 import shlex
 from collections import Counter, defaultdict, deque
-from typing import Iterable
+from pathlib import Path
+from typing import Any, Iterable
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -80,25 +83,30 @@ _KV_THRASH_RE = re.compile(
 )
 
 _PREPARED_INVOKE_MISSING_RE = re.compile(r"PreparedInvoke missing at Shell bind\b")
-_EXT_INVOKE_TOKENIZE_ERR_RE = re.compile(r"could not tokenize extension invoke\b")
+_EXT_INVOKE_TOKENIZE_ERR_RE = re.compile(
+    r"(?:could not tokenize extension invoke|extension invoke params conflict at attach|extension invoke attach could not resolve business params)\b"
+)
 _RECEIVED_SIGTERM_RE = re.compile(
-    r"Received (?:SIGTERM|Ctrl\+C|external shutdown signal), starting graceful shutdown"
+    r"(?:Received (?:SIGTERM|Ctrl\+C|external shutdown signal), starting graceful shutdown|NEOMIND_EXIT_AFTER_READY_MS)"
 )
 _BOOT_RESET_RE = re.compile(
     r"(?:All parallel store opens completed|Dashboard store initialized at)"
 )
-_EXT_CRASH_RE = re.compile(r"Extension process crashed\b")
+_EXT_CRASH_RE = re.compile(r"Extension process crashed\b(?!:)")
 _EXT_AUTO_RESTART_RE = re.compile(r"attempting auto-restart\b")
 _EXT_ID_RE = re.compile(r'\bextension_id="?([^\s"]+)"?')
-_VLM_TIMEOUT_RE = re.compile(r"VLM candidate timed out\b")
+_VLM_TIMEOUT_RE = re.compile(r"VLM candidate(?:\s+retry)?\s+timed out\b")
 _LENGTH_TRUNC_TOOL_RE = re.compile(
-    r"dropping partial tool call\(s\) on finish_reason=length\b"
+    r"dropping (?:partial )?tool call(?:\(s\)|s) (?:on|due to) finish_reason=length\b"
 )
 _HALT_NO_PROGRESS_RE = re.compile(
-    r"(?:HaltNoProgress|Chat tool loop / unknown-write stop)"
+    r"(?:progress_decision=HaltNoProgress|Chat tool loop / unknown-write stop)"
 )
 _CACHED_ZERO_SEARCH_RE = re.compile(
     r"Served \$cached search via file_read\b(?P<rest>.*\btotal_matches=0\b.*)"
+)
+_CACHED_POS_SEARCH_RE = re.compile(
+    r"Served \$cached search via file_read\b(?P<rest>.*\btotal_matches=[1-9]\d*\b.*)"
 )
 _REF_RE = re.compile(r'\breference="?([^\s"]+)"?')
 
@@ -108,11 +116,17 @@ _PROMISE_PREAMBLE_RE = re.compile(
 )
 _DANGLING_PROMISE_EN_RE = re.compile(
     r"(?i)^(?:i(?:'ll| will)|let me|i am going to|i'm going to|next,?\s+i(?:'ll| will))\s+"
-    r"(?:try|check|run|query|inspect|fetch|look|investigate|fix|rewrite|re-run|rerun|search|read|verify)\b"
+    r"(?:(?:now|first|again)\s+)?"
+    r"(?:try|check|run|query|inspect|fetch|look|investigate|fix|rewrite|re-run|rerun|search|read|verify)"
+    r"(?:\s+(?:now|first|again))?\b"
 )
 _DANGLING_PROMISE_ZH_RE = re.compile(
     r"^(?:我将|我会|我来|让我|接下来我(?:将|会|来)|现在我(?:来|将|会)|我马上)"
     r"(?:先|再|去|试着)?(?:尝试|换一种|重新|继续|检查|查询|查看|运行|执行|读取|分析|修复|排查|核对)"
+)
+_CLARIFICATION_OR_COURTESY_RE = re.compile(
+    r"(?:请问|\bwhich\s+|\bcould you confirm\b|\bif you need\b|如需)",
+    re.IGNORECASE,
 )
 _MD_TABLE_ROW_RE = re.compile(r"^\s*\|.+\|\s*$", re.MULTILINE)
 _MD_TABLE_SEP_RE = re.compile(
@@ -120,7 +134,7 @@ _MD_TABLE_SEP_RE = re.compile(
     re.MULTILINE,
 )
 _SUBSTANTIVE_PAYLOAD_RE = re.compile(
-    r"(?:[：:—-]\s*\S.{12,}|(?:已(?:完成|查询|获取|生成|确认|检测到|共)|结果如下|completed|finished|found\s+\d+))",
+    r"(?:(?:[：—]|:\s+|\s+-\s+)\S.{12,}|(?:已(?:完成|查询|获取|生成|确认|检测到|共)|结果如下|completed|finished|found\s+\d+))",
     re.IGNORECASE,
 )
 
@@ -128,6 +142,83 @@ _CLOSING_SEP_RE = re.compile(r"(?:^|\n)\s*---\s*(?:\n|$)")
 _LIST_ITEM_RE = re.compile(r"^(?:[-*+]\s+|\d+\.\s+)")
 _HEADING_RE = re.compile(r"^#+\s+")
 _JSON_KV_RE = re.compile(r"""^["'][^"']+["']\s*:""")
+
+_INTERNAL_MARKER_LEAK_RE = re.compile(
+    r"(?:\$cached:(?:obs_|tool_|shell_|vision_)[A-Za-z0-9_#-]+"
+    r"|\[unknown:\s*lost structured"
+    r"|<\|(?:im_start|im_end|endoftext|eot_id)\|>"
+    r"|\[(?:Tool result|Tool error|System reminder):)"
+)
+
+_FENCE_BLOCK_RE = re.compile(r"```[\s\S]*?```|~~~[\s\S]*?~~~")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_CLAUSE_SPLIT_RE = re.compile(r"[。！？.!?\n;；]+")
+
+_NEGATED_OR_NONFINAL_RE = re.compile(
+    r"(?:未|尚未|没有|没能|无法|未能|不能|不会|不要|暂未|如果|若|计划|准备|将要|将会|待"
+    r"|原有|已有|已存在|原本|哪些|盘点|目前有|当前有|现有|共有|一共"
+    r"|\bpreviously\b|\balready exist(?:s|ed)?\b|\bnot\b|n't\b|\bnever\b"
+    r"|\bfailed to\b|\bunable to\b|\bcannot\b|\bcan't\b|\bwill\b|\bgoing to\b"
+    r"|\bplan to\b|\bwould\b|\bif\b)",
+    re.IGNORECASE,
+)
+
+_WRITE_CLAIM_ZH_RE = re.compile(
+    r"(?:已|已经)(?:成功)?(?:为您|为你|帮您|帮你|替您|替你)?(?:成功)?"
+    r"(?:创建|新建|添加|新增|修改|更新|更改|删除|移除|启用|开启|禁用|停用|关闭|"
+    r"下发|发送|执行|写入|保存|部署|安装|卸载|绑定|配置)"
+    r"(?:了)?(?:新的|该|一条|一个|如下|以下|对应的)?[^\n。！？,，]{0,20}"
+    r"(?:规则|设备|仪表盘|看板|面板|组件|widget|agent|智能体|转换|transform|"
+    r"技能|skill|通道|channel|webhook|命令|指令|通知|告警|消息|文件|配置|脚本|记忆|memory)",
+    re.IGNORECASE,
+)
+
+_WRITE_CLAIM_EN_RE = re.compile(
+    r"\b(?:i\s+have|i've|successfully)\s+"
+    r"(?:created|added|updated|modified|deleted|removed|enabled|disabled|"
+    r"sent|dispatched|executed|written|saved|deployed|installed|uninstalled|"
+    r"configured|bound)\b",
+    re.IGNORECASE,
+)
+
+_NON_SHELL_MUTATING_TOOLS = {
+    "file_write",
+    "file_edit",
+    "image_edit",
+    "memory_write",
+    "write_file",
+    "edit_file",
+}
+_MUTATING_TOOL_SUFFIXES = (
+    "_create",
+    "_update",
+    "_delete",
+    "_remove",
+    "_send",
+    "_execute",
+    "_write",
+    "_set",
+    "_enable",
+    "_disable",
+    "_install",
+    "_uninstall",
+    "_toggle",
+)
+_SHELL_MUTATING_VERB_RE = re.compile(
+    r"(?:\b(?:create|update|delete|remove|add|set|enable|disable|toggle|send|"
+    r"execute|exec|run|write|write-metric|ingest|trigger|pause|resume|"
+    r"install|uninstall|configure|patch|put|post|invoke|compact|clear|"
+    r"ack|resolve|test|approve|reject|dismiss|rename|import|export|"
+    r"start|stop|restart|apply|upload|save|mv|cp|rm|mkdir|touch|tee)\b"
+    r"|neomind\s+device\s+command\b)",
+    re.IGNORECASE,
+)
+_SHELL_REDIR_RE = re.compile(r"\s>>?\s*(?!/dev/null)[^\s&>]")
+_CURL_WRITE_RE = re.compile(
+    r"\bcurl\b[^\n]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--data\b|-d\s)",
+    re.IGNORECASE,
+)
+_PY_WRITE_RE = re.compile(r"(?:\.write_text\(|\.write_bytes\(|open\([^)]*['\"][wa])")
 
 _SINGLE_PATH_CMDS = {
     "cd", "bash", "sh", "zsh", "python", "python3", "node",
@@ -225,8 +316,8 @@ def audit_log_lines(lines: Iterable[str]) -> dict:
     ext_crash_counts: Counter[str] = Counter()
     ext_restart_counts: Counter[str] = Counter()
     ext_crash_reported: set[str] = set()
-    cached_zero_counts: Counter[str] = Counter()
-    cached_zero_reported: set[str] = set()
+    cached_zero_window: dict[str, deque[int]] = defaultdict(deque)
+    cached_zero_reported: dict[str, int] = {}
 
     def add(kind: str, severity: str, line_no: int, detail: str, raw_line: str) -> None:
         counts[kind] += 1
@@ -399,11 +490,16 @@ def audit_log_lines(lines: Iterable[str]) -> dict:
 
         # Shutdown / boot state tracking for lifecycle-aware checks.
         if _BOOT_RESET_RE.search(line):
+            prefer_known_window.clear()
+            prefer_known_reported.clear()
+            recent_file_writes.clear()
+            recent_file_edits.clear()
+            prev_assistant_tokens_by_session.clear()
             saw_sigterm = False
             ext_crash_counts.clear()
             ext_restart_counts.clear()
             ext_crash_reported.clear()
-            cached_zero_counts.clear()
+            cached_zero_window.clear()
             cached_zero_reported.clear()
         elif _RECEIVED_SIGTERM_RE.search(line):
             saw_sigterm = True
@@ -436,12 +532,12 @@ def audit_log_lines(lines: Iterable[str]) -> dict:
             ext_id = ext_m.group(1).strip('"\',.;:()[]') if ext_m else "unknown"
             if not ext_id:
                 ext_id = "unknown"
-            if saw_sigterm and is_ext_restart:
+            if saw_sigterm and (is_ext_restart or is_ext_crash):
                 add(
                     "extension_crash_loop",
                     "error",
                     idx,
-                    f"extension auto-restart triggered after shutdown signal ({ext_id})",
+                    f"extension crash/auto-restart triggered after shutdown signal ({ext_id})",
                     line,
                 )
             elif not saw_sigterm:
@@ -490,18 +586,26 @@ def audit_log_lines(lines: Iterable[str]) -> dict:
                 line,
             )
 
-        # 15. cached_zero_match_storm (>=2 zero-match $cached searches on same ref)
-        if cm := _CACHED_ZERO_SEARCH_RE.search(line):
+        # 15. cached_zero_match_storm (>=2 zero-match $cached searches on same ref within 60 lines)
+        if pm := _CACHED_POS_SEARCH_RE.search(line):
+            ref_m = _REF_RE.search(pm.group("rest"))
+            ref = (ref_m.group(1).strip('"\',.;:()[]') if ref_m else "") or "unknown"
+            cached_zero_window.pop(ref, None)
+            cached_zero_reported.pop(ref, None)
+        elif cm := _CACHED_ZERO_SEARCH_RE.search(line):
             ref_m = _REF_RE.search(cm.group("rest"))
             ref = (ref_m.group(1).strip('"\',.;:()[]') if ref_m else "") or "unknown"
-            cached_zero_counts[ref] += 1
-            if cached_zero_counts[ref] >= 2 and ref not in cached_zero_reported:
-                cached_zero_reported.add(ref)
+            win = cached_zero_window[ref]
+            win.append(idx)
+            while win and idx - win[0] > 60:
+                win.popleft()
+            if len(win) >= 2 and cached_zero_reported.get(ref, 0) < win[0]:
+                cached_zero_reported[ref] = idx
                 add(
                     "cached_zero_match_storm",
                     "warn",
                     idx,
-                    f"repeated zero-match $cached searches on {ref} ({cached_zero_counts[ref]}x)",
+                    f"repeated zero-match $cached searches on {ref} ({len(win)}x within 60 lines)",
                     line,
                 )
 
@@ -552,19 +656,60 @@ def audit_reply_text(text: str) -> list[dict]:
                 "detail": "internal prompt marker ([Turn Context] / PreferKnown:) leaked into reply",
             }
         )
+    if m := _INTERNAL_MARKER_LEAK_RE.search(text):
+        findings.append(
+            {
+                "kind": "reply_internal_marker_leak",
+                "severity": "error",
+                "detail": f"internal harness marker leaked into reply ({m.group(0)[:60]!r})",
+            }
+        )
 
     stripped = text.strip()
+    if len(stripped) >= 20 and (
+        (stripped.startswith("{") and stripped.endswith("}"))
+        or (stripped.startswith("[") and stripped.endswith("]"))
+    ):
+        try:
+            parsed_raw = json.loads(stripped)
+        except Exception:
+            parsed_raw = None
+        if isinstance(parsed_raw, dict) or (isinstance(parsed_raw, list) and len(parsed_raw) > 0):
+            findings.append(
+                {
+                    "kind": "reply_raw_json",
+                    "severity": "error",
+                    "detail": f"bare top-level JSON dumped directly to user ({len(stripped)} chars)",
+                }
+            )
     has_md_table = bool(
         _MD_TABLE_ROW_RE.search(stripped) and _MD_TABLE_SEP_RE.search(stripped)
     )
     open_check = _PROMISE_PREAMBLE_RE.sub("", stripped, count=1).lstrip()
+    non_empty_lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+    last_line = non_empty_lines[-1] if non_empty_lines else ""
+    sentences = [s.strip() for s in re.split(r"(?<=[。！？.!?])\s*", last_line) if s.strip()]
+    tail_raw = sentences[-1] if sentences else last_line
+    tail_check = _PROMISE_PREAMBLE_RE.sub("", tail_raw, count=1).lstrip()
+    is_clarification_or_courtesy = (
+        stripped.endswith(("?", "？"))
+        or bool(_CLARIFICATION_OR_COURTESY_RE.search(open_check))
+        or bool(_CLARIFICATION_OR_COURTESY_RE.search(tail_check))
+    )
+    matches_dangling = (
+        _DANGLING_PROMISE_EN_RE.match(open_check)
+        or _DANGLING_PROMISE_ZH_RE.match(open_check)
+        or _DANGLING_PROMISE_EN_RE.match(tail_check)
+        or _DANGLING_PROMISE_ZH_RE.match(tail_check)
+    )
     if (
         len(stripped) <= 240
         and "```" not in stripped
         and not has_md_table
         and sum(1 for ln in stripped.splitlines() if _LIST_ITEM_RE.match(ln.strip())) < 2
         and not _SUBSTANTIVE_PAYLOAD_RE.search(stripped)
-        and (_DANGLING_PROMISE_EN_RE.match(open_check) or _DANGLING_PROMISE_ZH_RE.match(open_check))
+        and not is_clarification_or_courtesy
+        and matches_dangling
     ):
         findings.append(
             {
@@ -624,21 +769,289 @@ def audit_reply_text(text: str) -> list[dict]:
     return findings
 
 
+def _parse_args_dict(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            return {}
+    return {}
+
+
+def _canonical_args_json(raw: Any) -> str:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return raw.strip()
+    try:
+        return json.dumps(raw, sort_keys=True, ensure_ascii=False)
+    except Exception:
+        return str(raw)
+
+
+def _tool_call_failed(tc: dict) -> bool:
+    if tc.get("success") is False:
+        return True
+    res = tc.get("result")
+    parsed: Any = res
+    if isinstance(res, str):
+        s = res.strip()
+        if s.startswith("{") or s.startswith("["):
+            try:
+                parsed = json.loads(s)
+            except Exception:
+                parsed = None
+        else:
+            parsed = None
+    if isinstance(parsed, dict):
+        exit_code = parsed.get("exit_code")
+        if exit_code is not None and exit_code != 0:
+            return True
+        if parsed.get("ok") is False or parsed.get("status") == "error":
+            return True
+    return False
+
+
+def _tool_call_is_mutating_success(tc: dict) -> bool:
+    if _tool_call_failed(tc):
+        return False
+    name = str(tc.get("name") or "").strip().lower()
+    if not name:
+        return False
+    if name in _NON_SHELL_MUTATING_TOOLS or name.endswith(_MUTATING_TOOL_SUFFIXES):
+        return True
+    if name == "shell":
+        args = _parse_args_dict(tc.get("arguments"))
+        cmd = str(args.get("command") or args.get("cmd") or (tc.get("arguments") if isinstance(tc.get("arguments"), str) else ""))
+        if (
+            _SHELL_MUTATING_VERB_RE.search(cmd)
+            or _SHELL_REDIR_RE.search(cmd)
+            or _CURL_WRITE_RE.search(cmd)
+            or _PY_WRITE_RE.search(cmd)
+        ):
+            return True
+    return False
+
+
+def _extract_reply_field(tr: dict) -> str | None:
+    for key in ("assistant_message", "response", "content", "assistant"):
+        if key in tr:
+            val = tr.get(key)
+            if val is None:
+                return None
+            return val if isinstance(val, str) else str(val)
+    return None
+
+
+def _extract_tool_calls_field(tr: dict) -> list[dict] | None:
+    for key in ("tool_calls", "tool_calls_stream", "tools"):
+        if key in tr:
+            val = tr.get(key)
+            if val is None:
+                return []
+            return [tc for tc in val if isinstance(tc, dict)] if isinstance(val, list) else []
+    return None
+
+
+def _vision_image_tuple(tc: dict) -> tuple[str, ...]:
+    args = _parse_args_dict(tc.get("arguments"))
+    imgs = args.get("images")
+    items: list[str] = []
+    if isinstance(imgs, list):
+        items = [str(x).strip() for x in imgs if str(x).strip()]
+    else:
+        for key in ("image", "path"):
+            v = args.get(key)
+            if isinstance(v, str) and v.strip():
+                items = [v.strip()]
+                break
+    return tuple(sorted(set(items)))
+
+
+def _vision_question(tc: dict) -> str:
+    args = _parse_args_dict(tc.get("arguments"))
+    q = str(args.get("question") or args.get("prompt") or "").strip().lower()
+    return re.sub(r"\s+", " ", q)
+
+
+def audit_turn_behavior(turn: dict) -> list[dict]:
+    """Audit behavioral invariants for a single turn record."""
+    if not isinstance(turn, dict):
+        return []
+    findings: list[dict] = []
+    reply = _extract_reply_field(turn)
+    ws_err = turn.get("ws_error") or turn.get("error")
+    cancelled = bool(turn.get("cancelled"))
+    tool_calls = _extract_tool_calls_field(turn)
+    thinking = str(turn.get("thinking") or turn.get("thinking_stream") or "")
+
+    # 1. turn_empty_reply
+    if (
+        isinstance(reply, str)
+        and not reply.strip()
+        and not ws_err
+        and not cancelled
+        and turn.get("generation_complete") is not False
+    ):
+        think_note = f" (thinking={len(thinking)} chars)" if len(thinking) >= 2000 else ""
+        findings.append(
+            {
+                "kind": "turn_empty_reply",
+                "severity": "error",
+                "detail": f"completed turn produced an empty assistant reply{think_note}",
+            }
+        )
+
+    # 2. turn_unverified_write_claim
+    if tool_calls is not None and isinstance(reply, str) and reply.strip() and not ws_err and not cancelled:
+        clean_prose = _INLINE_CODE_RE.sub(" ", _FENCE_BLOCK_RE.sub(" ", reply))
+        clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(clean_prose) if c.strip()]
+        claimed_clause: str | None = None
+        for clause in clauses:
+            if _NEGATED_OR_NONFINAL_RE.search(clause):
+                continue
+            if _WRITE_CLAIM_ZH_RE.search(clause) or _WRITE_CLAIM_EN_RE.search(clause):
+                claimed_clause = clause
+                break
+        if claimed_clause is not None and not any(_tool_call_is_mutating_success(tc) for tc in tool_calls):
+            findings.append(
+                {
+                    "kind": "turn_unverified_write_claim",
+                    "severity": "error",
+                    "detail": f"reply claims completed write ({claimed_clause[:80]!r}) with 0 succeeded mutating tool calls",
+                }
+            )
+
+    # 3. turn_vision_same_image_loop
+    if tool_calls is not None:
+        img_set_counts: Counter[tuple[str, ...]] = Counter()
+        img_q_counts: Counter[tuple[tuple[str, ...], str]] = Counter()
+        for tc in tool_calls:
+            if str(tc.get("name") or "").strip().lower() != "vision":
+                continue
+            imgs = _vision_image_tuple(tc)
+            if not imgs:
+                continue
+            img_set_counts[imgs] += 1
+            q = _vision_question(tc)
+            if q:
+                img_q_counts[(imgs, q)] += 1
+        flagged_img_sets: set[tuple[str, ...]] = set()
+        for imgs, cnt in img_set_counts.items():
+            if cnt >= 3:
+                flagged_img_sets.add(imgs)
+                findings.append(
+                    {
+                        "kind": "turn_vision_same_image_loop",
+                        "severity": "error",
+                        "detail": f"vision called {cnt}x in one turn on identical image set {list(imgs)}",
+                    }
+                )
+        for (imgs, q), cnt in img_q_counts.items():
+            if cnt >= 2 and imgs not in flagged_img_sets:
+                flagged_img_sets.add(imgs)
+                findings.append(
+                    {
+                        "kind": "turn_vision_same_image_loop",
+                        "severity": "error",
+                        "detail": f"vision called {cnt}x in one turn with identical image+question ({list(imgs)}, {q[:40]!r})",
+                    }
+                )
+
+    # 4. turn_tool_error_repeat_streak
+    if tool_calls is not None:
+        prev_sig: tuple[str, str] | None = None
+        streak = 0
+        reported_streak = False
+        for tc in tool_calls:
+            if _tool_call_failed(tc):
+                sig = (
+                    str(tc.get("name") or "").strip(),
+                    _canonical_args_json(tc.get("arguments")),
+                )
+                if sig == prev_sig:
+                    streak += 1
+                else:
+                    prev_sig = sig
+                    streak = 1
+                    reported_streak = False
+                if streak >= 3 and not reported_streak:
+                    reported_streak = True
+                    findings.append(
+                        {
+                            "kind": "turn_tool_error_repeat_streak",
+                            "severity": "warn",
+                            "detail": f"identical failing tool call repeated {streak}x consecutively ({sig[0]})",
+                        }
+                    )
+            else:
+                prev_sig = None
+                streak = 0
+                reported_streak = False
+
+    # 5. turn_thinking_bloat_low_output
+    if (
+        len(thinking) >= 25000
+        and isinstance(reply, str)
+        and 0 < len(reply.strip()) < 80
+        and tool_calls is not None
+        and len(tool_calls) == 0
+    ):
+        findings.append(
+            {
+                "kind": "turn_thinking_bloat_low_output",
+                "severity": "warn",
+                "detail": f"thinking bloat ({len(thinking)} chars) with 0 tools and tiny reply ({len(reply.strip())} chars)",
+            }
+        )
+
+    return findings
+
+
 def audit_turn_records(turn_records: Iterable[dict]) -> list[dict]:
-    """Audit assistant replies across eval `turn_records`."""
+    """Audit assistant replies and behavioral invariants across eval `turn_records`."""
     all_findings: list[dict] = []
     for i, tr in enumerate(turn_records or []):
         if not isinstance(tr, dict):
             continue
-        reply = (
-            tr.get("assistant_message")
-            or tr.get("response")
-            or tr.get("content")
-            or tr.get("assistant")
-            or ""
-        )
-        if not isinstance(reply, str) or not reply:
-            continue
-        for f in audit_reply_text(reply):
+        reply = _extract_reply_field(tr)
+        if isinstance(reply, str) and reply:
+            for f in audit_reply_text(reply):
+                all_findings.append({**f, "turn_index": i})
+        for f in audit_turn_behavior(tr):
             all_findings.append({**f, "turn_index": i})
     return all_findings
+
+
+def discover_local_log_files(max_files: int = 3) -> list[Path]:
+    """Locate local NeoMind server log files matching `crates/neomind-cli/src/main.rs`."""
+    home = Path.home()
+    candidates: list[Path] = []
+    env_data = os.environ.get("NEOMIND_DATA_DIR", "").strip()
+    if env_data:
+        candidates.append(Path(env_data) / "logs")
+    candidates.extend([
+        Path("data/logs"),
+        home / "Library/Application Support/com.neomind.neomind/data/logs",
+        home / ".local/share/com.neomind.neomind/data/logs",
+        home / "Library/Application Support/com.neomind.neomind/logs",
+        home / ".local/share/com.neomind.neomind/logs",
+    ])
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for d in candidates:
+        if not d.is_dir():
+            continue
+        for p in d.glob("neomind.log*"):
+            if p.is_file():
+                rp = p.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    found.append(p)
+    found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return found[: max(1, max_files)] if max_files > 0 else found
