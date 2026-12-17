@@ -193,6 +193,33 @@ pub fn validate_path_component(component: &str) -> Result<String> {
     Ok(component.to_string())
 }
 
+const IMG_B64_PREFIXES: &[&str] = &[
+    "/9j/",        // JPEG
+    "iVBORw0KGgo", // PNG
+    "R0lGOD",      // GIF
+    "UklGR",       // WebP (RIFF...)
+    "Qk",          // BMP  (magic "BM")
+    "SUk",         // TIFF little-endian (magic "II*\0")
+    "TU0",         // TIFF big-endian   (magic "MM\0*")
+];
+
+/// Cheap O(1) prefix/length heuristic to detect base64-encoded image strings
+/// without allocating or decoding the full payload.
+pub fn looks_like_base64_image(s: &str) -> bool {
+    if s.starts_with("data:image/") {
+        return s.contains(";base64,");
+    }
+    if s.len() < 100
+        || s.starts_with("/api/images/")
+        || s.starts_with("http://")
+        || s.starts_with("https://")
+    {
+        return false;
+    }
+    let trimmed = s.trim_start();
+    IMG_B64_PREFIXES.iter().any(|p| trimmed.starts_with(p))
+}
+
 /// Try to decode a string as base64-encoded image data.
 ///
 /// Handles data URLs (`data:image/png;base64,...`) and raw base64. Tolerates
@@ -203,35 +230,7 @@ pub fn try_decode_base64_image(s: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
     let raw_b64 = if s.starts_with("data:image/") {
         s.split(";base64,").nth(1)?
-    } else if s.len() > 100 {
-        // Cheap reject before allocating/decoding: real image base64 begins
-        // with a format magic prefix. Long non-image strings — JSON telemetry,
-        // error text — hit this path on every ingest and would otherwise pay a
-        // Vec alloc plus up to two full decode passes before detect_extension
-        // rejects them.
-        //
-        // The prefix list MUST stay in sync with detect_extension's accepted
-        // formats (JPEG/PNG/GIF/WebP/BMP/TIFF) — a missing format here silently
-        // drops it (the value is stored as raw base64 instead of a URL, so the
-        // frontend never renders it). Match against leading-whitespace-stripped
-        // input: the decode path below strips all whitespace anyway, and the
-        // magic prefix must lead regardless of a stray leading newline. (MIME-
-        // folded whitespace is internal, so the prefix still leads either way.)
-        const IMG_B64_PREFIXES: &[&str] = &[
-            "/9j/",        // JPEG
-            "iVBORw0KGgo", // PNG
-            "R0lGOD",      // GIF
-            "UklGR",       // WebP (RIFF...)
-            "Qk",          // BMP  (magic "BM")
-            "SUk",         // TIFF little-endian (magic "II*\0")
-            "TU0",         // TIFF big-endian   (magic "MM\0*")
-        ];
-        if !IMG_B64_PREFIXES
-            .iter()
-            .any(|p| s.trim_start().starts_with(p))
-        {
-            return None;
-        }
+    } else if looks_like_base64_image(s) {
         s
     } else {
         return None;

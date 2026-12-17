@@ -581,21 +581,61 @@ impl IsolatedExtensionManager {
 
                             tracing::warn!(extension_id = %ext_id, "Extension died, attempting auto-restart...");
 
-                            // Get the extension path from info cache
+                            // Acquire the per-extension loading lock BEFORE re-reading info_cache/extensions
+                            // so unload()/load()/try_lazy_restart() cannot race on the same extension ID.
+                            let loading_lock = {
+                                let mut locks = self.loading_locks.write().await;
+                                locks
+                                    .entry(ext_id.clone())
+                                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                                    .clone()
+                            };
+                            let _guard = loading_lock.lock().await;
+
+                            if self
+                                .shutting_down
+                                .load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                self.release_loading_lock_if_idle(&ext_id, &loading_lock)
+                                    .await;
+                                continue;
+                            }
+
+                            // Re-verify info_cache still contains the extension and it wasn't unloaded
                             let path = {
                                 let info = self.info_cache.read();
                                 info.get(&ext_id).map(|info| info.path.clone())
                             };
 
                             if let Some(path) = path {
-                                // Remove the dead extension first
-                                {
-                                    let mut extensions = self.extensions.write().await;
-                                    extensions.remove(&ext_id);
+                                let already_alive = {
+                                    let extensions = self.extensions.read().await;
+                                    extensions
+                                        .get(&ext_id)
+                                        .map(|ext| ext.is_alive())
+                                        .unwrap_or(false)
+                                };
+                                if already_alive {
+                                    tracing::debug!(
+                                        extension_id = %ext_id,
+                                        "Extension already alive after acquiring loading lock, skipping auto-restart"
+                                    );
+                                    continue;
                                 }
 
-                                // Reload the extension
-                                match self.load(&path).await {
+                                // Remove and stop any old dead/stale handle before spawning the new one
+                                let old_ext_opt = {
+                                    let mut extensions = self.extensions.write().await;
+                                    extensions.remove(&ext_id)
+                                };
+                                if let Some(old_ext) = old_ext_opt {
+                                    old_ext.mark_stopping();
+                                    let _ = old_ext.stop().await;
+                                }
+
+                                // Call load_internal directly while holding loading_lock (calling
+                                // self.load would self-deadlock on loading_lock).
+                                match self.load_internal(&path).await {
                                     Ok(_) => {
                                         // Warm-up health check: verify the restarted extension
                                         // can actually respond to IPC commands before declaring it ready.
@@ -659,6 +699,8 @@ impl IsolatedExtensionManager {
                                     }
                                     Err(e) => {
                                         tracing::error!(extension_id = %ext_id, error = %e, "Failed to restart extension after crash");
+                                        self.release_loading_lock_if_idle(&ext_id, &loading_lock)
+                                            .await;
                                         // Notify callback so storage can record the error
                                         if let Ok(guard) = self.on_crash_recovery_failed.read() {
                                             if let Some(ref callback) = *guard {
@@ -669,6 +711,8 @@ impl IsolatedExtensionManager {
                                 }
                             } else {
                                 tracing::error!(extension_id = %ext_id, "Cannot restart extension - path not found in cache");
+                                self.release_loading_lock_if_idle(&ext_id, &loading_lock)
+                                    .await;
                                 // Notify that this extension is dead with no path for recovery
                                 if let Ok(guard) = self.on_crash_recovery_failed.read() {
                                     if let Some(ref callback) = *guard {
@@ -811,8 +855,9 @@ impl IsolatedExtensionManager {
             // Now safe to spawn - we hold the lock and extension is not loaded
             let result = self.load_internal(path).await;
             if result.is_err() {
-                // Clean up loading lock on failure to prevent memory leak
-                self.loading_locks.write().await.remove(id);
+                // Clean up loading lock on failure only while still holding the guard
+                // and only if no concurrent waiter holds a reference to this mutex.
+                self.release_loading_lock_if_idle(id, &loading_lock).await;
             }
             return result;
         }
@@ -895,11 +940,21 @@ impl IsolatedExtensionManager {
             );
         }
 
-        // Store extension
-        self.extensions
-            .write()
-            .await
-            .insert(id.clone(), loaded.clone());
+        // Store extension (re-check shutting_down under the extensions write lock
+        // so mark_all_stopping()/stop_all() cannot miss a concurrent insert).
+        {
+            let mut exts = self.extensions.write().await;
+            if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                drop(exts);
+                self.event_dispatcher.unregister_extension(&id);
+                loaded.mark_stopping();
+                let _ = loaded.stop().await;
+                return Err(IsolatedExtensionError::IpcError(
+                    "Extension manager is shutting down".to_string(),
+                ));
+            }
+            exts.insert(id.clone(), loaded.clone());
+        }
 
         // Liveness probe: converts hung-but-alive processes into crashes the
         // death monitor below already knows how to handle.
@@ -1012,11 +1067,21 @@ impl IsolatedExtensionManager {
             );
         }
 
-        drop(_guard);
-        // Clean up loading lock for this extension to prevent memory leak
-        self.loading_locks.write().await.remove(id);
+        // Clean up loading lock while still holding `_guard`, and only if no
+        // concurrent waiter references this Mutex (prevents key-eviction races).
+        self.release_loading_lock_if_idle(id, &loading_lock).await;
 
         Ok(())
+    }
+
+    async fn release_loading_lock_if_idle(&self, id: &str, lock: &Arc<tokio::sync::Mutex<()>>) {
+        let mut locks = self.loading_locks.write().await;
+        if locks
+            .get(id)
+            .is_some_and(|l| Arc::ptr_eq(l, lock) && Arc::strong_count(l) == 2)
+        {
+            locks.remove(id);
+        }
     }
 
     async fn clone_extension(&self, id: &str) -> IsolatedResult<Arc<IsolatedExtension>> {
@@ -1059,52 +1124,8 @@ impl IsolatedExtensionManager {
     /// Uses the same per-extension loading_lock as `load()` to avoid racing
     /// with the death monitoring task.
     async fn try_lazy_restart(&self, id: &str) -> Option<std::sync::Arc<IsolatedExtension>> {
-        if self
-            .shutting_down
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return None;
-        }
-        // Check restart policy (cooldown + max attempts with 1h decay)
-        let should_restart = {
-            let info_cache = self.info_cache.read();
-            let config = &self.config.extension_config;
-            let now = chrono::Utc::now().timestamp();
-            info_cache
-                .get(id)
-                .map(|info| {
-                    let can_restart = config.restart_on_crash;
-                    let budget_count = match info.runtime.last_restart_at {
-                        Some(t) if now - t >= 3600 => 0,
-                        _ => info.runtime.restart_count,
-                    };
-                    let within_limit = budget_count < config.max_restart_attempts as u64;
-                    let past_cooldown = if let Some(last_restart) = info.runtime.last_restart_at {
-                        (now - last_restart) >= config.restart_cooldown_secs as i64
-                    } else {
-                        true
-                    };
-                    can_restart && within_limit && past_cooldown
-                })
-                .unwrap_or(false)
-        };
-
-        if !should_restart {
-            tracing::warn!(
-                extension_id = %id,
-                "Lazy restart skipped: policy limit reached or restart disabled"
-            );
-            return None;
-        }
-
-        let path = {
-            let info_cache = self.info_cache.read();
-            info_cache.get(id).map(|info| info.path.clone())
-        }?;
-
-        // Acquire the per-extension loading lock to avoid racing with death monitor.
-        // We hold `_guard` and call `load_internal(&path)` directly (which does NOT
-        // re-acquire `loading_locks`) to preserve mutual exclusion without self-deadlocking.
+        // Acquire the per-extension loading lock FIRST to serialize cleanly with
+        // unload(), death monitor, and concurrent lazy restarts.
         let loading_lock = {
             let mut locks = self.loading_locks.write().await;
             locks
@@ -1118,10 +1139,12 @@ impl IsolatedExtensionManager {
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire)
         {
+            self.release_loading_lock_if_idle(id, &loading_lock).await;
             return None;
         }
 
-        // Double-check: death monitor may have already restarted while we waited
+        // Double-check under the lock: death monitor or load() may have already
+        // restarted/loaded this extension while we waited on the lock.
         {
             let extensions = self.extensions.read().await;
             if let Some(ext) = extensions.get(id) {
@@ -1133,6 +1156,48 @@ impl IsolatedExtensionManager {
                     return Some(Arc::clone(ext));
                 }
             }
+        }
+
+        // Check restart policy and re-read path from info_cache UNDER the lock so
+        // an intervening unload() cannot leave a stale path that respawns the extension.
+        let (should_restart, path) = {
+            let info_cache = self.info_cache.read();
+            let config = &self.config.extension_config;
+            let now = chrono::Utc::now().timestamp();
+            match info_cache.get(id) {
+                Some(info) => {
+                    let can_restart = config.restart_on_crash;
+                    let budget_count = match info.runtime.last_restart_at {
+                        Some(t) if now - t >= 3600 => 0,
+                        _ => info.runtime.restart_count,
+                    };
+                    let within_limit = budget_count < config.max_restart_attempts as u64;
+                    let past_cooldown = if let Some(last_restart) = info.runtime.last_restart_at {
+                        (now - last_restart) >= config.restart_cooldown_secs as i64
+                    } else {
+                        true
+                    };
+                    (
+                        can_restart && within_limit && past_cooldown,
+                        Some(info.path.clone()),
+                    )
+                }
+                None => (false, None),
+            }
+        };
+
+        let Some(path) = path else {
+            self.release_loading_lock_if_idle(id, &loading_lock).await;
+            return None;
+        };
+
+        if !should_restart {
+            tracing::warn!(
+                extension_id = %id,
+                "Lazy restart skipped: policy limit reached or restart disabled"
+            );
+            self.release_loading_lock_if_idle(id, &loading_lock).await;
+            return None;
         }
 
         // Remove and stop the old process outside the map lock
@@ -1184,6 +1249,7 @@ impl IsolatedExtensionManager {
                     error = %e,
                     "Lazy restart failed"
                 );
+                self.release_loading_lock_if_idle(id, &loading_lock).await;
                 None
             }
         }
@@ -1471,5 +1537,53 @@ mod tests {
         );
         manager.mark_all_stopping().await;
         assert!(manager.try_lazy_restart("ext-stop").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_release_loading_lock_if_idle_respects_waiters() {
+        let manager = IsolatedExtensionManager::with_defaults();
+        let id = "ext-lock-cleanup";
+        let lock = {
+            let mut locks = manager.loading_locks.write().await;
+            locks
+                .entry(id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+
+        // Simulate a concurrent waiter holding an extra Arc clone to the mutex.
+        let waiter_clone = Arc::clone(&lock);
+        manager.release_loading_lock_if_idle(id, &lock).await;
+        assert!(
+            manager.loading_locks.read().await.contains_key(id),
+            "must keep loading_lock when another task still references it"
+        );
+
+        // Once the waiter drops its reference, strong_count == 2 (map + caller) and cleanup removes it.
+        drop(waiter_clone);
+        manager.release_loading_lock_if_idle(id, &lock).await;
+        assert!(
+            !manager.loading_locks.read().await.contains_key(id),
+            "must remove loading_lock once idle"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_try_lazy_restart_returns_none_after_unload() {
+        let manager = IsolatedExtensionManager::with_defaults();
+        let ext_id = "ext-unloaded";
+        manager.info_cache.write().insert(
+            ext_id.to_string(),
+            IsolatedExtensionInfo {
+                descriptor: crate::extension::system::ExtensionDescriptor::new(
+                    ExtensionMetadata::new(ext_id, "Unloaded", "1.0.0"),
+                ),
+                path: PathBuf::from("/nonexistent/ext.dylib"),
+                runtime: crate::extension::system::ExtensionRuntimeState::isolated(),
+            },
+        );
+        manager.unload(ext_id).await.unwrap();
+        assert!(manager.try_lazy_restart(ext_id).await.is_none());
+        assert!(!manager.loading_locks.read().await.contains_key(ext_id));
     }
 }

@@ -1018,7 +1018,7 @@ mod write;
 
 pub(crate) use aggregation::*;
 #[cfg(test)]
-use catalog::{CATALOG_READY_KEY, TIMESERIES_META_TABLE};
+use catalog::{CATALOG_READY_KEY, DEVICE_PREFIX_MIGRATED_KEY, TIMESERIES_META_TABLE};
 use catalog::{SERIES_CATALOG_TABLE, ensure_series_catalog_ready, mark_catalog_ready_new_db};
 pub use compression::*;
 pub(crate) use encoding::{decode_datapoint, encode_datapoint};

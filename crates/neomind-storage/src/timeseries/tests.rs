@@ -1052,9 +1052,25 @@ async fn test_timeseries_bucket_is_empty() {
 ///
 /// It has to key off the absence of a prefix, not membership in a list that a
 /// new source type cannot know to update.
+fn clear_device_prefix_migrated_sentinel(store: &TimeSeriesStore) {
+    for db in store.all_dbs() {
+        db.with_read(|db_guard| {
+            let write_txn = db_guard.begin_write()?;
+            {
+                let mut meta = write_txn.open_table(TIMESERIES_META_TABLE)?;
+                meta.remove(DEVICE_PREFIX_MIGRATED_KEY)?;
+            }
+            write_txn.commit()?;
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn test_migration_leaves_prefixed_sources_alone() {
     let store = TimeSeriesStore::memory().expect("memory store");
+    clear_device_prefix_migrated_sentinel(&store);
 
     store
         .write(
@@ -1100,6 +1116,7 @@ async fn test_migration_leaves_prefixed_sources_alone() {
 #[tokio::test]
 async fn test_migration_repairs_source_keys_it_mangled() {
     let store = TimeSeriesStore::memory().expect("memory store");
+    clear_device_prefix_migrated_sentinel(&store);
 
     store
         .write(
@@ -1138,6 +1155,7 @@ async fn test_migration_persists_sentinel_so_restarts_skip_full_scan() {
 
     // 1. Simulate a pre-migration legacy DB with a bare device ID.
     let store = TimeSeriesStore::open(&db_path).unwrap();
+    clear_device_prefix_migrated_sentinel(&store);
     store
         .write("sensor-legacy", "temp", DataPoint::new(1000, 22.5))
         .await
@@ -1170,6 +1188,16 @@ async fn test_migration_persists_sentinel_so_restarts_skip_full_scan() {
         reopened.migrate_device_prefix().unwrap(),
         0,
         "persisted sentinel must bypass full-table scan on subsequent boots"
+    );
+}
+
+#[tokio::test]
+async fn test_new_db_sets_migration_sentinel_and_skips_scan() {
+    let store = TimeSeriesStore::memory().expect("memory store");
+    assert_eq!(
+        store.migrate_device_prefix_with_status().unwrap(),
+        (0, true),
+        "brand-new DB must skip device prefix migration via persisted sentinel"
     );
 }
 

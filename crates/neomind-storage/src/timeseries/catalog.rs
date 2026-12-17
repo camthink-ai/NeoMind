@@ -16,13 +16,15 @@ pub(super) const TIMESERIES_META_TABLE: TableDefinition<&str, u64> =
 pub(super) const CATALOG_READY_KEY: &str = "catalog_v1_ready";
 pub(super) const DEVICE_PREFIX_MIGRATED_KEY: &str = "device_prefix_v1_migrated";
 
-/// Mark a newly created database/shard as having an up-to-date empty series catalog.
+/// Mark a newly created database/shard as having an up-to-date empty series catalog
+/// and already-migrated `"device:"` prefix keys.
 pub(super) fn mark_catalog_ready_new_db(db: &Database) -> Result<(), Error> {
     let write_txn = db.begin_write()?;
     {
         let _ = write_txn.open_table(SERIES_CATALOG_TABLE)?;
         let mut meta = write_txn.open_table(TIMESERIES_META_TABLE)?;
         meta.insert(CATALOG_READY_KEY, 1)?;
+        meta.insert(DEVICE_PREFIX_MIGRATED_KEY, 1)?;
     }
     write_txn.commit()?;
     Ok(())
@@ -103,14 +105,31 @@ impl TimeSeriesStore {
     ///
     /// Returns the number of migrated keys across legacy and sharded databases.
     pub fn migrate_device_prefix(&self) -> Result<u64, Error> {
-        let mut total_migrated = 0u64;
-        for db in self.all_dbs() {
-            total_migrated += self.migrate_device_prefix_on_db(&db)?;
-        }
-        Ok(total_migrated)
+        self.migrate_device_prefix_with_status().map(|(n, _)| n)
     }
 
-    fn migrate_device_prefix_on_db(&self, db: &super::shards::DbHandle) -> Result<u64, Error> {
+    /// Run one-time `"device:"` prefix migration and report `(migrated_count, all_skipped)`
+    /// where `all_skipped` is `true` when every database already carried the sentinel key
+    /// and skipped the table scan.
+    pub fn migrate_device_prefix_with_status(&self) -> Result<(u64, bool), Error> {
+        let dbs = self.all_dbs();
+        if dbs.is_empty() {
+            return Ok((0, false));
+        }
+        let mut total_migrated = 0u64;
+        let mut all_skipped = true;
+        for db in dbs {
+            let (migrated, skipped) = self.migrate_device_prefix_on_db(&db)?;
+            total_migrated += migrated;
+            all_skipped &= skipped;
+        }
+        Ok((total_migrated, all_skipped))
+    }
+
+    fn migrate_device_prefix_on_db(
+        &self,
+        db: &super::shards::DbHandle,
+    ) -> Result<(u64, bool), Error> {
         let already_migrated = db
             .with_read(|db_guard| {
                 let read_txn = db_guard.begin_read()?;
@@ -124,10 +143,10 @@ impl TimeSeriesStore {
             })?
             .unwrap_or(false);
         if already_migrated {
-            return Ok(0);
+            return Ok((0, true));
         }
 
-        let migrated = db
+        let (migrated, skipped) = db
             .with_read(|db_guard| {
                 let write_txn = db_guard.begin_write()?;
                 let migrated;
@@ -140,7 +159,7 @@ impl TimeSeriesStore {
                     };
                     if already {
                         drop(write_txn);
-                        return Ok(0);
+                        return Ok((0, true));
                     }
                     if !write_txn
                         .list_tables()?
@@ -150,7 +169,7 @@ impl TimeSeriesStore {
                         meta.insert(DEVICE_PREFIX_MIGRATED_KEY, 1)?;
                         drop(meta);
                         write_txn.commit()?;
-                        return Ok(0);
+                        return Ok((0, false));
                     }
                     let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
 
@@ -253,9 +272,9 @@ impl TimeSeriesStore {
                     meta.insert(DEVICE_PREFIX_MIGRATED_KEY, 1)?;
                 }
                 write_txn.commit()?;
-                Ok(migrated)
+                Ok((migrated, false))
             })?
-            .unwrap_or(0);
-        Ok(migrated)
+            .unwrap_or((0, false));
+        Ok((migrated, skipped))
     }
 }

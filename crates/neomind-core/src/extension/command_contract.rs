@@ -426,8 +426,6 @@ fn looks_like_base64_sample_string(s: &str) -> bool {
         || trimmed.starts_with("/9j/")
         || trimmed.starts_with("R0lGOD")
         || trimmed.starts_with("UklGR")
-        || lower == "<base64_data>"
-        || lower == "<base64>"
         || (trimmed.starts_with('<') && trimmed.ends_with('>') && lower.contains("base64"))
 }
 

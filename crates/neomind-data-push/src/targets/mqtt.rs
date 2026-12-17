@@ -64,9 +64,15 @@ enum MqttLoopEvent {
     Error(String),
 }
 
+/// Number of consecutive eventloop connection errors on a hostname broker
+/// before dropping the cached connection so the next delivery re-resolves DNS
+/// and re-runs SSRF validation cleanly.
+const MAX_HOSTNAME_CONSECUTIVE_ERRORS: u32 = 3;
+
 /// Active MQTT client + continuously driven background EventLoop task.
 /// Dropping `MqttConnection` cancels and aborts the background task cleanly.
 struct MqttConnection {
+    token: Arc<()>,
     client: rumqttc::AsyncClient,
     event_tx: broadcast::Sender<MqttLoopEvent>,
     shutdown_tx: watch::Sender<bool>,
@@ -125,39 +131,41 @@ impl MqttTarget {
                 ));
             }
             let normalized_broker = normalize_broker_host(&self.config.broker);
-            let connect_host = if normalized_broker.parse::<std::net::IpAddr>().is_ok() {
-                normalized_broker
-            } else {
-                let addrs: Vec<std::net::SocketAddr> =
-                    tokio::net::lookup_host((normalized_broker.as_str(), self.config.port))
-                        .await
-                        .map_err(|e| {
-                            anyhow!(
-                                "Failed to resolve MQTT broker '{}': {}",
-                                self.config.broker,
-                                e
-                            )
-                        })?
-                        .collect();
-                if addrs.is_empty() {
-                    return Err(anyhow!(
-                        "MQTT broker '{}' resolved to no addresses",
-                        self.config.broker
-                    ));
-                }
-                for addr in &addrs {
-                    if is_blocked_metadata_ip(addr.ip()) {
+            let (is_hostname, connect_host) =
+                if let Ok(ip) = normalized_broker.parse::<std::net::IpAddr>() {
+                    (false, format_connect_ip(ip))
+                } else {
+                    let addrs: Vec<std::net::SocketAddr> =
+                        tokio::net::lookup_host((normalized_broker.as_str(), self.config.port))
+                            .await
+                            .map_err(|e| {
+                                anyhow!(
+                                    "Failed to resolve MQTT broker '{}': {}",
+                                    self.config.broker,
+                                    e
+                                )
+                            })?
+                            .collect();
+                    if addrs.is_empty() {
                         return Err(anyhow!(
-                            "MQTT broker host '{}' resolves to blocked address {}",
-                            self.config.broker,
-                            addr.ip()
+                            "MQTT broker '{}' resolved to no addresses",
+                            self.config.broker
                         ));
                     }
-                }
-                // Pin connections to the validated resolved IP to close DNS rebinding
-                // (this plaintext TCP target has no TLS hostname/SNI verification).
-                addrs[0].ip().to_string()
-            };
+                    for addr in &addrs {
+                        if is_blocked_metadata_ip(addr.ip()) {
+                            return Err(anyhow!(
+                                "MQTT broker host '{}' resolves to blocked address {}",
+                                self.config.broker,
+                                addr.ip()
+                            ));
+                        }
+                    }
+                    // Pin connections to the first reachable validated IP (fixing IPv4-only
+                    // dual-stack brokers like localhost when ::1 refuses) to close DNS rebinding.
+                    let chosen = select_reachable_addr(&addrs).await;
+                    (true, format_connect_ip(chosen.ip()))
+                };
 
             let client_id = format!(
                 "{}-{}",
@@ -178,9 +186,13 @@ impl MqttTarget {
             let (event_tx, _) = broadcast::channel(64);
             let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
+            let conn_token = Arc::new(());
+            let conn_token_task = Arc::clone(&conn_token);
+            let conn_slot = Arc::clone(&self.conn);
             let tx_clone = event_tx.clone();
             let broker_label = format!("{}:{}", self.config.broker, self.config.port);
             let task = tokio::spawn(async move {
+                let mut consecutive_errors: u32 = 0;
                 loop {
                     tokio::select! {
                         biased;
@@ -191,17 +203,23 @@ impl MqttTarget {
                         }
                         res = eventloop.poll() => {
                             match res {
-                                Ok(rumqttc::Event::Incoming(rumqttc::Packet::PubAck(_))) => {
-                                    let _ = tx_clone.send(MqttLoopEvent::PubAck);
-                                }
-                                Ok(rumqttc::Event::Incoming(rumqttc::Packet::PubComp(_))) => {
-                                    let _ = tx_clone.send(MqttLoopEvent::PubComp);
+                                Ok(rumqttc::Event::Incoming(packet)) => {
+                                    consecutive_errors = 0;
+                                    match packet {
+                                        rumqttc::Packet::PubAck(_) => {
+                                            let _ = tx_clone.send(MqttLoopEvent::PubAck);
+                                        }
+                                        rumqttc::Packet::PubComp(_) => {
+                                            let _ = tx_clone.send(MqttLoopEvent::PubComp);
+                                        }
+                                        _ => {}
+                                    }
                                 }
                                 Ok(rumqttc::Event::Outgoing(rumqttc::Outgoing::Publish(_))) => {
                                     let _ = tx_clone.send(MqttLoopEvent::Published);
                                 }
                                 Ok(_) => {
-                                    // ConnAck, PingReq/PingResp, PubRec/PubRel, etc.
+                                    // PingReq/PubRec/PubRel/etc.
                                     // Background loop keeps driving these continuously.
                                 }
                                 Err(e) => {
@@ -212,6 +230,24 @@ impl MqttTarget {
                                         "MQTT push target eventloop error; backing off before reconnect"
                                     );
                                     let _ = tx_clone.send(MqttLoopEvent::Error(msg));
+                                    if is_hostname {
+                                        consecutive_errors = consecutive_errors.saturating_add(1);
+                                        if consecutive_errors >= MAX_HOSTNAME_CONSECUTIVE_ERRORS {
+                                            tracing::warn!(
+                                                broker = %broker_label,
+                                                consecutive_errors,
+                                                "Dropping cached hostname MQTT connection so next delivery re-resolves DNS"
+                                            );
+                                            let mut guard = conn_slot.lock().await;
+                                            if guard
+                                                .as_ref()
+                                                .is_some_and(|c| Arc::ptr_eq(&c.token, &conn_token_task))
+                                            {
+                                                *guard = None;
+                                            }
+                                            break;
+                                        }
+                                    }
                                     tokio::select! {
                                         _ = shutdown_rx.changed() => {
                                             if *shutdown_rx.borrow() {
@@ -228,6 +264,7 @@ impl MqttTarget {
             });
 
             *conn_guard = Some(MqttConnection {
+                token: conn_token,
                 client,
                 event_tx,
                 shutdown_tx,
@@ -338,20 +375,43 @@ impl PushDestination for MqttTarget {
     }
 }
 
+fn format_connect_ip(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
+async fn select_reachable_addr(addrs: &[std::net::SocketAddr]) -> std::net::SocketAddr {
+    if addrs.len() <= 1 {
+        return addrs[0];
+    }
+    for &addr in addrs {
+        if matches!(
+            tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
+                .await,
+            Ok(Ok(_))
+        ) {
+            return addr;
+        }
+    }
+    addrs[0]
+}
+
 fn normalize_broker_host(host: &str) -> String {
     let trimmed = host.trim();
-    let without_brackets = if trimmed.starts_with('[') {
-        trimmed
-            .trim_start_matches('[')
-            .split(']')
-            .next()
-            .unwrap_or(trimmed)
+    let without_brackets = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
     } else if trimmed.matches(':').count() == 1 {
         trimmed.split(':').next().unwrap_or(trimmed)
     } else {
         trimmed
     };
-    without_brackets.trim_end_matches('.').to_ascii_lowercase()
+    let without_zone = without_brackets
+        .split('%')
+        .next()
+        .unwrap_or(without_brackets);
+    without_zone.trim_end_matches('.').to_ascii_lowercase()
 }
 
 fn is_blocked_metadata_ip(ip: std::net::IpAddr) -> bool {
@@ -359,6 +419,8 @@ fn is_blocked_metadata_ip(ip: std::net::IpAddr) -> bool {
         std::net::IpAddr::V4(v4) => {
             v4.is_link_local()
                 || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.octets()[0] == 0
                 || v4.is_multicast()
                 || v4 == std::net::Ipv4Addr::new(100, 100, 100, 200)
         }
@@ -367,12 +429,47 @@ fn is_blocked_metadata_ip(ip: std::net::IpAddr) -> bool {
                 return is_blocked_metadata_ip(std::net::IpAddr::V4(v4));
             }
             let segs = v6.segments();
+            // NAT64 well-known prefix 64:ff9b::/96
+            if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
+                let v4 = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    segs[6] as u8,
+                    (segs[7] >> 8) as u8,
+                    segs[7] as u8,
+                );
+                return is_blocked_metadata_ip(std::net::IpAddr::V4(v4));
+            }
+            // Deprecated IPv4-compatible ::a.b.c.d (excluding :: and ::1)
+            if segs[0..6] == [0; 6] && (segs[6] != 0 || segs[7] > 1) {
+                let v4 = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    segs[6] as u8,
+                    (segs[7] >> 8) as u8,
+                    segs[7] as u8,
+                );
+                return is_blocked_metadata_ip(std::net::IpAddr::V4(v4));
+            }
             let is_unicast_link_local = (segs[0] & 0xffc0) == 0xfe80;
             let is_aws_metadata_v6 =
                 v6 == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
             v6.is_unspecified() || v6.is_multicast() || is_unicast_link_local || is_aws_metadata_v6
         }
     }
+}
+
+fn is_numeric_ipv4_segment(part: &str) -> bool {
+    if part.is_empty() {
+        return false;
+    }
+    if let Some(hex) = part.strip_prefix("0x") {
+        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    part.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_non_canonical_numeric_ipv4(normalized: &str) -> bool {
+    let parts: Vec<&str> = normalized.split('.').collect();
+    (1..=4).contains(&parts.len()) && parts.iter().all(|p| is_numeric_ipv4_segment(p))
 }
 
 fn is_cloud_metadata_host(host: &str) -> bool {
@@ -386,9 +483,10 @@ fn is_cloud_metadata_host(host: &str) -> bool {
     ) {
         return true;
     }
-    normalized
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(is_blocked_metadata_ip)
+    if let Ok(ip) = normalized.parse::<std::net::IpAddr>() {
+        return is_blocked_metadata_ip(ip);
+    }
+    is_non_canonical_numeric_ipv4(&normalized)
 }
 
 #[cfg(test)]
@@ -403,12 +501,26 @@ mod tests {
         assert!(is_cloud_metadata_host("[::ffff:169.254.169.254]"));
         assert!(is_cloud_metadata_host("[fd00:0ec2::254]:1883"));
         assert!(is_cloud_metadata_host("fe80::1"));
+        assert!(is_cloud_metadata_host("[fe80::1%eth0]:1883"));
+        assert!(is_cloud_metadata_host("fe80::1%en0"));
+        assert!(is_cloud_metadata_host("0.0.0.0"));
+        assert!(is_cloud_metadata_host("0.1.2.3"));
+        assert!(is_cloud_metadata_host("255.255.255.255"));
+        assert!(is_cloud_metadata_host("64:ff9b::169.254.169.254"));
+        assert!(is_cloud_metadata_host("64:ff9b::a9fe:a9fe"));
+        assert!(is_cloud_metadata_host("::169.254.169.254"));
+        assert!(is_cloud_metadata_host("2852039166"));
+        assert!(is_cloud_metadata_host("0xa9fea9fe"));
+        assert!(is_cloud_metadata_host("0251.0376.0251.0376"));
+        assert!(is_cloud_metadata_host("169.254.43518"));
         assert!(is_cloud_metadata_host("100.100.100.200"));
         assert!(is_cloud_metadata_host("metadata.google.internal."));
         assert!(is_cloud_metadata_host("metadata.goog."));
         assert!(!is_cloud_metadata_host("192.168.1.10"));
         assert!(!is_cloud_metadata_host("10.0.0.5"));
         assert!(!is_cloud_metadata_host("localhost"));
+        assert!(!is_cloud_metadata_host("::1"));
+        assert!(!is_cloud_metadata_host("mqtt1.example.com"));
 
         assert!(
             MqttTarget::from_config(&serde_json::json!({
@@ -418,5 +530,24 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn select_reachable_addr_falls_back_from_unlistening_to_listening() {
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+
+        let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open_addr = open.local_addr().unwrap();
+
+        let chosen = select_reachable_addr(&[closed_addr, open_addr]).await;
+        assert_eq!(chosen, open_addr);
+    }
+
+    #[test]
+    fn format_connect_ip_brackets_ipv6() {
+        assert_eq!(format_connect_ip("127.0.0.1".parse().unwrap()), "127.0.0.1");
+        assert_eq!(format_connect_ip("::1".parse().unwrap()), "[::1]");
     }
 }
