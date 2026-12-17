@@ -867,10 +867,15 @@ impl ServerState {
                 // Migrate legacy bare device_id keys to unified "device:" prefix format
                 // on a blocking pool thread so Tokio worker threads never stall.
                 let inner_for_migrate = inner.clone();
-                match tokio::task::spawn_blocking(move || inner_for_migrate.migrate_device_prefix())
-                    .await
+                match tokio::task::spawn_blocking(move || {
+                    inner_for_migrate.migrate_device_prefix_with_status()
+                })
+                .await
                 {
-                    Ok(Ok(count)) => {
+                    Ok(Ok((_, true))) => {
+                        tracing::info!("Time-series key migration skipped (already migrated)");
+                    }
+                    Ok(Ok((count, false))) => {
                         tracing::info!(
                             "Time-series key migration completed: {} keys migrated",
                             count

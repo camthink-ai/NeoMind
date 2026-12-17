@@ -867,10 +867,10 @@ pub enum DeviceCommand {
         #[arg(required = true)]
         id: String,
     },
-    /// (Alias for device get) Get device details and current metrics.
+    /// (Deprecated alias) Get latest telemetry metrics for a device.
     ///
-    /// Identical to `device get <ID>`. Use `device get` instead.
-    /// Kept for backward compatibility.
+    /// Returns latest metrics only (without commands). Prefer `device get <ID>`
+    /// for full device details. Kept for backward compatibility.
     #[command(hide = true)]
     Latest {
         /// Device ID.

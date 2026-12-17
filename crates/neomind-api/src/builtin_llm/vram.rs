@@ -85,14 +85,24 @@ fn run_command_with_timeout(
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
-                    let _ = child.wait();
+                    for _ in 0..10 {
+                        if !matches!(child.try_wait(), Ok(None)) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
                     return None;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
             Err(_) => {
                 let _ = child.kill();
-                let _ = child.wait();
+                for _ in 0..10 {
+                    if !matches!(child.try_wait(), Ok(None)) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
                 return None;
             }
         }
@@ -152,14 +162,19 @@ fn parse_gpu_memory_csv_with_visible(
             return None;
         }
         let mut indices: Vec<usize> = Vec::new();
+        let mut stopped_by_negative = false;
+        let mut saw_uuid_or_mig = false;
         for raw in vis_trim.split(',') {
             let tok = raw.trim();
             if let Ok(signed) = tok.parse::<i64>() {
                 if signed < 0 {
                     // Per NVIDIA CUDA spec, the first negative device index stops enumeration.
+                    stopped_by_negative = true;
                     break;
                 }
                 indices.push(signed as usize);
+            } else if tok.starts_with("GPU-") || tok.starts_with("MIG-") {
+                saw_uuid_or_mig = true;
             }
         }
         if !indices.is_empty() {
@@ -167,9 +182,11 @@ fn parse_gpu_memory_csv_with_visible(
                 .into_iter()
                 .filter_map(|idx| rows_parsed.get(idx).copied())
                 .collect()
-        } else {
+        } else if saw_uuid_or_mig && !stopped_by_negative {
             // UUID/MIG entries — cannot match by integer row index; pick best across visible rows.
             rows_parsed
+        } else {
+            return None;
         }
     } else {
         rows_parsed
@@ -718,6 +735,12 @@ mod tests {
 
         // Disabled GPUs:
         assert!(parse_gpu_memory_csv_with_visible(csv, Some("-1")).is_none());
+        assert!(parse_gpu_memory_csv_with_visible(csv, Some("-2")).is_none());
+        assert!(parse_gpu_memory_csv_with_visible(csv, Some("-1,0")).is_none());
         assert!(parse_gpu_memory_csv_with_visible(csv, Some("none")).is_none());
+
+        // UUID/MIG entries fall back cleanly to best across visible rows:
+        let uuid = parse_gpu_memory_csv_with_visible(csv, Some("GPU-abc")).expect("GPU UUID");
+        assert_eq!(uuid.free_bytes, 15_876 * MIB);
     }
 }

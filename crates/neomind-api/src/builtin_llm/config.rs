@@ -50,8 +50,8 @@ pub struct BuiltinConfig {
     /// Companion KV-quant override (`NEOMIND_BUILTIN_VLM_KV`); None = follow
     /// the shared `kv_quant`.
     pub vlm_kv_quant: Option<bool>,
-    /// Companion GPU-layer override (`NEOMIND_BUILTIN_VLM_NGL`); None =
-    /// follow the shared `ngl` (and thus the same VRAM auto-sizing).
+    /// Companion GPU-layer override (`NEOMIND_BUILTIN_VLM_NGL`); `None` =
+    /// auto-size independently.
     pub vlm_ngl: Option<u16>,
     /// Explicit companion auto must not inherit a main-model NGL pin.
     pub vlm_ngl_auto: bool,
@@ -332,27 +332,39 @@ pub(crate) static ENGINE_CHANGE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mute
 /// Temporary offload degradation must not freeze unrelated persisted knobs.
 pub(crate) struct WatchdogRecovery {
     pins: (Option<u16>, Option<u16>),
-    degraded: bool,
+    main_degraded: bool,
+    vlm_degraded: bool,
 }
 impl WatchdogRecovery {
     pub(crate) fn new(cfg: &BuiltinConfig) -> Self {
         Self {
             pins: (cfg.ngl, cfg.vlm_ngl),
-            degraded: false,
+            main_degraded: false,
+            vlm_degraded: false,
         }
     }
     pub(crate) fn degrade(&mut self) {
-        self.degraded = true;
+        self.main_degraded = true;
+    }
+    pub(crate) fn degrade_vlm(&mut self) {
+        self.vlm_degraded = true;
     }
     pub(crate) fn refresh(&mut self, mut cfg: BuiltinConfig) -> (BuiltinConfig, bool) {
         let pins = (cfg.ngl, cfg.vlm_ngl);
         let changed = pins != self.pins;
         if changed {
+            if pins.0 != self.pins.0 {
+                self.main_degraded = false;
+            }
+            if pins.1 != self.pins.1 {
+                self.vlm_degraded = false;
+            }
             self.pins = pins;
-            self.degraded = false;
         }
-        if self.degraded {
+        if self.main_degraded {
             cfg.ngl = None;
+        }
+        if self.vlm_degraded {
             cfg.vlm_ngl = None;
         }
         (cfg, changed)

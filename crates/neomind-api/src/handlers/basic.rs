@@ -144,10 +144,7 @@ pub async fn readiness_handler(State(state): State<ServerState>) -> Json<Readine
                     .and_then(|p| p.parse::<u16>().ok())
             });
             let alive = match port_opt {
-                Some(port) => {
-                    crate::builtin_llm::server::is_llama_server_alive_on_port(port)
-                        || crate::builtin_llm::server::health_check(port).await
-                }
+                Some(port) => crate::builtin_llm::server::health_check(port).await,
                 None => crate::builtin_llm::server::any_llama_server_alive(),
             };
             if !alive {

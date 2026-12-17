@@ -987,7 +987,8 @@ pub async fn run_with_shutdown(
                     // offload / CPU) — the systemd file is NOT modified, so a
                     // service restart still honors the operator's pin.
                     let mut pinned_failures: u32 = 0;
-                    let mut vlm_wedged_cycles: u32 = 0;
+                    let mut vlm_pinned_failures: u32 = 0;
+                    let mut vlm_wedged_since: Option<tokio::time::Instant> = None;
                     let mut vlm_backoff_until: Option<tokio::time::Instant> = None;
                     let mut recovery = crate::builtin_llm::config::WatchdogRecovery::new(&cfg);
                     loop {
@@ -1005,8 +1006,9 @@ pub async fn run_with_shutdown(
                         cfg = latest;
                         if pins_changed {
                             pinned_failures = 0;
+                            vlm_pinned_failures = 0;
                         }
-                        if !cfg.enabled || cfg.stopped {
+                        if cfg.stopped {
                             // `stopped` = deliberate API stop; the watchdog
                             // must not respawn what the user turned off.
                             continue;
@@ -1018,31 +1020,33 @@ pub async fn run_with_shutdown(
                             && crate::builtin_llm::handlers::installed_companion(&mdir).is_some()
                         {
                             if crate::builtin_llm::server::health_check(cfg.vlm_port).await {
-                                vlm_wedged_cycles = 0;
+                                vlm_wedged_since = None;
+                                vlm_pinned_failures = 0;
                             } else {
                                 let vlm_alive =
                                     crate::builtin_llm::server::is_llama_server_alive_on_port(
                                         cfg.vlm_port,
                                     );
                                 let should_respawn = if vlm_alive {
-                                    vlm_wedged_cycles += 1;
-                                    if vlm_wedged_cycles >= 10 {
+                                    let since = *vlm_wedged_since
+                                        .get_or_insert_with(tokio::time::Instant::now);
+                                    if since.elapsed() >= Duration::from_secs(300) {
                                         tracing::warn!(
                                             port = cfg.vlm_port,
-                                            "builtin llm watchdog: vision companion unresponsive for ~5min — killing and respawning"
+                                            "builtin llm watchdog: vision companion unresponsive for >=5min — killing and respawning"
                                         );
                                         crate::builtin_llm::server::stop_llama_server_on_port_and_wait(
                                             cfg.vlm_port,
                                             Duration::from_secs(5),
                                         )
                                         .await;
-                                        vlm_wedged_cycles = 0;
+                                        vlm_wedged_since = None;
                                         true
                                     } else {
                                         false
                                     }
                                 } else {
-                                    vlm_wedged_cycles = 0;
+                                    vlm_wedged_since = None;
                                     true
                                 };
                                 if should_respawn
@@ -1065,8 +1069,25 @@ pub async fn run_with_shutdown(
                                                 "builtin llm watchdog: vision companion revived"
                                             );
                                             vlm_backoff_until = None;
+                                            vlm_pinned_failures = 0;
                                         }
                                         Err(reason) => {
+                                            if cfg.vlm_ngl.is_some() {
+                                                vlm_pinned_failures =
+                                                    vlm_pinned_failures.saturating_add(1);
+                                                if vlm_pinned_failures >= 2 {
+                                                    tracing::error!(
+                                                        pinned_vlm_ngl = ?cfg.vlm_ngl,
+                                                        failures = vlm_pinned_failures,
+                                                        reason = ?reason,
+                                                        "builtin llm watchdog: pinned VLM NGL failed repeated starts — \
+                                                         clearing companion pin for respawns in THIS process"
+                                                    );
+                                                    recovery.degrade_vlm();
+                                                    cfg.vlm_ngl = None;
+                                                    vlm_pinned_failures = 0;
+                                                }
+                                            }
                                             tracing::warn!(
                                                 ?reason,
                                                 "builtin llm watchdog: vision companion respawn skipped/failed"
@@ -1080,7 +1101,12 @@ pub async fn run_with_shutdown(
                                 }
                             }
                         } else {
-                            vlm_wedged_cycles = 0;
+                            vlm_wedged_since = None;
+                        }
+
+                        if !cfg.enabled {
+                            // Main local LLM disabled (e.g. cloud LLM + local VLM companion).
+                            continue;
                         }
 
                         if crate::builtin_llm::server::health_check(cfg.port).await {
@@ -1151,23 +1177,21 @@ pub async fn run_with_shutdown(
                                 backoff = Duration::from_secs(30);
                             }
                             crate::builtin_llm::state::BootstrapOutcome::Failed(e) => {
-                                if cfg.ngl.is_some() || cfg.vlm_ngl.is_some() {
+                                if cfg.ngl.is_some() {
                                     pinned_failures = pinned_failures.saturating_add(1);
                                     if pinned_failures >= 2 {
                                         tracing::error!(
                                             pinned_ngl = ?cfg.ngl,
-                                            pinned_vlm_ngl = ?cfg.vlm_ngl,
                                             failures = pinned_failures,
                                             error = %e,
                                             "builtin llm watchdog: pinned NGL failed repeated starts — \
                                              clearing the pin for respawns in THIS process so the \
                                              auto-sizer can degrade; the systemd config is unchanged \
-                                             (remove NEOMIND_BUILTIN_MODEL_NGL/_VLM_NGL to fix it \
+                                             (remove NEOMIND_BUILTIN_MODEL_NGL to fix it \
                                              permanently)"
                                         );
                                         recovery.degrade();
                                         cfg.ngl = None;
-                                        cfg.vlm_ngl = None;
                                         pinned_failures = 0;
                                     }
                                 }
@@ -1599,14 +1623,19 @@ pub(crate) fn should_defer_background_summary(
 fn is_long_running_http_route(path: &str) -> bool {
     path == "/api/extensions/upload/file"
         || path == "/api/extensions/market/install"
+        || path == "/api/frontend-components/market/install"
         || path == "/api/builtin-llm/upload-model"
         || path == "/api/builtin-llm/import-local"
         || path == "/api/builtin-llm/restart"
+        || path == "/api/builtin-llm/runtime/revert"
+        || path == "/api/llm/generate"
         || path == "/api/settings/backup"
         || path == "/api/chat"
         || path.starts_with("/api/events/ws")
         || (path.starts_with("/api/extensions/")
             && (path.ends_with("/command") || path.ends_with("/stream")))
+        || (path.starts_with("/api/agents/")
+            && (path.ends_with("/execute") || path.ends_with("/invoke") || path.ends_with("/test")))
         || (path.starts_with("/api/sessions/")
             && (path.ends_with("/compact") || path.ends_with("/chat")))
 }

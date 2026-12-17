@@ -414,7 +414,7 @@ async fn maybe_materialize_image_value(
         neomind_devices::mdl::MetricValue::String(s) => s.clone(),
         _ => return metric_value,
     };
-    if neomind_devices::image_storage::try_decode_base64_image(&raw).is_none() {
+    if !neomind_devices::image_storage::looks_like_base64_image(&raw) {
         return metric_value;
     }
     let dev_for_log = device_id.clone();
@@ -441,7 +441,16 @@ async fn maybe_materialize_image_value(
             );
             metric_value
         }
-        Ok(None) | Err(_) => metric_value,
+        Ok(None) => metric_value,
+        Err(e) => {
+            tracing::warn!(
+                device_id = %dev_for_log,
+                metric = %met_for_log,
+                error = %e,
+                "Image externalization blocking task failed; keeping inline value"
+            );
+            metric_value
+        }
     }
 }
 

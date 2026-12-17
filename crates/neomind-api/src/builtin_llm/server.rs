@@ -243,8 +243,20 @@ async fn stop_llama_server_entries_and_wait(servers: Vec<LlamaServerProcess>, ti
             }
             _ => {
                 if let Some(pid) = s.pid {
+                    #[cfg(unix)]
+                    // SAFETY: `pid` came from our spawned `Child::id()` and we immediately
+                    // bound-wait on `s.child` below.
+                    unsafe {
+                        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                    }
+                    #[cfg(not(unix))]
                     kill_pid_force(pid);
                 }
+                let _ = tokio::time::timeout(timeout, async {
+                    let mut child = s.child.lock().await;
+                    let _ = child.wait().await;
+                })
+                .await;
             }
         }
     });

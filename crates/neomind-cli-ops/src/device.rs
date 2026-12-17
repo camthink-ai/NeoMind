@@ -817,8 +817,11 @@ fn is_priority_anomaly_device(d: &serde_json::Value) -> bool {
 fn device_last_seen_epoch_ms(d: &serde_json::Value) -> Option<i64> {
     let v = d.get("last_seen")?;
     if let Some(n) = v.as_i64() {
+        if n <= 0 {
+            return None;
+        }
         // Normalize seconds (< 1e12) vs milliseconds (>= 1e12).
-        return Some(if n.abs() < 1_000_000_000_000 {
+        return Some(if n < 1_000_000_000_000 {
             n.saturating_mul(1000)
         } else {
             n

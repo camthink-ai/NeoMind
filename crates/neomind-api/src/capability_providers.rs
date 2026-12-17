@@ -138,7 +138,7 @@ impl DeviceCapabilityProvider {
             MetricValue::String(value.to_string())
         };
         if let MetricValue::String(ref raw) = metric_value
-            && neomind_devices::image_storage::try_decode_base64_image(raw).is_some()
+            && neomind_devices::image_storage::looks_like_base64_image(raw)
         {
             let raw_owned = raw.clone();
             let dev_id = device_id.to_string();
@@ -165,7 +165,15 @@ impl DeviceCapabilityProvider {
                         "Failed to externalize capability base64 image metric; keeping inline value"
                     );
                 }
-                Ok(None) | Err(_) => {}
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        device_id = %device_id,
+                        metric = %metric,
+                        error = %e,
+                        "Capability image externalization blocking task failed; keeping inline value"
+                    );
+                }
             }
         }
 
@@ -333,6 +341,7 @@ impl DeviceCapabilityProvider {
             default_offline_timeout_secs: None,
             store_raw: None,
             builtin_version: None,
+            builtin_content_hash: None,
             ct_prov: None,
         };
 
@@ -2715,6 +2724,7 @@ mod tests {
                 default_offline_timeout_secs: None,
                 store_raw: None,
                 builtin_version: None,
+                builtin_content_hash: None,
                 ct_prov: None,
             })
             .await
