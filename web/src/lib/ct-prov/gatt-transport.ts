@@ -66,6 +66,8 @@ export class BleGattCtTransport implements ProvTransport {
     const responsePromise = new Promise<ProvResponse>((resolve, reject) => {
       this.pending.set(request.id, { resolve, reject })
     })
+    // Prevent an unhandled rejection if `close()` rejects `pending` while `writeC2d` is still awaited.
+    responsePromise.catch(() => {})
 
     const jsonText = encodeRequest({
       id: request.id,
@@ -79,6 +81,7 @@ export class BleGattCtTransport implements ProvTransport {
       jsonText,
     })
 
+    let timeoutId: ReturnType<typeof setTimeout> | undefined
     try {
       for (const frame of frames) {
         if (this.closed) break
@@ -87,13 +90,14 @@ export class BleGattCtTransport implements ProvTransport {
       return await Promise.race([
         responsePromise,
         new Promise<ProvResponse>((_, reject) => {
-          setTimeout(
+          timeoutId = setTimeout(
             () => reject(new Error(`CT-Prov request timed out after ${timeoutMs}ms`)),
             timeoutMs,
           )
         }),
       ])
     } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId)
       this.pending.delete(request.id)
     }
   }

@@ -59,10 +59,12 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
   const [phase, setPhase] = useState<Phase>('scan')
   const disconnectRef = useRef(ct.disconnect)
   disconnectRef.current = ct.disconnect
+  const selectGenRef = useRef(0)
 
   // Drop GATT / CT-Prov session on unmount (tab switch or dialog close).
   useEffect(() => {
     return () => {
+      selectGenRef.current += 1
       disconnectRef.current()
     }
   }, [])
@@ -71,6 +73,7 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
   // the tab stays mounted briefly while the dialog hides.
   useEffect(() => {
     if (dismissSignal > 0) {
+      selectGenRef.current += 1
       disconnectRef.current()
       setPhase('scan')
     }
@@ -82,14 +85,17 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
 
   const handleSelectDevice = useCallback(
     async (dev: CtScanDevice) => {
+      const gen = ++selectGenRef.current
       setPhase('connecting')
       const ok = await ct.selectBleDevice(dev)
+      if (selectGenRef.current !== gen) return
       setPhase(ok ? 'wizard' : 'failed')
     },
     [ct],
   )
 
   const reset = useCallback(() => {
+    selectGenRef.current += 1
     ct.disconnect()
     setPhase('scan')
   }, [ct])

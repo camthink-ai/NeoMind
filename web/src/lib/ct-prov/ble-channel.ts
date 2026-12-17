@@ -8,6 +8,7 @@ import {
   CT_PROV_D2C_UUID,
   CT_PROV_META_UUID,
   CT_PROV_SERVICE_UUID,
+  CT_PROV_SERVICE_UUID_LE,
   normalizeBleUuid,
 } from './constants'
 import {
@@ -94,10 +95,7 @@ function tryParseAdvFromServiceData(
     if (fields.length < 6) continue
     const adv = [
       0x02, 0x01, 0x06, 0x17, 0x21,
-      ...Array.from(
-        // CT_PROV_SERVICE_UUID_LE
-        [0x00, 0x01, 0x7e, 0x0b, 0x4c, 0x2a, 0x6d, 0x8f, 0x5b, 0x4b, 0x5b, 0x9d, 0x01, 0x00, 0x1e, 0x7b],
-      ),
+      ...Array.from(CT_PROV_SERVICE_UUID_LE),
       ...fields.slice(0, 6),
     ]
     const parsed = parseAdvertisingData(adv)
@@ -212,19 +210,57 @@ async function scanTauri(
     onDevices?.(sorted)
   }
 
+function encodeCompleteLocalNameAd(rawName: string | undefined): number[] | null {
+  const trimmed = rawName?.trim()
+  if (!trimmed) return null
+  const utf8 = new TextEncoder().encode(trimmed).slice(0, 253)
+  return [1 + utf8.length, 0x09, ...utf8]
+}
+
   startPromise = startScan((found) => {
     if (stopped) return
     let added = false
     for (const d of found) {
+      const trimmedName = d.name?.trim()
       if (seen.has(d.address)) {
-        if (d.name) {
-          const existing = devices.find((item) => item.id === d.address)
-          if (existing && (!existing.name || existing.name === existing.discovered?.displayName && !existing.discovered?.advertisedName)) {
-            existing.name = d.name
-            if (existing.discovered) {
-              const nameBytes = [1 + d.name.length, 0x09, ...Array.from(d.name, (c) => c.charCodeAt(0))]
-              existing.discovered = applyScanResponse(existing.discovered, nameBytes)
+        const idx = devices.findIndex((item) => item.id === d.address)
+        if (idx >= 0) {
+          const existing = devices[idx]
+          let next: CtScanDevice = existing
+          let changed = false
+          if (typeof d.rssi === 'number' && d.rssi !== existing.rssi) {
+            next = { ...next, rssi: d.rssi }
+            changed = true
+          }
+          if (!next.discovered && d.serviceData) {
+            const lateParsed = tryParseAdvFromServiceData(d.serviceData)
+            if (lateParsed) {
+              next = {
+                ...next,
+                discovered: lateParsed,
+                name: next.name || lateParsed.displayName,
+                hasCtService: true,
+              }
+              changed = true
             }
+          }
+          if (
+            trimmedName &&
+            (!next.name ||
+              (next.name === next.discovered?.displayName && !next.discovered?.advertisedName))
+          ) {
+            const nameAd = encodeCompleteLocalNameAd(trimmedName)
+            const updatedDiscovered =
+              next.discovered && nameAd ? applyScanResponse(next.discovered, nameAd) : next.discovered
+            next = {
+              ...next,
+              name: trimmedName,
+              discovered: updatedDiscovered,
+            }
+            changed = true
+          }
+          if (changed) {
+            devices[idx] = next
             added = true
           }
         }
@@ -233,9 +269,9 @@ async function scanTauri(
       const hasCt = deviceHasCtService(d)
       const fromAdv = tryParseAdvFromServiceData(d.serviceData)
       let discovered = fromAdv
-      if (discovered && d.name) {
-        const nameBytes = [1 + d.name.length, 0x09, ...Array.from(d.name, (c) => c.charCodeAt(0))]
-        discovered = applyScanResponse(discovered, nameBytes)
+      const nameAd = encodeCompleteLocalNameAd(trimmedName)
+      if (discovered && nameAd) {
+        discovered = applyScanResponse(discovered, nameAd)
       }
       // Accept CT service matches; also keep named NE* while migrating firmwares
       // are not yet advertising service data on every platform — but only if CT
@@ -244,7 +280,7 @@ async function scanTauri(
       seen.add(d.address)
       devices.push({
         id: d.address,
-        name: d.name || discovered?.displayName,
+        name: trimmedName || discovered?.displayName,
         rssi: d.rssi,
         discovered,
         hasCtService: hasCt || !!discovered,
@@ -395,6 +431,8 @@ class WebBluetoothCtGattChannel implements CtGattChannel {
   private d2c: BluetoothRemoteGATTCharacteristic | null = null
   private meta: BluetoothRemoteGATTCharacteristic | null = null
   private d2cHandler: ((frame: Uint8Array) => void) | null = null
+  private disconnectListener: (() => void) | null = null
+  private characteristicListener: EventListener | null = null
 
   /** Web picker already selected the device during scan — reuse it. */
   attachSelectedDevice(device: BluetoothDevice): void {
@@ -409,9 +447,6 @@ class WebBluetoothCtGattChannel implements CtGattChannel {
         ctProvWebBluetoothRequestOptions(),
       )
     }
-    if (onDisconnect) {
-      this.bleDevice.addEventListener('gattserverdisconnected', onDisconnect)
-    }
     const gatt = this.bleDevice.gatt
     if (!gatt) throw new Error('No GATT server')
     if (gatt.connected) {
@@ -422,14 +457,23 @@ class WebBluetoothCtGattChannel implements CtGattChannel {
       }
       await new Promise((r) => setTimeout(r, 500))
     }
-    const server = await gatt.connect()
-    const service = await server.getPrimaryService(CT_SERVICE)
-    this.c2d = await service.getCharacteristic(CT_C2D)
-    this.d2c = await service.getCharacteristic(CT_D2C)
+    if (onDisconnect) {
+      this.disconnectListener = onDisconnect
+      this.bleDevice.addEventListener('gattserverdisconnected', onDisconnect)
+    }
     try {
-      this.meta = await service.getCharacteristic(CT_META)
-    } catch {
-      this.meta = null
+      const server = await gatt.connect()
+      const service = await server.getPrimaryService(CT_SERVICE)
+      this.c2d = await service.getCharacteristic(CT_C2D)
+      this.d2c = await service.getCharacteristic(CT_D2C)
+      try {
+        this.meta = await service.getCharacteristic(CT_META)
+      } catch {
+        this.meta = null
+      }
+    } catch (err) {
+      this.disconnect()
+      throw err
     }
   }
 
@@ -441,13 +485,18 @@ class WebBluetoothCtGattChannel implements CtGattChannel {
   async subscribeD2c(handler: (frame: Uint8Array) => void): Promise<void> {
     if (!this.d2c) throw new Error('Not connected')
     this.d2cHandler = handler
+    if (this.characteristicListener) {
+      this.d2c.removeEventListener('characteristicvaluechanged', this.characteristicListener)
+    }
     await this.d2c.startNotifications()
-    this.d2c.addEventListener('characteristicvaluechanged', ((ev: Event) => {
+    const listener: EventListener = (ev: Event) => {
       const target = ev.target as BluetoothRemoteGATTCharacteristic
       const view = target.value
       if (!view) return
       this.d2cHandler?.(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
-    }) as EventListener)
+    }
+    this.characteristicListener = listener
+    this.d2c.addEventListener('characteristicvaluechanged', listener)
   }
 
   async readMeta(): Promise<CtMetaInfo | null> {
@@ -461,6 +510,19 @@ class WebBluetoothCtGattChannel implements CtGattChannel {
   }
 
   disconnect(): void {
+    if (this.bleDevice && this.disconnectListener) {
+      this.bleDevice.removeEventListener('gattserverdisconnected', this.disconnectListener)
+    }
+    if (this.d2c && this.characteristicListener) {
+      this.d2c.removeEventListener('characteristicvaluechanged', this.characteristicListener)
+      try {
+        void this.d2c.stopNotifications().catch(() => {
+          /* ignore */
+        })
+      } catch {
+        /* ignore */
+      }
+    }
     try {
       this.bleDevice?.gatt?.disconnect()
     } catch {
@@ -474,6 +536,8 @@ class WebBluetoothCtGattChannel implements CtGattChannel {
     this.d2c = null
     this.meta = null
     this.d2cHandler = null
+    this.disconnectListener = null
+    this.characteristicListener = null
   }
 }
 
