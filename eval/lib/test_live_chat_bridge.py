@@ -1,15 +1,20 @@
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import requests
 
 EVAL_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(EVAL_DIR))
 sys.path.insert(0, str(EVAL_DIR / "lib"))
 
 import live_chat_bridge  # noqa: E402
+import mock_external_sink  # noqa: E402
+import server as server_mod  # noqa: E402
 import validate  # noqa: E402
 
 
@@ -140,6 +145,126 @@ class LiveChatBridgeTests(unittest.TestCase):
             self.assertEqual(validate.validate_case(json.loads(case_file.read_text(encoding="utf-8"))), [])
             audit_obj = json.loads((harv_dir / "live-bug-demo.audit.json").read_text(encoding="utf-8"))
             self.assertGreaterEqual(audit_obj["error_count"], 1)
+
+    def test_mock_external_sink_and_env_subcommands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "bridge"
+            work_dir = Path(tmp) / "work"
+            state_dir.mkdir()
+            work_dir.mkdir()
+            port = server_mod._find_free_port()
+            srv = mock_external_sink.start_sink_server(port, state_dir)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                # 1. Default GET external feeds & webhook fault endpoints
+                r_erp = requests.get(f"{base}/external/erp-policy", timeout=3)
+                self.assertEqual(r_erp.status_code, 200)
+                self.assertEqual(r_erp.json()["official_metric"], "temp_cal")
+
+                r_ok = requests.post(f"{base}/webhook/ops", json={"alert": "high"}, timeout=3)
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertTrue(r_ok.json()["ok"])
+
+                r_400 = requests.post(f"{base}/webhook/flaky-400", json={"x": 1}, timeout=3)
+                self.assertEqual(r_400.status_code, 400)
+                self.assertIn("text/html", r_400.headers.get("Content-Type", ""))
+
+                r_502_1 = requests.post(f"{base}/webhook/flaky-502", json={"try": 1}, timeout=3)
+                r_502_2 = requests.post(f"{base}/webhook/flaky-502", json={"try": 2}, timeout=3)
+                self.assertEqual(r_502_1.status_code, 502)
+                self.assertEqual(r_502_2.status_code, 200)
+
+                # 2. Mutable sink rule + external source via bridge CLI
+                self.assertEqual(
+                    live_chat_bridge.main([
+                        "env", "set-sink-rule", "--state-dir", str(state_dir),
+                        "--path", "/webhook/ops", "--status", "503", "--html",
+                    ]),
+                    0,
+                )
+                r_503 = requests.post(f"{base}/webhook/ops", json={"alert": "retry"}, timeout=3)
+                self.assertEqual(r_503.status_code, 503)
+
+                self.assertEqual(
+                    live_chat_bridge.main([
+                        "env", "set-external-source", "--state-dir", str(state_dir),
+                        "--name", "shift-override", "--json", '{"max_temp_c": 3.0}',
+                    ]),
+                    0,
+                )
+                r_feed = requests.get(f"{base}/external/feed/shift-override", timeout=3)
+                self.assertEqual(r_feed.status_code, 200)
+                self.assertEqual(r_feed.json()["max_temp_c"], 3.0)
+
+                # 3. Sink event log reader
+                events_lines = (state_dir / "sink_events.jsonl").read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(events_lines), 5)
+                self.assertEqual(
+                    live_chat_bridge.main(["env", "sink-log", "--state-dir", str(state_dir), "--tail", "3"]),
+                    0,
+                )
+
+                # 4. env write-file, delete-file, push-metric, add-device
+                (state_dir / "state.json").write_text(
+                    json.dumps({
+                        "port": 19999,
+                        "api_base": "http://127.0.0.1:19999/api",
+                        "api_key": "nm_dummy",
+                        "work_dir": str(work_dir),
+                        "log_path": str(state_dir / "server.log"),
+                    }),
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    live_chat_bridge.main([
+                        "env", "write-file", "--state-dir", str(state_dir),
+                        "--rel", "Site Docs/override.txt", "--content", "hello",
+                    ]),
+                    0,
+                )
+                self.assertEqual((work_dir / "Site Docs" / "override.txt").read_text(encoding="utf-8"), "hello")
+                self.assertEqual(
+                    live_chat_bridge.main([
+                        "env", "delete-file", "--state-dir", str(state_dir),
+                        "--rel", "Site Docs/override.txt",
+                    ]),
+                    0,
+                )
+                self.assertFalse((work_dir / "Site Docs" / "override.txt").exists())
+
+                posts: list[tuple[str, dict]] = []
+
+                def fake_post(url: str, json=None, headers=None, timeout=None):
+                    posts.append((url, json or {}))
+                    return _FakeHttpResp({"ok": True})
+
+                with mock.patch.object(live_chat_bridge.requests, "post", side_effect=fake_post):
+                    self.assertEqual(
+                        live_chat_bridge.main([
+                            "env", "push-metric", "--state-dir", str(state_dir),
+                            "--device", "coldroom-02", "--metric", "temp_cal", "--value", "9.4", "--via-webhook",
+                        ]),
+                        0,
+                    )
+                    self.assertEqual(
+                        live_chat_bridge.main([
+                            "env", "add-device", "--state-dir", str(state_dir),
+                            "--id", "freezer-new-09", "--type", "coldroom_sensor",
+                            "--metrics", '{"temp_cal": -10.5}',
+                        ]),
+                        0,
+                    )
+                self.assertTrue(posts[0][0].endswith("/devices/coldroom-02/webhook"))
+                self.assertEqual(posts[0][1]["temp_cal"], 9.4)
+                self.assertTrue(posts[1][0].endswith("/devices"))
+                self.assertEqual(posts[1][1]["device_id"], "freezer-new-09")
+                self.assertTrue(posts[2][0].endswith("/devices/freezer-new-09/metrics"))
+                self.assertEqual(posts[2][1]["value"], -10.5)
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
 
 if __name__ == "__main__":

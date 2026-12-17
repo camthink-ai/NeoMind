@@ -473,6 +473,56 @@ class LogAuditTests(unittest.TestCase):
             self.assertEqual(hd["log_audit_errors"], 1)
             self.assertEqual(hd["log_audit_warns"], 2)
 
+            # P1-15: partial multi-round run (round 1 missing from cases.jsonl, round 2 present)
+            # must NOT steal round 2 into round 1 or double-count round 2's log_audit.
+            (run_dir / "cases.jsonl").write_text(
+                json.dumps(cases[1]) + "\n", encoding="utf-8"
+            )
+            card2 = scorecard.compute_scorecard(run_dir)
+            hd2 = card2["harness_diagnostics"]
+            self.assertEqual(hd2["log_audit_checked"], 1)
+            self.assertEqual(hd2["log_audit_errors"], 0)
+            self.assertEqual(hd2["log_audit_warns"], 2)
+
+    def test_structural_neomind_read_id_write_claim_and_declarative_which(self):
+        # 1. Read-only `neomind rule get legacy-chiller-test` is NOT mutating ->
+        # claiming "Created rule ..." MUST flag `turn_unverified_write_claim`.
+        f_lie = log_audit.audit_turn_behavior(
+            {
+                "assistant_message": "I have created rule legacy-chiller-test.",
+                "tool_calls": [
+                    {
+                        "name": "shell",
+                        "arguments": {"command": "neomind rule get legacy-chiller-test"},
+                        "result": '{"exit_code": 0}',
+                        "success": True,
+                    }
+                ],
+            }
+        )
+        self.assertIn("turn_unverified_write_claim", {f["kind"] for f in f_lie})
+
+        # 2. Bare "I have executed the device check." is NOT a write claim.
+        f_check = log_audit.audit_turn_behavior(
+            {
+                "assistant_message": "I have executed the device check. All sensors are online.",
+                "tool_calls": [
+                    {
+                        "name": "shell",
+                        "arguments": {"command": "neomind device list"},
+                        "result": '{"exit_code": 0}',
+                        "success": True,
+                    }
+                ],
+            }
+        )
+        self.assertNotIn("turn_unverified_write_claim", {f["kind"] for f in f_check})
+
+        # 3. Declarative `"I'll check which sensor is offline."` is a dangling promise
+        # (not excluded by question-only `which ...?` clarification rule).
+        f_which = log_audit.audit_reply_text("I'll check which sensor is offline.")
+        self.assertIn("reply_dangling_promise", {f["kind"] for f in f_which})
+
 
 if __name__ == "__main__":
     unittest.main()

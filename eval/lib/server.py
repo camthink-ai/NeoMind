@@ -720,11 +720,7 @@ async def _ws_chat_async(
     error_msg: str | None = None
     got_end = False  # terminal "end" event received (successful completion)
     server_msg_buffer: list[str] = []  # all raw event JSON, for forensic use
-    cancel_deadline: float | None = (
-        time.monotonic() + max(0.05, cancel_after_secs)
-        if cancel_after_secs is not None
-        else None
-    )
+    cancel_deadline: float | None = None
     cancel_sent = False
     cancel_ack = False
     cancel_auto_wake_suppressed = None
@@ -765,6 +761,8 @@ async def _ws_chat_async(
                 payload_obj["references"] = references
             payload = json.dumps(payload_obj)
             await ws.send(payload)
+            if cancel_after_secs is not None:
+                cancel_deadline = time.monotonic() + max(0.05, cancel_after_secs)
 
             # Drain events until terminal.
             deadline = time.monotonic() + timeout

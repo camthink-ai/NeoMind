@@ -357,6 +357,7 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
                         turn.get("image_files") or case.get("image_files"),
                     ),
                     references=turn.get("references"),
+                    cancel_after_secs=turn.get("cancel_after_secs"),
                 )
             except _CaseTimeout:
                 # The per-case SIGALRM cap fired inside this turn's WS wait.

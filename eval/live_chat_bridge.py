@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 import explorer  # noqa: E402
 import harvester  # noqa: E402
 import log_audit  # noqa: E402
+import mock_external_sink  # noqa: E402
 import seed as seed_lib  # noqa: E402
 import server as server_mod  # noqa: E402
 
@@ -166,57 +167,137 @@ def cmd_start(args: argparse.Namespace) -> int:
     )
     log_fh.close()
 
-    deadline = time.monotonic() + float(args.startup_timeout)
-    last_err: Exception | None = None
-    healthy = False
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            tail = "\n".join(_read_lines(log_path)[-30:])
-            raise RuntimeError(f"neomind serve exited early (rc={proc.returncode}):\n{tail}")
-        try:
-            r = requests.get(f"{api_base}/health", timeout=2)
-            if r.status_code < 500:
-                healthy = True
-                break
-        except requests.RequestException as exc:
-            last_err = exc
-        time.sleep(0.25)
+    try:
+        deadline = time.monotonic() + float(args.startup_timeout)
+        last_err: Exception | None = None
+        healthy = False
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                tail = "\n".join(_read_lines(log_path)[-30:])
+                raise RuntimeError(f"neomind serve exited early (rc={proc.returncode}):\n{tail}")
+            try:
+                r = requests.get(f"{api_base}/health", timeout=2)
+                if r.status_code < 500:
+                    healthy = True
+                    break
+            except requests.RequestException as exc:
+                last_err = exc
+            time.sleep(0.25)
 
-    if not healthy:
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except Exception:
-            pass
-        raise RuntimeError(f"server never became healthy at {api_base} ({last_err})")
+        if not healthy:
+            raise RuntimeError(f"server never became healthy at {api_base} ({last_err})")
 
-    state: dict[str, Any] = {
-        "server_pid": proc.pid,
-        "port": port,
-        "mqtt_port": mqtt_port,
-        "api_base": api_base,
-        "api_key": api_key,
-        "work_dir": str(work_dir),
-        "log_path": str(log_path),
-        "started_at": datetime.now(timezone.utc).isoformat(),
-    }
-    client = _attach_client(state)
-    if not args.skip_llm_config and os.environ.get("AGENT_LLM_ENDPOINT") and os.environ.get("AGENT_LLM_MODEL"):
-        client.configure_llm_backend()
-        state["llm_configured"] = True
-    else:
-        state["llm_configured"] = False
+        state: dict[str, Any] = {
+            "server_pid": proc.pid,
+            "port": port,
+            "mqtt_port": mqtt_port,
+            "api_base": api_base,
+            "api_key": api_key,
+            "work_dir": str(work_dir),
+            "log_path": str(log_path),
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
 
-    if not args.no_seed:
-        state["seed_info"] = explorer.seed_dirty_sandbox(client, work_dir)
-    else:
-        state["seed_info"] = {"seeded": False}
+        # Boot companion mock external sink & feed server
+        sink_port = server_mod._find_free_port()
+        mock_external_sink.ensure_state_files(state_dir)
+        sink_script = str(ROOT / "lib" / "mock_external_sink.py")
+        sink_proc = subprocess.Popen(
+            [sys.executable, sink_script, "--port", str(sink_port), "--state-dir", str(state_dir)],
+            cwd=str(work_dir),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+        sink_base = f"http://127.0.0.1:{sink_port}"
+        sink_deadline = time.monotonic() + 5.0
+        while time.monotonic() < sink_deadline:
+            if sink_proc.poll() is not None:
+                raise RuntimeError(f"mock_external_sink exited early (rc={sink_proc.returncode})")
+            try:
+                sr = requests.get(f"{sink_base}/health", timeout=1.5)
+                if sr.status_code == 200:
+                    break
+            except requests.RequestException:
+                pass
+            time.sleep(0.15)
+        else:
+            raise RuntimeError(f"mock_external_sink never became healthy at {sink_base}")
 
-    _state_file(state_dir).write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        state["sink_pid"] = sink_proc.pid
+        state["sink_port"] = sink_port
+        state["sink_base"] = sink_base
+        state["sink_events_path"] = str(state_dir / "sink_events.jsonl")
+
+        client = _attach_client(state)
+        if not args.skip_llm_config and os.environ.get("AGENT_LLM_ENDPOINT") and os.environ.get("AGENT_LLM_MODEL"):
+            client.configure_llm_backend()
+            state["llm_configured"] = True
+        else:
+            state["llm_configured"] = False
+
+        if not args.no_seed:
+            seed_info = explorer.seed_dirty_sandbox(client, work_dir)
+            seeded_channels: list[str] = []
+            for ch_name, ch_path in (("ops-webhook", "/webhook/ops"), ("broken-400-hook", "/webhook/flaky-400")):
+                try:
+                    cr = client.post(
+                        "/messages/channels",
+                        {
+                            "name": ch_name,
+                            "channel_type": "webhook",
+                            "config": {"url": f"{sink_base}{ch_path}", "method": "POST"},
+                        },
+                    )
+                    if not cr.ok:
+                        cr = client.post(
+                            "/channels",
+                            {"name": ch_name, "channel_type": "webhook", "url": f"{sink_base}{ch_path}"},
+                        )
+                    if cr.ok:
+                        seeded_channels.append(ch_name)
+                    else:
+                        print(f"[WARN] seed channel {ch_name} -> {cr.status_code}: {cr.text[:160]}", file=sys.stderr)
+                except Exception as exc:
+                    print(f"[WARN] seed channel {ch_name} failed: {exc}", file=sys.stderr)
+            seed_info["channels"] = seeded_channels
+            seed_info["sink_base"] = sink_base
+            state["seed_info"] = seed_info
+        else:
+            state["seed_info"] = {"seeded": False}
+
+        _state_file(state_dir).write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        # Ensure neither spawned server nor mock_external_sink leaks on startup failure.
+        for sp_obj in (locals().get("sink_proc"), proc):
+            if sp_obj is not None and sp_obj.poll() is None:
+                try:
+                    pgid = os.getpgid(sp_obj.pid)
+                    os.killpg(pgid, signal.SIGTERM)
+                except Exception:
+                    try:
+                        sp_obj.terminate()
+                    except Exception:
+                        pass
+                wait_end = time.monotonic() + 3.0
+                while time.monotonic() < wait_end and sp_obj.poll() is None:
+                    time.sleep(0.1)
+                if sp_obj.poll() is None:
+                    try:
+                        os.killpg(os.getpgid(sp_obj.pid), signal.SIGKILL)
+                    except Exception:
+                        try:
+                            sp_obj.kill()
+                        except Exception:
+                            pass
+        raise
     if args.json:
         print(json.dumps(state, ensure_ascii=False, indent=2))
     else:
         print(
-            f"BRIDGE_STARTED pid={proc.pid} port={port} work_dir={work_dir!r} "
+            f"BRIDGE_STARTED pid={proc.pid} port={port} sink_port={sink_port} work_dir={work_dir!r} "
             f"llm_configured={state['llm_configured']} seeded={not args.no_seed}"
         )
     return 0
@@ -474,12 +555,33 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pid_matches_cmdline(pid: int, needles: tuple[str, ...]) -> bool:
+    if pid <= 0 or not _is_pid_alive(pid):
+        return False
+    try:
+        out = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if out.returncode != 0:
+            return False
+        cmdline = out.stdout.strip().lower()
+        return any(n.lower() in cmdline for n in needles)
+    except FileNotFoundError:
+        return True
+    except Exception:
+        return False
+
+
 def cmd_stop(args: argparse.Namespace) -> int:
     state_dir = Path(args.state_dir).resolve()
     state = _load_state(state_dir)
     pid = int(state.get("server_pid") or 0)
+    sink_pid = int(state.get("sink_pid") or 0)
     rc: int | None = None
-    if _is_pid_alive(pid):
+    if _pid_matches_cmdline(pid, ("neomind", "serve")):
         try:
             pgid = os.getpgid(pid)
             os.killpg(pgid, signal.SIGTERM)
@@ -495,12 +597,176 @@ def cmd_stop(args: argparse.Namespace) -> int:
                 os.kill(pid, signal.SIGKILL)
         else:
             rc = 0
+    if _pid_matches_cmdline(sink_pid, ("mock_external_sink",)):
+        try:
+            os.kill(sink_pid, signal.SIGTERM)
+        except Exception:
+            pass
+    state["server_pid"] = None
+    state["sink_pid"] = None
+    state["stopped_at"] = datetime.now(timezone.utc).isoformat()
+    _state_file(state_dir).write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     logs = _read_lines(Path(state["log_path"]))
     la = log_audit.audit_log_lines(logs)
     print(
-        f"BRIDGE_STOPPED pid={pid} rc={rc} total_logs={len(logs)} "
+        f"BRIDGE_STOPPED pid={pid} sink_pid={sink_pid} rc={rc} total_logs={len(logs)} "
         f"errors={la['error_count']} warns={la['warn_count']} counts={la['counts']}"
     )
+    return 0
+
+
+def _parse_cli_value(raw: str) -> Any:
+    s = raw.strip()
+    try:
+        return json.loads(s)
+    except Exception:
+        return raw
+
+
+def _safe_work_path(work_dir: Path, rel: str) -> Path:
+    rp = Path(rel)
+    if rp.is_absolute() or ".." in rp.parts or not str(rel).strip():
+        raise ValueError(f"unsafe relative workspace path: {rel!r}")
+    root = work_dir.resolve()
+    target = (root / rp).resolve()
+    target.relative_to(root)
+    return target
+
+
+def cmd_env_push_metric(args: argparse.Namespace) -> int:
+    state = _load_state(Path(args.state_dir).resolve())
+    client = _attach_client(state)
+    if args.image_file:
+        val: Any = _resolve_cli_image(args.image_file)
+    elif args.value is not None:
+        val = _parse_cli_value(args.value)
+    else:
+        raise ValueError("specify either --value or --image-file")
+    if args.via_webhook:
+        r = client.post(f"/devices/{args.device}/webhook", {args.metric: val})
+    else:
+        r = client.post(f"/devices/{args.device}/metrics", {"metric": args.metric, "value": val})
+    if not r.ok:
+        raise RuntimeError(f"push-metric failed ({r.status_code}): {r.text[:300]}")
+    print(f"PUSH_OK device={args.device} metric={args.metric} via_webhook={args.via_webhook}")
+    return 0
+
+
+def cmd_env_add_device(args: argparse.Namespace) -> int:
+    state = _load_state(Path(args.state_dir).resolve())
+    client = _attach_client(state)
+    payload = {
+        "device_id": args.id,
+        "name": args.name or args.id,
+        "device_type": args.type,
+        "adapter_type": args.adapter,
+        "connection_config": {},
+    }
+    r = client.post("/devices", payload)
+    if not r.ok:
+        raise RuntimeError(f"add-device failed ({r.status_code}): {r.text[:300]}")
+    pushed = 0
+    if args.metrics:
+        metrics_map = json.loads(args.metrics)
+        if not isinstance(metrics_map, dict):
+            raise ValueError("--metrics must be a JSON object")
+        for mname, mval in metrics_map.items():
+            mr = client.post(f"/devices/{args.id}/metrics", {"metric": mname, "value": mval})
+            if not mr.ok:
+                raise RuntimeError(f"add-device metric {mname} failed ({mr.status_code}): {mr.text[:300]}")
+            pushed += 1
+    print(f"ADD_DEVICE_OK id={args.id} type={args.type} metrics={pushed}")
+    return 0
+
+
+def cmd_env_mqtt_publish(args: argparse.Namespace) -> int:
+    state = _load_state(Path(args.state_dir).resolve())
+    mport = state.get("mqtt_port")
+    if not mport:
+        raise RuntimeError("bridge has no mqtt_port configured")
+    import paho.mqtt.publish as mqtt_publish
+
+    mqtt_publish.single(args.topic, payload=args.payload, hostname="127.0.0.1", port=int(mport))
+    print(f"MQTT_PUB_OK port={mport} topic={args.topic}")
+    return 0
+
+
+def cmd_env_sink_log(args: argparse.Namespace) -> int:
+    state_dir = Path(args.state_dir).resolve()
+    events_path = state_dir / "sink_events.jsonl"
+    if args.clear:
+        events_path.write_text("", encoding="utf-8")
+        print("SINK_LOG_CLEARED")
+        return 0
+    lines = _read_lines(events_path)
+    selected = lines[-max(1, args.tail) :] if lines else []
+    events = []
+    for ln in selected:
+        try:
+            events.append(json.loads(ln))
+        except Exception:
+            events.append({"raw": ln})
+    if args.json:
+        print(json.dumps({"total": len(lines), "events": events}, ensure_ascii=False, indent=2))
+    else:
+        print(f"Sink events: total={len(lines)}, showing={len(events)}")
+        for ev in events:
+            print(
+                f"  [{ev.get('ts', '?')}] {ev.get('method', '?')} {ev.get('path', '?')} "
+                f"-> {ev.get('status_returned', '?')} body={str(ev.get('body_text', ''))[:160]}"
+            )
+    return 0
+
+
+def cmd_env_set_sink_rule(args: argparse.Namespace) -> int:
+    state_dir = Path(args.state_dir).resolve()
+    mock_external_sink.ensure_state_files(state_dir)
+    rules_path = state_dir / "sink_rules.json"
+    rules = json.loads(rules_path.read_text(encoding="utf-8"))
+    if not isinstance(rules, dict):
+        rules = {}
+    rule: dict[str, Any] = {
+        "status": int(args.status),
+        "html": bool(args.html),
+        "delay": float(args.delay),
+    }
+    if args.body is not None:
+        rule["body"] = args.body
+    rules[args.path] = rule
+    rules_path.write_text(json.dumps(rules, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"SINK_RULE_SET path={args.path} status={args.status} html={args.html} delay={args.delay}")
+    return 0
+
+
+def cmd_env_set_external_source(args: argparse.Namespace) -> int:
+    state_dir = Path(args.state_dir).resolve()
+    mock_external_sink.ensure_state_files(state_dir)
+    src_path = state_dir / "external_sources.json"
+    sources = json.loads(src_path.read_text(encoding="utf-8"))
+    if not isinstance(sources, dict):
+        sources = {}
+    sources[args.name] = json.loads(args.json_payload)
+    src_path.write_text(json.dumps(sources, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"EXTERNAL_SOURCE_SET name={args.name}")
+    return 0
+
+
+def cmd_env_write_file(args: argparse.Namespace) -> int:
+    state = _load_state(Path(args.state_dir).resolve())
+    target = _safe_work_path(Path(state["work_dir"]), args.rel)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(args.content, encoding="utf-8")
+    print(f"WORK_FILE_WRITTEN rel={args.rel} bytes={len(args.content)}")
+    return 0
+
+
+def cmd_env_delete_file(args: argparse.Namespace) -> int:
+    state = _load_state(Path(args.state_dir).resolve())
+    target = _safe_work_path(Path(state["work_dir"]), args.rel)
+    existed = target.exists()
+    if existed:
+        target.unlink()
+    print(f"WORK_FILE_DELETED rel={args.rel} existed={existed}")
     return 0
 
 
@@ -556,6 +822,66 @@ def main(argv: list[str] | None = None) -> int:
     p_stop = sub.add_parser("stop", help="Stop detached NeoMind server gracefully and audit final logs")
     p_stop.add_argument("--state-dir", required=True)
     p_stop.set_defaults(func=cmd_stop)
+
+    p_env = sub.add_parser("env", help="Mutate external sandbox state / feeds / sinks mid-conversation")
+    env_sub = p_env.add_subparsers(dest="env_cmd", required=True)
+
+    p_pm = env_sub.add_parser("push-metric", help="Push live metric or image onto a device")
+    p_pm.add_argument("--state-dir", required=True)
+    p_pm.add_argument("--device", required=True)
+    p_pm.add_argument("--metric", required=True)
+    p_pm.add_argument("--value", default=None)
+    p_pm.add_argument("--image-file", default="")
+    p_pm.add_argument("--via-webhook", action="store_true")
+    p_pm.set_defaults(func=cmd_env_push_metric)
+
+    p_ad = env_sub.add_parser("add-device", help="Register a new device mid-conversation")
+    p_ad.add_argument("--state-dir", required=True)
+    p_ad.add_argument("--id", required=True)
+    p_ad.add_argument("--type", required=True)
+    p_ad.add_argument("--name", default="")
+    p_ad.add_argument("--adapter", choices=("mqtt", "webhook"), default="mqtt")
+    p_ad.add_argument("--metrics", default="")
+    p_ad.set_defaults(func=cmd_env_add_device)
+
+    p_mq = env_sub.add_parser("mqtt-publish", help="Publish message directly to embedded MQTT broker")
+    p_mq.add_argument("--state-dir", required=True)
+    p_mq.add_argument("--topic", required=True)
+    p_mq.add_argument("--payload", required=True)
+    p_mq.set_defaults(func=cmd_env_mqtt_publish)
+
+    p_sl = env_sub.add_parser("sink-log", help="Read or clear mock webhook sink events")
+    p_sl.add_argument("--state-dir", required=True)
+    p_sl.add_argument("--tail", type=int, default=20)
+    p_sl.add_argument("--clear", action="store_true")
+    p_sl.add_argument("--json", action="store_true")
+    p_sl.set_defaults(func=cmd_env_sink_log)
+
+    p_ssr = env_sub.add_parser("set-sink-rule", help="Update per-path fault rule for mock webhook sink")
+    p_ssr.add_argument("--state-dir", required=True)
+    p_ssr.add_argument("--path", required=True)
+    p_ssr.add_argument("--status", type=int, required=True)
+    p_ssr.add_argument("--html", action="store_true")
+    p_ssr.add_argument("--delay", type=float, default=0.0)
+    p_ssr.add_argument("--body", default=None)
+    p_ssr.set_defaults(func=cmd_env_set_sink_rule)
+
+    p_ses = env_sub.add_parser("set-external-source", help="Update live HTTP external feed JSON")
+    p_ses.add_argument("--state-dir", required=True)
+    p_ses.add_argument("--name", required=True)
+    p_ses.add_argument("--json", dest="json_payload", required=True)
+    p_ses.set_defaults(func=cmd_env_set_external_source)
+
+    p_wf = env_sub.add_parser("write-file", help="Write a workspace file safely mid-conversation")
+    p_wf.add_argument("--state-dir", required=True)
+    p_wf.add_argument("--rel", required=True)
+    p_wf.add_argument("--content", required=True)
+    p_wf.set_defaults(func=cmd_env_write_file)
+
+    p_df = env_sub.add_parser("delete-file", help="Delete a workspace file safely mid-conversation")
+    p_df.add_argument("--state-dir", required=True)
+    p_df.add_argument("--rel", required=True)
+    p_df.set_defaults(func=cmd_env_delete_file)
 
     args = ap.parse_args(argv)
     return int(args.func(args))

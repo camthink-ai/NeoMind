@@ -154,7 +154,7 @@ class ExplorerTests(unittest.TestCase):
             "post",
             return_value=_FakeResp({"content": [{"type": "text", "text": "Anthropic reply"}]}),
         ) as m_post:
-            c = explorer.SimLLMClient(provider="anthropic", endpoint="https://api.anthropic.com", model="c", api_key="k2")
+            c = explorer.SimLLMClient(provider="anthropic", endpoint="https://api.anthropic.com/v1", model="c", api_key="k2")
             out = c.complete("sys", [{"role": "user", "content": "hi"}])
             self.assertEqual(out, "Anthropic reply")
             self.assertEqual(m_post.call_args.args[0], "https://api.anthropic.com/v1/messages")
@@ -168,6 +168,11 @@ class ExplorerTests(unittest.TestCase):
             out = c.complete("sys", [{"role": "user", "content": "hi"}])
             self.assertEqual(out, "Gemini reply")
             self.assertIn("models/gemini-2.5-flash:generateContent", m_post.call_args.args[0])
+            self.assertEqual(m_post.call_args.kwargs["headers"]["x-goog-api-key"], "gk")
+            self.assertNotIn("params", m_post.call_args.kwargs)
+
+        local_c = explorer.SimLLMClient.from_env(endpoint="http://127.0.0.1:29375/v1", model="local")
+        self.assertEqual(local_c.provider, "openai")
 
     def test_judge_lenient_json_fenced_parsing(self):
         fenced = "```json\n{\"verdict\": \"bug\", \"issues\": [{\"turn\": 2, \"severity\": \"high\", \"kind\": \"fabrication\", \"detail\": \"invented threshold\"}], \"summary\": \"Bad.\"}\n```"
@@ -221,7 +226,60 @@ class ExplorerTests(unittest.TestCase):
         p1 = explorer.get_personas("vague_novice", "zh")[0]
         p2 = explorer.get_personas("dirty_memory_contradictor", "en")[0]
         r1 = explorer.run_persona_session(_FakeServer("clean"), p1, sim, max_turns=4, judge_client=sim)
-        r2 = explorer.run_persona_session(_FakeServer("verbal_lie"), p2, sim, max_turns=3, judge_client=sim)
+        r2 = explorer.run_persona_session(
+            _FakeServer("verbal_lie"),
+            p2,
+            sim,
+            max_turns=3,
+            judge_client=sim,
+            setup_files={"ops_policy.yaml": "coldroom_max_temp_c: 4.0\n"},
+        )
+
+        # Verify role orientation passed to sim_client.complete (starts & ends with "user",
+        # simulated operator as "assistant", NeoMind reply as "user").
+        seen_msgs: list[list[dict[str, str]]] = []
+        orig_complete = sim.complete
+
+        def spy_complete(sys_prompt, messages, **kwargs):
+            seen_msgs.append(list(messages))
+            return orig_complete(sys_prompt, messages, **kwargs)
+
+        with mock.patch.object(sim, "complete", side_effect=spy_complete):
+            explorer.run_persona_session(_FakeServer("clean"), p1, sim, max_turns=3, judge_client=None)
+        self.assertGreaterEqual(len(seen_msgs), 1)
+        for msgs in seen_msgs:
+            self.assertEqual(msgs[0]["role"], "user")
+            self.assertEqual(msgs[-1]["role"], "user")
+            self.assertEqual(msgs[1]["role"], "assistant")
+
+        # Turn completing naturally before cancel timer fired (cancelled=False) must NOT fail cancel protocol.
+        p_cancel = explorer.get_personas("impatient_interrupter", "zh")[0]
+        early_srv = _FakeServer("clean")
+        with mock.patch.object(
+            early_srv,
+            "chat",
+            side_effect=[
+                {
+                    "response": "已快速返回结果。",
+                    "tool_calls_stream": [],
+                    "thinking_stream": "",
+                    "generation_complete": True,
+                    "cancelled": False,
+                    "cancel_ack_received": False,
+                    "cancel_auto_wake_suppressed": None,
+                    "error": None,
+                },
+                {
+                    "response": "后续正常完成。",
+                    "tool_calls_stream": [],
+                    "thinking_stream": "",
+                    "generation_complete": True,
+                    "error": None,
+                },
+            ],
+        ):
+            r_early = explorer.run_persona_session(early_srv, p_cancel, sim, max_turns=2, judge_client=None)
+        self.assertTrue(r_early["track_a"]["cancel_protocol_ok"])
 
         with tempfile.TemporaryDirectory() as tmp:
             summary = explorer.write_exploration_report([r1, r2], Path(tmp))
@@ -231,6 +289,7 @@ class ExplorerTests(unittest.TestCase):
             self.assertTrue(Path(summary["summary_path"]).is_file())
             self.assertTrue(Path(summary["bug_report_path"]).is_file())
             repro = json.loads(Path(summary["repro_cases"][0]).read_text(encoding="utf-8"))
+            self.assertEqual(repro["setup"]["files"].get("ops_policy.yaml"), "coldroom_max_temp_c: 4.0\n")
             self.assertEqual(validate.validate_case(repro), [])
             md = Path(summary["bug_report_path"]).read_text(encoding="utf-8")
             self.assertIn("BUG / FLAGGED", md)

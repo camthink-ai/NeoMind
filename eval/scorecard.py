@@ -73,7 +73,8 @@ def _load_cases_by_key(
         rnd = r.get("round")
         if rnd is not None:
             by_round[(cid, lang, int(rnd))] = r
-        by_key_fifo[(cid, lang)].append(r)
+        else:
+            by_key_fifo[(cid, lang)].append(r)
     return by_round, by_key_fifo
 
 
@@ -217,9 +218,10 @@ def compute_scorecard(run_dir: Path) -> dict:
         lang = str(sc.get("lang") or "").lower()
         hard = sc.get("hard") or {}
         rnd = sc.get("round")
-        rec = cases_by_round.get((cid, lang, int(rnd))) if rnd is not None else None
-        if rec is None and cases_fifo.get((cid, lang)):
-            rec = cases_fifo[(cid, lang)].popleft()
+        if rnd is not None:
+            rec = cases_by_round.get((cid, lang, int(rnd)))
+        else:
+            rec = cases_fifo[(cid, lang)].popleft() if cases_fifo.get((cid, lang)) else None
 
         # Correctness
         pv = hs.pass_for_case_product(hard)

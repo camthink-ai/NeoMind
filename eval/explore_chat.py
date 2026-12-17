@@ -14,10 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import sys
-import tempfile
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -147,7 +144,38 @@ def main(argv: list[str] | None = None) -> int:
         model=args.sim_model,
         api_key=args.sim_api_key,
     )
+    if sim_client.provider == "mock" and (args.sim_provider or "").strip().lower() != "mock":
+        print(
+            "ERROR: Simulator resolved to 'mock' in live mode. Pass --sim-provider/--sim-endpoint/--sim-model "
+            "(or explicit --sim-provider mock for offline dry testing).",
+            file=sys.stderr,
+        )
+        return 2
     judge_client = None if args.no_judge else sim_client
+
+    def _error_session_stub(p: dict, err: Exception) -> dict:
+        return {
+            "persona_id": p["id"],
+            "lang": p["lang"],
+            "title": p["title"],
+            "goal": p["goal"],
+            "session_id": "",
+            "turns_executed": 0,
+            "stop_reason": f"error: {type(err).__name__}: {err}",
+            "elapsed_secs": 0.0,
+            "turn_records": [],
+            "log_lines": [],
+            "track_a": {
+                "log_audit": {"error_count": 1, "warn_count": 0, "findings": []},
+                "turn_findings": [],
+                "cancel_protocol_ok": True,
+                "cancel_failures": [f"runner exception: {type(err).__name__}: {err}"],
+                "error_count": 1,
+                "warn_count": 0,
+            },
+            "track_b_judge": None,
+            "flagged": True,
+        }
 
     results: list[dict] = []
     if args.isolate_per_persona:
@@ -156,23 +184,45 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 srv.spawn(mqtt_port="auto", case_id=f"exp-{p['id']}", dir_prefix="neomind Application Support ")
                 srv.configure_llm_backend()
-                explorer.seed_dirty_sandbox(srv, Path(srv.tmpdir.name))
+                seed_info = explorer.seed_dirty_sandbox(srv, Path(srv.tmpdir.name))
                 res = explorer.run_persona_session(
-                    srv, p, sim_client, max_turns=args.max_turns, judge_client=judge_client
+                    srv,
+                    p,
+                    sim_client,
+                    max_turns=args.max_turns,
+                    judge_client=judge_client,
+                    setup_files=seed_info.get("setup_files"),
                 )
-                results.append(res)
+            except Exception as exc:
+                res = _error_session_stub(p, exc)
             finally:
                 srv.shutdown()
+            status = "FLAGGED" if res["flagged"] else "PASS"
+            print(
+                f"[explore] {p['id']} ({p['lang']}): {status} "
+                f"(turns={res['turns_executed']}, err={res['track_a']['error_count']}, "
+                f"warn={res['track_a']['warn_count']}, elapsed={res['elapsed_secs']}s)",
+                flush=True,
+            )
+            results.append(res)
     else:
         srv = TestServer()
         try:
             srv.spawn(mqtt_port="auto", case_id="explore-dirty", dir_prefix="neomind Application Support ")
             srv.configure_llm_backend()
-            explorer.seed_dirty_sandbox(srv, Path(srv.tmpdir.name))
+            seed_info = explorer.seed_dirty_sandbox(srv, Path(srv.tmpdir.name))
             for p in personas:
-                res = explorer.run_persona_session(
-                    srv, p, sim_client, max_turns=args.max_turns, judge_client=judge_client
-                )
+                try:
+                    res = explorer.run_persona_session(
+                        srv,
+                        p,
+                        sim_client,
+                        max_turns=args.max_turns,
+                        judge_client=judge_client,
+                        setup_files=seed_info.get("setup_files"),
+                    )
+                except Exception as exc:
+                    res = _error_session_stub(p, exc)
                 status = "FLAGGED" if res["flagged"] else "PASS"
                 print(
                     f"[explore] {p['id']} ({p['lang']}): {status} "

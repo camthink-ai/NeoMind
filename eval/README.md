@@ -53,9 +53,14 @@ eval/
 │   ├── validate.py             # case-schema checks (spec §13 step 7)
 │   ├── hard_signal.py          # pass/fail rule: tool_match_pass + sq_all_pass + tool_discipline_ok
 │   ├── log_audit.py            # runtime log & reply hygiene rules used by audit_logs.py & scorecard
+│   ├── explorer.py             # persona definitions, dirty sandbox seeding & Track A/B runner
+│   ├── harvester.py            # trace redaction, audit & regression-case draft builder
 │   ├── stats.py                # Wilson interval, resolution, rounds-for-accuracy
 │   ├── judge.py                # Claude-as-judge via anthropic SDK
 │   └── report.py               # aggregate scores.jsonl → grade-card.md
+├── explore_chat.py             # LLM-as-User exploratory multi-turn runner (+ Track B judge)
+├── harvest_session.py          # sanitize & convert chat/explore traces into regression cases
+├── live_chat_bridge.py         # persistent live sandbox bridge for manual & scripted chat
 ├── fixtures/                   # seed-default.json, seed-empty.json, scenario-*, eval-vision-camera
 ├── smoke/                      # 5 sanity cases (good-001..003, bad-001..002)
 ├── cases/

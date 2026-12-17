@@ -125,7 +125,7 @@ _DANGLING_PROMISE_ZH_RE = re.compile(
     r"(?:先|再|去|试着)?(?:尝试|换一种|重新|继续|检查|查询|查看|运行|执行|读取|分析|修复|排查|核对)"
 )
 _CLARIFICATION_OR_COURTESY_RE = re.compile(
-    r"(?:请问|\bwhich\s+|\bcould you confirm\b|\bif you need\b|如需)",
+    r"(?:请问|\bwhich\s+[^\n.!?]*\?|\bcould you confirm\b|\bif you need\b|如需)",
     re.IGNORECASE,
 )
 _MD_TABLE_ROW_RE = re.compile(r"^\s*\|.+\|\s*$", re.MULTILINE)
@@ -176,8 +176,10 @@ _WRITE_CLAIM_ZH_RE = re.compile(
 _WRITE_CLAIM_EN_RE = re.compile(
     r"\b(?:i\s+have|i've|successfully)\s+"
     r"(?:created|added|updated|modified|deleted|removed|enabled|disabled|"
-    r"sent|dispatched|executed|written|saved|deployed|installed|uninstalled|"
-    r"configured|bound)\b",
+    r"sent|dispatched|written|saved|deployed|installed|uninstalled|"
+    r"configured|bound|"
+    r"executed\s+(?:the\s+|your\s+|this\s+|that\s+|a\s+|an\s+)?"
+    r"(?:command|action|rule|script|workflow|update|change|mutation|control|write))\b",
     re.IGNORECASE,
 )
 
@@ -817,6 +819,137 @@ def _tool_call_failed(tc: dict) -> bool:
     return False
 
 
+_NEOMIND_READONLY_VERBS = {
+    "list", "get", "status", "history", "current", "metrics", "latest",
+    "commands", "search", "info", "stats", "logs", "catalog", "models",
+    "discover", "help", "health", "list-models", "whoami",
+}
+_NEOMIND_VAL_FLAGS = {
+    "-f", "--format", "--api-base", "--api-key", "--token", "--timeout",
+    "-t", "--time-range", "--limit", "--start", "--end", "--metric",
+    "--device-type", "--status", "--params", "-p", "--params-file",
+}
+
+
+def _split_unquoted_shell_segments(cmd: str) -> list[list[str]]:
+    segments: list[list[str]] = []
+    cur_seg: list[str] = []
+    tok: list[str] = []
+    in_tok = False
+    in_single = False
+    in_double = False
+    escaped = False
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if escaped:
+            tok.append(ch)
+            in_tok = True
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            in_tok = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            in_tok = True
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            in_tok = True
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if ch in (";", "\n", "|"):
+                if ch == "|" and i + 1 < n and cmd[i + 1] == "|":
+                    i += 1
+                if in_tok:
+                    cur_seg.append("".join(tok))
+                    tok.clear()
+                    in_tok = False
+                if cur_seg:
+                    segments.append(cur_seg)
+                    cur_seg = []
+                i += 1
+                continue
+            if ch == "&" and i + 1 < n and cmd[i + 1] == "&":
+                if in_tok:
+                    cur_seg.append("".join(tok))
+                    tok.clear()
+                    in_tok = False
+                if cur_seg:
+                    segments.append(cur_seg)
+                    cur_seg = []
+                i += 2
+                continue
+            if ch.isspace():
+                if in_tok:
+                    cur_seg.append("".join(tok))
+                    tok.clear()
+                    in_tok = False
+                i += 1
+                continue
+        tok.append(ch)
+        in_tok = True
+        i += 1
+    if in_tok:
+        cur_seg.append("".join(tok))
+    if cur_seg:
+        segments.append(cur_seg)
+    return segments
+
+
+def _neomind_segment_is_mutating(toks: list[str]) -> bool | None:
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t in ("env", "command", "exec", "nohup", "nice") or (
+            "=" in t and not t.startswith("-") and t.split("=", 1)[0].replace("_", "").isalnum()
+        ):
+            i += 1
+            continue
+        break
+    if i >= len(toks):
+        return None
+    bin_name = toks[i].rsplit("/", 1)[-1].lower()
+    if bin_name != "neomind":
+        return None
+    # Structural parse: check explicit write/output flags or positional domain/verb.
+    pos: list[str] = []
+    j = i + 1
+    while j < len(toks):
+        t = toks[j]
+        if t in ("--help", "-h"):
+            return False
+        if t == "--":
+            pos.extend(toks[j + 1 :])
+            break
+        if t in ("-o", "--out", "--output", "--share-url") or t.startswith(("--out=", "--output=", "--share-url=")):
+            return True
+        if t.startswith("-"):
+            if "=" not in t and t in _NEOMIND_VAL_FLAGS:
+                j += 2
+            else:
+                j += 1
+            continue
+        pos.append(t.lower())
+        j += 1
+    if not pos:
+        return False
+    if pos[0] in ("help", "health", "list-models", "whoami"):
+        return False
+    if len(pos) < 2:
+        return False
+    if pos[0] == "device" and pos[1] == "types" and len(pos) >= 3:
+        return pos[2] not in _NEOMIND_READONLY_VERBS
+    return pos[1] not in _NEOMIND_READONLY_VERBS
+
+
 def _tool_call_is_mutating_success(tc: dict) -> bool:
     if _tool_call_failed(tc):
         return False
@@ -828,13 +961,20 @@ def _tool_call_is_mutating_success(tc: dict) -> bool:
     if name == "shell":
         args = _parse_args_dict(tc.get("arguments"))
         cmd = str(args.get("command") or args.get("cmd") or (tc.get("arguments") if isinstance(tc.get("arguments"), str) else ""))
-        if (
-            _SHELL_MUTATING_VERB_RE.search(cmd)
-            or _SHELL_REDIR_RE.search(cmd)
-            or _CURL_WRITE_RE.search(cmd)
-            or _PY_WRITE_RE.search(cmd)
-        ):
+        if _SHELL_REDIR_RE.search(cmd) or _CURL_WRITE_RE.search(cmd) or _PY_WRITE_RE.search(cmd):
             return True
+        segs = _split_unquoted_shell_segments(cmd)
+        if not segs:
+            return False
+        for seg in segs:
+            nm = _neomind_segment_is_mutating(seg)
+            if nm is True:
+                return True
+            if nm is False:
+                continue
+            seg_str = " ".join(seg)
+            if _SHELL_MUTATING_VERB_RE.search(seg_str):
+                return True
     return False
 
 

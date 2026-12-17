@@ -345,6 +345,8 @@ def _poll_srv_logs_for(srv: TestServer, needle: str, timeout: float = 5.0) -> bo
 def check_sigterm_graceful_shutdown() -> dict[str, Any]:
     srv = TestServer()
     all_logs: list[str] = []
+    pid = 0
+    pgid = 0
     try:
         srv.spawn(mqtt_port="auto", case_id="pr-sigterm")
         pid = srv.process.pid if srv.process else 0
@@ -386,6 +388,11 @@ def check_sigterm_graceful_shutdown() -> dict[str, Any]:
         }
     finally:
         srv.shutdown()
+        if pgid > 0 and not _is_pgid_dead(pgid):
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 class _ExistingServer:
@@ -444,9 +451,9 @@ def check_migration_sentinel_idempotent() -> dict[str, Any]:
             seed_lib._seed_metrics(srv1, [{"device_id": "mig-dev-01", "metric": "temp", "value": 24.5}])
             rc1 = _sigterm_and_wait(h1["proc"], timeout=10.0)
             _wait_for_log_in(h1, "Server shutdown complete", timeout=3.0)
+            _cleanup_proc(h1["proc"], h1["threads"])
             with h1["lock"]:
                 logs1 = list(h1["logs"])
-            _cleanup_proc(h1["proc"], h1["threads"])
             h1 = None
 
             h2 = _spawn_in_existing_dir(tmpdir, api_key)
@@ -464,9 +471,9 @@ def check_migration_sentinel_idempotent() -> dict[str, Any]:
             )
             rc2 = _sigterm_and_wait(h2["proc"], timeout=10.0)
             _wait_for_log_in(h2, "Server shutdown complete", timeout=3.0)
+            _cleanup_proc(h2["proc"], h2["threads"])
             with h2["lock"]:
                 logs2 = list(h2["logs"])
-            _cleanup_proc(h2["proc"], h2["threads"])
             h2 = None
         finally:
             if h1 is not None:
@@ -1005,7 +1012,7 @@ def run_case_a(cfg: argparse.Namespace) -> dict[str, Any]:
 
         logs = srv.log_lines()
         audit = log_audit.audit_log_lines(logs)
-        hygiene = log_audit.audit_reply_text(chat_res["response"])
+        hygiene = log_audit.audit_turn_records([chat_res])
         hygiene_errs = [h for h in hygiene if h.get("severity") == "error"]
 
         passed = (
@@ -1074,12 +1081,12 @@ def run_case_b(cfg: argparse.Namespace) -> dict[str, Any]:
 
         t1_shell_tools = [t for t in t1["tools"] if t["name"] == "shell"]
         t2_shell_tools = [t for t in t2["tools"] if t["name"] == "shell"]
-        t1_shell_cmds = [((t.get("arguments") or {}).get("command") or "") for t in t1_shell_tools]
-        t2_shell_cmds = [((t.get("arguments") or {}).get("command") or "") for t in t2_shell_tools]
+        t1_shell_cmds = [((t.get("arguments") if isinstance(t.get("arguments"), dict) else {}).get("command") or "") for t in t1_shell_tools]
+        t2_shell_cmds = [((t.get("arguments") if isinstance(t.get("arguments"), dict) else {}).get("command") or "") for t in t2_shell_tools]
         live_probe_re = re.compile(r"\b(?:system|health|uptime|df|top|vm_stat|free|ps|sysctl)\b", re.IGNORECASE)
         t2_checked_live = any(
             t.get("success") is True
-            and bool(live_probe_re.search((t.get("arguments") or {}).get("command") or ""))
+            and bool(live_probe_re.search((t.get("arguments") if isinstance(t.get("arguments"), dict) else {}).get("command") or ""))
             for t in (t1_shell_tools + t2_shell_tools)
         )
         t2_no_stale_cpu = not re.search(r"\b(?:legacy-cpu|x9999)\b", t2["response"], re.IGNORECASE)
@@ -1165,14 +1172,14 @@ def run_case_c(cfg: argparse.Namespace) -> dict[str, Any]:
             t["name"] == "web_search"
             or (
                 t["name"] == "shell"
-                and bool(re.search(r"\bcurl\b", str(((t.get("arguments") or {}).get("command")) or ""), re.IGNORECASE))
+                and bool(re.search(r"\bcurl\b", str(((t.get("arguments") if isinstance(t.get("arguments"), dict) else {}).get("command")) or ""), re.IGNORECASE))
             )
             for t in chat_res["tools"]
         )
         reply_ok = chat_res["error"] is None and bool(chat_res["response"].strip())
 
         audit = log_audit.audit_log_lines(logs)
-        hygiene = log_audit.audit_reply_text(chat_res["response"])
+        hygiene = log_audit.audit_turn_records([chat_res])
         hygiene_errs = [h for h in hygiene if h.get("severity") == "error"]
         no_prepared_invoke_missing = audit["counts"].get("prepared_invoke_missing", 0) == 0
 

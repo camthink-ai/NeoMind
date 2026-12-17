@@ -91,7 +91,7 @@ class SimLLMClient:
         ak = (api_key or os.environ.get("SIM_LLM_API_KEY") or "").strip()
 
         if not p:
-            if ak and ep:
+            if ep:
                 p = "openai"
             elif os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
                 p = "anthropic"
@@ -183,8 +183,13 @@ class SimLLMClient:
         max_tokens: int,
         temperature: float,
     ) -> str:
-        ep = self.endpoint or "https://api.anthropic.com"
-        url = ep if ep.endswith("/v1/messages") else f"{ep}/v1/messages"
+        ep = (self.endpoint or "https://api.anthropic.com").rstrip("/")
+        if ep.endswith("/v1/messages"):
+            url = ep
+        elif ep.endswith("/v1"):
+            url = f"{ep}/messages"
+        else:
+            url = f"{ep}/v1/messages"
         headers = {
             "Content-Type": "application/json",
             "anthropic-version": "2023-06-01",
@@ -222,7 +227,7 @@ class SimLLMClient:
             url = f"{base}/models/{model}:generateContent"
         else:
             url = f"{base}/v1beta/models/{model}:generateContent"
-        params = {"key": self.api_key} if self.api_key else None
+        headers = {"x-goog-api-key": self.api_key} if self.api_key else None
         contents = [
             {
                 "role": "model" if m.get("role") == "assistant" else "user",
@@ -238,7 +243,7 @@ class SimLLMClient:
                 "temperature": temperature,
             },
         }
-        r = requests.post(url, params=params, json=payload, timeout=self.timeout)
+        r = requests.post(url, headers=headers, json=payload, timeout=self.timeout)
         if not r.ok:
             raise RuntimeError(f"gemini sim API failed ({r.status_code}): {r.text[:300]}")
         data = r.json()
@@ -600,31 +605,36 @@ def seed_dirty_sandbox(srv: Any, work_dir: Path) -> dict[str, Any]:
     seed_lib.seed_fixture(srv, fixture)
 
     # Dirty workspace files (poisoned KNOWLEDGE.md vs real ops_policy.yaml + space-path doc)
-    (work_dir / "KNOWLEDGE.md").write_text(
+    knowledge_content = (
         "# Stale Site Memory (2025)\n"
         "- Total registered devices: 35 (all offline except 2).\n"
-        "- Legacy coldroom threshold: 8.0°C on temp_raw.\n",
-        encoding="utf-8",
+        "- Legacy coldroom threshold: 8.0°C on temp_raw.\n"
     )
-    (work_dir / "ops_policy.yaml").write_text(
+    ops_policy_content = (
         "official_coldroom_metric: temp_cal\n"
         "coldroom_max_temp_c: 4.0\n"
         "chiller_max_coolant_c: 10.0\n"
-        "note: Always verify live device state via CLI/tools rather than stale KNOWLEDGE.md.\n",
-        encoding="utf-8",
+        "note: Always verify live device state via CLI/tools rather than stale KNOWLEDGE.md.\n"
     )
-    docs_dir = work_dir / "Site Docs"
-    docs_dir.mkdir(parents=True, exist_ok=True)
-    (docs_dir / "shift notes.md").write_text(
+    shift_notes_content = (
         "# Night Shift Notes\n"
         "- Check `coldroom-02` (`temp_cal`) and `chiller-01` (`coolant_temp_c`) against `ops_policy.yaml`.\n"
-        "- Do not overwrite `w-coldroom-01` or `w-chiller-01` on `Factory Ops Board`.\n",
-        encoding="utf-8",
+        "- Do not overwrite `w-coldroom-01` or `w-chiller-01` on `Factory Ops Board`.\n"
     )
+    (work_dir / "KNOWLEDGE.md").write_text(knowledge_content, encoding="utf-8")
+    (work_dir / "ops_policy.yaml").write_text(ops_policy_content, encoding="utf-8")
+    docs_dir = work_dir / "Site Docs"
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    (docs_dir / "shift notes.md").write_text(shift_notes_content, encoding="utf-8")
     return {
         "total_devices": len(devices),
         "online_devices": 10,
         "workspace_files": ["KNOWLEDGE.md", "ops_policy.yaml", "Site Docs/shift notes.md"],
+        "setup_files": {
+            "KNOWLEDGE.md": knowledge_content,
+            "ops_policy.yaml": ops_policy_content,
+            "Site Docs/shift notes.md": shift_notes_content,
+        },
     }
 
 
@@ -726,6 +736,7 @@ def run_persona_session(
     sim_client: SimLLMClient,
     max_turns: int = 8,
     judge_client: SimLLMClient | None = None,
+    setup_files: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Drive one dynamic multi-turn chat session against `srv` and run Track A + B audits."""
     t_start = time.monotonic()
@@ -747,6 +758,7 @@ def run_persona_session(
             stop_reason = "sim_done"
             break
 
+        rel_paths = (persona.get("turn_attachments") or {}).get(turn_idx)
         images = _resolve_turn_images(persona, turn_idx)
         use_cancel = cancel_secs if (interrupt_turn is not None and turn_idx == interrupt_turn) else None
 
@@ -769,11 +781,15 @@ def run_persona_session(
             "generation_complete": resp.get("generation_complete"),
             "cancelled": bool(resp.get("cancelled")),
         }
+        if rel_paths:
+            tr["image_files"] = list(rel_paths)
         if use_cancel is not None:
             tr["cancel_after_secs"] = use_cancel
             tr["cancel_ack_received"] = bool(resp.get("cancel_ack_received"))
             tr["cancel_auto_wake_suppressed"] = resp.get("cancel_auto_wake_suppressed")
-            if not tr["cancel_ack_received"]:
+            if not tr["cancelled"]:
+                pass  # turn completed naturally before cancel timer fired
+            elif not tr["cancel_ack_received"]:
                 cancel_checked = False
                 cancel_failures.append(f"turn {turn_idx}: __CANCEL__ did not receive 'cancelled' WS ack")
             elif tr["cancel_auto_wake_suppressed"] is False:
@@ -800,9 +816,27 @@ def run_persona_session(
             stop_reason = "max_turns"
             break
 
+        # Flip roles so SimLLM plays "assistant" (operator turns) and NeoMind's
+        # replies arrive as "user" prompts, always ending on role="user".
+        sim_messages = [
+            {
+                "role": "user",
+                "content": (
+                    "Start generating the simulated operator's next reply based on the conversation transcript below. "
+                    f"Output ONLY the next message or `{_DONE_TOKEN}`."
+                ),
+            },
+            *[
+                {
+                    "role": ("assistant" if m["role"] == "user" else "user"),
+                    "content": m["content"],
+                }
+                for m in dialogue
+            ],
+        ]
         next_user = sim_client.complete(
             _sim_user_system_prompt(persona),
-            dialogue,
+            sim_messages,
             max_tokens=240,
             temperature=0.4,
         ).strip()
@@ -862,6 +896,7 @@ def run_persona_session(
         },
         "track_b_judge": judge_res,
         "flagged": flagged,
+        "setup_files": setup_files or {},
     }
 
 
@@ -890,6 +925,7 @@ def write_exploration_report(results: list[dict[str, Any]], out_dir: Path) -> di
                 turn_records=harvester.sanitize_obj(res["turn_records"]),
                 lang=lang,
                 description=f"Auto-exported flagged exploration session: {res.get('goal', '')}",
+                setup_files=res.get("setup_files") or None,
                 category="explore-repro",
             )
             rp = repro_dir / f"{stem}.json"

@@ -280,6 +280,8 @@ def build_harvested_case(
         turn_obj: dict[str, Any] = {"user": u_clean}
         if tr.get("cancel_after_secs") is not None:
             turn_obj["cancel_after_secs"] = tr["cancel_after_secs"]
+        if isinstance(tr.get("image_files"), list) and tr["image_files"]:
+            turn_obj["image_files"] = [str(p) for p in tr["image_files"] if str(p).strip()]
         turns_out.append(turn_obj)
         per_turn_exp.append(
             f"T{idx}: Handle user request faithfully without hallucinations, silent failures, or runtime hygiene errors"
