@@ -411,7 +411,7 @@ fn check_command_params(spec: &CommandSpec, params: &HashMap<String, Value>) -> 
             return Err(msg);
         }
         if p.required && p.default.is_none() {
-            if p.data_type == "string"
+            if (p.data_type == "string" || p.data_type == "enum")
                 && raw.as_str().is_some_and(|s| s.trim().is_empty())
                 && !p
                     .allowed_values
@@ -476,11 +476,13 @@ fn check_command_params(spec: &CommandSpec, params: &HashMap<String, Value>) -> 
     {
         let eff_color = params
             .get("color")
+            .filter(|v| !v.is_null())
             .or(color_spec.default.as_ref())
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_ascii_lowercase());
         let eff_bg = params
             .get("bg")
+            .filter(|v| !v.is_null())
             .or(bg_spec.default.as_ref())
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_ascii_lowercase());

@@ -99,7 +99,7 @@ impl MqttTarget {
     pub fn from_config(config: &serde_json::Value) -> Result<Self> {
         let mc: MqttConfig = serde_json::from_value(config.clone())
             .map_err(|e| anyhow!("Invalid MQTT config: {}", e))?;
-        if mc.broker.is_empty() {
+        if mc.broker.trim().is_empty() {
             return Err(anyhow!("MQTT broker is required"));
         }
         if is_cloud_metadata_host(&mc.broker) {
@@ -359,7 +359,7 @@ impl PushDestination for MqttTarget {
     fn validate_config(&self, config: &serde_json::Value) -> Result<()> {
         let mc: MqttConfig = serde_json::from_value(config.clone())
             .map_err(|e| anyhow!("Invalid MQTT config: {}", e))?;
-        if mc.broker.is_empty() {
+        if mc.broker.trim().is_empty() {
             return Err(anyhow!("MQTT broker is required"));
         }
         if is_cloud_metadata_host(&mc.broker) {
@@ -386,12 +386,20 @@ async fn select_reachable_addr(addrs: &[std::net::SocketAddr]) -> std::net::Sock
     if addrs.len() <= 1 {
         return addrs[0];
     }
-    for &addr in addrs {
-        if matches!(
-            tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
-                .await,
-            Ok(Ok(_))
-        ) {
+    let mut set = tokio::task::JoinSet::new();
+    for &addr in addrs.iter().take(8) {
+        set.spawn(async move {
+            let ok = matches!(
+                tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
+                    .await,
+                Ok(Ok(_))
+            );
+            ok.then_some(addr)
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some(addr)) = res {
+            set.abort_all();
             return addr;
         }
     }
@@ -429,8 +437,12 @@ fn is_blocked_metadata_ip(ip: std::net::IpAddr) -> bool {
                 return is_blocked_metadata_ip(std::net::IpAddr::V4(v4));
             }
             let segs = v6.segments();
-            // NAT64 well-known prefix 64:ff9b::/96
-            if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
+            // NAT64 well-known prefix 64:ff9b::/96 and local-use 64:ff9b:1::/48 (RFC 8215)
+            let is_nat64_wk = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0];
+            let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+            // RFC 2765 IPv4-translated ::ffff:0:a.b.c.d
+            let is_v4_translated = segs[0..4] == [0, 0, 0, 0] && segs[4] == 0xffff && segs[5] == 0;
+            if is_nat64_wk || is_nat64_local || is_v4_translated {
                 let v4 = std::net::Ipv4Addr::new(
                     (segs[6] >> 8) as u8,
                     segs[6] as u8,
@@ -508,6 +520,8 @@ mod tests {
         assert!(is_cloud_metadata_host("255.255.255.255"));
         assert!(is_cloud_metadata_host("64:ff9b::169.254.169.254"));
         assert!(is_cloud_metadata_host("64:ff9b::a9fe:a9fe"));
+        assert!(is_cloud_metadata_host("64:ff9b:1::169.254.169.254"));
+        assert!(is_cloud_metadata_host("::ffff:0:169.254.169.254"));
         assert!(is_cloud_metadata_host("::169.254.169.254"));
         assert!(is_cloud_metadata_host("2852039166"));
         assert!(is_cloud_metadata_host("0xa9fea9fe"));

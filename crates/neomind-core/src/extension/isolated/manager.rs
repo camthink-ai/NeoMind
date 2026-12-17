@@ -601,13 +601,54 @@ impl IsolatedExtensionManager {
                                 continue;
                             }
 
-                            // Re-verify info_cache still contains the extension and it wasn't unloaded
-                            let path = {
-                                let info = self.info_cache.read();
-                                info.get(&ext_id).map(|info| info.path.clone())
+                            // Re-verify under loading_lock so concurrent try_lazy_restart / unload
+                            // cannot overflow max_restart_attempts or misreport unloaded extensions.
+                            let locked_decision = {
+                                let info_cache = self.info_cache.read();
+                                info_cache.get(&ext_id).map(|info| {
+                                    let config = &self.config.extension_config;
+                                    let now = chrono::Utc::now().timestamp();
+                                    let budget_count = match info.runtime.last_restart_at {
+                                        Some(t) if now - t >= 3600 => 0,
+                                        _ => info.runtime.restart_count,
+                                    };
+                                    (
+                                        config.restart_on_crash
+                                            && budget_count < config.max_restart_attempts as u64,
+                                        info.path.clone(),
+                                    )
+                                })
                             };
 
-                            if let Some(path) = path {
+                            let Some((still_allowed, path)) = locked_decision else {
+                                tracing::debug!(
+                                    extension_id = %ext_id,
+                                    "Extension unloaded before auto-restart; skipping recovery"
+                                );
+                                self.release_loading_lock_if_idle(&ext_id, &loading_lock)
+                                    .await;
+                                continue;
+                            };
+
+                            if !still_allowed {
+                                tracing::warn!(
+                                    extension_id = %ext_id,
+                                    "Auto-restart skipped under lock: policy limit reached"
+                                );
+                                self.release_loading_lock_if_idle(&ext_id, &loading_lock)
+                                    .await;
+                                if let Ok(guard) = self.on_crash_recovery_failed.read() {
+                                    if let Some(ref callback) = *guard {
+                                        callback(
+                                            &ext_id,
+                                            "Crash recovery skipped: restart policy limit reached",
+                                        );
+                                    }
+                                }
+                                continue;
+                            }
+
+                            {
                                 let already_alive = {
                                     let extensions = self.extensions.read().await;
                                     extensions
@@ -620,6 +661,8 @@ impl IsolatedExtensionManager {
                                         extension_id = %ext_id,
                                         "Extension already alive after acquiring loading lock, skipping auto-restart"
                                     );
+                                    self.release_loading_lock_if_idle(&ext_id, &loading_lock)
+                                        .await;
                                     continue;
                                 }
 
@@ -696,6 +739,8 @@ impl IsolatedExtensionManager {
                                                 callback(&ext_id, &path);
                                             }
                                         }
+                                        self.release_loading_lock_if_idle(&ext_id, &loading_lock)
+                                            .await;
                                     }
                                     Err(e) => {
                                         tracing::error!(extension_id = %ext_id, error = %e, "Failed to restart extension after crash");
@@ -707,19 +752,6 @@ impl IsolatedExtensionManager {
                                                 callback(&ext_id, &e.to_string());
                                             }
                                         }
-                                    }
-                                }
-                            } else {
-                                tracing::error!(extension_id = %ext_id, "Cannot restart extension - path not found in cache");
-                                self.release_loading_lock_if_idle(&ext_id, &loading_lock)
-                                    .await;
-                                // Notify that this extension is dead with no path for recovery
-                                if let Ok(guard) = self.on_crash_recovery_failed.read() {
-                                    if let Some(ref callback) = *guard {
-                                        callback(
-                                            &ext_id,
-                                            "Cannot restart: extension path not found in cache",
-                                        );
                                     }
                                 }
                             }
@@ -956,6 +988,17 @@ impl IsolatedExtensionManager {
             exts.insert(id.clone(), loaded.clone());
         }
 
+        // Re-check shutting_down before spawning background monitor or populating info_cache.
+        if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            self.extensions.write().await.remove(&id);
+            self.event_dispatcher.unregister_extension(&id);
+            loaded.mark_stopping();
+            let _ = loaded.stop().await;
+            return Err(IsolatedExtensionError::IpcError(
+                "Extension manager is shutting down".to_string(),
+            ));
+        }
+
         // Liveness probe: converts hung-but-alive processes into crashes the
         // death monitor below already knows how to handle.
         loaded.spawn_health_monitor();
@@ -1044,12 +1087,13 @@ impl IsolatedExtensionManager {
             extensions.remove(id)
         };
 
+        // Always purge metadata & dispatcher registration even if a previous crash/restart
+        // already removed the handle from `self.extensions`.
+        self.info_cache.write().remove(id);
+        self.event_dispatcher.unregister_extension(id);
+
         if let Some(isolated) = removed {
-            // Mark stopping and remove from caches/dispatcher BEFORE awaiting stop(),
-            // so concurrent death monitoring or lazy restart cannot respawn this extension.
             isolated.mark_stopping();
-            self.info_cache.write().remove(id);
-            self.event_dispatcher.unregister_extension(id);
 
             // Stop the extension process outside `self.extensions` write lock
             // Ignore NotRunning error - extension may have failed to start (e.g., missing .dylib)
@@ -1388,6 +1432,8 @@ impl IsolatedExtensionManager {
         }))
         .await;
 
+        self.loading_locks.write().await.clear();
+
         tracing::debug!("All isolated extensions stopped");
     }
 
@@ -1583,6 +1629,7 @@ mod tests {
             },
         );
         manager.unload(ext_id).await.unwrap();
+        assert!(manager.get_info(ext_id).is_none());
         assert!(manager.try_lazy_restart(ext_id).await.is_none());
         assert!(!manager.loading_locks.read().await.contains_key(ext_id));
     }

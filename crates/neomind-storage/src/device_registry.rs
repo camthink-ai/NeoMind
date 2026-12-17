@@ -124,27 +124,157 @@ pub struct MetricDefinition {
 }
 
 /// Metric data type.
-/// Accepts both lowercase ("integer") and PascalCase ("Integer") forms.
-#[derive(utoipa::ToSchema, Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[derive(Default)]
+/// Accepts both lowercase ("integer") and PascalCase ("Integer") forms,
+/// plus `{"array": {"element_type": ...}}` for typed arrays.
+#[derive(utoipa::ToSchema, Debug, Clone, Default)]
 pub enum MetricDataType {
-    #[serde(alias = "Float")]
     Float,
-    #[serde(alias = "Integer")]
     Integer,
-    #[serde(alias = "Boolean")]
     Boolean,
-    #[serde(alias = "String")]
     #[default]
     String,
-    #[serde(alias = "Binary")]
     Binary,
-    #[serde(alias = "Array")]
-    Array,
+    Array {
+        #[schema(value_type = Option<Object>)]
+        element_type: Option<Box<MetricDataType>>,
+    },
     Enum {
         options: Vec<String>,
     },
+}
+
+impl Serialize for MetricDataType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        match self {
+            Self::Float => serializer.serialize_str("float"),
+            Self::Integer => serializer.serialize_str("integer"),
+            Self::Boolean => serializer.serialize_str("boolean"),
+            Self::String => serializer.serialize_str("string"),
+            Self::Binary => serializer.serialize_str("binary"),
+            Self::Array { element_type: None } => serializer.serialize_str("array"),
+            Self::Array {
+                element_type: Some(inner),
+            } => {
+                #[derive(Serialize)]
+                struct ArrayData<'a> {
+                    element_type: &'a MetricDataType,
+                }
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(
+                    "array",
+                    &ArrayData {
+                        element_type: inner,
+                    },
+                )?;
+                map.end()
+            }
+            Self::Enum { options } => {
+                #[derive(Serialize)]
+                struct EnumData<'a> {
+                    options: &'a [String],
+                }
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("enum", &EnumData { options })?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MetricDataType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct MetricDataTypeVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for MetricDataTypeVisitor {
+            type Value = MetricDataType;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string or object representing MetricDataType")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value.to_ascii_lowercase().as_str() {
+                    "float" => Ok(MetricDataType::Float),
+                    "integer" => Ok(MetricDataType::Integer),
+                    "boolean" => Ok(MetricDataType::Boolean),
+                    "string" => Ok(MetricDataType::String),
+                    "binary" => Ok(MetricDataType::Binary),
+                    "array" => Ok(MetricDataType::Array { element_type: None }),
+                    _ => Err(E::custom(format!("unknown metric data type '{}'", value))),
+                }
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let key = map.next_key::<std::string::String>()?.ok_or_else(|| {
+                    serde::de::Error::custom("expected non-empty object for MetricDataType")
+                })?;
+                match key.to_ascii_lowercase().as_str() {
+                    "float" => {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        Ok(MetricDataType::Float)
+                    }
+                    "integer" => {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        Ok(MetricDataType::Integer)
+                    }
+                    "boolean" => {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        Ok(MetricDataType::Boolean)
+                    }
+                    "string" => {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        Ok(MetricDataType::String)
+                    }
+                    "binary" => {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        Ok(MetricDataType::Binary)
+                    }
+                    "array" => {
+                        #[derive(Deserialize)]
+                        struct ArrayData {
+                            #[serde(default)]
+                            element_type: Option<Box<MetricDataType>>,
+                        }
+                        let data = map
+                            .next_value::<Option<ArrayData>>()?
+                            .unwrap_or(ArrayData { element_type: None });
+                        Ok(MetricDataType::Array {
+                            element_type: data.element_type,
+                        })
+                    }
+                    "enum" => {
+                        #[derive(Deserialize)]
+                        struct EnumData {
+                            options: Vec<std::string::String>,
+                        }
+                        let data = map.next_value::<EnumData>()?;
+                        Ok(MetricDataType::Enum {
+                            options: data.options,
+                        })
+                    }
+                    _ => Err(serde::de::Error::custom(format!(
+                        "unknown metric data type '{}'",
+                        key
+                    ))),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(MetricDataTypeVisitor)
+    }
 }
 
 /// Command definition (matches neomind_devices::mdl_format::CommandDefinition)
@@ -999,15 +1129,22 @@ impl DeviceRegistryStore {
             } else if version_changed {
                 let merged = merge_builtin_structural_updates(&mut existing, &bundled);
                 existing.builtin_version = Some(target_version.to_string());
-                // Keep builtin_content_hash = None conservatively so legacy user edits are never clobbered.
+                // If post-merge content matches the bundled template hash exactly,
+                // this legacy record had no divergent user customizations — backfill its
+                // digest so future releases can full-sync cleanly. Otherwise leave None.
+                let post_merge_hash = compute_template_content_hash(&existing);
+                let backfilled = post_merge_hash == bundled_hash;
+                if backfilled {
+                    existing.builtin_content_hash = Some(bundled_hash);
+                }
                 self.save_template(&existing)?;
                 tracing::info!(
                     category = "storage",
                     device_type = %device_type,
                     version = %target_version,
-                    mode = "legacy_structural_merge",
+                    mode = if backfilled { "legacy_hash_backfill" } else { "legacy_structural_merge" },
                     merged,
-                    "Merged structural additions into legacy built-in device type template"
+                    "Upgraded legacy built-in device type template"
                 );
                 changed += 1;
             }
@@ -1270,7 +1407,19 @@ fn merge_builtin_structural_updates(
     }
 
     for bu_metric in &bundled.metrics {
-        if !existing.metrics.iter().any(|m| m.name == bu_metric.name) {
+        if let Some(ex_metric) = existing
+            .metrics
+            .iter_mut()
+            .find(|m| m.name == bu_metric.name)
+        {
+            // Upgrade pre-1.5.2 legacy `Array` types that were stored coerced to `String`.
+            if matches!(ex_metric.data_type, MetricDataType::String)
+                && matches!(bu_metric.data_type, MetricDataType::Array { .. })
+            {
+                ex_metric.data_type = bu_metric.data_type.clone();
+                changed = true;
+            }
+        } else {
             existing.metrics.push(bu_metric.clone());
             changed = true;
         }
@@ -1287,21 +1436,34 @@ fn merge_builtin_structural_updates(
 
             let mut added_param = false;
             for bu_param in &bu_cmd.parameters {
-                if !ex_cmd.parameters.iter().any(|p| p.name == bu_param.name) {
+                if let Some(ex_param) = ex_cmd
+                    .parameters
+                    .iter_mut()
+                    .find(|p| p.name == bu_param.name)
+                {
+                    if matches!(ex_param.data_type, MetricDataType::String)
+                        && matches!(bu_param.data_type, MetricDataType::Array { .. })
+                    {
+                        ex_param.data_type = bu_param.data_type.clone();
+                        changed = true;
+                    }
+                } else {
                     ex_cmd.parameters.push(bu_param.clone());
                     added_param = true;
                     changed = true;
                 }
             }
 
+            let mut added_fixed = false;
             for (k, v) in &bu_cmd.fixed_values {
                 if !ex_cmd.fixed_values.contains_key(k) {
                     ex_cmd.fixed_values.insert(k.clone(), v.clone());
+                    added_fixed = true;
                     changed = true;
                 }
             }
 
-            if added_param
+            if (added_param || added_fixed)
                 && ex_cmd.payload_template != bu_cmd.payload_template
                 && is_payload_template_compatible_subset(
                     &ex_cmd.payload_template,
@@ -2002,13 +2164,29 @@ mod tests {
             0
         );
 
-        // Subcase B: legacy <= 1.5.1 EK410 template missing new v1.5.2 fields merges structurally
-        // while keeping user's edited description & keeping builtin_content_hash = None
+        // Subcase B: genuine v1.5.1 EK410 template where `render_canvas.items` was persisted as `"string"`,
+        // plus user's edited description and missing new v1.5.2 fields -> upgrades `items` to Array and
+        // merges new fields while keeping user's description & keeping builtin_content_hash = None.
         let store_div = create_temp_store();
-        let mut legacy_div: DeviceTypeTemplate = serde_json::from_str(ek410_v152).unwrap();
-        legacy_div.builtin_version = Some("1.5.1".to_string());
-        legacy_div.builtin_content_hash = None;
-        legacy_div.description = "User edited legacy description".to_string();
+        let mut legacy_div_val: serde_json::Value = serde_json::from_str(ek410_v152).unwrap();
+        legacy_div_val["builtin_version"] = serde_json::json!("1.5.1");
+        legacy_div_val["builtin_content_hash"] = serde_json::Value::Null;
+        legacy_div_val["description"] = serde_json::json!("User edited legacy description");
+        if let Some(cmds) = legacy_div_val["commands"].as_array_mut() {
+            for cmd in cmds.iter_mut() {
+                if cmd["name"] == "render_canvas"
+                    && let Some(params) = cmd["parameters"].as_array_mut()
+                {
+                    for p in params.iter_mut() {
+                        if p["name"] == "items" {
+                            // Simulate v1.5.1 storage coercion where "Array" serialized as "string"
+                            p["data_type"] = serde_json::json!("string");
+                        }
+                    }
+                }
+            }
+        }
+        let mut legacy_div: DeviceTypeTemplate = serde_json::from_value(legacy_div_val).unwrap();
         legacy_div.metrics.retain(|m| m.name != "lanHttpEnabled");
         legacy_div.commands.retain(|c| c.name != "set_security");
         if let Some(ref mut ct) = legacy_div.ct_prov {
@@ -2029,6 +2207,23 @@ mod tests {
         assert_eq!(upgraded.description, "User edited legacy description");
         assert!(upgraded.metrics.iter().any(|m| m.name == "lanHttpEnabled"));
         assert!(upgraded.commands.iter().any(|c| c.name == "set_security"));
+        let items_param = upgraded
+            .commands
+            .iter()
+            .find(|c| c.name == "render_canvas")
+            .unwrap()
+            .parameters
+            .iter()
+            .find(|p| p.name == "items")
+            .unwrap();
+        assert!(
+            matches!(
+                items_param.data_type,
+                MetricDataType::Array { element_type: None }
+            ),
+            "legacy String-coerced render_canvas.items must upgrade to Array: {:?}",
+            items_param.data_type
+        );
         let ct = upgraded.ct_prov.as_ref().unwrap();
         assert_eq!(ct.model_code, Some(4));
         assert!(ct.supported_discovery.iter().any(|d| d == "ble"));
@@ -2040,6 +2235,65 @@ mod tests {
                 .unwrap(),
             0
         );
+
+        // Subcase C: unmodified v1.5.1 template whose ONLY difference was Array->string coercion
+        // upgrades to Array and backfills builtin_content_hash.
+        let store_unmod_legacy = create_temp_store();
+        let bundled_ne301 = r#"{
+            "device_type": "ne301_demo",
+            "name": "NE301 Demo",
+            "metrics": [{"name": "ai_result.detections", "display_name": "Detections", "data_type": "Array"}],
+            "commands": []
+        }"#;
+        let legacy_ne301 = r#"{
+            "device_type": "ne301_demo",
+            "name": "NE301 Demo",
+            "builtin_version": "1.5.1",
+            "metrics": [{"name": "ai_result.detections", "display_name": "Detections", "data_type": "string"}],
+            "commands": []
+        }"#;
+        let legacy_tpl: DeviceTypeTemplate = serde_json::from_str(legacy_ne301).unwrap();
+        store_unmod_legacy.save_template(&legacy_tpl).unwrap();
+        assert_eq!(
+            store_unmod_legacy
+                .seed_builtin_templates_for_version(&[("ne301_demo", bundled_ne301)], "1.5.2")
+                .unwrap(),
+            1
+        );
+        let fixed_ne301 = store_unmod_legacy
+            .load_template("ne301_demo")
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            fixed_ne301.metrics[0].data_type,
+            MetricDataType::Array { element_type: None }
+        ));
+        assert!(fixed_ne301.builtin_content_hash.is_some());
+    }
+
+    #[test]
+    fn test_storage_typed_array_roundtrip_preserves_element_type() {
+        let typed = MetricDataType::Array {
+            element_type: Some(Box::new(MetricDataType::Integer)),
+        };
+        let v = serde_json::to_value(&typed).unwrap();
+        assert_eq!(v, serde_json::json!({"array": {"element_type": "integer"}}));
+        let back: MetricDataType = serde_json::from_value(v).unwrap();
+        assert!(matches!(
+            back,
+            MetricDataType::Array {
+                element_type: Some(inner)
+            } if matches!(*inner, MetricDataType::Integer)
+        ));
+        let untyped = MetricDataType::Array { element_type: None };
+        assert_eq!(
+            serde_json::to_value(&untyped).unwrap(),
+            serde_json::json!("array")
+        );
+        assert!(matches!(
+            serde_json::from_value::<MetricDataType>(serde_json::json!("Array")).unwrap(),
+            MetricDataType::Array { element_type: None }
+        ));
     }
 
     #[test]

@@ -194,7 +194,8 @@ pub fn validate_path_component(component: &str) -> Result<String> {
 }
 
 const IMG_B64_PREFIXES: &[&str] = &[
-    "/9j/",        // JPEG
+    "/9j/",        // JPEG (standard base64)
+    "_9j_",        // JPEG (URL-safe base64)
     "iVBORw0KGgo", // PNG
     "R0lGOD",      // GIF
     "UklGR",       // WebP (RIFF...)
@@ -206,17 +207,21 @@ const IMG_B64_PREFIXES: &[&str] = &[
 /// Cheap O(1) prefix/length heuristic to detect base64-encoded image strings
 /// without allocating or decoding the full payload.
 pub fn looks_like_base64_image(s: &str) -> bool {
-    if s.starts_with("data:image/") {
-        return s.contains(";base64,");
+    let trimmed = s.trim_start();
+    if trimmed.starts_with("data:image/") {
+        let header = &trimmed[..trimmed.len().min(64)];
+        return header
+            .split(',')
+            .next()
+            .is_some_and(|meta| meta.ends_with(";base64"));
     }
-    if s.len() < 100
-        || s.starts_with("/api/images/")
-        || s.starts_with("http://")
-        || s.starts_with("https://")
+    if trimmed.len() < 100
+        || trimmed.starts_with("/api/images/")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
     {
         return false;
     }
-    let trimmed = s.trim_start();
     IMG_B64_PREFIXES.iter().any(|p| trimmed.starts_with(p))
 }
 
@@ -1654,5 +1659,15 @@ mod tests {
         )
         .expect_err("UTF-8 file:// URL without image extension must be rejected");
         assert!(utf8_file_err.contains("external local file path"));
+
+        assert!(!looks_like_base64_image(&format!(
+            "{}Qk0=",
+            " ".repeat(100)
+        )));
+        assert!(!looks_like_base64_image(
+            "data:image/svg+xml,<svg>;base64,</svg>"
+        ));
+        assert!(looks_like_base64_image(" data:image/png;base64,AAAA"));
+        assert!(looks_like_base64_image(&format!("_9j_{}", "A".repeat(100))));
     }
 }

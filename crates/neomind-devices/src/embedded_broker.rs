@@ -273,16 +273,29 @@ impl rmqtt::hook::Handler for NeoMindAuthHandler {
 /// The cache is shared across all hook instances (connect/disconnect/publish)
 /// via `Arc<RwLock<...>>` so a single observed publish teaches the broker
 /// the correct device_id for all future transport events from that client.
-struct DevicePresenceHook {
-    event_bus: Arc<EventBus>,
+#[derive(Default)]
+struct PresenceState {
     /// Shared cache: MQTT client_id → NeoMind device_id set, learned from
     /// observed PUBLISH topics (supports multi-device gateways). Falls back
     /// to client_id verbatim on miss (unless migrated elsewhere).
-    client_id_cache: Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    client_id_cache: HashMap<String, HashSet<String>>,
     /// Tracks client_ids that were announced online via passthrough (`!cached` on connect)
     /// so self-reporting gateways still emit offline on disconnect and return migrations
     /// re-emit online when returning from another gateway.
-    passthrough_online: Arc<RwLock<HashSet<String>>>,
+    passthrough_online: HashSet<String>,
+}
+
+fn is_session_takeover_kick(reason: &rmqtt::types::Reason) -> bool {
+    match reason {
+        rmqtt::types::Reason::ConnectKicked(false) => true,
+        rmqtt::types::Reason::Reasons(list) => list.iter().any(is_session_takeover_kick),
+        _ => false,
+    }
+}
+
+struct DevicePresenceHook {
+    event_bus: Arc<EventBus>,
+    state: Arc<RwLock<PresenceState>>,
     /// Optional resolver that maps a publish topic to a registered device_id.
     /// If `None`, no caching occurs and passthrough is always used.
     topic_resolver: Option<TopicResolverFn>,
@@ -291,33 +304,50 @@ struct DevicePresenceHook {
 impl DevicePresenceHook {
     fn new(
         event_bus: Arc<EventBus>,
-        client_id_cache: Arc<RwLock<HashMap<String, HashSet<String>>>>,
-        passthrough_online: Arc<RwLock<HashSet<String>>>,
+        state: Arc<RwLock<PresenceState>>,
         topic_resolver: Option<TopicResolverFn>,
     ) -> Self {
         Self {
             event_bus,
-            client_id_cache,
-            passthrough_online,
+            state,
             topic_resolver,
         }
     }
 
-    /// Resolve an rmqtt client_id to known NeoMind device_ids.
-    ///
-    /// Priority:
-    /// 1. Cached mappings (learned from prior MessagePublish observations)
-    /// 2. Empty if `client_id` was migrated under another gateway's cache set
-    /// 3. Passthrough (client_id == device_id) — legacy convention
-    fn resolve_device_ids(&self, client_id: &rmqtt::types::ClientId) -> (Vec<String>, bool) {
-        let client_id_str = client_id.to_string();
-        if let Ok(cache) = self.client_id_cache.read() {
-            if let Some(device_ids) = cache.get(&client_id_str)
+    /// Resolve an rmqtt client_id to known NeoMind device_ids and record passthrough on miss.
+    fn resolve_and_mark_connect(&self, client_id_str: &str) -> (Vec<String>, bool) {
+        if let Ok(mut guard) = self.state.write() {
+            if let Some(device_ids) = guard.client_id_cache.get(client_id_str)
                 && !device_ids.is_empty()
             {
                 return (device_ids.iter().cloned().collect(), true);
             }
-            if cache.values().any(|s| s.contains(&client_id_str)) {
+            if guard
+                .client_id_cache
+                .values()
+                .any(|s| s.contains(client_id_str))
+            {
+                return (Vec::new(), true);
+            }
+            guard.passthrough_online.insert(client_id_str.to_string());
+        }
+        (vec![client_id_str.to_string()], false)
+    }
+
+    #[cfg(test)]
+    fn resolve_device_ids(&self, client_id: &rmqtt::types::ClientId) -> (Vec<String>, bool) {
+        let client_id_str = client_id.to_string();
+        if let Ok(guard) = self.state.read() {
+            if let Some(device_ids) = guard.client_id_cache.get(&client_id_str)
+                && !device_ids.is_empty()
+            {
+                return (device_ids.iter().cloned().collect(), true);
+            }
+            if guard
+                .client_id_cache
+                .values()
+                .any(|s| s.contains(&client_id_str))
+            {
                 return (Vec::new(), true);
             }
         }
@@ -345,42 +375,45 @@ impl DevicePresenceHook {
     ) {
         // Session takeover kicks the previous connection while keeping the same
         // logical client online — never clear its cache or mark it offline.
-        if reason.is_kicked(false) {
+        // Note: rmqtt 0.20 wraps disconnected_reason() in Reason::Reasons([...]).
+        if is_session_takeover_kick(reason) {
             tracing::debug!(
                 "DevicePresenceHook: ignoring kicked session takeover disconnect for client_id='{}'",
                 client_id_str
             );
             return;
         }
-        let was_passthrough = self
-            .passthrough_online
-            .write()
-            .map(|mut set| set.remove(client_id_str))
-            .unwrap_or(false);
-        let (device_ids, cached): (Vec<String>, bool) =
-            if let Ok(mut cache) = self.client_id_cache.write() {
-                match cache.remove(client_id_str) {
-                    Some(set) => {
-                        let mut ids: Vec<String> = set.into_iter().collect();
-                        if was_passthrough
-                            && !cache.values().any(|s| s.contains(client_id_str))
-                            && !ids.iter().any(|id| id == client_id_str)
-                        {
-                            ids.push(client_id_str.to_string());
-                        }
-                        (ids, true)
+        let (device_ids, cached): (Vec<String>, bool) = if let Ok(mut guard) = self.state.write() {
+            let was_passthrough = guard.passthrough_online.remove(client_id_str);
+            match guard.client_id_cache.remove(client_id_str) {
+                Some(set) => {
+                    let mut ids: Vec<String> = set.into_iter().collect();
+                    if was_passthrough
+                        && !guard
+                            .client_id_cache
+                            .values()
+                            .any(|s| s.contains(client_id_str))
+                        && !ids.iter().any(|id| id == client_id_str)
+                    {
+                        ids.push(client_id_str.to_string());
                     }
-                    None => {
-                        if cache.values().any(|s| s.contains(client_id_str)) {
-                            (Vec::new(), true)
-                        } else {
-                            (vec![client_id_str.to_string()], false)
-                        }
+                    (ids, true)
+                }
+                None => {
+                    if guard
+                        .client_id_cache
+                        .values()
+                        .any(|s| s.contains(client_id_str))
+                    {
+                        (Vec::new(), true)
+                    } else {
+                        (vec![client_id_str.to_string()], false)
                     }
                 }
-            } else {
-                (vec![client_id_str.to_string()], false)
-            };
+            }
+        } else {
+            (vec![client_id_str.to_string()], false)
+        };
         let reason_str = match reason {
             rmqtt::types::Reason::Unknown => None,
             other => Some(format!("{:?}", other)),
@@ -414,34 +447,29 @@ impl DevicePresenceHook {
             .as_ref()
             .and_then(|resolver| resolver(topic));
         if let Some(device_id) = device_id_opt {
-            let newly_learned = if let Ok(mut cache) = self.client_id_cache.write() {
+            let should_emit_online = if let Ok(mut guard) = self.state.write() {
                 // Evict `device_id` from any prior client_id set on migration so
                 // old gateways disconnecting later cannot mark it offline.
-                for (cid, set) in cache.iter_mut() {
+                for (cid, set) in guard.client_id_cache.iter_mut() {
                     if cid != client_id_str {
                         set.remove(&device_id);
                     }
                 }
-                cache.retain(|_, set| !set.is_empty());
-                cache
+                guard.client_id_cache.retain(|_, set| !set.is_empty());
+                let newly_learned = guard
+                    .client_id_cache
                     .entry(client_id_str.to_string())
                     .or_default()
-                    .insert(device_id.clone())
+                    .insert(device_id.clone());
+                if device_id != client_id_str {
+                    guard.passthrough_online.remove(&device_id);
+                    newly_learned
+                } else {
+                    let inserted_passthrough = guard.passthrough_online.insert(device_id.clone());
+                    newly_learned && inserted_passthrough
+                }
             } else {
                 false
-            };
-            let should_emit_online = if device_id != client_id_str {
-                if let Ok(mut pt) = self.passthrough_online.write() {
-                    pt.remove(&device_id);
-                }
-                newly_learned
-            } else {
-                let inserted_passthrough = self
-                    .passthrough_online
-                    .write()
-                    .map(|mut pt| pt.insert(device_id.clone()))
-                    .unwrap_or(false);
-                newly_learned && inserted_passthrough
             };
             if should_emit_online {
                 tracing::debug!(
@@ -484,10 +512,7 @@ impl rmqtt::hook::Handler for DevicePresenceHook {
                     return (true, _acc);
                 }
                 let client_id_str = session.id.client_id.to_string();
-                let (device_ids, cached) = self.resolve_device_ids(&session.id.client_id);
-                if !cached && let Ok(mut pt) = self.passthrough_online.write() {
-                    pt.insert(client_id_str.clone());
-                }
+                let (device_ids, cached) = self.resolve_and_mark_connect(&client_id_str);
                 tracing::debug!(
                     "DevicePresenceHook: client_connected client_id='{}' -> device_ids={:?} (cached={})",
                     client_id_str,
@@ -716,10 +741,8 @@ impl EmbeddedBroker {
             // observed publishes. All three hook instances (connect/disconnect/
             // publish) share this Arc so a single publish teaches the broker
             // the correct device_id for all future transport events.
-            let client_id_cache: Arc<RwLock<HashMap<String, HashSet<String>>>> =
-                Arc::new(RwLock::new(HashMap::new()));
-            let passthrough_online: Arc<RwLock<HashSet<String>>> =
-                Arc::new(RwLock::new(HashSet::new()));
+            let presence_state: Arc<RwLock<PresenceState>> =
+                Arc::new(RwLock::new(PresenceState::default()));
             let topic_resolver = self
                 .topic_resolver
                 .lock()
@@ -728,8 +751,7 @@ impl EmbeddedBroker {
 
             let presence_handler = DevicePresenceHook::new(
                 bus.clone(),
-                client_id_cache.clone(),
-                passthrough_online.clone(),
+                presence_state.clone(),
                 topic_resolver.clone(),
             );
             reg.add(
@@ -743,8 +765,7 @@ impl EmbeddedBroker {
             // `reg.add` takes ownership of the Box.
             let presence_handler_disc = DevicePresenceHook::new(
                 bus.clone(),
-                client_id_cache.clone(),
-                passthrough_online.clone(),
+                presence_state.clone(),
                 topic_resolver.clone(),
             );
             reg.add(
@@ -759,8 +780,7 @@ impl EmbeddedBroker {
             if topic_resolver.is_some() {
                 let presence_handler_pub = DevicePresenceHook::new(
                     bus.clone(),
-                    client_id_cache.clone(),
-                    passthrough_online.clone(),
+                    presence_state.clone(),
                     topic_resolver.clone(),
                 );
                 reg.add(
@@ -932,12 +952,12 @@ mod tests {
     #[test]
     fn presence_cache_tracks_multiple_devices_per_client_id() {
         let bus = Arc::new(EventBus::new());
-        let cache = Arc::new(RwLock::new(HashMap::new()));
-        let passthrough = Arc::new(RwLock::new(HashSet::new()));
-        let hook = DevicePresenceHook::new(bus, cache.clone(), passthrough, None);
+        let state = Arc::new(RwLock::new(PresenceState::default()));
+        let hook = DevicePresenceHook::new(bus, state.clone(), None);
         {
-            let mut guard = cache.write().unwrap();
+            let mut guard = state.write().unwrap();
             let set = guard
+                .client_id_cache
                 .entry("gw-001".to_string())
                 .or_insert_with(HashSet::new);
             set.insert("dev-a".to_string());
@@ -954,13 +974,15 @@ mod tests {
     async fn standard_client_skips_duplicate_online_and_migration_evicts_old_client() {
         let bus = Arc::new(EventBus::new());
         let mut rx = bus.subscribe();
-        let cache = Arc::new(RwLock::new(HashMap::new()));
-        let passthrough = Arc::new(RwLock::new(HashSet::new()));
-        passthrough.write().unwrap().insert("cam-1".to_string());
+        let state = Arc::new(RwLock::new(PresenceState::default()));
+        state
+            .write()
+            .unwrap()
+            .passthrough_online
+            .insert("cam-1".to_string());
         let hook = DevicePresenceHook::new(
             bus,
-            cache.clone(),
-            passthrough.clone(),
+            state.clone(),
             Some(Arc::new(|topic| {
                 topic.split('/').nth(1).map(|id| id.to_string())
             })),
@@ -981,12 +1003,17 @@ mod tests {
             if device_id == "cam-1" && client_id == "gw-new"
         ));
         {
-            let guard = cache.read().unwrap();
+            let guard = state.read().unwrap();
             assert!(
-                !guard.contains_key("cam-1"),
+                !guard.client_id_cache.contains_key("cam-1"),
                 "empty cache entry must be pruned"
             );
-            assert!(guard.get("gw-new").is_some_and(|s| s.contains("cam-1")));
+            assert!(
+                guard
+                    .client_id_cache
+                    .get("gw-new")
+                    .is_some_and(|s| s.contains("cam-1"))
+            );
         }
 
         // Old client disconnecting after migration must NOT mark `cam-1` offline.
@@ -1003,30 +1030,51 @@ mod tests {
             if device_id == "cam-1" && client_id == "cam-1"
         ));
 
-        // Kicked session takeover must NOT clear cache or emit Offline.
-        hook.on_client_disconnected("cam-1", &rmqtt::types::Reason::ConnectKicked(false), 1004)
-            .await;
+        // Kicked session takeover wrapped in Reason::Reasons (rmqtt 0.20 runtime shape)
+        // must NOT clear cache or emit Offline.
+        hook.on_client_disconnected(
+            "cam-1",
+            &rmqtt::types::Reason::Reasons(vec![rmqtt::types::Reason::ConnectKicked(false)]),
+            1004,
+        )
+        .await;
         assert!(rx.try_recv().is_none());
         assert!(
-            cache
+            state
                 .read()
                 .unwrap()
+                .client_id_cache
                 .get("cam-1")
                 .is_some_and(|s| s.contains("cam-1"))
         );
+
+        // Explicit admin kick ConnectKicked(true) wrapped in Reason::Reasons MUST mark offline.
+        hook.on_client_disconnected(
+            "cam-1",
+            &rmqtt::types::Reason::Reasons(vec![rmqtt::types::Reason::ConnectKicked(true)]),
+            1005,
+        )
+        .await;
+        assert!(matches!(
+            rx.try_recv(),
+            Some((NeoMindEvent::DeviceTransportOffline { ref device_id, .. }, _))
+            if device_id == "cam-1"
+        ));
     }
 
     #[tokio::test]
     async fn self_reporting_gateway_disconnect_emits_offline_for_child_and_gateway() {
         let bus = Arc::new(EventBus::new());
         let mut rx = bus.subscribe();
-        let cache = Arc::new(RwLock::new(HashMap::new()));
-        let passthrough = Arc::new(RwLock::new(HashSet::new()));
-        passthrough.write().unwrap().insert("gw-1".to_string());
+        let state = Arc::new(RwLock::new(PresenceState::default()));
+        state
+            .write()
+            .unwrap()
+            .passthrough_online
+            .insert("gw-1".to_string());
         let hook = DevicePresenceHook::new(
             bus,
-            cache.clone(),
-            passthrough.clone(),
+            state.clone(),
             Some(Arc::new(|topic| {
                 topic.split('/').nth(1).map(|id| id.to_string())
             })),

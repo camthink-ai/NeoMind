@@ -2398,7 +2398,9 @@ impl DeviceService {
                 json_params.insert(k, raw_val.clone());
                 continue;
             }
-            json_params.insert(k, mv.to_json_value());
+            let json_val = super::payload_template::metric_value_to_json(&k, &mv)
+                .map_err(|e| DeviceError::InvalidParameter(format!("payload render: {e}")))?;
+            json_params.insert(k, json_val);
         }
 
         // Delegate to the structured JSON-aware renderer. See
@@ -4336,5 +4338,32 @@ mod tests {
             .validate_command_params(sec_cmd, HashMap::new())
             .expect_err("set_security {} must fail validate_command_params");
         assert!(sec_err.to_string().contains("lanHttpEnabled"), "{sec_err}");
+
+        // 3. build_command_payload rejects Binary and renders non-finite Float as JSON null.
+        let templ_cmd = crate::mdl_format::CommandDefinition {
+            name: "test_num".to_string(),
+            display_name: "Test".to_string(),
+            description: String::new(),
+            payload_template: r#"{"v": ${val}}"#.to_string(),
+            parameters: vec![],
+            fixed_values: HashMap::new(),
+            samples: vec![],
+            parameter_groups: vec![],
+        };
+        let mut nan_params = HashMap::new();
+        nan_params.insert("val".to_string(), MetricValue::Float(f64::NAN));
+        let nan_payload = service
+            .build_command_payload(&templ_cmd, &nan_params)
+            .expect("NaN renders as JSON null");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&nan_payload).unwrap(),
+            serde_json::json!({"v": null})
+        );
+        let mut bin_params = HashMap::new();
+        bin_params.insert("val".to_string(), MetricValue::Binary(vec![1, 2, 3]));
+        let bin_err = service
+            .build_command_payload(&templ_cmd, &bin_params)
+            .expect_err("Binary parameter must be rejected");
+        assert!(bin_err.to_string().contains("binary"), "{bin_err}");
     }
 }

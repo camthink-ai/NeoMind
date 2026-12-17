@@ -342,7 +342,9 @@ fn convert_metric_data_type(storage_type: StorageMetricDataType) -> MetricDataTy
         StorageMetricDataType::Boolean => MetricDataType::Boolean,
         StorageMetricDataType::String => MetricDataType::String,
         StorageMetricDataType::Binary => MetricDataType::Binary,
-        StorageMetricDataType::Array => MetricDataType::Array { element_type: None },
+        StorageMetricDataType::Array { element_type } => MetricDataType::Array {
+            element_type: element_type.map(|inner| Box::new(convert_metric_data_type(*inner))),
+        },
         StorageMetricDataType::Enum { options } => MetricDataType::Enum { options },
     }
 }
@@ -355,7 +357,10 @@ fn convert_metric_data_type_to_storage(local_type: MetricDataType) -> StorageMet
         MetricDataType::Boolean => StorageMetricDataType::Boolean,
         MetricDataType::String => StorageMetricDataType::String,
         MetricDataType::Binary => StorageMetricDataType::Binary,
-        MetricDataType::Array { .. } => StorageMetricDataType::Array,
+        MetricDataType::Array { element_type } => StorageMetricDataType::Array {
+            element_type: element_type
+                .map(|inner| Box::new(convert_metric_data_type_to_storage(*inner))),
+        },
         MetricDataType::Enum { options } => StorageMetricDataType::Enum { options },
     }
 }

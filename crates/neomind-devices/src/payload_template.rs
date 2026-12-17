@@ -381,6 +381,10 @@ fn interpolate_substrings<V: TemplateParamValue>(
 /// determined entirely by the `MetricValue` variant — the template's
 /// quoting is not consulted. This is the root fix for the
 /// "double-quoting" bug in the legacy renderer.
+pub(crate) fn metric_value_to_json(name: &str, v: &MetricValue) -> Result<Value, RenderError> {
+    metric_to_json(name, v)
+}
+
 fn metric_to_json(name: &str, v: &MetricValue) -> Result<Value, RenderError> {
     match v {
         MetricValue::Integer(i) => Ok(Value::Number((*i).into())),
