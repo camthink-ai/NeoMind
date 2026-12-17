@@ -461,6 +461,7 @@ pub async fn approve_draft_device(
                 default_offline_timeout_secs: None,
                 store_raw: None,
                 builtin_version: None, // auto-onboard types are user-domain, never builtin
+                builtin_content_hash: None,
                 ct_prov: None,
             };
 
@@ -904,6 +905,7 @@ pub async fn confirm_association_draft(
                 default_offline_timeout_secs: None,
                 store_raw: None,
                 builtin_version: None,
+                builtin_content_hash: None,
                 ct_prov: None,
             };
             device_service

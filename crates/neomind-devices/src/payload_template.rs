@@ -104,6 +104,31 @@ fn is_valid_name(s: &str) -> bool {
 // Public API
 // ---------------------------------------------------------------------------
 
+trait TemplateParamValue {
+    fn to_json_value(&self, name: &str) -> Result<Value, RenderError>;
+    fn to_interp_string(&self, name: &str) -> Result<String, RenderError>;
+}
+
+impl TemplateParamValue for MetricValue {
+    fn to_json_value(&self, name: &str) -> Result<Value, RenderError> {
+        metric_to_json(name, self)
+    }
+
+    fn to_interp_string(&self, name: &str) -> Result<String, RenderError> {
+        stringify_for_interpolation(name, self)
+    }
+}
+
+impl TemplateParamValue for Value {
+    fn to_json_value(&self, _name: &str) -> Result<Value, RenderError> {
+        Ok(self.clone())
+    }
+
+    fn to_interp_string(&self, name: &str) -> Result<String, RenderError> {
+        stringify_json_for_interpolation(name, self)
+    }
+}
+
 /// Render a payload template with the given parameters.
 ///
 /// See module docs for the contract. Returns the rendered payload as
@@ -111,6 +136,23 @@ fn is_valid_name(s: &str) -> bool {
 pub fn render(
     template: &str,
     params: &HashMap<String, MetricValue>,
+) -> Result<Vec<u8>, RenderError> {
+    render_with(template, params)
+}
+
+/// Render a payload template directly from pre-validated [`serde_json::Value`]
+/// parameters so untyped arrays containing JSON objects (such as EK410
+/// `render_canvas.items`) substitute structurally without double-quoting.
+pub fn render_json_values(
+    template: &str,
+    params: &HashMap<String, Value>,
+) -> Result<Vec<u8>, RenderError> {
+    render_with(template, params)
+}
+
+fn render_with<V: TemplateParamValue>(
+    template: &str,
+    params: &HashMap<String, V>,
 ) -> Result<Vec<u8>, RenderError> {
     let trimmed = template.trim_start();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -124,9 +166,9 @@ pub fn render(
 // JSON path
 // ---------------------------------------------------------------------------
 
-fn render_json(
+fn render_json<V: TemplateParamValue>(
     template: &str,
-    params: &HashMap<String, MetricValue>,
+    params: &HashMap<String, V>,
 ) -> Result<Vec<u8>, RenderError> {
     let preprocessed = preprocess_template(template);
     let mut tree: Value = serde_json::from_str(&preprocessed)?;
@@ -246,7 +288,10 @@ fn match_placeholder_at(s: &str) -> Option<usize> {
 }
 
 /// Phase 3: recursively walk the JSON tree, replacing sentinel leaves.
-fn walk_value(v: &mut Value, params: &HashMap<String, MetricValue>) -> Result<(), RenderError> {
+fn walk_value<V: TemplateParamValue>(
+    v: &mut Value,
+    params: &HashMap<String, V>,
+) -> Result<(), RenderError> {
     match v {
         Value::Object(map) => {
             for (_, child) in map.iter_mut() {
@@ -270,9 +315,9 @@ fn walk_value(v: &mut Value, params: &HashMap<String, MetricValue>) -> Result<()
 
 /// Given a JSON string leaf, decide whether it's a placeholder and
 /// return the replacement Value.
-fn try_replace_leaf(
+fn try_replace_leaf<V: TemplateParamValue>(
     s: &str,
-    params: &HashMap<String, MetricValue>,
+    params: &HashMap<String, V>,
 ) -> Result<Option<Value>, RenderError> {
     // Case 1: the entire string is exactly `__PH:name__`.
     //         → structural substitution; preserve the typed JSON value.
@@ -280,7 +325,7 @@ fn try_replace_leaf(
         let value = params
             .get(name)
             .ok_or_else(|| RenderError::PlaceholderNotFound(name.to_string()))?;
-        return metric_to_json(name, value).map(Some);
+        return value.to_json_value(name).map(Some);
     }
 
     // Case 2: the string contains one or more sentinels as substrings.
@@ -295,9 +340,9 @@ fn try_replace_leaf(
 /// Replace every `__PH:name__` substring inside `s` with the stringified
 /// form of the corresponding parameter. Used for substring interpolation
 /// (e.g. `"/users/${user_id}/info"` → `"/users/42/info"`).
-fn interpolate_substrings(
+fn interpolate_substrings<V: TemplateParamValue>(
     s: &str,
-    params: &HashMap<String, MetricValue>,
+    params: &HashMap<String, V>,
 ) -> Result<String, RenderError> {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -322,7 +367,7 @@ fn interpolate_substrings(
         let value = params
             .get(name)
             .ok_or_else(|| RenderError::PlaceholderNotFound(name.to_string()))?;
-        out.push_str(&stringify_for_interpolation(name, value)?);
+        out.push_str(&value.to_interp_string(name)?);
 
         rest = &after_prefix[suffix_pos + SENTINEL_SUFFIX.len()..];
     }
@@ -384,13 +429,30 @@ fn stringify_for_interpolation(name: &str, v: &MetricValue) -> Result<String, Re
     }
 }
 
+fn stringify_json_for_interpolation(name: &str, v: &Value) -> Result<String, RenderError> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Number(n) => Ok(n.to_string()),
+        Value::Bool(b) => Ok(b.to_string()),
+        Value::Null => Ok("null".to_string()),
+        Value::Array(_) => Err(RenderError::NotStringifiable {
+            name: name.to_string(),
+            variant: "array",
+        }),
+        Value::Object(_) => Err(RenderError::NotStringifiable {
+            name: name.to_string(),
+            variant: "object",
+        }),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Plain (non-JSON) fallback path
 // ---------------------------------------------------------------------------
 
-fn render_plain(
+fn render_plain<V: TemplateParamValue>(
     template: &str,
-    params: &HashMap<String, MetricValue>,
+    params: &HashMap<String, V>,
 ) -> Result<Vec<u8>, RenderError> {
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
@@ -410,7 +472,7 @@ fn render_plain(
             .ok_or_else(|| RenderError::PlaceholderNotFound(name.to_string()))?;
         // For plain payloads there's no JSON context, so the natural
         // string form is the only sensible choice.
-        out.push_str(&stringify_for_interpolation(name, value)?);
+        out.push_str(&value.to_interp_string(name)?);
         rest = &after_dollar_brace[end_rel + 1..];
     }
     out.push_str(rest);

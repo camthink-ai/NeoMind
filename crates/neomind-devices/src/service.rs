@@ -1806,7 +1806,8 @@ impl DeviceService {
         }
 
         // Build command payload from template (MQTT/adapter devices only)
-        let payload = self.build_command_payload(command_def, &validated_params)?;
+        let payload =
+            self.build_command_payload_with_raw(command_def, &validated_params, &params)?;
 
         // Determine command topic from device connection config
         let command_topic = config.connection_config.command_topic.clone();
@@ -1999,14 +2000,17 @@ impl DeviceService {
             Self::apply_validation_rules(&param_def.name, &value, &param_def.validation)?;
 
             if param_def.required && param_def.default_value.is_none() {
+                let allows_empty_string = param_def
+                    .allowed_values
+                    .iter()
+                    .any(|v| matches!(v, MetricValue::String(a) if a.is_empty()))
+                    || matches!(
+                        &param_def.data_type,
+                        super::mdl::MetricDataType::Enum { options }
+                            if options.iter().any(|o| o.is_empty())
+                    );
                 match &value {
-                    MetricValue::String(s)
-                        if s.trim().is_empty()
-                            && !param_def
-                                .allowed_values
-                                .iter()
-                                .any(|v| matches!(v, MetricValue::String(a) if a.is_empty())) =>
-                    {
+                    MetricValue::String(s) if s.trim().is_empty() && !allows_empty_string => {
                         return Err(DeviceError::InvalidParameter(format!(
                             "Required parameter '{}' must not be empty",
                             param_def.name
@@ -2224,6 +2228,12 @@ impl DeviceService {
                     let elem_ty = match element_type.as_deref() {
                         Some(ty) => ty,
                         None => {
+                            if item.is_object() {
+                                // Retain valid JSON object elements for structured payload rendering;
+                                // `MetricValue` has no Object variant, so store serialized JSON text.
+                                out.push(MetricValue::String(item.to_string()));
+                                continue;
+                            }
                             // Plain `"Array"` / `{ Array: {} }` leaves element_type
                             // unset — infer from each JSON item so `[1,2]` becomes
                             // integers instead of failing String conversion.
@@ -2315,10 +2325,23 @@ impl DeviceService {
     }
 
     /// Build command payload from template
+    #[cfg(test)]
     fn build_command_payload(
         &self,
         command_def: &super::mdl_format::CommandDefinition,
         params: &HashMap<String, MetricValue>,
+    ) -> Result<String, DeviceError> {
+        let empty = HashMap::new();
+        self.build_command_payload_with_raw(command_def, params, &empty)
+    }
+
+    /// Build command payload from template while preserving validated raw JSON
+    /// values for untyped `Array` parameters (e.g. object-item draw lists).
+    fn build_command_payload_with_raw(
+        &self,
+        command_def: &super::mdl_format::CommandDefinition,
+        params: &HashMap<String, MetricValue>,
+        raw_params: &HashMap<String, serde_json::Value>,
     ) -> Result<String, DeviceError> {
         // Merge fixed_values (template-declared constants the user
         // never sees) under user-supplied params. User params win on
@@ -2354,12 +2377,39 @@ impl DeviceService {
         let data_dir = neomind_core::paths::data_dir();
         Self::resolve_command_image_urls(&mut merged, data_dir.as_path())?;
 
+        let untyped_array_params: std::collections::HashSet<&str> = command_def
+            .parameters
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.data_type,
+                    super::mdl::MetricDataType::Array { element_type: None }
+                )
+            })
+            .map(|p| p.name.as_str())
+            .collect();
+
+        let mut json_params: HashMap<String, serde_json::Value> =
+            HashMap::with_capacity(merged.len());
+        for (k, mv) in merged {
+            if untyped_array_params.contains(k.as_str())
+                && let Some(raw_val @ serde_json::Value::Array(_)) = raw_params.get(&k)
+            {
+                json_params.insert(k, raw_val.clone());
+                continue;
+            }
+            json_params.insert(k, mv.to_json_value());
+        }
+
         // Delegate to the structured JSON-aware renderer. See
         // `payload_template` module docs for why string substitution
         // is unsafe (placeholder syntax drift, quote collision, type
         // erasure, JSON injection).
-        let bytes = super::payload_template::render(&command_def.payload_template, &merged)
-            .map_err(|e| DeviceError::InvalidParameter(format!("payload render: {e}")))?;
+        let bytes = super::payload_template::render_json_values(
+            &command_def.payload_template,
+            &json_params,
+        )
+        .map_err(|e| DeviceError::InvalidParameter(format!("payload render: {e}")))?;
         String::from_utf8(bytes)
             .map_err(|e| DeviceError::InvalidParameter(format!("payload not UTF-8: {e}")))
     }
@@ -4215,5 +4265,76 @@ mod tests {
                 .validate_command_params(&command_def, ok_params)
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn test_ek410_roundtrip_render_canvas_and_set_security() {
+        let ek410_json = include_str!("../../neomind-storage/src/builtin_types/ek410_Eink.json");
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = std::sync::Arc::new(
+            crate::registry::DeviceRegistry::with_persistence(tmp.path().join("devices.redb"))
+                .await
+                .unwrap(),
+        );
+        let template = registry
+            .get_template("ek410_Eink")
+            .expect("ek410_Eink template seeded and loaded from storage");
+
+        let service = DeviceService::new(registry, neomind_core::EventBus::new());
+        let catalog = crate::command_validation::catalog_from_template(&template);
+
+        // 1. render_canvas sample with object items through preflight -> validate -> build payload
+        let render_cmd = template
+            .commands
+            .iter()
+            .find(|c| c.name == "render_canvas")
+            .expect("render_canvas command");
+        let raw_ek410: serde_json::Value = serde_json::from_str(ek410_json).unwrap();
+        let sample = raw_ek410["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "render_canvas")
+            .unwrap()["samples"][0]["params"]
+            .clone();
+        let params_map: HashMap<String, serde_json::Value> =
+            serde_json::from_value(sample).unwrap();
+
+        crate::command_validation::preflight(&catalog, "render_canvas", &params_map)
+            .expect("preflight accepts render_canvas object items");
+
+        let validated = service
+            .validate_command_params(render_cmd, params_map.clone())
+            .expect("validate_command_params accepts object items in untyped Array");
+        let payload = service
+            .build_command_payload_with_raw(render_cmd, &validated, &params_map)
+            .expect("build_command_payload_with_raw renders object items");
+        let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let items = parsed["params"]["items"]
+            .as_array()
+            .expect("rendered items must be JSON array");
+        assert_eq!(items.len(), 2);
+        assert!(
+            items[0].is_object() && items[1].is_object(),
+            "rendered items must remain JSON objects without double-quoting: {payload}"
+        );
+        assert_eq!(items[0]["type"], "text");
+        assert_eq!(items[1]["type"], "qr");
+
+        // 2. set_security has no fail-open default_value; `{}` must be rejected at both layers
+        let empty = HashMap::new();
+        let err = crate::command_validation::preflight(&catalog, "set_security", &empty)
+            .expect_err("set_security {} must fail preflight");
+        assert!(err.message.contains("lanHttpEnabled"), "{}", err.message);
+
+        let sec_cmd = template
+            .commands
+            .iter()
+            .find(|c| c.name == "set_security")
+            .expect("set_security command");
+        let sec_err = service
+            .validate_command_params(sec_cmd, HashMap::new())
+            .expect_err("set_security {} must fail validate_command_params");
+        assert!(sec_err.to_string().contains("lanHttpEnabled"), "{sec_err}");
     }
 }

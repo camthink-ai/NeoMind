@@ -37,8 +37,20 @@
       "required": false
     },
     {
+      "name": "sn",
+      "display_name": "Serial Number",
+      "data_type": "String",
+      "required": false
+    },
+    {
       "name": "clientId",
       "display_name": "MQTT Client ID",
+      "data_type": "String",
+      "required": false
+    },
+    {
+      "name": "ip",
+      "display_name": "LAN IP",
       "data_type": "String",
       "required": false
     },
@@ -97,8 +109,7 @@
       "name": "frame_preview_b64",
       "display_name": "Panel Preview (Base64 BMP)",
       "data_type": "String",
-      "required": false,
-      "help_text": "400×300 8-bit paletted BMP; full telemetry JSON (meta+base64) ≤200KB. Decode as image/bmp. Full 960000B frame is too large for MQTT."
+      "required": false
     },
     {
       "name": "frame_preview_mime",
@@ -175,6 +186,24 @@
       "required": false
     },
     {
+      "name": "httpServerUp",
+      "display_name": "HTTP Server Up",
+      "data_type": "Boolean",
+      "required": false
+    },
+    {
+      "name": "lanHttpEnabled",
+      "display_name": "LAN HTTP Enabled",
+      "data_type": "Boolean",
+      "required": false
+    },
+    {
+      "name": "authConfigured",
+      "display_name": "Local Auth Configured",
+      "data_type": "Boolean",
+      "required": false
+    },
+    {
       "name": "hb",
       "display_name": "Heartbeat Flag",
       "data_type": "Integer",
@@ -218,16 +247,27 @@
       "type": "telemetry",
       "devName": "EK410-e37d627a",
       "deviceId": "e37d627a",
+      "sn": "EK410-000001",
       "clientId": "ek410-e37d627a",
+      "ip": "192.168.31.42",
       "rssi_dbm": -42,
       "heap_free": 2065519,
       "uptime_s": 3600,
-      "fwVersion": "1.2.1-ek410",
-      "panel": "EK410 7.09\" 1600x1200 6",
+      "fwVersion": "1.3.15",
+      "panel": "EK410 7.09\" 1600x1200 6c",
       "battery_percent": 87,
       "battery_mv": 4120,
+      "frame_present": true,
+      "frame_seq": 10,
+      "frame_crc32": 1234567890,
+      "frame_saved_us": 3600000000,
+      "frame_source": "upload",
+      "frame_bytes": 960000,
       "hb": 1,
       "online": true,
+      "httpServerUp": true,
+      "lanHttpEnabled": true,
+      "authConfigured": true,
       "ts": 1731480000
     },
     {
@@ -243,6 +283,15 @@
       "clientId": "ek410-e37d627a",
       "deviceId": "e37d627a",
       "reason": "lwt"
+    },
+    {
+      "type": "cmd_ack",
+      "devName": "EK410-e37d627a",
+      "deviceId": "e37d627a",
+      "last_cmd": "display_url",
+      "cmd_status": "queued",
+      "detail": "queued",
+      "ts": 1731480005
     },
     {
       "type": "cmd_ack",
@@ -320,7 +369,7 @@
     {
       "name": "render_text",
       "display_name": "Render Text",
-      "description": "UTF-8 text on 1600×1200. Auto-wraps by width; shrinks scale (down to 1) so long text fits. Short copy is centered; dense/long paragraphs use top-left fill. Explicit \\n still honored. ASCII 8×16 + GB2312 16×16 CJK (emoji/rare chars degrade). scale 1–13 request, default 3.",
+      "description": "UTF-8 text on 1600×1200. Auto-wraps by width; shrinks scale (down to 1) so long text fits. Short copy is centered; dense/long paragraphs use top-left fill. Explicit \\n still honored. ASCII 8×16 + GB2312 16×16 CJK (emoji/rare chars degrade). scale 1–13 request, default 3. MQTT payload keep under ~8 KB.",
       "payload_template": "{\"cmd\": \"render_text\", \"params\": {\"text\": ${text}, \"color\": ${color}, \"bg\": ${bg}, \"scale\": ${scale}}}",
       "parameters": [
         {
@@ -328,7 +377,7 @@
           "display_name": "Text",
           "data_type": "String",
           "required": true,
-          "help_text": "Plain paragraph or \\n-separated lines; long text auto-wraps"
+          "help_text": "Plain paragraph OK (auto-wrap). Optional \\n. Very long text may truncate at scale 1."
         },
         {
           "name": "color",
@@ -449,7 +498,7 @@
     {
       "name": "display_url",
       "display_name": "Display Image / Frame from URL",
-      "description": "Device HTTP-GETs the URL and full-refreshes. Preferred for quality: raw native 4bpp exactly 960000 bytes (platform/SoftAP pre-dither). Also accepts JPEG/PNG (on-device decode+dither, quality below SoftAP; max ~768 KB). WebP not supported — convert on host. NeoMind dashboard: `neomind dashboard snapshot <ID> --image-format ek410-frame --share-url` returns a ready snapshot_url (exact 960000 B, no decode/dither on device). Response must carry Content-Length: 960000 (no chunked). URL must be reachable from the device LAN/WAN (not localhost) and < 512 chars. On failure the panel shows reason + SoftAP/raw guidance.",
+      "description": "Device HTTP-GETs the URL and full-refreshes. Preferred for quality: raw native 4bpp exactly 960000 bytes (platform/SoftAP pre-dither). Also accepts JPEG/PNG (on-device decode+dither, quality below SoftAP; max 700 KB). WebP not supported — convert on host. NeoMind dashboard: `neomind dashboard snapshot <ID> --image-format ek410-frame --share-url` returns a ready snapshot_url (exact 960000 B, no decode/dither on device). Response must carry Content-Length: 960000 (no chunked). URL must be reachable from the device LAN/WAN (not localhost) and < 512 chars. On failure the panel shows reason + SoftAP/raw guidance.",
       "payload_template": "{\"cmd\": \"display_url\", \"params\": {\"url\": ${url}}}",
       "parameters": [
         {
@@ -472,14 +521,20 @@
           "params": {
             "url": "http://192.168.1.10:9375/api/share/ds_xxx/snapshot?format=ek410-frame"
           }
+        },
+        {
+          "cmd": "display_url",
+          "params": {
+            "url": "https://example.com/photo.jpg"
+          }
         }
       ]
     },
     {
       "name": "set_power",
       "display_name": "Set Power Mode",
-      "description": "always = stay online; cycle = online wakeSec seconds then deep-sleep sleepMin minutes (optional wakeUrl on wake); hibernate = sleep immediately until MAIN button.",
-      "payload_template": "{\"cmd\": \"set_power\", \"params\": {\"mode\": ${mode}, \"sleepMin\": ${sleepMin}, \"wakeSec\": ${wakeSec}, \"wakeUrl\": ${wakeUrl}}}",
+      "description": "always = stay online; cycle = online wakeSec seconds then deep-sleep sleepMin minutes (optional wakeUrl on wake); hibernate = sleep immediately until MAIN button. Optional imageQuality (quality|speed) controls URL image dither mode.",
+      "payload_template": "{\"cmd\": \"set_power\", \"params\": {\"mode\": ${mode}, \"sleepMin\": ${sleepMin}, \"wakeSec\": ${wakeSec}, \"wakeUrl\": ${wakeUrl}, \"imageQuality\": ${imageQuality}}}",
       "parameters": [
         {
           "name": "mode",
@@ -525,6 +580,21 @@
           "default_value": "",
           "visible_when": "mode == 'cycle'",
           "help_text": "Optional display_url target fetched after wake (cycle mode)"
+        },
+        {
+          "name": "imageQuality",
+          "display_name": "Image Quality",
+          "data_type": {
+            "enum": {
+              "options": [
+                "quality",
+                "speed"
+              ]
+            }
+          },
+          "required": false,
+          "default_value": "quality",
+          "help_text": "On-device URL image dither mode: quality (full panel resolution) or speed (800×600 2×2 dots)"
         }
       ],
       "samples": [
@@ -540,13 +610,43 @@
             "mode": "cycle",
             "wakeSec": 120,
             "sleepMin": 30,
-            "wakeUrl": ""
+            "wakeUrl": "",
+            "imageQuality": "quality"
           }
         },
         {
           "cmd": "set_power",
           "params": {
             "mode": "hibernate"
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_security",
+      "display_name": "Set Local HTTP Security",
+      "description": "Enable or disable LAN HTTP on STA IP (port 80). SoftAP and MQTT are unaffected; when disabled, LAN HTTP can be re-enabled remotely via this command or physically via SoftAP.",
+      "payload_template": "{\"cmd\": \"set_security\", \"params\": {\"lanHttpEnabled\": ${lanHttpEnabled}}}",
+      "parameters": [
+        {
+          "name": "lanHttpEnabled",
+          "display_name": "LAN HTTP Enabled",
+          "data_type": "Boolean",
+          "required": true,
+          "help_text": "Expose port 80 HTTP API/UI on the LAN (STA) interface"
+        }
+      ],
+      "samples": [
+        {
+          "cmd": "set_security",
+          "params": {
+            "lanHttpEnabled": false
+          }
+        },
+        {
+          "cmd": "set_security",
+          "params": {
+            "lanHttpEnabled": true
           }
         }
       ]
@@ -578,13 +678,14 @@
   ],
   "default_offline_timeout_secs": 180,
   "ct_prov": {
-    "model_code": null,
+    "model_code": 4,
     "model_name": "EK410",
     "ap_ssid_families": [
       "EK410"
     ],
     "softap_default_host": "192.168.4.1",
     "supported_discovery": [
+      "ble",
       "ap",
       "softap"
     ]

@@ -3,11 +3,13 @@
 //! Provides persistent storage for device type templates and device configurations.
 
 use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 
 use crate::Error;
 
@@ -63,13 +65,18 @@ pub struct DeviceTypeTemplate {
     /// cover all fields. Forward-compatible via `#[serde(default)]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_raw: Option<bool>,
-    /// Builtin template version — historical/provenance marker only.
-    /// Older NeoMind builds set this when seeding built-in templates; the
-    /// seeder is now insert-only (never overwrites existing templates), so
-    /// this field drives no behavior. Kept for backward-compatible
-    /// deserialization of records written by older installs.
+    /// Built-in template version marker: `Some(version)` for templates
+    /// seeded or synced from the built-in bundle, `None` for user-created or
+    /// cloud-imported templates (which are never touched by built-in sync).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin_version: Option<String>,
+    /// Canonical SHA-256 content digest of the built-in template at the time it
+    /// was seeded or last full-synced (excluding `builtin_version` and
+    /// `builtin_content_hash`). Used on upgrades to distinguish unmodified
+    /// built-in templates (safe for full sync) from user-modified ones
+    /// (additive structural merge only, never clobbering user edits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin_content_hash: Option<String>,
     /// Optional CamThink CT-Prov discovery/provision metadata.
     /// Forward-compatible: absent on older templates; ignored by older NeoMind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,7 +99,8 @@ pub struct CtProvMetadata {
     /// SoftAP HTTP gateway host (no scheme), e.g. "192.168.1.1".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub softap_default_host: Option<String>,
-    /// Discovery channels this type supports: "ble" and/or "ap".
+    /// Discovery channels this type supports: `"ble"` and/or `"ap"`
+    /// (`"softap"` is also accepted as a legacy alias for `"ap"`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_discovery: Vec<String>,
 }
@@ -117,7 +125,6 @@ pub struct MetricDefinition {
 
 /// Metric data type.
 /// Accepts both lowercase ("integer") and PascalCase ("Integer") forms.
-/// "Array" is mapped to String (stored as JSON string).
 #[derive(utoipa::ToSchema, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[derive(Default)]
@@ -128,11 +135,13 @@ pub enum MetricDataType {
     Integer,
     #[serde(alias = "Boolean")]
     Boolean,
-    #[serde(alias = "String", alias = "Array")]
+    #[serde(alias = "String")]
     #[default]
     String,
     #[serde(alias = "Binary")]
     Binary,
+    #[serde(alias = "Array")]
+    Array,
     Enum {
         options: Vec<String>,
     },
@@ -882,15 +891,16 @@ impl DeviceRegistryStore {
 
     // ========== Builtin Templates ==========
 
-    /// Seed built-in device type templates (NE101, NE301, etc.).
+    /// Seed or upgrade built-in device type templates (NE101, NE301, etc.).
     ///
-    /// Insert-only: a template is written **only when it does not yet exist**.
-    /// Existing templates are never overwritten — software upgrades must not
-    /// clobber a user's local device types (whether from a prior seed, a cloud
-    /// import, or an edit). To update a type to the latest official definition,
-    /// the user re-imports it from the cloud repo, which overwrites.
+    /// - Absent built-ins are inserted with `builtin_version` and `builtin_content_hash`.
+    /// - User-created or cloud-imported templates (`builtin_version: None`) are never touched.
+    /// - Unmodified built-ins (hash matches recorded digest) are full-synced on bundle changes.
+    /// - User-modified or legacy pre-hash built-ins only receive additive structural merges on
+    ///   version upgrades (never clobbering user edits or resurrecting deletions on same-version
+    ///   restarts).
     pub fn seed_builtin_templates(&self) -> Result<usize, Error> {
-        let templates: &[(&str, &str)] = &[
+        const BUILTIN_TEMPLATES: &[(&str, &str)] = &[
             (
                 "ne101_camera",
                 include_str!("builtin_types/ne101_camera.json"),
@@ -909,22 +919,98 @@ impl DeviceRegistryStore {
             ),
             ("ek410_Eink", include_str!("builtin_types/ek410_Eink.json")),
         ];
+        self.seed_builtin_templates_for_version(BUILTIN_TEMPLATES, env!("CARGO_PKG_VERSION"))
+    }
 
+    /// Version-parameterized built-in template seeder & incremental upgrader.
+    pub fn seed_builtin_templates_for_version(
+        &self,
+        templates: &[(&str, &str)],
+        target_version: &str,
+    ) -> Result<usize, Error> {
         let mut changed = 0;
         for (device_type, json) in templates {
-            // Already exists (prior seed / cloud import / user edit) → never
-            // overwrite. Upgrades must not touch local device types.
-            if self.load_template(device_type)?.is_some() {
-                continue;
-            }
             let mut bundled: DeviceTypeTemplate = serde_json::from_str(json).map_err(|e| {
                 Error::Serialization(format!("Invalid builtin template {}: {}", device_type, e))
             })?;
-            // Mark the origin so the API/UI can distinguish builtin types
-            // (insert-only re-seeded on upgrade) from user-created ones.
-            bundled.builtin_version = Some(env!("CARGO_PKG_VERSION").to_string());
-            self.save_template(&bundled)?;
-            changed += 1;
+            let bundled_hash = compute_template_content_hash(&bundled);
+
+            let Some(mut existing) = self.load_template(device_type)? else {
+                bundled.builtin_version = Some(target_version.to_string());
+                bundled.builtin_content_hash = Some(bundled_hash);
+                self.save_template(&bundled)?;
+                changed += 1;
+                continue;
+            };
+
+            if existing.builtin_version.is_none() {
+                continue;
+            }
+
+            let current_hash = compute_template_content_hash(&existing);
+            let version_changed = existing.builtin_version.as_deref() != Some(target_version);
+
+            if let Some(recorded_hash) = existing.builtin_content_hash.clone() {
+                if current_hash == recorded_hash {
+                    if current_hash != bundled_hash || version_changed {
+                        bundled.builtin_version = Some(target_version.to_string());
+                        bundled.builtin_content_hash = Some(bundled_hash);
+                        self.save_template(&bundled)?;
+                        tracing::info!(
+                            category = "storage",
+                            device_type = %device_type,
+                            version = %target_version,
+                            mode = "full_sync",
+                            "Synchronized unmodified built-in device type template"
+                        );
+                        changed += 1;
+                    }
+                } else {
+                    if !version_changed {
+                        continue;
+                    }
+                    let merged = merge_builtin_structural_updates(&mut existing, &bundled);
+                    existing.builtin_version = Some(target_version.to_string());
+                    // Preserve original recorded_hash so future upgrades still recognize user edits.
+                    existing.builtin_content_hash = Some(recorded_hash);
+                    self.save_template(&existing)?;
+                    tracing::info!(
+                        category = "storage",
+                        device_type = %device_type,
+                        version = %target_version,
+                        mode = "structural_merge",
+                        merged,
+                        "Merged structural additions into customized built-in device type template"
+                    );
+                    changed += 1;
+                }
+            } else if current_hash == bundled_hash {
+                existing.builtin_version = Some(target_version.to_string());
+                existing.builtin_content_hash = Some(bundled_hash);
+                self.save_template(&existing)?;
+                tracing::info!(
+                    category = "storage",
+                    device_type = %device_type,
+                    version = %target_version,
+                    mode = "hash_backfill",
+                    "Backfilled built-in template content digest"
+                );
+                changed += 1;
+            } else if version_changed {
+                let merged = merge_builtin_structural_updates(&mut existing, &bundled);
+                existing.builtin_version = Some(target_version.to_string());
+                // Keep builtin_content_hash = None conservatively so legacy user edits are never clobbered.
+                self.save_template(&existing)?;
+                tracing::info!(
+                    category = "storage",
+                    device_type = %device_type,
+                    version = %target_version,
+                    mode = "legacy_structural_merge",
+                    merged,
+                    "Merged structural additions into legacy built-in device type template"
+                );
+                changed += 1;
+            }
         }
         Ok(changed)
     }
@@ -1013,6 +1099,227 @@ impl DeviceRegistryStore {
     }
 }
 
+/// Compute a deterministic SHA-256 content digest for a [`DeviceTypeTemplate`],
+/// excluding version and hash provenance fields.
+pub fn compute_template_content_hash(template: &DeviceTypeTemplate) -> String {
+    let mut normalized = template.clone();
+    normalized.builtin_version = None;
+    normalized.builtin_content_hash = None;
+    let value = serde_json::to_value(&normalized).unwrap_or(serde_json::Value::Null);
+    let canonical = canonicalize_json_value(value);
+    let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
+    let digest = sha2::Sha256::digest(&bytes);
+    format!("sha256:{digest:x}")
+}
+
+fn canonicalize_json_value(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut sorted = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k, canonicalize_json_value(v));
+            }
+            serde_json::Value::Object(sorted.into_iter().collect())
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.into_iter().map(canonicalize_json_value).collect())
+        }
+        other => other,
+    }
+}
+
+fn normalize_payload_template_to_json(tpl: &str) -> Option<serde_json::Value> {
+    let chars: Vec<char> = tpl.chars().collect();
+    let mut out = String::with_capacity(tpl.len() + 16);
+    let mut i = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if in_string && ch == '\\' {
+            out.push(ch);
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if ch == '$' && chars.get(i + 1) == Some(&'{') {
+            let mut j = i + 2;
+            while j < chars.len() && chars[j] != '}' {
+                let name_ch = chars[j];
+                if !(name_ch.is_ascii_alphanumeric() || matches!(name_ch, '_' | '.' | '-')) {
+                    break;
+                }
+                j += 1;
+            }
+            if j > i + 2 && chars.get(j) == Some(&'}') {
+                let name: String = chars[i + 2..j].iter().collect();
+                if in_string {
+                    out.push_str("__NEOMIND_PH_");
+                    out.push_str(&name);
+                    out.push_str("__");
+                } else {
+                    out.push_str("\"__NEOMIND_PH_");
+                    out.push_str(&name);
+                    out.push_str("__\"");
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        if ch == '"' {
+            in_string = !in_string;
+        }
+        out.push(ch);
+        i += 1;
+    }
+
+    serde_json::from_str(&out).ok()
+}
+
+fn json_is_compatible_subset(existing: &serde_json::Value, bundled: &serde_json::Value) -> bool {
+    match (existing, bundled) {
+        (serde_json::Value::Object(ex), serde_json::Value::Object(bu)) => {
+            ex.iter().all(|(k, ex_v)| {
+                bu.get(k)
+                    .is_some_and(|bu_v| json_is_compatible_subset(ex_v, bu_v))
+            })
+        }
+        (serde_json::Value::Array(ex), serde_json::Value::Array(bu)) => {
+            ex.len() == bu.len()
+                && ex
+                    .iter()
+                    .zip(bu.iter())
+                    .all(|(ex_v, bu_v)| json_is_compatible_subset(ex_v, bu_v))
+        }
+        _ => existing == bundled,
+    }
+}
+
+fn is_payload_template_compatible_subset(existing_tpl: &str, bundled_tpl: &str) -> bool {
+    let Some(ex) = normalize_payload_template_to_json(existing_tpl) else {
+        return false;
+    };
+    let Some(bu) = normalize_payload_template_to_json(bundled_tpl) else {
+        return false;
+    };
+    json_is_compatible_subset(&ex, &bu)
+}
+
+/// Additively merge structural additions from `bundled` into `existing` without
+/// overwriting user-edited names, descriptions, metrics, commands, parameters, or
+/// custom payload templates. Returns `true` if any structural field changed.
+fn merge_builtin_structural_updates(
+    existing: &mut DeviceTypeTemplate,
+    bundled: &DeviceTypeTemplate,
+) -> bool {
+    let mut changed = false;
+
+    if existing.default_offline_timeout_secs.is_none()
+        && let Some(timeout) = bundled.default_offline_timeout_secs
+    {
+        existing.default_offline_timeout_secs = Some(timeout);
+        changed = true;
+    }
+
+    if existing.store_raw.is_none()
+        && let Some(store_raw) = bundled.store_raw
+    {
+        existing.store_raw = Some(store_raw);
+        changed = true;
+    }
+
+    match (&mut existing.ct_prov, &bundled.ct_prov) {
+        (None, Some(bu_ct)) => {
+            existing.ct_prov = Some(bu_ct.clone());
+            changed = true;
+        }
+        (Some(ex_ct), Some(bu_ct)) => {
+            if ex_ct.model_code.is_none() && bu_ct.model_code.is_some() {
+                ex_ct.model_code = bu_ct.model_code;
+                changed = true;
+            }
+            if ex_ct.model_name.is_none() && bu_ct.model_name.is_some() {
+                ex_ct.model_name = bu_ct.model_name.clone();
+                changed = true;
+            }
+            if ex_ct.softap_default_host.is_none() && bu_ct.softap_default_host.is_some() {
+                ex_ct.softap_default_host = bu_ct.softap_default_host.clone();
+                changed = true;
+            }
+            for fam in &bu_ct.ap_ssid_families {
+                if !ex_ct.ap_ssid_families.iter().any(|f| f == fam) {
+                    ex_ct.ap_ssid_families.push(fam.clone());
+                    changed = true;
+                }
+            }
+            for disc in &bu_ct.supported_discovery {
+                if !ex_ct.supported_discovery.iter().any(|d| d == disc) {
+                    ex_ct.supported_discovery.push(disc.clone());
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+
+    for bu_metric in &bundled.metrics {
+        if !existing.metrics.iter().any(|m| m.name == bu_metric.name) {
+            existing.metrics.push(bu_metric.clone());
+            changed = true;
+        }
+    }
+
+    for bu_cmd in &bundled.commands {
+        if let Some(ex_cmd) = existing.commands.iter_mut().find(|c| c.name == bu_cmd.name) {
+            for bu_grp in &bu_cmd.parameter_groups {
+                if !ex_cmd.parameter_groups.iter().any(|g| g.id == bu_grp.id) {
+                    ex_cmd.parameter_groups.push(bu_grp.clone());
+                    changed = true;
+                }
+            }
+
+            let mut added_param = false;
+            for bu_param in &bu_cmd.parameters {
+                if !ex_cmd.parameters.iter().any(|p| p.name == bu_param.name) {
+                    ex_cmd.parameters.push(bu_param.clone());
+                    added_param = true;
+                    changed = true;
+                }
+            }
+
+            for (k, v) in &bu_cmd.fixed_values {
+                if !ex_cmd.fixed_values.contains_key(k) {
+                    ex_cmd.fixed_values.insert(k.clone(), v.clone());
+                    changed = true;
+                }
+            }
+
+            if added_param
+                && ex_cmd.payload_template != bu_cmd.payload_template
+                && is_payload_template_compatible_subset(
+                    &ex_cmd.payload_template,
+                    &bu_cmd.payload_template,
+                )
+            {
+                ex_cmd.payload_template = bu_cmd.payload_template.clone();
+                changed = true;
+            }
+        } else {
+            existing.commands.push(bu_cmd.clone());
+            changed = true;
+        }
+    }
+
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1055,6 +1362,7 @@ mod tests {
             default_offline_timeout_secs: None,
             store_raw: None,
             builtin_version: None,
+            builtin_content_hash: None,
             ct_prov: None,
         };
 
@@ -1297,8 +1605,12 @@ mod tests {
         let ek410 = store.load_template("ek410_Eink").unwrap().unwrap();
         assert_eq!(ek410.device_type, "ek410_Eink");
         let ek_ct = ek410.ct_prov.as_ref().expect("ek410 ct_prov");
+        assert_eq!(ek_ct.model_code, Some(4));
         assert_eq!(ek_ct.model_name.as_deref(), Some("EK410"));
         assert_eq!(ek_ct.softap_default_host.as_deref(), Some("192.168.4.1"));
+        assert!(ek_ct.supported_discovery.iter().any(|d| d == "ble"));
+        assert!(ek410.metrics.iter().any(|m| m.name == "lanHttpEnabled"));
+        assert!(ek410.commands.iter().any(|c| c.name == "set_security"));
 
         // Second seed is a no-op (insert-only: existing templates are never touched)
         let seeded_again = store.seed_builtin_templates().unwrap();
@@ -1326,6 +1638,7 @@ mod tests {
             default_offline_timeout_secs: None,
             store_raw: None,
             builtin_version: None,
+            builtin_content_hash: None,
             ct_prov: None,
         };
         store.save_template(&custom).unwrap();
@@ -1359,6 +1672,7 @@ mod tests {
             commands: vec![],
             default_offline_timeout_secs: None,
             builtin_version: None, // No version = user-created
+            builtin_content_hash: None,
             ct_prov: None,
             store_raw: None,
         };
@@ -1372,5 +1686,389 @@ mod tests {
         let loaded = store.load_template("ne101_camera").unwrap().unwrap();
         assert_eq!(loaded.name, "My Custom Camera");
         assert!(loaded.builtin_version.is_none());
+    }
+
+    #[test]
+    fn test_seed_syncs_unmodified_builtin_on_upgrade() {
+        let store = create_temp_store();
+        let v1_json = r#"{
+            "device_type": "demo_cam",
+            "name": "Demo Cam v1",
+            "description": "v1 desc",
+            "mode": "simple",
+            "metrics": [{"name": "rssi", "display_name": "RSSI", "data_type": "Integer"}],
+            "commands": []
+        }"#;
+        let v2_json = r#"{
+            "device_type": "demo_cam",
+            "name": "Demo Cam v2",
+            "description": "v2 desc",
+            "mode": "full",
+            "metrics": [
+                {"name": "rssi", "display_name": "Signal RSSI", "data_type": "Integer"},
+                {"name": "battery", "display_name": "Battery", "data_type": "Integer"}
+            ],
+            "commands": [{"name": "reboot", "display_name": "Reboot", "payload_template": "{\"cmd\":\"reboot\"}"}],
+            "store_raw": false
+        }"#;
+
+        assert_eq!(
+            store
+                .seed_builtin_templates_for_version(&[("demo_cam", v1_json)], "1.5.1")
+                .unwrap(),
+            1
+        );
+        let seeded = store.load_template("demo_cam").unwrap().unwrap();
+        assert_eq!(seeded.builtin_version.as_deref(), Some("1.5.1"));
+        assert!(seeded.builtin_content_hash.is_some());
+
+        // Upgrading unmodified builtin performs full sync to v2
+        assert_eq!(
+            store
+                .seed_builtin_templates_for_version(&[("demo_cam", v2_json)], "1.5.2")
+                .unwrap(),
+            1
+        );
+        let upgraded = store.load_template("demo_cam").unwrap().unwrap();
+        assert_eq!(upgraded.name, "Demo Cam v2");
+        assert_eq!(upgraded.description, "v2 desc");
+        assert_eq!(upgraded.mode, DeviceTypeMode::Full);
+        assert_eq!(upgraded.store_raw, Some(false));
+        assert_eq!(upgraded.metrics.len(), 2);
+        assert_eq!(upgraded.metrics[0].display_name, "Signal RSSI");
+        assert_eq!(upgraded.commands.len(), 1);
+        assert_eq!(upgraded.builtin_version.as_deref(), Some("1.5.2"));
+
+        // Second boot at same version is a no-op
+        assert_eq!(
+            store
+                .seed_builtin_templates_for_version(&[("demo_cam", v2_json)], "1.5.2")
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn test_seed_merges_structural_additions_without_clobbering_user_edits() {
+        let store = create_temp_store();
+        let v1_json = r#"{
+            "device_type": "demo_panel",
+            "name": "Demo Panel",
+            "description": "Original desc",
+            "mode": "simple",
+            "metrics": [
+                {"name": "rssi", "display_name": "RSSI", "data_type": "Integer"}
+            ],
+            "commands": [
+                {
+                    "name": "set_power",
+                    "display_name": "Set Power",
+                    "payload_template": "{\"cmd\":\"set_power\",\"params\":{\"mode\":${mode}}}",
+                    "parameters": [
+                        {"name": "mode", "display_name": "Mode", "data_type": "String", "required": true}
+                    ]
+                }
+            ],
+            "ct_prov": {
+                "model_code": null,
+                "model_name": "DEMO",
+                "ap_ssid_families": ["DEMO"],
+                "softap_default_host": "192.168.4.1",
+                "supported_discovery": ["ap"]
+            }
+        }"#;
+        let v2_json = r#"{
+            "device_type": "demo_panel",
+            "name": "Bundled Renamed Panel",
+            "description": "Bundled new desc",
+            "mode": "simple",
+            "metrics": [
+                {"name": "rssi", "display_name": "Bundled RSSI", "data_type": "Integer"},
+                {"name": "ip", "display_name": "LAN IP", "data_type": "String"}
+            ],
+            "commands": [
+                {
+                    "name": "set_power",
+                    "display_name": "Bundled Power",
+                    "payload_template": "{\"cmd\":\"set_power\",\"params\":{\"mode\":${mode},\"quality\":${quality}}}",
+                    "parameters": [
+                        {"name": "mode", "display_name": "Bundled Mode", "data_type": "String", "required": false},
+                        {"name": "quality", "display_name": "Quality", "data_type": "String", "required": false}
+                    ]
+                },
+                {
+                    "name": "set_security",
+                    "display_name": "Set Security",
+                    "payload_template": "{\"cmd\":\"set_security\"}"
+                }
+            ],
+            "default_offline_timeout_secs": 180,
+            "ct_prov": {
+                "model_code": 4,
+                "model_name": "DEMO_NEW",
+                "ap_ssid_families": ["DEMO", "DEMO_V2"],
+                "softap_default_host": "10.0.0.1",
+                "supported_discovery": ["ble", "ap"]
+            }
+        }"#;
+        let v3_json = r#"{
+            "device_type": "demo_panel",
+            "name": "Bundled v3 Name",
+            "description": "Bundled v3 desc",
+            "mode": "simple",
+            "metrics": [
+                {"name": "rssi", "display_name": "Bundled v3 RSSI", "data_type": "Integer"},
+                {"name": "ip", "display_name": "LAN IP", "data_type": "String"},
+                {"name": "fw", "display_name": "Firmware", "data_type": "String"}
+            ],
+            "commands": []
+        }"#;
+
+        store
+            .seed_builtin_templates_for_version(&[("demo_panel", v1_json)], "1.5.1")
+            .unwrap();
+        let mut customized = store.load_template("demo_panel").unwrap().unwrap();
+        let recorded_hash = customized.builtin_content_hash.clone().unwrap();
+        customized.name = "User Custom Panel".to_string();
+        customized.description = "User custom notes".to_string();
+        customized.metrics[0].display_name = "User Signal".to_string();
+        store.save_template(&customized).unwrap();
+
+        // v1 -> v2 structural merge
+        assert_eq!(
+            store
+                .seed_builtin_templates_for_version(&[("demo_panel", v2_json)], "1.5.2")
+                .unwrap(),
+            1
+        );
+        let merged = store.load_template("demo_panel").unwrap().unwrap();
+        // User edits preserved
+        assert_eq!(merged.name, "User Custom Panel");
+        assert_eq!(merged.description, "User custom notes");
+        assert_eq!(merged.metrics[0].display_name, "User Signal");
+        assert_eq!(merged.builtin_version.as_deref(), Some("1.5.2"));
+        assert_eq!(
+            merged.builtin_content_hash.as_deref(),
+            Some(recorded_hash.as_str())
+        );
+        // Structural additions merged
+        assert!(merged.metrics.iter().any(|m| m.name == "ip"));
+        assert!(merged.commands.iter().any(|c| c.name == "set_security"));
+        let set_power = merged
+            .commands
+            .iter()
+            .find(|c| c.name == "set_power")
+            .unwrap();
+        assert_eq!(set_power.display_name, "Set Power");
+        assert!(set_power.parameters[0].required);
+        assert!(set_power.parameters.iter().any(|p| p.name == "quality"));
+        assert!(set_power.payload_template.contains("${quality}"));
+        assert_eq!(merged.default_offline_timeout_secs, Some(180));
+        let ct = merged.ct_prov.as_ref().unwrap();
+        assert_eq!(ct.model_code, Some(4));
+        assert_eq!(ct.model_name.as_deref(), Some("DEMO"));
+        assert_eq!(ct.softap_default_host.as_deref(), Some("192.168.4.1"));
+        assert!(ct.ap_ssid_families.contains(&"DEMO_V2".to_string()));
+        assert!(ct.supported_discovery.contains(&"ble".to_string()));
+
+        // Subsequent v2 -> v3 upgrade still recognizes original hash & preserves user edits
+        assert_eq!(
+            store
+                .seed_builtin_templates_for_version(&[("demo_panel", v3_json)], "1.5.3")
+                .unwrap(),
+            1
+        );
+        let merged_v3 = store.load_template("demo_panel").unwrap().unwrap();
+        assert_eq!(merged_v3.name, "User Custom Panel");
+        assert!(merged_v3.metrics.iter().any(|m| m.name == "fw"));
+    }
+
+    #[test]
+    fn test_seed_respects_user_deletions_on_same_version_restart() {
+        let store = create_temp_store();
+        let v1_json = r#"{
+            "device_type": "demo_del",
+            "name": "Demo Del",
+            "metrics": [],
+            "commands": [
+                {"name": "capture", "display_name": "Capture", "payload_template": "{\"cmd\":\"capture\"}"}
+            ]
+        }"#;
+        store
+            .seed_builtin_templates_for_version(&[("demo_del", v1_json)], "1.5.2")
+            .unwrap();
+
+        let mut edited = store.load_template("demo_del").unwrap().unwrap();
+        edited.commands.clear();
+        store.save_template(&edited).unwrap();
+
+        // Same-version restart must NOT resurrect deleted command
+        assert_eq!(
+            store
+                .seed_builtin_templates_for_version(&[("demo_del", v1_json)], "1.5.2")
+                .unwrap(),
+            0
+        );
+        let reloaded = store.load_template("demo_del").unwrap().unwrap();
+        assert!(reloaded.commands.is_empty());
+    }
+
+    #[test]
+    fn test_seed_preserves_custom_payload_template_on_structural_merge() {
+        let store = create_temp_store();
+        let v1_json = r#"{
+            "device_type": "demo_tpl",
+            "name": "Demo Tpl",
+            "commands": [{
+                "name": "send",
+                "payload_template": "{\"cmd\":\"send\",\"mode\":${mode}}",
+                "parameters": [{"name": "mode", "data_type": "String"}]
+            }]
+        }"#;
+        let v2_json = r#"{
+            "device_type": "demo_tpl",
+            "name": "Demo Tpl",
+            "commands": [{
+                "name": "send",
+                "payload_template": "{\"cmd\":\"send\",\"mode\":${mode},\"extra\":${extra}}",
+                "parameters": [
+                    {"name": "mode", "data_type": "String"},
+                    {"name": "extra", "data_type": "String"}
+                ]
+            }]
+        }"#;
+
+        // Case 1: custom extra field in JSON payload_template
+        store
+            .seed_builtin_templates_for_version(&[("demo_tpl", v1_json)], "1.5.1")
+            .unwrap();
+        let mut custom_json = store.load_template("demo_tpl").unwrap().unwrap();
+        let custom_payload = r#"{"cmd":"send","mode":${mode},"custom_tag":"keep"}"#;
+        custom_json.commands[0].payload_template = custom_payload.to_string();
+        store.save_template(&custom_json).unwrap();
+
+        store
+            .seed_builtin_templates_for_version(&[("demo_tpl", v2_json)], "1.5.2")
+            .unwrap();
+        let after_json = store.load_template("demo_tpl").unwrap().unwrap();
+        assert_eq!(after_json.commands[0].payload_template, custom_payload);
+        assert!(
+            after_json.commands[0]
+                .parameters
+                .iter()
+                .any(|p| p.name == "extra")
+        );
+
+        // Case 2: non-JSON payload_template
+        let store2 = create_temp_store();
+        store2
+            .seed_builtin_templates_for_version(&[("demo_tpl", v1_json)], "1.5.1")
+            .unwrap();
+        let mut non_json = store2.load_template("demo_tpl").unwrap().unwrap();
+        non_json.commands[0].payload_template = "RAW:${mode}".to_string();
+        store2.save_template(&non_json).unwrap();
+
+        store2
+            .seed_builtin_templates_for_version(&[("demo_tpl", v2_json)], "1.5.2")
+            .unwrap();
+        let after_non_json = store2.load_template("demo_tpl").unwrap().unwrap();
+        assert_eq!(after_non_json.commands[0].payload_template, "RAW:${mode}");
+    }
+
+    #[test]
+    fn test_seed_legacy_pre_hash_builtin_upgrade_identical_and_diverged() {
+        let ek410_v152 = include_str!("builtin_types/ek410_Eink.json");
+
+        // Subcase A: legacy <= 1.5.1 template identical to current bundle backfills hash cleanly
+        let store_same = create_temp_store();
+        let mut legacy_same: DeviceTypeTemplate = serde_json::from_str(ek410_v152).unwrap();
+        legacy_same.builtin_version = Some("1.5.1".to_string());
+        legacy_same.builtin_content_hash = None;
+        store_same.save_template(&legacy_same).unwrap();
+
+        assert_eq!(
+            store_same
+                .seed_builtin_templates_for_version(&[("ek410_Eink", ek410_v152)], "1.5.2")
+                .unwrap(),
+            1
+        );
+        let backfilled = store_same.load_template("ek410_Eink").unwrap().unwrap();
+        assert_eq!(backfilled.builtin_version.as_deref(), Some("1.5.2"));
+        assert!(backfilled.builtin_content_hash.is_some());
+        assert_eq!(
+            store_same
+                .seed_builtin_templates_for_version(&[("ek410_Eink", ek410_v152)], "1.5.2")
+                .unwrap(),
+            0
+        );
+
+        // Subcase B: legacy <= 1.5.1 EK410 template missing new v1.5.2 fields merges structurally
+        // while keeping user's edited description & keeping builtin_content_hash = None
+        let store_div = create_temp_store();
+        let mut legacy_div: DeviceTypeTemplate = serde_json::from_str(ek410_v152).unwrap();
+        legacy_div.builtin_version = Some("1.5.1".to_string());
+        legacy_div.builtin_content_hash = None;
+        legacy_div.description = "User edited legacy description".to_string();
+        legacy_div.metrics.retain(|m| m.name != "lanHttpEnabled");
+        legacy_div.commands.retain(|c| c.name != "set_security");
+        if let Some(ref mut ct) = legacy_div.ct_prov {
+            ct.model_code = None;
+            ct.supported_discovery.retain(|d| d != "ble");
+        }
+        store_div.save_template(&legacy_div).unwrap();
+
+        assert_eq!(
+            store_div
+                .seed_builtin_templates_for_version(&[("ek410_Eink", ek410_v152)], "1.5.2")
+                .unwrap(),
+            1
+        );
+        let upgraded = store_div.load_template("ek410_Eink").unwrap().unwrap();
+        assert_eq!(upgraded.builtin_version.as_deref(), Some("1.5.2"));
+        assert_eq!(upgraded.builtin_content_hash, None);
+        assert_eq!(upgraded.description, "User edited legacy description");
+        assert!(upgraded.metrics.iter().any(|m| m.name == "lanHttpEnabled"));
+        assert!(upgraded.commands.iter().any(|c| c.name == "set_security"));
+        let ct = upgraded.ct_prov.as_ref().unwrap();
+        assert_eq!(ct.model_code, Some(4));
+        assert!(ct.supported_discovery.iter().any(|d| d == "ble"));
+
+        // Re-running on same version is idempotent
+        assert_eq!(
+            store_div
+                .seed_builtin_templates_for_version(&[("ek410_Eink", ek410_v152)], "1.5.2")
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn test_seed_unmodified_builtin_syncs_within_same_version_on_bundle_change() {
+        let store = create_temp_store();
+        let bundle_a = r#"{
+            "device_type": "demo_same_ver",
+            "name": "Bundle A",
+            "metrics": [{"name": "temp", "display_name": "Temp A", "data_type": "Float"}],
+            "commands": []
+        }"#;
+        let bundle_b = r#"{
+            "device_type": "demo_same_ver",
+            "name": "Bundle B",
+            "metrics": [{"name": "temp", "display_name": "Temp B", "data_type": "Float"}],
+            "commands": []
+        }"#;
+
+        store
+            .seed_builtin_templates_for_version(&[("demo_same_ver", bundle_a)], "1.5.2")
+            .unwrap();
+        assert_eq!(
+            store
+                .seed_builtin_templates_for_version(&[("demo_same_ver", bundle_b)], "1.5.2")
+                .unwrap(),
+            1
+        );
+        let synced = store.load_template("demo_same_ver").unwrap().unwrap();
+        assert_eq!(synced.name, "Bundle B");
+        assert_eq!(synced.metrics[0].display_name, "Temp B");
     }
 }

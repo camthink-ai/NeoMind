@@ -368,7 +368,9 @@ fn check_command_params(spec: &CommandSpec, params: &HashMap<String, Value>) -> 
     let missing: Vec<&str> = spec
         .parameters
         .iter()
-        .filter(|p| p.required && !params.contains_key(&p.name) && p.default.is_none())
+        .filter(|p| {
+            p.required && p.default.is_none() && params.get(&p.name).is_none_or(|v| v.is_null())
+        })
         .map(|p| p.name.as_str())
         .collect();
     if !missing.is_empty() {

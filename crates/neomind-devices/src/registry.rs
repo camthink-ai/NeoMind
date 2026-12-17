@@ -194,12 +194,16 @@ pub struct DeviceTypeTemplate {
     /// cameras) whose structured metrics already cover all fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_raw: Option<bool>,
-    /// Origin marker: `Some(version)` for templates seeded from the built-in
-    /// bundle (NE101/NE301/NE302…), `None` for user-created / imported ones.
-    /// Informational — seeding is insert-only either way; user edits to a
-    /// builtin type are preserved (and keep this marker).
+    /// Origin marker: `Some(version)` for templates seeded or synced from the
+    /// built-in bundle (NE101/NE301/NE302…), `None` for user-created /
+    /// cloud-imported ones. User edits to a built-in type are preserved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin_version: Option<String>,
+    /// Canonical SHA-256 content digest of the built-in template at the time
+    /// it was seeded or last full-synced. Preserved across user edits to
+    /// distinguish unmodified built-ins from customized ones on upgrades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin_content_hash: Option<String>,
     /// Optional CamThink CT-Prov discovery/provision metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ct_prov: Option<neomind_storage::device_registry::CtProvMetadata>,
@@ -220,6 +224,7 @@ impl DeviceTypeTemplate {
             default_offline_timeout_secs: None,
             store_raw: None,
             builtin_version: None,
+            builtin_content_hash: None,
             ct_prov: None,
         }
     }
@@ -337,6 +342,7 @@ fn convert_metric_data_type(storage_type: StorageMetricDataType) -> MetricDataTy
         StorageMetricDataType::Boolean => MetricDataType::Boolean,
         StorageMetricDataType::String => MetricDataType::String,
         StorageMetricDataType::Binary => MetricDataType::Binary,
+        StorageMetricDataType::Array => MetricDataType::Array { element_type: None },
         StorageMetricDataType::Enum { options } => MetricDataType::Enum { options },
     }
 }
@@ -349,8 +355,7 @@ fn convert_metric_data_type_to_storage(local_type: MetricDataType) -> StorageMet
         MetricDataType::Boolean => StorageMetricDataType::Boolean,
         MetricDataType::String => StorageMetricDataType::String,
         MetricDataType::Binary => StorageMetricDataType::Binary,
-        // For Array types, store as String (JSON serialized)
-        MetricDataType::Array { .. } => StorageMetricDataType::String,
+        MetricDataType::Array { .. } => StorageMetricDataType::Array,
         MetricDataType::Enum { options } => StorageMetricDataType::Enum { options },
     }
 }
@@ -485,15 +490,14 @@ impl DeviceRegistry {
         let store = DeviceRegistryStore::open(path)
             .map_err(|e| DeviceError::Storage(format!("Failed to open storage: {}", e)))?;
 
-        // Seed built-in device type templates (NE101, NE301, ...) BEFORE
-        // loading into memory. Without this, a fresh-install server boots
+        // Seed or version-sync built-in device type templates (NE101, NE301, ...)
+        // BEFORE loading into memory. Without this, a fresh-install server boots
         // with an empty in-memory template cache, and `init_device_storage()`
         // (called after ServerState::new()) writes templates to disk but
         // never refreshes the cache — so API device registration against
         // built-in templates fails with "template not found" until the
-        // server is restarted. Seeding here is idempotent
-        // (`seed_builtin_templates` is a no-op if templates already exist)
-        // and makes the in-memory load pick them up on first boot.
+        // server is restarted. Seeding supports versioned/incremental sync
+        // (idempotent on unchanged boots; preserves user customizations).
         match store.seed_builtin_templates() {
             Ok(n) if n > 0 => tracing::info!(
                 category = "storage",
@@ -628,6 +632,7 @@ impl DeviceRegistry {
                 default_offline_timeout_secs: storage_template.default_offline_timeout_secs,
                 store_raw: storage_template.store_raw,
                 builtin_version: storage_template.builtin_version,
+                builtin_content_hash: storage_template.builtin_content_hash,
                 ct_prov: storage_template.ct_prov,
             };
 
@@ -789,6 +794,7 @@ impl DeviceRegistry {
                 default_offline_timeout_secs: template.default_offline_timeout_secs,
                 store_raw: template.store_raw,
                 builtin_version: template.builtin_version.clone(),
+                builtin_content_hash: template.builtin_content_hash.clone(),
                 ct_prov: template.ct_prov.clone(),
             };
             store
@@ -845,10 +851,31 @@ impl DeviceRegistry {
     // ========== Template Management ==========
 
     /// Register a device type template
-    pub async fn register_template(&self, template: DeviceTypeTemplate) -> Result<(), DeviceError> {
+    pub async fn register_template(
+        &self,
+        mut template: DeviceTypeTemplate,
+    ) -> Result<(), DeviceError> {
         self.validate_template(&template)?;
 
         let device_type = template.device_type.clone();
+        if template.builtin_version.is_some() {
+            if template.builtin_content_hash.is_none() {
+                template.builtin_content_hash = self
+                    .templates
+                    .get(&device_type)
+                    .and_then(|t| t.builtin_content_hash.clone())
+                    .or_else(|| {
+                        self.storage
+                            .as_ref()
+                            .and_then(|s| s.load_template(&device_type).ok().flatten())
+                            .and_then(|t| t.builtin_content_hash)
+                    });
+            }
+        } else {
+            // Detached / user-created / cloud-imported template must never carry a
+            // stale built-in content digest.
+            template.builtin_content_hash = None;
+        }
 
         // Convert local mode to storage mode
         let mode = match template.mode {
@@ -927,6 +954,7 @@ impl DeviceRegistry {
             default_offline_timeout_secs: template.default_offline_timeout_secs,
             store_raw: template.store_raw,
             builtin_version: template.builtin_version.clone(),
+            builtin_content_hash: template.builtin_content_hash.clone(),
             ct_prov: template.ct_prov.clone(),
         };
 
@@ -1760,5 +1788,40 @@ mod tests {
         let found = registry.find_devices_by_telemetry_topic("gateway/data");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "B");
+    }
+
+    #[tokio::test]
+    async fn test_register_template_preserves_builtin_content_hash_on_user_edit_and_clears_when_detached()
+     {
+        let registry = DeviceRegistry::new();
+        let mut seeded = DeviceTypeTemplate::new("demo_builtin", "Demo Builtin");
+        seeded.builtin_version = Some("1.5.1".to_string());
+        seeded.builtin_content_hash = Some("sha256:origdigest".to_string());
+        registry.register_template(seeded).await.unwrap();
+
+        // Caller edits name and omits builtin_content_hash while keeping builtin_version
+        let mut edited = DeviceTypeTemplate::new("demo_builtin", "User Edited Name");
+        edited.builtin_version = Some("1.5.1".to_string());
+        edited.builtin_content_hash = None;
+        registry.register_template(edited).await.unwrap();
+
+        let stored = registry.get_template("demo_builtin").unwrap();
+        assert_eq!(stored.name, "User Edited Name");
+        assert_eq!(stored.builtin_version.as_deref(), Some("1.5.1"));
+        assert_eq!(
+            stored.builtin_content_hash.as_deref(),
+            Some("sha256:origdigest")
+        );
+
+        // Re-importing / detaching with builtin_version = None clears stale digest
+        let mut detached = DeviceTypeTemplate::new("demo_builtin", "Cloud Imported");
+        detached.builtin_version = None;
+        detached.builtin_content_hash = Some("sha256:stale".to_string());
+        registry.register_template(detached).await.unwrap();
+
+        let after_detach = registry.get_template("demo_builtin").unwrap();
+        assert_eq!(after_detach.name, "Cloud Imported");
+        assert_eq!(after_detach.builtin_version, None);
+        assert_eq!(after_detach.builtin_content_hash, None);
     }
 }
