@@ -96,6 +96,12 @@ impl MqttTarget {
         if mc.broker.is_empty() {
             return Err(anyhow!("MQTT broker is required"));
         }
+        if is_cloud_metadata_host(&mc.broker) {
+            return Err(anyhow!(
+                "MQTT broker host '{}' points to a blocked cloud metadata endpoint",
+                mc.broker
+            ));
+        }
         if mc.topic.is_empty() {
             return Err(anyhow!("MQTT topic is required"));
         }
@@ -112,6 +118,47 @@ impl MqttTarget {
     ) -> Result<(rumqttc::AsyncClient, broadcast::Receiver<MqttLoopEvent>)> {
         let mut conn_guard = self.conn.lock().await;
         if conn_guard.is_none() {
+            if is_cloud_metadata_host(&self.config.broker) {
+                return Err(anyhow!(
+                    "MQTT broker host '{}' points to a blocked cloud metadata endpoint",
+                    self.config.broker
+                ));
+            }
+            let normalized_broker = normalize_broker_host(&self.config.broker);
+            let connect_host = if normalized_broker.parse::<std::net::IpAddr>().is_ok() {
+                normalized_broker
+            } else {
+                let addrs: Vec<std::net::SocketAddr> =
+                    tokio::net::lookup_host((normalized_broker.as_str(), self.config.port))
+                        .await
+                        .map_err(|e| {
+                            anyhow!(
+                                "Failed to resolve MQTT broker '{}': {}",
+                                self.config.broker,
+                                e
+                            )
+                        })?
+                        .collect();
+                if addrs.is_empty() {
+                    return Err(anyhow!(
+                        "MQTT broker '{}' resolved to no addresses",
+                        self.config.broker
+                    ));
+                }
+                for addr in &addrs {
+                    if is_blocked_metadata_ip(addr.ip()) {
+                        return Err(anyhow!(
+                            "MQTT broker host '{}' resolves to blocked address {}",
+                            self.config.broker,
+                            addr.ip()
+                        ));
+                    }
+                }
+                // Pin connections to the validated resolved IP to close DNS rebinding
+                // (this plaintext TCP target has no TLS hostname/SNI verification).
+                addrs[0].ip().to_string()
+            };
+
             let client_id = format!(
                 "{}-{}",
                 self.config.client_id,
@@ -119,8 +166,9 @@ impl MqttTarget {
             );
 
             let mut mqtt_opts =
-                rumqttc::MqttOptions::new(client_id, &self.config.broker, self.config.port);
+                rumqttc::MqttOptions::new(client_id, &connect_host, self.config.port);
             mqtt_opts.set_keep_alive(Duration::from_secs(30));
+            mqtt_opts.set_max_packet_size(10 * 1024 * 1024, 10 * 1024 * 1024);
 
             if let (Some(user), Some(pass)) = (&self.config.username, &self.config.password) {
                 mqtt_opts.set_credentials(user, pass);
@@ -277,9 +325,98 @@ impl PushDestination for MqttTarget {
         if mc.broker.is_empty() {
             return Err(anyhow!("MQTT broker is required"));
         }
+        if is_cloud_metadata_host(&mc.broker) {
+            return Err(anyhow!(
+                "MQTT broker host '{}' points to a blocked cloud metadata endpoint",
+                mc.broker
+            ));
+        }
         if mc.topic.is_empty() {
             return Err(anyhow!("MQTT topic is required"));
         }
         Ok(())
+    }
+}
+
+fn normalize_broker_host(host: &str) -> String {
+    let trimmed = host.trim();
+    let without_brackets = if trimmed.starts_with('[') {
+        trimmed
+            .trim_start_matches('[')
+            .split(']')
+            .next()
+            .unwrap_or(trimmed)
+    } else if trimmed.matches(':').count() == 1 {
+        trimmed.split(':').next().unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    without_brackets.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn is_blocked_metadata_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4 == std::net::Ipv4Addr::new(100, 100, 100, 200)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_metadata_ip(std::net::IpAddr::V4(v4));
+            }
+            let segs = v6.segments();
+            let is_unicast_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            let is_aws_metadata_v6 =
+                v6 == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+            v6.is_unspecified() || v6.is_multicast() || is_unicast_link_local || is_aws_metadata_v6
+        }
+    }
+}
+
+fn is_cloud_metadata_host(host: &str) -> bool {
+    let normalized = normalize_broker_host(host);
+    if matches!(
+        normalized.as_str(),
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+    ) {
+        return true;
+    }
+    normalized
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(is_blocked_metadata_ip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_host_blocked_while_lan_broker_allowed() {
+        assert!(is_cloud_metadata_host("169.254.169.254"));
+        assert!(is_cloud_metadata_host("169.254.170.2"));
+        assert!(is_cloud_metadata_host("::ffff:169.254.169.254"));
+        assert!(is_cloud_metadata_host("[::ffff:169.254.169.254]"));
+        assert!(is_cloud_metadata_host("[fd00:0ec2::254]:1883"));
+        assert!(is_cloud_metadata_host("fe80::1"));
+        assert!(is_cloud_metadata_host("100.100.100.200"));
+        assert!(is_cloud_metadata_host("metadata.google.internal."));
+        assert!(is_cloud_metadata_host("metadata.goog."));
+        assert!(!is_cloud_metadata_host("192.168.1.10"));
+        assert!(!is_cloud_metadata_host("10.0.0.5"));
+        assert!(!is_cloud_metadata_host("localhost"));
+
+        assert!(
+            MqttTarget::from_config(&serde_json::json!({
+                "broker": "169.254.169.254",
+                "port": 1883,
+                "topic": "telemetry"
+            }))
+            .is_err()
+        );
     }
 }

@@ -152,7 +152,9 @@ fn sample_for_type(p: &ParamSpec) -> Value {
         "array" => json!([]),
         "binary" => json!(""),
         // Prefer a readable non-empty string for text-like params so models
-        // copy a usable `--params` object; other strings stay empty.
+        // copy a usable `--params` object; other strings stay empty (and
+        // `validated_params_example` intentionally omits `params_example` when
+        // a required non-default string or array would remain empty).
         "string" | "enum" => {
             if p.name.eq_ignore_ascii_case("text")
                 || p.name.eq_ignore_ascii_case("message")
@@ -405,6 +407,23 @@ fn check_command_params(spec: &CommandSpec, params: &HashMap<String, Value>) -> 
         }
         if let Some(msg) = type_mismatch_message(p, raw) {
             return Err(msg);
+        }
+        if p.required && p.default.is_none() {
+            if p.data_type == "string"
+                && raw.as_str().is_some_and(|s| s.trim().is_empty())
+                && !p
+                    .allowed_values
+                    .as_ref()
+                    .is_some_and(|vals| vals.iter().any(|v| v.as_str() == Some("")))
+            {
+                return Err(format!("required param '{}' must not be empty", p.name));
+            }
+            if p.data_type == "array" && raw.as_array().is_some_and(|a| a.is_empty()) {
+                return Err(format!(
+                    "required param '{}' must not be an empty array",
+                    p.name
+                ));
+            }
         }
         if let Some(allowed) = &p.allowed_values
             && !allowed.is_empty()
@@ -717,7 +736,10 @@ mod tests {
             .is_ok()
         );
         let proj = invoke_projection(&catalog[0]);
-        assert_eq!(proj["params_example"]["cmd"], "");
+        assert!(
+            proj.get("params_example").is_none(),
+            "required non-default string params without a safe non-empty sample must omit synthetic params_example: {proj}"
+        );
         assert!(proj.get("samples").is_none());
         assert!(proj.get("payload_template").is_none());
     }
@@ -1025,6 +1047,120 @@ mod tests {
                 &spec_catalog(),
                 "reboot",
                 &params(json!({"force": true, "delay_s": 5}))
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn required_string_and_array_without_default_reject_empty_while_optional_or_defaulted_allow() {
+        let cmd = CommandSpec {
+            name: "draw".into(),
+            display_name: "Draw".into(),
+            description: String::new(),
+            parameters: vec![
+                ParamSpec {
+                    name: "target".into(),
+                    display_name: "Target".into(),
+                    data_type: "string".into(),
+                    required: true,
+                    description: String::new(),
+                    allowed_values: None,
+                    min: None,
+                    max: None,
+                    default: None,
+                    unit: None,
+                },
+                ParamSpec {
+                    name: "items".into(),
+                    display_name: "Items".into(),
+                    data_type: "array".into(),
+                    required: true,
+                    description: String::new(),
+                    allowed_values: None,
+                    min: None,
+                    max: None,
+                    default: None,
+                    unit: None,
+                },
+                ParamSpec {
+                    name: "opt_note".into(),
+                    display_name: "Optional Note".into(),
+                    data_type: "string".into(),
+                    required: false,
+                    description: String::new(),
+                    allowed_values: None,
+                    min: None,
+                    max: None,
+                    default: None,
+                    unit: None,
+                },
+                ParamSpec {
+                    name: "defaulted_empty".into(),
+                    display_name: "Defaulted Empty".into(),
+                    data_type: "string".into(),
+                    required: true,
+                    description: String::new(),
+                    allowed_values: None,
+                    min: None,
+                    max: None,
+                    default: Some(json!("")),
+                    unit: None,
+                },
+                ParamSpec {
+                    name: "opt_tags".into(),
+                    display_name: "Optional Tags".into(),
+                    data_type: "array".into(),
+                    required: false,
+                    description: String::new(),
+                    allowed_values: None,
+                    min: None,
+                    max: None,
+                    default: None,
+                    unit: None,
+                },
+            ],
+        };
+
+        let empty_str_err = preflight(
+            std::slice::from_ref(&cmd),
+            "draw",
+            &params(json!({"target": "   ", "items": ["a"]})),
+        )
+        .expect_err("required non-default string must reject whitespace-only empty");
+        assert!(
+            empty_str_err
+                .message
+                .contains("required param 'target' must not be empty"),
+            "{}",
+            empty_str_err.message
+        );
+
+        let empty_arr_err = preflight(
+            std::slice::from_ref(&cmd),
+            "draw",
+            &params(json!({"target": "ok", "items": []})),
+        )
+        .expect_err("required non-default array must reject empty array");
+        assert!(
+            empty_arr_err
+                .message
+                .contains("required param 'items' must not be an empty array"),
+            "{}",
+            empty_arr_err.message
+        );
+
+        assert!(
+            preflight(
+                std::slice::from_ref(&cmd),
+                "draw",
+                &params(json!({
+                    "target": "ok",
+                    "items": [{"type": "text"}],
+                    "opt_note": "",
+                    "defaulted_empty": "",
+                    "opt_tags": []
+                })),
             )
             .is_ok()
         );

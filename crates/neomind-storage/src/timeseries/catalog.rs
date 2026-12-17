@@ -14,6 +14,7 @@ pub(super) const TIMESERIES_META_TABLE: TableDefinition<&str, u64> =
     TableDefinition::new("timeseries_meta");
 
 pub(super) const CATALOG_READY_KEY: &str = "catalog_v1_ready";
+pub(super) const DEVICE_PREFIX_MIGRATED_KEY: &str = "device_prefix_v1_migrated";
 
 /// Mark a newly created database/shard as having an up-to-date empty series catalog.
 pub(super) fn mark_catalog_ready_new_db(db: &Database) -> Result<(), Error> {
@@ -110,16 +111,45 @@ impl TimeSeriesStore {
     }
 
     fn migrate_device_prefix_on_db(&self, db: &super::shards::DbHandle) -> Result<u64, Error> {
+        let already_migrated = db
+            .with_read(|db_guard| {
+                let read_txn = db_guard.begin_read()?;
+                let migrated = if let Ok(meta) = read_txn.open_table(TIMESERIES_META_TABLE) {
+                    meta.get(DEVICE_PREFIX_MIGRATED_KEY)?
+                        .is_some_and(|v| v.value() == 1)
+                } else {
+                    false
+                };
+                Ok(migrated)
+            })?
+            .unwrap_or(false);
+        if already_migrated {
+            return Ok(0);
+        }
+
         let migrated = db
             .with_read(|db_guard| {
                 let write_txn = db_guard.begin_write()?;
                 let migrated;
 
                 {
+                    let already = {
+                        let meta = write_txn.open_table(TIMESERIES_META_TABLE)?;
+                        meta.get(DEVICE_PREFIX_MIGRATED_KEY)?
+                            .is_some_and(|v| v.value() == 1)
+                    };
+                    if already {
+                        drop(write_txn);
+                        return Ok(0);
+                    }
                     if !write_txn
                         .list_tables()?
                         .any(|h| redb::TableHandle::name(&h) == "timeseries")
                     {
+                        let mut meta = write_txn.open_table(TIMESERIES_META_TABLE)?;
+                        meta.insert(DEVICE_PREFIX_MIGRATED_KEY, 1)?;
+                        drop(meta);
+                        write_txn.commit()?;
                         return Ok(0);
                     }
                     let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
@@ -218,6 +248,10 @@ impl TimeSeriesStore {
                     migrated = to_migrate.len() as u64;
                 }
 
+                {
+                    let mut meta = write_txn.open_table(TIMESERIES_META_TABLE)?;
+                    meta.insert(DEVICE_PREFIX_MIGRATED_KEY, 1)?;
+                }
                 write_txn.commit()?;
                 Ok(migrated)
             })?

@@ -15,7 +15,7 @@
 //! the broker. Only `listen`, `port`, or `tls_enabled` changes require
 //! a broker restart.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -275,9 +275,10 @@ impl rmqtt::hook::Handler for NeoMindAuthHandler {
 /// the correct device_id for all future transport events from that client.
 struct DevicePresenceHook {
     event_bus: Arc<EventBus>,
-    /// Shared cache: MQTT client_id → NeoMind device_id, learned from
-    /// observed PUBLISH topics. Falls back to client_id verbatim on miss.
-    client_id_cache: Arc<RwLock<HashMap<String, String>>>,
+    /// Shared cache: MQTT client_id → NeoMind device_id set, learned from
+    /// observed PUBLISH topics (supports multi-device gateways). Falls back
+    /// to client_id verbatim on miss.
+    client_id_cache: Arc<RwLock<HashMap<String, HashSet<String>>>>,
     /// Optional resolver that maps a publish topic to a registered device_id.
     /// If `None`, no caching occurs and passthrough is always used.
     topic_resolver: Option<TopicResolverFn>,
@@ -286,7 +287,7 @@ struct DevicePresenceHook {
 impl DevicePresenceHook {
     fn new(
         event_bus: Arc<EventBus>,
-        client_id_cache: Arc<RwLock<HashMap<String, String>>>,
+        client_id_cache: Arc<RwLock<HashMap<String, HashSet<String>>>>,
         topic_resolver: Option<TopicResolverFn>,
     ) -> Self {
         Self {
@@ -296,19 +297,20 @@ impl DevicePresenceHook {
         }
     }
 
-    /// Resolve an rmqtt client_id to a NeoMind device_id.
+    /// Resolve an rmqtt client_id to known NeoMind device_ids.
     ///
     /// Priority:
-    /// 1. Cached mapping (learned from prior MessagePublish observations)
+    /// 1. Cached mappings (learned from prior MessagePublish observations)
     /// 2. Passthrough (client_id == device_id) — legacy convention
-    fn resolve_device_id(&self, client_id: &rmqtt::types::ClientId) -> String {
+    fn resolve_device_ids(&self, client_id: &rmqtt::types::ClientId) -> (Vec<String>, bool) {
         let client_id_str = client_id.to_string();
         if let Ok(cache) = self.client_id_cache.read()
-            && let Some(device_id) = cache.get(&client_id_str)
+            && let Some(device_ids) = cache.get(&client_id_str)
+            && !device_ids.is_empty()
         {
-            return device_id.clone();
+            return (device_ids.iter().cloned().collect(), true);
         }
-        client_id_str
+        (vec![client_id_str], false)
     }
 
     /// True if this client_id belongs to a NeoMind-internal MQTT client
@@ -322,6 +324,95 @@ impl DevicePresenceHook {
     /// (typically the device_id itself, which is unconstrained).
     fn is_internal_client(client_id: &rmqtt::types::ClientId) -> bool {
         client_id.to_string().starts_with("neomind-")
+    }
+
+    async fn on_client_disconnected(
+        &self,
+        client_id_str: &str,
+        reason: &rmqtt::types::Reason,
+        now: i64,
+    ) {
+        let (device_ids, cached): (Vec<String>, bool) =
+            if let Ok(mut cache) = self.client_id_cache.write() {
+                match cache.remove(client_id_str) {
+                    Some(set) => (set.into_iter().collect(), true),
+                    None => {
+                        if cache.values().any(|s| s.contains(client_id_str)) {
+                            (Vec::new(), true)
+                        } else {
+                            (vec![client_id_str.to_string()], false)
+                        }
+                    }
+                }
+            } else {
+                (vec![client_id_str.to_string()], false)
+            };
+        let reason_str = match reason {
+            rmqtt::types::Reason::Unknown => None,
+            other => Some(format!("{:?}", other)),
+        };
+        tracing::debug!(
+            "DevicePresenceHook: client_disconnected client_id='{}' -> device_ids={:?} (cached={}) reason={:?}",
+            client_id_str,
+            device_ids,
+            cached,
+            reason
+        );
+        for device_id in device_ids {
+            self.event_bus
+                .publish(NeoMindEvent::DeviceTransportOffline {
+                    device_id,
+                    client_id: client_id_str.to_string(),
+                    reason: reason_str.clone(),
+                    timestamp: now,
+                })
+                .await;
+        }
+    }
+
+    async fn on_message_publish(&self, client_id_str: &str, topic: &str, now: i64) {
+        if client_id_str.starts_with("neomind-") {
+            return;
+        }
+        // Avoid holding the resolver across the cache write lock.
+        let device_id_opt = self
+            .topic_resolver
+            .as_ref()
+            .and_then(|resolver| resolver(topic));
+        if let Some(device_id) = device_id_opt {
+            let newly_learned = if let Ok(mut cache) = self.client_id_cache.write() {
+                // Evict `device_id` from any prior client_id set on migration so
+                // old gateways disconnecting later cannot mark it offline.
+                for (cid, set) in cache.iter_mut() {
+                    if cid != client_id_str {
+                        set.remove(&device_id);
+                    }
+                }
+                cache
+                    .entry(client_id_str.to_string())
+                    .or_default()
+                    .insert(device_id.clone())
+            } else {
+                false
+            };
+            // Standard devices (`client_id == device_id`) already published
+            // `DeviceTransportOnline` on `ClientConnected` via passthrough.
+            if newly_learned && device_id != client_id_str {
+                tracing::debug!(
+                    "DevicePresenceHook: learned mapping client_id='{}' -> device_id='{}' from topic='{}'",
+                    client_id_str,
+                    device_id,
+                    topic
+                );
+                self.event_bus
+                    .publish(NeoMindEvent::DeviceTransportOnline {
+                        device_id,
+                        client_id: client_id_str.to_string(),
+                        timestamp: now,
+                    })
+                    .await;
+            }
+        }
     }
 }
 
@@ -347,89 +438,37 @@ impl rmqtt::hook::Handler for DevicePresenceHook {
                     return (true, _acc);
                 }
                 let client_id_str = session.id.client_id.to_string();
-                let device_id = self.resolve_device_id(&session.id.client_id);
-                let cached = device_id != client_id_str;
+                let (device_ids, cached) = self.resolve_device_ids(&session.id.client_id);
                 tracing::debug!(
-                    "DevicePresenceHook: client_connected client_id='{}' -> device_id='{}' (cached={})",
+                    "DevicePresenceHook: client_connected client_id='{}' -> device_ids={:?} (cached={})",
                     client_id_str,
-                    device_id,
+                    device_ids,
                     cached
                 );
-                self.event_bus
-                    .publish(NeoMindEvent::DeviceTransportOnline {
-                        device_id,
-                        client_id: client_id_str,
-                        timestamp: now,
-                    })
-                    .await;
+                for device_id in device_ids {
+                    self.event_bus
+                        .publish(NeoMindEvent::DeviceTransportOnline {
+                            device_id,
+                            client_id: client_id_str.clone(),
+                            timestamp: now,
+                        })
+                        .await;
+                }
             }
             rmqtt::hook::Parameter::ClientDisconnected(session, reason) => {
                 if Self::is_internal_client(&session.id.client_id) {
                     return (true, _acc);
                 }
                 let client_id_str = session.id.client_id.to_string();
-                let device_id = self.resolve_device_id(&session.id.client_id);
-                let cached = device_id != client_id_str;
-                // Clean up cache on disconnect — was never removed, so rotating
-                // client_ids (firmware per-boot UUIDs, transient bridges) leaked
-                // for the process lifetime (slow OOM on long-running edge boxes).
-                if cached && let Ok(mut cache) = self.client_id_cache.write() {
-                    cache.remove(&client_id_str);
-                }
-                let reason_str = match reason {
-                    rmqtt::types::Reason::Unknown => None,
-                    other => Some(format!("{:?}", other)),
-                };
-                tracing::debug!(
-                    "DevicePresenceHook: client_disconnected client_id='{}' -> device_id='{}' (cached={}) reason={:?}",
-                    client_id_str,
-                    device_id,
-                    cached,
-                    reason
-                );
-                self.event_bus
-                    .publish(NeoMindEvent::DeviceTransportOffline {
-                        device_id,
-                        client_id: client_id_str,
-                        reason: reason_str,
-                        timestamp: now,
-                    })
+                self.on_client_disconnected(&client_id_str, reason, now)
                     .await;
             }
             rmqtt::hook::Parameter::MessagePublish(_session, from, publish) => {
                 // Learn client_id → device_id from observed publish topics.
                 // Skip internal clients (broker self-publish, bridge traffic).
                 let client_id_str = from.id.client_id.to_string();
-                if client_id_str.starts_with("neomind-") {
-                    return (true, _acc);
-                }
-                // Avoid holding the resolver across the cache write lock.
-                let device_id_opt = self
-                    .topic_resolver
-                    .as_ref()
-                    .and_then(|resolver| resolver(&publish.topic));
-                if let Some(device_id) = device_id_opt {
-                    let mut changed = false;
-                    if let Ok(mut cache) = self.client_id_cache.write() {
-                        match cache.get(&client_id_str) {
-                            Some(existing) if existing == &device_id => {
-                                // Already cached, no-op.
-                            }
-                            _ => {
-                                cache.insert(client_id_str.clone(), device_id.clone());
-                                changed = true;
-                            }
-                        }
-                    }
-                    if changed {
-                        tracing::debug!(
-                            "DevicePresenceHook: learned mapping client_id='{}' -> device_id='{}' from topic='{}'",
-                            client_id_str,
-                            device_id,
-                            publish.topic
-                        );
-                    }
-                }
+                self.on_message_publish(&client_id_str, &publish.topic, now)
+                    .await;
             }
             _ => {}
         }
@@ -628,7 +667,7 @@ impl EmbeddedBroker {
             // observed publishes. All three hook instances (connect/disconnect/
             // publish) share this Arc so a single publish teaches the broker
             // the correct device_id for all future transport events.
-            let client_id_cache: Arc<RwLock<HashMap<String, String>>> =
+            let client_id_cache: Arc<RwLock<HashMap<String, HashSet<String>>>> =
                 Arc::new(RwLock::new(HashMap::new()));
             let topic_resolver = self
                 .topic_resolver
@@ -834,5 +873,63 @@ mod tests {
         let addr = config.socket_addr().expect("Failed to get socket address");
         assert_eq!(addr.port(), 1883);
         assert_eq!(addr.ip(), std::net::Ipv4Addr::new(0, 0, 0, 0));
+    }
+
+    #[test]
+    fn presence_cache_tracks_multiple_devices_per_client_id() {
+        let bus = Arc::new(EventBus::new());
+        let cache = Arc::new(RwLock::new(HashMap::new()));
+        let hook = DevicePresenceHook::new(bus, cache.clone(), None);
+        {
+            let mut guard = cache.write().unwrap();
+            let set = guard
+                .entry("gw-001".to_string())
+                .or_insert_with(HashSet::new);
+            set.insert("dev-a".to_string());
+            set.insert("dev-b".to_string());
+        }
+        let cid = rmqtt::types::ClientId::from("gw-001");
+        let (mut resolved, cached) = hook.resolve_device_ids(&cid);
+        resolved.sort();
+        assert!(cached);
+        assert_eq!(resolved, vec!["dev-a".to_string(), "dev-b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn standard_client_skips_duplicate_online_and_migration_evicts_old_client() {
+        let bus = Arc::new(EventBus::new());
+        let mut rx = bus.subscribe();
+        let cache = Arc::new(RwLock::new(HashMap::new()));
+        let hook = DevicePresenceHook::new(
+            bus,
+            cache.clone(),
+            Some(Arc::new(|topic| {
+                topic.split('/').nth(1).map(|id| id.to_string())
+            })),
+        );
+
+        hook.on_message_publish("cam-1", "device/cam-1/uplink", 1000)
+            .await;
+        // No duplicate online event emitted for `client_id == device_id` (`cam-1`).
+        assert!(rx.try_recv().is_none());
+
+        // Migrate `cam-1` to gateway `gw-new`: `cam-1` must be evicted from old `cam-1` cache entry.
+        hook.on_message_publish("gw-new", "device/cam-1/uplink", 1001)
+            .await;
+        assert!(matches!(
+            rx.try_recv(),
+            Some((NeoMindEvent::DeviceTransportOnline { ref device_id, ref client_id, .. }, _))
+            if device_id == "cam-1" && client_id == "gw-new"
+        ));
+        {
+            let guard = cache.read().unwrap();
+            assert!(!guard.get("cam-1").is_some_and(|s| s.contains("cam-1")));
+            assert!(guard.get("gw-new").is_some_and(|s| s.contains("cam-1")));
+        }
+
+        // Old client disconnecting after migration must NOT mark `cam-1` offline.
+        hook.on_client_disconnected("cam-1", &rmqtt::types::Reason::Unknown, 1002)
+            .await;
+        assert!(rx.try_recv().is_none());
     }
 }

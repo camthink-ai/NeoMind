@@ -792,11 +792,13 @@ impl DeviceService {
 
                     // Precompute effective timeouts OUTSIDE the write lock to minimize
                     // contention with event handlers that also need status_map access.
+                    let default_global_timeout =
+                        neomind_storage::DeviceDefaults::get().default_offline_timeout_secs;
                     let device_checks: Vec<(_, u64)> = registered_devices
                         .iter()
                         .map(|dc| {
                             let timeout = {
-                                let mut t = config.offline_timeout;
+                                let mut t = default_global_timeout;
                                 if let Some(secs) = dc.offline_timeout_secs {
                                     t = secs;
                                 } else if let Some(tpl) = registry.get_template(&dc.device_type)
@@ -1995,6 +1997,30 @@ impl DeviceService {
             // Schema validation[] — pattern / range / length; custom is skipped
             // (no host-injected validators) with a warning so templates don't hard-fail.
             Self::apply_validation_rules(&param_def.name, &value, &param_def.validation)?;
+
+            if param_def.required && param_def.default_value.is_none() {
+                match &value {
+                    MetricValue::String(s)
+                        if s.trim().is_empty()
+                            && !param_def
+                                .allowed_values
+                                .iter()
+                                .any(|v| matches!(v, MetricValue::String(a) if a.is_empty())) =>
+                    {
+                        return Err(DeviceError::InvalidParameter(format!(
+                            "Required parameter '{}' must not be empty",
+                            param_def.name
+                        )));
+                    }
+                    MetricValue::Array(arr) if arr.is_empty() => {
+                        return Err(DeviceError::InvalidParameter(format!(
+                            "Required parameter '{}' must not be an empty array",
+                            param_def.name
+                        )));
+                    }
+                    _ => {}
+                }
+            }
 
             validated.insert(param_def.name.clone(), value);
         }
@@ -4077,6 +4103,117 @@ mod tests {
                 && parsed.get("chunk_size").is_none()
                 && parsed.get("store_to_sd").is_none(),
             "fabricated fields from the old buggy template must be gone"
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_command_params_rejects_required_empty_string_and_array_without_default() {
+        let registry = Arc::new(DeviceRegistry::new());
+        let service = DeviceService::new(registry, EventBus::new());
+
+        use crate::mdl::MetricDataType;
+        use crate::mdl_format::{CommandDefinition, ParameterDefinition};
+
+        let command_def = CommandDefinition {
+            name: "draw".to_string(),
+            display_name: "Draw".to_string(),
+            payload_template: r#"{"target": ${target}, "items": ${items}}"#.to_string(),
+            parameters: vec![
+                ParameterDefinition {
+                    name: "target".to_string(),
+                    display_name: "Target".to_string(),
+                    data_type: MetricDataType::String,
+                    required: true,
+                    default_value: None,
+                    min: None,
+                    max: None,
+                    unit: String::new(),
+                    allowed_values: vec![],
+                    validation: vec![],
+                    visible_when: None,
+                    group: None,
+                    help_text: String::new(),
+                },
+                ParameterDefinition {
+                    name: "items".to_string(),
+                    display_name: "Items".to_string(),
+                    data_type: MetricDataType::Array { element_type: None },
+                    required: true,
+                    default_value: None,
+                    min: None,
+                    max: None,
+                    unit: String::new(),
+                    allowed_values: vec![],
+                    validation: vec![],
+                    visible_when: None,
+                    group: None,
+                    help_text: String::new(),
+                },
+                ParameterDefinition {
+                    name: "opt_note".to_string(),
+                    display_name: "Optional Note".to_string(),
+                    data_type: MetricDataType::String,
+                    required: false,
+                    default_value: None,
+                    min: None,
+                    max: None,
+                    unit: String::new(),
+                    allowed_values: vec![],
+                    validation: vec![],
+                    visible_when: None,
+                    group: None,
+                    help_text: String::new(),
+                },
+                ParameterDefinition {
+                    name: "defaulted_empty".to_string(),
+                    display_name: "Defaulted Empty".to_string(),
+                    data_type: MetricDataType::String,
+                    required: true,
+                    default_value: Some(MetricValue::String(String::new())),
+                    min: None,
+                    max: None,
+                    unit: String::new(),
+                    allowed_values: vec![],
+                    validation: vec![],
+                    visible_when: None,
+                    group: None,
+                    help_text: String::new(),
+                },
+            ],
+            samples: vec![],
+            description: String::new(),
+            fixed_values: std::collections::HashMap::new(),
+            parameter_groups: vec![],
+        };
+
+        let mut bad_str = HashMap::new();
+        bad_str.insert("target".to_string(), serde_json::json!("  "));
+        bad_str.insert("items".to_string(), serde_json::json!(["x"]));
+        let err = service
+            .validate_command_params(&command_def, bad_str)
+            .expect_err("required empty string without default must be rejected");
+        assert!(err.to_string().contains("must not be empty"), "{err}");
+
+        let mut bad_arr = HashMap::new();
+        bad_arr.insert("target".to_string(), serde_json::json!("ok"));
+        bad_arr.insert("items".to_string(), serde_json::json!([]));
+        let err_arr = service
+            .validate_command_params(&command_def, bad_arr)
+            .expect_err("required empty array without default must be rejected");
+        assert!(
+            err_arr.to_string().contains("must not be an empty array"),
+            "{err_arr}"
+        );
+
+        let mut ok_params = HashMap::new();
+        ok_params.insert("target".to_string(), serde_json::json!("ok"));
+        ok_params.insert("items".to_string(), serde_json::json!(["x"]));
+        ok_params.insert("opt_note".to_string(), serde_json::json!(""));
+        ok_params.insert("defaulted_empty".to_string(), serde_json::json!(""));
+        assert!(
+            service
+                .validate_command_params(&command_def, ok_params)
+                .is_ok()
         );
     }
 }

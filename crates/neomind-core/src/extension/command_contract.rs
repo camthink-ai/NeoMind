@@ -419,12 +419,16 @@ fn is_image_input_param_key(name: &str) -> bool {
 
 fn looks_like_base64_sample_string(s: &str) -> bool {
     let trimmed = s.trim();
+    let lower = trimmed.to_ascii_lowercase();
     trimmed.starts_with("data:image/")
         || trimmed.contains(";base64,")
         || trimmed.starts_with("iVBORw0KGgo")
         || trimmed.starts_with("/9j/")
         || trimmed.starts_with("R0lGOD")
         || trimmed.starts_with("UklGR")
+        || lower == "<base64_data>"
+        || lower == "<base64>"
+        || (trimmed.starts_with('<') && trimmed.ends_with('>') && lower.contains("base64"))
 }
 
 fn sanitize_image_example_value(val: &Value, in_image_field: bool) -> Value {
@@ -2429,13 +2433,15 @@ pub struct ChatInvokeBind {
     /// Issued ticket id for this classify. `None` when prepare failed
     /// (effect is fail-closed [`CommandEffect::Mutating`]).
     pub prepared_operation_id: Option<String>,
+    /// Underlying prepare/authorization error when `prepared_operation_id` is `None`.
+    pub error: Option<String>,
 }
 
 /// Classify + bind Chat write-gate for an extension invoke.
 ///
 /// - Success with [`CommandEffect::ReadOnly`]: prepares, **authorizes**, returns RO + id.
 /// - Success with Mutating: prepares (issued, not yet authorized), returns Mutating + id.
-/// - Prepare failure: Mutating with `prepared_operation_id = None`.
+/// - Prepare failure: Mutating with `prepared_operation_id = None` and `error = Some(...)`.
 ///
 /// Callers must carry `prepared_operation_id` on the same dispatch; execute
 /// claims that id only ([`claim_prepared_by_id`]).
@@ -2458,18 +2464,24 @@ pub fn classify_and_bind_chat_invoke(
                     ChatInvokeBind {
                         effect: CommandEffect::ReadOnly,
                         prepared_operation_id: Some(id),
+                        error: None,
                     }
                 } else {
                     // Authorization failed (reload race) — fail closed; drop id.
                     ChatInvokeBind {
                         effect: CommandEffect::Mutating,
                         prepared_operation_id: None,
+                        error: Some(
+                            "authorization failed (extension reloaded — resubmit the call)"
+                                .to_string(),
+                        ),
                     }
                 }
             } else {
                 ChatInvokeBind {
                     effect: CommandEffect::Mutating,
                     prepared_operation_id: Some(id),
+                    error: None,
                 }
             }
         }
@@ -2484,6 +2496,7 @@ pub fn classify_and_bind_chat_invoke(
             ChatInvokeBind {
                 effect: CommandEffect::Mutating,
                 prepared_operation_id: None,
+                error: Some(e),
             }
         }
     }

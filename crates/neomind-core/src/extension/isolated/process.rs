@@ -827,9 +827,17 @@ impl IsolatedExtension {
             *guard = allowed;
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| IsolatedExtensionError::SpawnFailed(e.to_string()))?;
+        let mut child = {
+            #[cfg(target_os = "linux")]
+            {
+                spawn_child_persistent_parent(cmd)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                cmd.spawn()
+            }
+        }
+        .map_err(|e| IsolatedExtensionError::SpawnFailed(e.to_string()))?;
 
         let child_stdin = child.stdin.take().ok_or_else(|| {
             IsolatedExtensionError::SpawnFailed("Child stdin not available".to_string())
@@ -3343,11 +3351,14 @@ impl IsolatedExtension {
             return;
         }
         let max_failures = self.config.health_check_max_failures.max(1);
-        let this = std::sync::Arc::clone(self);
+        let weak = std::sync::Arc::downgrade(self);
         tokio::spawn(async move {
             let mut consecutive_failures: u32 = 0;
             loop {
                 tokio::time::sleep(Duration::from_secs(interval)).await;
+                let Some(this) = weak.upgrade() else {
+                    return;
+                };
                 if !this.running.load(Ordering::SeqCst) {
                     debug!(
                         extension_id = %this.extension_id,
@@ -3416,6 +3427,41 @@ impl IsolatedExtension {
             "Extension started successfully, resetting crash loop counter"
         );
     }
+}
+
+/// On Linux, spawn extension runner processes from a single persistent OS
+/// thread so `PR_SET_PDEATHSIG` binds to a process-lifetime thread TID rather
+/// than an ephemeral Tokio/blocking worker thread whose exit sends `SIGTERM`.
+#[cfg(target_os = "linux")]
+fn spawn_child_persistent_parent(cmd: Command) -> std::io::Result<Child> {
+    type SpawnReq = (Command, std::sync::mpsc::SyncSender<std::io::Result<Child>>);
+    static SPAWNER_TX: std::sync::OnceLock<std::sync::mpsc::Sender<SpawnReq>> =
+        std::sync::OnceLock::new();
+    let tx = SPAWNER_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<SpawnReq>();
+        std::thread::Builder::new()
+            .name("neomind-ext-spawner".to_string())
+            .spawn(move || {
+                while let Ok((mut child_cmd, reply_tx)) = rx.recv() {
+                    let _ = reply_tx.send(child_cmd.spawn());
+                }
+            })
+            .expect("failed to start persistent extension spawner thread");
+        tx
+    });
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    tx.send((cmd, reply_tx)).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "extension spawner thread exited unexpectedly",
+        )
+    })?;
+    reply_rx.recv().map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "extension spawner failed to deliver child handle",
+        )
+    })?
 }
 
 /// Infer log level from a log line by looking at common prefixes.
@@ -4021,5 +4067,23 @@ mod tests {
         assert_eq!(entries[2].level, "debug");
         assert_eq!(entries[3].level, "warn");
         assert_eq!(entries[4].level, "error");
+    }
+
+    #[tokio::test]
+    async fn spawn_health_monitor_holds_weak_ref_so_unloaded_extension_drops() {
+        let ext = Arc::new(IsolatedExtension::new(
+            "weak-monitor-ext",
+            "/nonexistent/extension.dylib",
+            IsolatedExtensionConfig::default(),
+        ));
+        ext.spawn_health_monitor();
+        assert_eq!(
+            Arc::strong_count(&ext),
+            1,
+            "health monitor loop must not hold a strong Arc across sleep"
+        );
+        let weak = Arc::downgrade(&ext);
+        drop(ext);
+        assert!(weak.upgrade().is_none());
     }
 }

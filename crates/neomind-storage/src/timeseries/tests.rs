@@ -1131,6 +1131,48 @@ async fn test_migration_repairs_source_keys_it_mangled() {
     );
 }
 
+#[tokio::test]
+async fn test_migration_persists_sentinel_so_restarts_skip_full_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("legacy_telemetry.redb");
+
+    // 1. Simulate a pre-migration legacy DB with a bare device ID.
+    let store = TimeSeriesStore::open(&db_path).unwrap();
+    store
+        .write("sensor-legacy", "temp", DataPoint::new(1000, 22.5))
+        .await
+        .unwrap();
+    store.flush().unwrap();
+    assert_eq!(store.migrate_device_prefix().unwrap(), 1);
+    store.write_buffer.abort();
+    let flush_handle = store.write_buffer.flush_task.lock().take();
+    if let Some(h) = flush_handle {
+        h.abort();
+        let _ = h.await;
+    }
+    {
+        let mut singleton = TIMESERIES_STORE_SINGLETON.lock();
+        if singleton.as_ref().is_some_and(|s| s.path == store.path) {
+            *singleton = None;
+        }
+    }
+    drop(store);
+
+    // 2. Re-open and inject another bare key without clearing the sentinel:
+    //    the fast-path sentinel check must return Ok(0) immediately without scanning.
+    let reopened = TimeSeriesStore::open(&db_path).unwrap();
+    reopened
+        .write("sensor-after", "temp", DataPoint::new(2000, 23.0))
+        .await
+        .unwrap();
+    reopened.flush().unwrap();
+    assert_eq!(
+        reopened.migrate_device_prefix().unwrap(),
+        0,
+        "persisted sentinel must bypass full-table scan on subsequent boots"
+    );
+}
+
 /// The latest-cache budget is BYTE-weighted: a tiny entry-count budget
 /// must hold proportionally few LARGE (image-sized) values. Pre-weigher,
 /// the cap counted entries — a camera metric could park gigabytes.

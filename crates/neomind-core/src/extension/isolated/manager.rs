@@ -441,7 +441,8 @@ impl IsolatedExtensionManager {
                         let mut dead_reasons: Vec<(String, Option<String>)> =
                             Vec::with_capacity(dead_extensions.len());
                         for ext_id in &dead_extensions {
-                            let (crashes, reason) = match self.extensions.read().await.get(ext_id) {
+                            let ext_opt = self.clone_extension(ext_id).await.ok();
+                            let (crashes, reason) = match ext_opt {
                                 Some(ext) => ext.crash_info().await,
                                 None => (0, None),
                             };
@@ -462,6 +463,16 @@ impl IsolatedExtensionManager {
                         }
 
                         for ext_id in dead_extensions {
+                            if self
+                                .shutting_down
+                                .load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                tracing::debug!(
+                                    extension_id = %ext_id,
+                                    "Skipping extension auto-restart during shutdown"
+                                );
+                                break;
+                            }
                             // 🔧 Phase 1: Check restart policy before attempting restart.
                             // Distinguish permanent policy exhaustion (restart disabled or
                             // max_restart_attempts reached) from cooldown waiting: crashing
@@ -588,12 +599,13 @@ impl IsolatedExtensionManager {
                                     Ok(_) => {
                                         // Warm-up health check: verify the restarted extension
                                         // can actually respond to IPC commands before declaring it ready.
-                                        // This prevents a race where the frontend immediately sends
-                                        // commands (e.g., get_bindings) while the extension process
-                                        // is still initializing its internal state.
+                                        // Clone Arc and release read lock before awaiting IPC.
                                         {
-                                            let extensions = self.extensions.read().await;
-                                            if let Some(ext) = extensions.get(&ext_id) {
+                                            let ext_opt = {
+                                                let extensions = self.extensions.read().await;
+                                                extensions.get(&ext_id).cloned()
+                                            };
+                                            if let Some(ext) = ext_opt {
                                                 match ext.health_check().await {
                                                     Ok(true) => {
                                                         tracing::info!(
@@ -816,7 +828,27 @@ impl IsolatedExtensionManager {
 
     /// Internal load implementation - called after lock is acquired
     async fn load_internal(&self, path: &Path) -> IsolatedResult<ExtensionMetadata> {
+        if self
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(IsolatedExtensionError::IpcError(
+                "Extension manager is shutting down".to_string(),
+            ));
+        }
+
         let loaded = self.loader.load_isolated(path).await?;
+
+        if self
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            loaded.mark_stopping();
+            let _ = loaded.stop().await;
+            return Err(IsolatedExtensionError::IpcError(
+                "Extension manager is shutting down".to_string(),
+            ));
+        }
 
         // Get the complete descriptor
         let descriptor = loaded.descriptor().await.ok_or_else(|| {
@@ -943,14 +975,28 @@ impl IsolatedExtensionManager {
 
     /// Unload an extension
     pub async fn unload(&self, id: &str) -> IsolatedResult<()> {
-        let mut extensions = self.extensions.write().await;
+        let loading_lock = {
+            let mut locks = self.loading_locks.write().await;
+            locks
+                .entry(id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _guard = loading_lock.lock().await;
 
-        if let Some(isolated) = extensions.remove(id) {
-            // ✅ FIX: Mark as stopping BEFORE calling stop()
-            // This prevents death monitor from mistakenly treating this as a crash
+        let removed = {
+            let mut extensions = self.extensions.write().await;
+            extensions.remove(id)
+        };
+
+        if let Some(isolated) = removed {
+            // Mark stopping and remove from caches/dispatcher BEFORE awaiting stop(),
+            // so concurrent death monitoring or lazy restart cannot respawn this extension.
             isolated.mark_stopping();
+            self.info_cache.write().remove(id);
+            self.event_dispatcher.unregister_extension(id);
 
-            // Stop the extension process
+            // Stop the extension process outside `self.extensions` write lock
             // Ignore NotRunning error - extension may have failed to start (e.g., missing .dylib)
             if let Err(e) = isolated.stop().await {
                 tracing::warn!(
@@ -959,10 +1005,6 @@ impl IsolatedExtensionManager {
                     "Error stopping extension during unload (continuing cleanup)"
                 );
             }
-            self.info_cache.write().remove(id);
-
-            // ✅ FIX: Unregister from event dispatcher to prevent sending events to unloaded extension
-            self.event_dispatcher.unregister_extension(id);
 
             tracing::debug!(
                 extension_id = %id,
@@ -970,10 +1012,19 @@ impl IsolatedExtensionManager {
             );
         }
 
+        drop(_guard);
         // Clean up loading lock for this extension to prevent memory leak
         self.loading_locks.write().await.remove(id);
 
         Ok(())
+    }
+
+    async fn clone_extension(&self, id: &str) -> IsolatedResult<Arc<IsolatedExtension>> {
+        let extensions = self.extensions.read().await;
+        extensions
+            .get(id)
+            .cloned()
+            .ok_or_else(|| IsolatedExtensionError::IpcError(format!("Extension {} not found", id)))
     }
 
     /// Execute a command on an isolated extension
@@ -983,18 +1034,11 @@ impl IsolatedExtensionManager {
         command: &str,
         args: &serde_json::Value,
     ) -> IsolatedResult<serde_json::Value> {
-        let extensions = self.extensions.read().await;
-
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
-
+        let isolated = self.clone_extension(id).await?;
         let result = isolated.execute_command(command, args).await;
 
         // Lazy restart: if the extension is not running, attempt to restart it once
         if let Err(IsolatedExtensionError::NotRunning) = &result {
-            drop(extensions); // release read lock before potential restart
-
             tracing::warn!(
                 extension_id = %id,
                 "Extension not running on command execution, attempting lazy restart..."
@@ -1015,18 +1059,27 @@ impl IsolatedExtensionManager {
     /// Uses the same per-extension loading_lock as `load()` to avoid racing
     /// with the death monitoring task.
     async fn try_lazy_restart(&self, id: &str) -> Option<std::sync::Arc<IsolatedExtension>> {
-        // Check restart policy (cooldown + max attempts)
+        if self
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return None;
+        }
+        // Check restart policy (cooldown + max attempts with 1h decay)
         let should_restart = {
             let info_cache = self.info_cache.read();
             let config = &self.config.extension_config;
+            let now = chrono::Utc::now().timestamp();
             info_cache
                 .get(id)
                 .map(|info| {
                     let can_restart = config.restart_on_crash;
-                    let within_limit =
-                        info.runtime.restart_count < config.max_restart_attempts as u64;
+                    let budget_count = match info.runtime.last_restart_at {
+                        Some(t) if now - t >= 3600 => 0,
+                        _ => info.runtime.restart_count,
+                    };
+                    let within_limit = budget_count < config.max_restart_attempts as u64;
                     let past_cooldown = if let Some(last_restart) = info.runtime.last_restart_at {
-                        let now = chrono::Utc::now().timestamp();
                         (now - last_restart) >= config.restart_cooldown_secs as i64
                     } else {
                         true
@@ -1061,6 +1114,13 @@ impl IsolatedExtensionManager {
         };
         let _guard = loading_lock.lock().await;
 
+        if self
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return None;
+        }
+
         // Double-check: death monitor may have already restarted while we waited
         {
             let extensions = self.extensions.read().await;
@@ -1075,19 +1135,15 @@ impl IsolatedExtensionManager {
             }
         }
 
-        // Gracefully stop the old process before removing
-        {
-            let extensions = self.extensions.read().await;
-            if let Some(old_ext) = extensions.get(id) {
-                tracing::debug!(extension_id = %id, "Stopping old extension process before lazy restart");
-                let _ = old_ext.stop().await;
-            }
-        }
-
-        // Remove the dead extension
-        {
+        // Remove and stop the old process outside the map lock
+        let old_ext_opt = {
             let mut extensions = self.extensions.write().await;
-            extensions.remove(id);
+            extensions.remove(id)
+        };
+        if let Some(old_ext) = old_ext_opt {
+            tracing::debug!(extension_id = %id, "Stopping old extension process before lazy restart");
+            old_ext.mark_stopping();
+            let _ = old_ext.stop().await;
         }
 
         tracing::info!(
@@ -1098,13 +1154,25 @@ impl IsolatedExtensionManager {
 
         match self.load_internal(&path).await {
             Ok(_) => {
-                // Update restart tracking
+                // Update restart tracking (applying 1h budget decay)
                 {
+                    let now = chrono::Utc::now().timestamp();
                     let mut info_cache = self.info_cache.write();
                     if let Some(info) = info_cache.get_mut(id) {
-                        info.runtime.last_restart_at = Some(chrono::Utc::now().timestamp());
-                        info.runtime.restart_count += 1;
+                        let decayed_count = match info.runtime.last_restart_at {
+                            Some(t) if now - t >= 3600 => 0,
+                            _ => info.runtime.restart_count,
+                        };
+                        info.runtime.last_restart_at = Some(now);
+                        info.runtime.restart_count = decayed_count + 1;
                     }
+                }
+
+                // Invoke crash recovery callback (e.g., apply saved config)
+                if let Ok(guard) = self.on_crash_recovery_restart.read()
+                    && let Some(ref callback) = *guard
+                {
+                    callback(id, &path);
                 }
 
                 let extensions = self.extensions.read().await;
@@ -1123,35 +1191,20 @@ impl IsolatedExtensionManager {
 
     /// Get metrics from an isolated extension
     pub async fn get_metrics(&self, id: &str) -> IsolatedResult<Vec<ExtensionMetricValue>> {
-        let extensions = self.extensions.read().await;
-
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
-
+        let isolated = self.clone_extension(id).await?;
         isolated.produce_metrics().await
     }
 
     /// Check health of an isolated extension
     pub async fn health_check(&self, id: &str) -> IsolatedResult<bool> {
-        let extensions = self.extensions.read().await;
-
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
-
+        let isolated = self.clone_extension(id).await?;
         isolated.health_check().await
     }
 
     /// Refresh the cached descriptor of an isolated extension so that
     /// runtime-discovered dynamic metrics become visible.
     pub async fn refresh_descriptor(&self, id: &str) -> IsolatedResult<()> {
-        let extensions = self.extensions.read().await;
-
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
-
+        let isolated = self.clone_extension(id).await?;
         isolated.refresh_descriptor().await
     }
 
@@ -1161,12 +1214,7 @@ impl IsolatedExtensionManager {
         id: &str,
         config: &serde_json::Value,
     ) -> IsolatedResult<()> {
-        let extensions = self.extensions.read().await;
-
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
-
+        let isolated = self.clone_extension(id).await?;
         isolated.send_config_update(config).await
     }
 
@@ -1175,12 +1223,7 @@ impl IsolatedExtensionManager {
         &self,
         id: &str,
     ) -> IsolatedResult<crate::extension::system::ExtensionStats> {
-        let extensions = self.extensions.read().await;
-
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
-
+        let isolated = self.clone_extension(id).await?;
         isolated.get_stats().await
     }
 
@@ -1189,44 +1232,26 @@ impl IsolatedExtensionManager {
         &self,
         id: &str,
     ) -> IsolatedResult<Vec<super::process::ExtensionLogEntry>> {
-        let extensions = self.extensions.read().await;
-
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
-
+        let isolated = self.clone_extension(id).await?;
         Ok(isolated.get_logs())
     }
 
     /// Clear log entries for an isolated extension
     pub async fn clear_logs(&self, id: &str) -> IsolatedResult<()> {
-        let extensions = self.extensions.read().await;
-
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
-
+        let isolated = self.clone_extension(id).await?;
         isolated.clear_logs();
         Ok(())
     }
 
     /// Get active stream sessions for an extension
     pub async fn get_active_sessions(&self, id: &str) -> IsolatedResult<Vec<String>> {
-        let extensions = self.extensions.read().await;
-
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
-
+        let isolated = self.clone_extension(id).await?;
         Ok(isolated.get_active_sessions().await)
     }
 
     /// Get event subscriptions for an extension
     pub async fn get_event_subscriptions(&self, id: &str) -> IsolatedResult<Vec<String>> {
-        let extensions = self.extensions.read().await;
-        let isolated = extensions.get(id).ok_or_else(|| {
-            IsolatedExtensionError::IpcError(format!("Extension {} not found", id))
-        })?;
+        let isolated = self.clone_extension(id).await?;
         isolated.get_event_subscriptions().await
     }
 
@@ -1277,10 +1302,16 @@ impl IsolatedExtensionManager {
     pub async fn stop_all(&self) {
         self.shutting_down
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let mut extensions = self.extensions.write().await;
+        let drained: Vec<(String, Arc<IsolatedExtension>)> = {
+            let mut extensions = self.extensions.write().await;
+            extensions.drain().collect()
+        };
+        self.info_cache.write().clear();
 
-        for (id, isolated) in extensions.iter() {
+        for (_, isolated) in &drained {
             isolated.mark_stopping();
+        }
+        futures::future::join_all(drained.into_iter().map(|(id, isolated)| async move {
             if let Err(e) = isolated.stop().await {
                 tracing::warn!(
                     extension_id = %id,
@@ -1288,10 +1319,8 @@ impl IsolatedExtensionManager {
                     "Failed to stop extension"
                 );
             }
-        }
-
-        extensions.clear();
-        self.info_cache.write().clear();
+        }))
+        .await;
 
         tracing::debug!("All isolated extensions stopped");
     }
@@ -1411,5 +1440,36 @@ mod tests {
             "try_lazy_restart timed out — self-deadlock on loading_lock!"
         );
         assert!(res.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_mark_all_stopping_suppresses_death_monitor_respawn() {
+        let manager = Arc::new(IsolatedExtensionManager::with_defaults());
+        manager.clone().start_death_monitoring();
+        manager.mark_all_stopping().await;
+        assert!(
+            manager
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        manager.stop_all().await;
+        assert_eq!(manager.count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_try_lazy_restart_skips_when_shutting_down() {
+        let manager = IsolatedExtensionManager::with_defaults();
+        manager.info_cache.write().insert(
+            "ext-stop".to_string(),
+            IsolatedExtensionInfo {
+                descriptor: crate::extension::system::ExtensionDescriptor::new(
+                    ExtensionMetadata::new("ext-stop", "Stop", "1.0.0"),
+                ),
+                path: PathBuf::from("/nonexistent/ext.dylib"),
+                runtime: crate::extension::system::ExtensionRuntimeState::isolated(),
+            },
+        );
+        manager.mark_all_stopping().await;
+        assert!(manager.try_lazy_restart("ext-stop").await.is_none());
     }
 }
