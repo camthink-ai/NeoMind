@@ -1,18 +1,26 @@
 """Automated runtime log & reply hygiene auditor (stdlib only).
 
 Detects silent degradation patterns in `neomind` server logs and eval turns:
-  1. mid_stream_loop_abort       (error) - Mid-stream prose repetition abort
-  2. think_filter_leak           (error) - Misrouted <think> markers/text
-  3. prefer_known_streak         (warn)  - Repeated PreferKnown hits on same op
-  4. loop_steering_triggered     (warn)  - Tool-loop steering hint injected
-  5. guard_repeated_failure_skip (warn)  - Guards skipped due to repeated failures
-  6. space_path_split_error      (error) - Shell command split on unquoted path
-  7. assistant_token_spike       (warn)  - Large assistant_tokens jump (>=1200)
+  1.  mid_stream_loop_abort      (error) - Mid-stream prose repetition abort
+  2.  think_filter_leak          (error) - Misrouted <think> markers/text
+  3.  prefer_known_streak        (warn)  - Repeated PreferKnown hits on same op
+  4.  loop_steering_triggered    (warn)  - Tool-loop steering hint injected
+  5.  guard_repeated_failure_skip(warn)  - Guards skipped due to repeated failures
+  6.  space_path_split_error     (error) - Shell command split on unquoted path
+  7.  assistant_token_spike      (warn)  - Large assistant_tokens jump (>=1200)
                                            without a recent legitimate file_write
-  8. kv_cache_thrash             (info)  - Complete KV cache miss on prompt>=2000
+  8.  kv_cache_thrash            (info)  - Complete KV cache miss on prompt>=2000
+  9.  prepared_invoke_missing    (error) - PreparedInvoke missing at Shell bind
+  10. ext_invoke_tokenize_err    (warn)  - Malformed extension invoke command line
+  11. extension_crash_loop       (error) - Extension auto-restart after SIGTERM or >=2 crashes in one boot
+  12. vlm_timeout                (warn)  - VLM candidate timed out
+  13. length_truncated_tool_call (warn)  - Stream dropped partial tool call on finish_reason=length
+  14. halt_no_progress           (warn)  - Agent loop halted on no progress / thrash
+  15. cached_zero_match_storm    (warn)  - >=2 zero-match $cached searches on same reference
 
 Also audits final assistant replies for `<think>`, `<tool_call>`, internal
-prompt leaks (`[Turn Context]`, `PreferKnown:`), and repetitive closing loops.
+prompt leaks (`[Turn Context]`, `PreferKnown:`), repetitive closing loops, and
+short dangling future-intent promises (`reply_dangling_promise`).
 """
 from __future__ import annotations
 
@@ -69,6 +77,51 @@ _USER_TOKS_RE = re.compile(r"\buser_tokens=(\d+)")
 _SESSION_ID_RE = re.compile(r'\bsession_id="?([^\s"]+)"?')
 _KV_THRASH_RE = re.compile(
     r"\bkv_cache_hit\b[^\n]*\bcached_tokens=0\b[^\n]*\bprompt_tokens=(\d+)",
+)
+
+_PREPARED_INVOKE_MISSING_RE = re.compile(r"PreparedInvoke missing at Shell bind\b")
+_EXT_INVOKE_TOKENIZE_ERR_RE = re.compile(r"could not tokenize extension invoke\b")
+_RECEIVED_SIGTERM_RE = re.compile(
+    r"Received (?:SIGTERM|Ctrl\+C|external shutdown signal), starting graceful shutdown"
+)
+_BOOT_RESET_RE = re.compile(
+    r"(?:All parallel store opens completed|Dashboard store initialized at)"
+)
+_EXT_CRASH_RE = re.compile(r"Extension process crashed\b")
+_EXT_AUTO_RESTART_RE = re.compile(r"attempting auto-restart\b")
+_EXT_ID_RE = re.compile(r'\bextension_id="?([^\s"]+)"?')
+_VLM_TIMEOUT_RE = re.compile(r"VLM candidate timed out\b")
+_LENGTH_TRUNC_TOOL_RE = re.compile(
+    r"dropping partial tool call\(s\) on finish_reason=length\b"
+)
+_HALT_NO_PROGRESS_RE = re.compile(
+    r"(?:HaltNoProgress|Chat tool loop / unknown-write stop)"
+)
+_CACHED_ZERO_SEARCH_RE = re.compile(
+    r"Served \$cached search via file_read\b(?P<rest>.*\btotal_matches=0\b.*)"
+)
+_REF_RE = re.compile(r'\breference="?([^\s"]+)"?')
+
+_PROMISE_PREAMBLE_RE = re.compile(
+    r"^(?:(?:好的|好|抱歉|对不起|明白|收到|嗯|请稍等|ok(?:ay)?|sure|sorry|alright|got it|now|next)[，,、!！:\s]+)+",
+    re.IGNORECASE,
+)
+_DANGLING_PROMISE_EN_RE = re.compile(
+    r"(?i)^(?:i(?:'ll| will)|let me|i am going to|i'm going to|next,?\s+i(?:'ll| will))\s+"
+    r"(?:try|check|run|query|inspect|fetch|look|investigate|fix|rewrite|re-run|rerun|search|read|verify)\b"
+)
+_DANGLING_PROMISE_ZH_RE = re.compile(
+    r"^(?:我将|我会|我来|让我|接下来我(?:将|会|来)|现在我(?:来|将|会)|我马上)"
+    r"(?:先|再|去|试着)?(?:尝试|换一种|重新|继续|检查|查询|查看|运行|执行|读取|分析|修复|排查|核对)"
+)
+_MD_TABLE_ROW_RE = re.compile(r"^\s*\|.+\|\s*$", re.MULTILINE)
+_MD_TABLE_SEP_RE = re.compile(
+    r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*\|?)?\s*$",
+    re.MULTILINE,
+)
+_SUBSTANTIVE_PAYLOAD_RE = re.compile(
+    r"(?:[：:—-]\s*\S.{12,}|(?:已(?:完成|查询|获取|生成|确认|检测到|共)|结果如下|completed|finished|found\s+\d+))",
+    re.IGNORECASE,
 )
 
 _CLOSING_SEP_RE = re.compile(r"(?:^|\n)\s*---\s*(?:\n|$)")
@@ -168,6 +221,12 @@ def audit_log_lines(lines: Iterable[str]) -> dict:
     recent_file_writes: deque[tuple[int, int]] = deque()
     recent_file_edits: deque[int] = deque()
     prev_assistant_tokens_by_session: dict[str, tuple[int, int | None]] = {}
+    saw_sigterm = False
+    ext_crash_counts: Counter[str] = Counter()
+    ext_restart_counts: Counter[str] = Counter()
+    ext_crash_reported: set[str] = set()
+    cached_zero_counts: Counter[str] = Counter()
+    cached_zero_reported: set[str] = set()
 
     def add(kind: str, severity: str, line_no: int, detail: str, raw_line: str) -> None:
         counts[kind] += 1
@@ -338,6 +397,114 @@ def audit_log_lines(lines: Iterable[str]) -> dict:
                     line,
                 )
 
+        # Shutdown / boot state tracking for lifecycle-aware checks.
+        if _BOOT_RESET_RE.search(line):
+            saw_sigterm = False
+            ext_crash_counts.clear()
+            ext_restart_counts.clear()
+            ext_crash_reported.clear()
+            cached_zero_counts.clear()
+            cached_zero_reported.clear()
+        elif _RECEIVED_SIGTERM_RE.search(line):
+            saw_sigterm = True
+
+        # 9. prepared_invoke_missing
+        if _PREPARED_INVOKE_MISSING_RE.search(line):
+            add(
+                "prepared_invoke_missing",
+                "error",
+                idx,
+                "PreparedInvoke missing at Shell bind",
+                line,
+            )
+
+        # 10. ext_invoke_tokenize_err
+        if _EXT_INVOKE_TOKENIZE_ERR_RE.search(line):
+            add(
+                "ext_invoke_tokenize_err",
+                "warn",
+                idx,
+                "extension invoke command tokenization failed",
+                line,
+            )
+
+        # 11. extension_crash_loop (auto-restart after shutdown signal, or >=2 crashes or >=2 restarts in one boot)
+        is_ext_crash = bool(_EXT_CRASH_RE.search(line))
+        is_ext_restart = bool(_EXT_AUTO_RESTART_RE.search(line))
+        if is_ext_crash or is_ext_restart:
+            ext_m = _EXT_ID_RE.search(line)
+            ext_id = ext_m.group(1).strip('"\',.;:()[]') if ext_m else "unknown"
+            if not ext_id:
+                ext_id = "unknown"
+            if saw_sigterm and is_ext_restart:
+                add(
+                    "extension_crash_loop",
+                    "error",
+                    idx,
+                    f"extension auto-restart triggered after shutdown signal ({ext_id})",
+                    line,
+                )
+            elif not saw_sigterm:
+                if is_ext_crash:
+                    ext_crash_counts[ext_id] += 1
+                if is_ext_restart:
+                    ext_restart_counts[ext_id] += 1
+                peak = max(ext_crash_counts[ext_id], ext_restart_counts[ext_id])
+                if peak >= 2 and ext_id not in ext_crash_reported:
+                    ext_crash_reported.add(ext_id)
+                    add(
+                        "extension_crash_loop",
+                        "error",
+                        idx,
+                        f"repeated extension crash/restart for {ext_id} (crashes={ext_crash_counts[ext_id]}, restarts={ext_restart_counts[ext_id]})",
+                        line,
+                    )
+
+        # 12. vlm_timeout
+        if _VLM_TIMEOUT_RE.search(line):
+            add(
+                "vlm_timeout",
+                "warn",
+                idx,
+                "VLM candidate timed out",
+                line,
+            )
+
+        # 13. length_truncated_tool_call
+        if _LENGTH_TRUNC_TOOL_RE.search(line):
+            add(
+                "length_truncated_tool_call",
+                "warn",
+                idx,
+                "dropped partial tool call(s) on finish_reason=length",
+                line,
+            )
+
+        # 14. halt_no_progress
+        if _HALT_NO_PROGRESS_RE.search(line):
+            add(
+                "halt_no_progress",
+                "warn",
+                idx,
+                "agent tool loop halted on no progress / unknown-write stop",
+                line,
+            )
+
+        # 15. cached_zero_match_storm (>=2 zero-match $cached searches on same ref)
+        if cm := _CACHED_ZERO_SEARCH_RE.search(line):
+            ref_m = _REF_RE.search(cm.group("rest"))
+            ref = (ref_m.group(1).strip('"\',.;:()[]') if ref_m else "") or "unknown"
+            cached_zero_counts[ref] += 1
+            if cached_zero_counts[ref] >= 2 and ref not in cached_zero_reported:
+                cached_zero_reported.add(ref)
+                add(
+                    "cached_zero_match_storm",
+                    "warn",
+                    idx,
+                    f"repeated zero-match $cached searches on {ref} ({cached_zero_counts[ref]}x)",
+                    line,
+                )
+
     error_count = sum(1 for f in findings if f["severity"] == "error")
     warn_count = sum(1 for f in findings if f["severity"] == "warn")
     info_count = sum(1 for f in findings if f["severity"] == "info")
@@ -383,6 +550,27 @@ def audit_reply_text(text: str) -> list[dict]:
                 "kind": "reply_internal_prompt_leak",
                 "severity": "error",
                 "detail": "internal prompt marker ([Turn Context] / PreferKnown:) leaked into reply",
+            }
+        )
+
+    stripped = text.strip()
+    has_md_table = bool(
+        _MD_TABLE_ROW_RE.search(stripped) and _MD_TABLE_SEP_RE.search(stripped)
+    )
+    open_check = _PROMISE_PREAMBLE_RE.sub("", stripped, count=1).lstrip()
+    if (
+        len(stripped) <= 240
+        and "```" not in stripped
+        and not has_md_table
+        and sum(1 for ln in stripped.splitlines() if _LIST_ITEM_RE.match(ln.strip())) < 2
+        and not _SUBSTANTIVE_PAYLOAD_RE.search(stripped)
+        and (_DANGLING_PROMISE_EN_RE.match(open_check) or _DANGLING_PROMISE_ZH_RE.match(open_check))
+    ):
+        findings.append(
+            {
+                "kind": "reply_dangling_promise",
+                "severity": "error",
+                "detail": f"short unfulfilled future-intent promise without substantive output ({stripped[:80]!r})",
             }
         )
 

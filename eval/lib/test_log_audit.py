@@ -165,6 +165,61 @@ class LogAuditTests(unittest.TestCase):
             self.assertIn("info=1", md)
             self.assertIn("kv_cache_thrash", md)
 
+    def test_detects_production_t4_patterns_and_lifecycle_reset(self):
+        lines = [
+            '2026-12-17T00:52:20Z WARN neomind_agent::llm_backends::backends::llamacpp: llama.cpp stream: dropping partial tool call(s) on finish_reason=length count=1',
+            '2026-12-17T00:52:53Z WARN neomind_agent::agent::task_continuity::protocol: could not tokenize extension invoke command (shell construct outside quotes)',
+            '2026-12-17T01:00:58Z WARN neomind_agent::toolkit::vision: VLM candidate timed out, trying next backend_id=builtin-vlm-minicpm-v-4.7-1b timeout_secs=57',
+            '2026-12-17T01:09:50Z WARN neomind_agent::toolkit::shell::extension_bind: PreparedInvoke missing at Shell bind — host context had no ticket extension_id=weather-forecast-v2 command=get_weather',
+            '2026-12-17T01:09:55Z WARN neomind_agent::agent::streaming::stream_core::tool_commit: Chat tool loop / unknown-write stop — forcing final summary (halt ≠ success)',
+            '2026-12-17T01:10:07Z INFO neomind_agent::agent::types: Served $cached search via file_read reference="$cached:obs_shell#93ff852a" query=a total_matches=0 returned_matches=0',
+            '2026-12-17T01:10:09Z INFO neomind_agent::agent::types: Served $cached search via file_read reference="$cached:obs_shell#93ff852a" query=b total_matches=0 returned_matches=0',
+            # Single crash + single restart is a normal recovery, NOT a crash loop.
+            '2026-12-17T01:10:30Z WARN neomind_core::extension::isolated::process: Extension process crashed extension_id="ext-single" crash_event=exit',
+            '2026-12-17T01:10:31Z WARN neomind_core::extension::isolated::manager: Extension died, attempting auto-restart... extension_id="ext-single"',
+            # Two crashes for the same extension within one boot IS a crash loop.
+            '2026-12-17T01:11:00Z WARN neomind_core::extension::isolated::process: Extension process crashed extension_id="ext-a" crash_event=exit',
+            '2026-12-17T01:11:05Z WARN neomind_core::extension::isolated::process: Extension process crashed extension_id="ext-a" crash_event=exit',
+            '2026-12-17T01:12:00Z INFO neomind_api::shutdown: Received SIGTERM, starting graceful shutdown',
+            '2026-12-17T01:12:01Z WARN neomind_core::extension::isolated::manager: Extension died, attempting auto-restart... extension_id="ext-b"',
+            '2026-12-17T01:12:05Z INFO neomind_api::server: Server shutdown complete',
+            # Still after Server shutdown complete (not yet rebooted) -> still flagged!
+            '2026-12-17T01:12:06Z WARN neomind_core::extension::isolated::manager: Extension died, attempting auto-restart... extension_id="ext-after-shut"',
+            # Genuine new boot clears shutdown / crash / cached_zero state:
+            '2026-12-17T01:12:09Z INFO neomind_api::server: All parallel store opens completed',
+            '2026-12-17T01:12:10Z INFO neomind_core::extension::isolated::manager: Extension died, attempting auto-restart... extension_id="ext-c"',
+            '2026-12-17T01:12:11Z INFO neomind_agent::agent::types: Served $cached search via file_read reference="$cached:obs_shell#93ff852a" query=c total_matches=0 returned_matches=0',
+        ]
+        res = log_audit.audit_log_lines(lines)
+        c = res["counts"]
+        self.assertEqual(c.get("length_truncated_tool_call"), 1)
+        self.assertEqual(c.get("ext_invoke_tokenize_err"), 1)
+        self.assertEqual(c.get("vlm_timeout"), 1)
+        self.assertEqual(c.get("prepared_invoke_missing"), 1)
+        self.assertEqual(c.get("halt_no_progress"), 1)
+        # Only 1 storm before boot reset; 3rd search on same ref after boot reset starts fresh at 1.
+        self.assertEqual(c.get("cached_zero_match_storm"), 1)
+        # ext-a crashed 2x, ext-b restarted after SIGTERM, ext-after-shut restarted before next boot reset; ext-single (1+1) & ext-c (1 after boot) do NOT trigger.
+        self.assertEqual(c.get("extension_crash_loop"), 3)
+
+    def test_detects_dangling_promise_without_false_positive_on_summary(self):
+        for bad in (
+            "I'll try a different approach to check the devices.",
+            "Sorry, I'll check the logs right now.",
+            "我来换一种方式重新查询设备数据。",
+            "好的，我来尝试核对设备状态。",
+        ):
+            findings = log_audit.audit_reply_text(bad)
+            self.assertEqual([f["kind"] for f in findings], ["reply_dangling_promise"], bad)
+
+        for ok in (
+            "共 40 台设备（在线 10 台，离线 30 台）。\n- NE302: 14 台\n- NE301: 15 台\n需要我继续查询某台设备的详情吗？",
+            "Summary of all 40 devices completed: 10 online NE302 cameras and 30 offline sensors across 5 types. Let me know if you want more details.",
+            "我来核对设备：已检测到共 40 台设备，其中 10 台在线，30 台离线。",
+            "I'll check the status:\n| ID | Status |\n|:---|:---|\n| d1 | online |",
+        ):
+            self.assertEqual(log_audit.audit_reply_text(ok), [], ok)
+
 
 if __name__ == "__main__":
     unittest.main()

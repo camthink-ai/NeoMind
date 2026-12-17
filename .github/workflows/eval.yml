@@ -183,6 +183,9 @@ jobs:
       - name: Single-slot contention & soak plumbing check
         run: python eval/contention_soak_eval.py --plumbing-only
 
+      - name: Production readiness plumbing gate (lifecycle, migration, image materialization, log audit)
+        run: python eval/production_readiness.py --plumbing-only
+
   model-eval:
     name: Model capability eval (manual — not a release gate)
     if: github.event_name == 'workflow_dispatch' && inputs.job == 'model-eval'

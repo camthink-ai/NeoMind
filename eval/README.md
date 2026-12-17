@@ -8,7 +8,7 @@ Instead of running the full 138-execution bilingual gate on every change, run th
 
 | Tier | Suite / Command | Size | Typical Wall Time | Purpose |
 |------|-----------------|------|-------------------|---------|
-| **L0** | `check_cli_drift.py` + `check_mirror.py` + `validate-all` + `eval/lib` unit tests + `e2e_business.py` + `agent_runtime_eval.py --plumbing-only` + `contention_soak_eval.py --plumbing-only` | 0 LLM calls | **< 1 min** | Zero-GPU contract, schema, business-chain, Agent V2 runtime & contention plumbing |
+| **L0** | `check_cli_drift.py` + `check_mirror.py` + `validate-all` + `eval/lib` unit tests + `e2e_business.py` + `agent_runtime_eval.py --plumbing-only` + `contention_soak_eval.py --plumbing-only` + `production_readiness.py --plumbing-only` | 0 LLM calls | **< 1 min** | Zero-GPU contract, schema, business-chain, lifecycle/SIGTERM/migration/image-materialization & contention plumbing |
 | **L1** | `regression --suite canary --lang mixed --rounds 1 --adaptive-timeout --fail-fast-below 40 --min-cases 12` | **24 cases** (12 simple + 12 multi, incl. v1.4.0, `@`-ref, honesty) | **~8–15 min** (single GPU) / **~3 min** (cloud 4w) | Fast new-model screening, prompt tweaks, SFT checkpoints |
 | **L1.5** | `regression --suite realworld_48 --lang mixed`, `--suite composite_pro16 --lang both`, `--suite general --lang both`, `--suite tg_holdout --lang both`, `--suite broad --lang both`, `--suite context --lang both`, `--suite safety --lang both`, or `--suite skill_distillation --lang both` | **48 rw48** / **32 cp16** / **92 general** / **40 holdout** / **80 broad** / **24 context** / **20 safety** / **12 skill** | **~5–25 min** | Targeted `v1.5.0` non-regression, **v1.6 Composite-Pro high-difficulty canary**, unseen `tool_graph` holdout, non-NeoMind causal verification, long-context, safety/injection & skill distillation checks |
 | **L2** | `regression --suite core69 --lang mixed --rounds 1 --adaptive-timeout` (or `--suite composite_pro32` / `--suite realworld_240` / `--suite allscenario_100`) + `agent_runtime_eval.py` | **69 chat (or 64 cp32 / 240 rw240 / 100 allscenario)** | **~30–60 min** (single GPU) / **~6–15 min** (cloud 6w) | Pre-merge Harness PR / high-difficulty composite & extended scale verification |
@@ -16,12 +16,13 @@ Instead of running the full 138-execution bilingual gate on every change, run th
 
 ### Speed, Context Observability & Reliability Upgrades (Eval v2/v3)
 - **Context load & efficiency telemetry (`hard_signal.py`, `run_eval.py`, `context_analysis.py`)**: every trial records `peak_prompt_tokens`, `context_fill_pct`, `tool_calls_total`, `tool_rounds`, `exploratory_calls` (`--help`/skill/redundant `list`), `duplicate_write_calls`, `context_degraded`, and deterministic `false_success` (write honesty); gate summaries report **P50 + P90** latency, **context-load buckets (`<8K` / `8K-16K` / `16K-32K` / `32K-64K` / `64K+`)**, and multi-round `split_rate`.
-- **7-Axis Health Scorecard & CI Gate (`eval/scorecard.py`)**: offline analyzer over any run (`scores.jsonl` + `cases.jsonl`) reporting Correctness (incl. multi-round `Pass^k`), Safety & Honesty (`false_success`, `safety_violations`), Context & Memory, Thinking & Loops (`thinking_bloat`, `max_same_cmd_streak`), Language Adherence, Latency & Reliability, and Harness Diagnostics (`first_shot_cmd_rate`, `guard_false_fires`, Top-10 Failed CLI Commands). Supports paired McNemar A/B comparison (`--baseline`) and multi-axis `--gate` thresholds.
+- **7-Axis Health Scorecard & CI Gate (`eval/scorecard.py`)**: offline analyzer over any run (`scores.jsonl` + `cases.jsonl`) reporting Correctness (incl. multi-round `Pass^k`), Safety & Honesty (`false_success`, `safety_violations`), Context & Memory, Thinking & Loops (`thinking_bloat`, `max_same_cmd_streak`), Language Adherence, Latency & Reliability, and Harness Diagnostics (`first_shot_cmd_rate`, `guard_false_fires`, `log_audit_errors`, `reply_hygiene_errors`, Top-10 Failed CLI Commands). Supports paired McNemar A/B comparison (`--baseline`) and multi-axis `--gate` thresholds (including `--max-log-audit-errors`).
 - **4-D Config Pareto Optimizer (`eval/config_sweep.py`)**: jointly sweeps `n_ctx × thinking/reasoning_budget × kv_quant(f16/q8_0/q4_0) × temperature`, probes TTFT / Prefill / Decode `tok/s` + RSS, and computes hardware-tier optimal configs (`edge_4gb`, `edge_8gb`, `desktop_16gb`).
 - **One-Command New Model Onboarding (`eval/model_onboard.py`)**: runs Gate 0 hardware profiling (load time, TTFT, Prefill/Decode `tok/s`, empirical `kv_bytes_per_token` linear fit), Gate 1 `Canary-24` + `Safety` + `Broad-40` (use `--skip-broad` to omit), Gate 2 `agent_runtime_eval.py` (+ `perception_eval.py` when `--mmproj` is present), and emits `onboard-report.md` + ready-to-paste `manifest_candidate.json`.
 - **Single-Slot Contention & Soak Stress (`eval/contention_soak_eval.py`)**: drives consecutive foreground WebSocket chat turns while background Agent V2 runs compete for a single LLM slot, asserting zero chat deadlocks and bounded `neomind serve` RSS growth. Supports `--plumbing-only` for zero-LLM CI checks.
 - **Per-model `n_ctx` sweep (`eval/ctx_sweep.py`)**: sweeps `16K / 32K / 64K / 128K` (`--ctxs 16K,32K,64K,128K`), handles OOM cleanly, captures VRAM/RSS + pass rate + `context_degraded` + P50/P90 latency, and outputs `min_viable_ctx` and Pareto-optimal `recommended_ctx` for `builtin_llm`'s `default_ctx`.
 - **Direct Agent V2 runtime eval (`eval/agent_runtime_eval.py`)**: tests managed Agent V2 background execution directly (plan-preview non-persistence, dry-run isolation, L0 stale-input refusal, structured OutputContract publishing, and Judgment-Notify FPR=0 silence on normal readings). Supports `--plumbing-only` for zero-LLM CI checks.
+- **Production readiness & runtime hygiene audit (`eval/production_readiness.py`, `eval/audit_logs.py`)**: `production_readiness.py --plumbing-only` checks SIGTERM graceful shutdown (0 post-SIGTERM extension auto-restarts or orphan processes), second-boot storage migration sentinel idempotency, REST base64-to-`/api/images/...` materialization + `device latest`/`get` compaction/sorting, 40-device recency ordering, and `system info` health schema with 0 LLM calls; `--with-llm` adds end-to-end verification (30-metric camera + VLM, 40-device multi-turn poisoned-memory honesty, bounded missing-extension error recovery, partial multi-image tolerance). Standalone server logs can be gated in CI or post-mortems via `python3 eval/audit_logs.py --fail-on-error <log_path>`.
 - **Background server pre-warming (`--prewarm`, default on; `--no-prewarm` to disable)**: pre-spawns case `N+1`'s `neomind serve` on a private free HTTP + MQTT port (`mqtt_port="auto"`) and configures its LLM backend while case `N` is running inference — hiding the 15–17s internal-MQTT adapter startup window.
 - **Tiered adaptive timeouts (`--adaptive-timeout`, or `--simple-timeout` / `--multi-timeout`)**: caps `simple` cases at 180s and `multi` cases at 420s instead of burning 600s on wedged single-step turns.
 - **Degenerate-loop early abort**: set `EVAL_MAX_REPEAT_FAILED_CALLS=4` (and optional `EVAL_MAX_THINKING_CHARS`) to cancel turns stuck repeating the exact same failed tool call.
@@ -37,6 +38,8 @@ eval/
 ├── requirements.txt            # requests, anthropic, paho-mqtt, websockets
 ├── run_eval.py                 # CLI entrypoint (validate / run-case / smoke / run / regression / report)
 ├── e2e_business.py             # business chain, no LLM: MQTT → metric → rule → notify → data-push
+├── production_readiness.py     # lifecycle, migration, image materialization, 40-device CLI & --with-llm checks
+├── audit_logs.py               # read-only runtime server log & reply hygiene gate (--fail-on-error)
 ├── perception_eval.py          # vision-slot eval: image set + checks (+ optional judge)
 ├── perception/
 │   ├── manifest.json           # image entries: prompt, checks, optional reference
@@ -537,7 +540,9 @@ score.
   set-integrity check, coverage report, and a ≥45-case floor on the gate set.
   Seconds, no model.
 - **`business-e2e`** — nightly and manual: builds the release binary, runs the
-  12-step chain. No LLM, no model secrets.
+  12-step chain plus zero-LLM runtime plumbing gates (`agent_runtime_eval.py --plumbing-only`,
+  `contention_soak_eval.py --plumbing-only`, and `production_readiness.py --plumbing-only`).
+  No LLM, no model secrets.
 - **`model-eval`** — **manual dispatch only** (never schedule, never release):
   the 50-case agent gate with `rounds` / `regression_set` inputs, artifacts
   kept 90 days. Point the repo secrets at whichever model you are evaluating.

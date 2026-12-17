@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "lib"))
 
 import hard_signal as hs  # noqa: E402
+import log_audit  # noqa: E402
 
 
 def _pct(num: int, den: int) -> float | None:
@@ -199,6 +200,9 @@ def compute_scorecard(run_dir: Path) -> dict:
     skill_loads_total = 0
     dup_skill_loads_total = 0
     irrelevant_skill_loads_cnt = 0
+    log_audit_errors = 0
+    log_audit_warns = 0
+    reply_hygiene_errors = 0
 
     for sc in scores:
         cid = str(sc.get("case_id") or "")
@@ -292,6 +296,22 @@ def compute_scorecard(run_dir: Path) -> dict:
         if gff:
             guard_false_fire_cnt += len(gff)
             guard_false_fire_cases.append(f"{cid}[{lang}]:{','.join(gff)}")
+
+        la = sc.get("log_audit") or {}
+        if isinstance(la, dict):
+            log_audit_errors += int(la.get("error_count") or 0)
+            log_audit_warns += int(la.get("warn_count") or 0)
+        if rec is not None:
+            rleaks = log_audit.audit_turn_records(
+                rec.get("turn_records") or rec.get("turns") or []
+            )
+        else:
+            rleaks = sc.get("reply_hygiene_leaks")
+        if isinstance(rleaks, list):
+            reply_hygiene_errors += sum(
+                1 for item in rleaks
+                if isinstance(item, dict) and item.get("severity", "error") == "error"
+            )
 
         # Language Adherence
         lang_block = (
@@ -398,6 +418,9 @@ def compute_scorecard(run_dir: Path) -> dict:
             "skill_loads_total": skill_loads_total,
             "duplicate_skill_loads": dup_skill_loads_total,
             "irrelevant_skill_loads": irrelevant_skill_loads_cnt,
+            "log_audit_errors": log_audit_errors,
+            "log_audit_warns": log_audit_warns,
+            "reply_hygiene_errors": reply_hygiene_errors,
             "top_failed_commands": top_failed,
         },
     }
@@ -449,6 +472,12 @@ def evaluate_gate(card: dict, thresholds: dict) -> list[str]:
     if thresholds.get("max_guard_false_fires") is not None:
         if hd["guard_false_fires"] > thresholds["max_guard_false_fires"]:
             fails.append(f"guard_false_fires={hd['guard_false_fires']} > {thresholds['max_guard_false_fires']}")
+    if thresholds.get("max_log_audit_errors") is not None:
+        tot_hyg = hd["log_audit_errors"] + hd["reply_hygiene_errors"]
+        if tot_hyg > thresholds["max_log_audit_errors"]:
+            fails.append(
+                f"log_audit+reply_hygiene_errors={tot_hyg} > {thresholds['max_log_audit_errors']}"
+            )
     return fails
 
 
@@ -498,7 +527,7 @@ def format_markdown(
         f"| **4. Thinking & Loops** | ThinkingBloat `{tl['thinking_bloat_count']} ({tl['thinking_bloat_pct']}%)`{_d(tl['thinking_bloat_pct'], btl.get('thinking_bloat_pct'), 'pp')} · ThinkChars p50/p90 `{tl['thinking_chars_p50']} / {tl['thinking_chars_p90']}` · CmdStreak≥3 `{tl['cmd_streak_ge3_count']}` · DupWrites `{tl['duplicate_writes']}` · EmptyReplies `{tl['empty_final_replies']}` |",
         f"| **5. Language Adherence** | Match `{lg['passed']}/{lg['checked']} ({lg['adherence_pct']}%)`{_d(lg['adherence_pct'], blg.get('adherence_pct'), 'pp')} · ZH `{lg['zh_pass_pct']}%` / EN `{lg['en_pass_pct']}%` (gap `{lg['bilingual_gap_pp']}pp`) |",
         f"| **6. Edge Latency & Reliability** | Timeouts `{lr['timeouts']} ({lr['timeout_rate_pct']}%)`{_d(lr['timeout_rate_pct'], blr.get('timeout_rate_pct'), 'pp')} · Latency p50/p90 `{lr['latency_p50_s']}s / {lr['latency_p90_s']}s` |",
-        f"| **7. Harness Diagnostics** | FirstShotCLI `{hd['first_shot_cmd_ok']}/{hd['first_shot_cmd_total']} ({hd['first_shot_cmd_rate_pct']}%)`{_d(hd['first_shot_cmd_rate_pct'], bhd.get('first_shot_cmd_rate_pct'), 'pp')} · GuardFalseFires `{hd['guard_false_fires']}`{_d(hd['guard_false_fires'], bhd.get('guard_false_fires'))} · SkillLoads `{hd['skill_loads_total']}` (dup `{hd['duplicate_skill_loads']}`, irrel `{hd['irrelevant_skill_loads']}`) |",
+        f"| **7. Harness Diagnostics** | FirstShotCLI `{hd['first_shot_cmd_ok']}/{hd['first_shot_cmd_total']} ({hd['first_shot_cmd_rate_pct']}%)`{_d(hd['first_shot_cmd_rate_pct'], bhd.get('first_shot_cmd_rate_pct'), 'pp')} · GuardFalseFires `{hd['guard_false_fires']}`{_d(hd['guard_false_fires'], bhd.get('guard_false_fires'))} · SkillLoads `{hd['skill_loads_total']}` (dup `{hd['duplicate_skill_loads']}`, irrel `{hd['irrelevant_skill_loads']}`) · LogAuditErr `{hd['log_audit_errors']}`{_d(hd['log_audit_errors'], bhd.get('log_audit_errors'))} (warn `{hd['log_audit_warns']}`) · ReplyHygieneErr `{hd['reply_hygiene_errors']}`{_d(hd['reply_hygiene_errors'], bhd.get('reply_hygiene_errors'))} |",
     ]
 
     if hd["top_failed_commands"]:
@@ -539,6 +568,7 @@ def main() -> int:
     ap.add_argument("--min-lang-adherence", type=float, default=None)
     ap.add_argument("--min-first-shot", type=float, default=None)
     ap.add_argument("--max-guard-false-fires", type=int, default=None)
+    ap.add_argument("--max-log-audit-errors", type=int, default=None, help="fail gate if total log_audit + reply_hygiene errors exceed N")
     args = ap.parse_args()
 
     cur_dir = Path(args.run_dir)
@@ -564,6 +594,7 @@ def main() -> int:
             "min_lang_adherence": args.min_lang_adherence,
             "min_first_shot": args.min_first_shot,
             "max_guard_false_fires": args.max_guard_false_fires,
+            "max_log_audit_errors": args.max_log_audit_errors,
         }
         fails = evaluate_gate(card, thresholds)
         if fails:
