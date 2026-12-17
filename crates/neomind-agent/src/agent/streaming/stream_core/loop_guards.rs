@@ -118,6 +118,83 @@ pub(super) fn extract_last_device_image_url(data: &serde_json::Value) -> Option<
     found.pop()
 }
 
+pub(super) fn canonical_vision_image_set(arguments: &serde_json::Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let mut hashed_refs: Vec<String> = Vec::new();
+    let push_ref = |s: &str, out: &mut Vec<String>| {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            let digest = Sha256::digest(trimmed.as_bytes());
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            out.push(hex);
+        }
+    };
+    if let Some(single) = arguments.get("image").and_then(|v| v.as_str()) {
+        push_ref(single, &mut hashed_refs);
+    }
+    if let Some(arr) = arguments.get("images").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                push_ref(s, &mut hashed_refs);
+            } else if let Some(obj) = item.as_object()
+                && let Some(s) = obj
+                    .get("image")
+                    .or_else(|| obj.get("url"))
+                    .or_else(|| obj.get("path"))
+                    .and_then(|v| v.as_str())
+            {
+                push_ref(s, &mut hashed_refs);
+            }
+        }
+    }
+    if hashed_refs.is_empty() {
+        return None;
+    }
+    hashed_refs.sort();
+    hashed_refs.dedup();
+    let mut key = hashed_refs.join("|");
+    if let Some(locate) = arguments
+        .get("locate")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        key.push_str("|locate:");
+        key.push_str(&locate.to_ascii_lowercase());
+    }
+    Some(key)
+}
+
+pub(super) fn vision_same_image_repeat_block_message(
+    prior_completed: usize,
+    in_batch_seen: usize,
+    excerpt: &str,
+) -> Option<String> {
+    let total = prior_completed + in_batch_seen;
+    if total < 2 {
+        return None;
+    }
+    let excerpt_hint = if excerpt.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" Prior vision analysis excerpt: {excerpt}")
+    };
+    if prior_completed >= 2 {
+        Some(format!(
+            "This exact image set was already analyzed by `vision` {prior_completed} time(s) in the current turn. \
+             Do NOT repeat `vision` on the same images with reworded prompts — synthesize your answer directly \
+             from the existing findings or use `image_edit` to crop a specific region before calling `vision`.{excerpt_hint}"
+        ))
+    } else {
+        Some(format!(
+            "Duplicate `vision` call #{} on the same image set in the same turn/batch (prior completed={prior_completed}). \
+             Reuse the concurrent/prior `vision` findings instead of repeating with reworded prompts, or use `image_edit` to crop a specific region.{excerpt_hint}",
+            total + 1
+        ))
+    }
+}
+
 /// A new filename is not progress when the image operation still fails.
 /// Keep the detailed error in history; only the loop fingerprint is normalized.
 pub(super) fn image_failure_progress(
@@ -1263,5 +1340,34 @@ mod tests {
         let churn = windowed_churn_loop_hint("transform create", 3, 5, true).unwrap();
         assert!(churn.contains("LOOP HINT"));
         assert!(windowed_churn_loop_hint("transform create", 4, 6, true).is_none());
+
+        let sig_a = canonical_vision_image_set(&serde_json::json!({
+            "images": [{"image": "img-b"}, {"url": "img-a"}],
+            "prompt": "Check leak"
+        }));
+        let sig_b = canonical_vision_image_set(&serde_json::json!({
+            "images": ["img-a", "img-b"],
+            "prompt": "Different prompt wording"
+        }));
+        assert!(sig_a.is_some());
+        assert_eq!(sig_a, sig_b);
+        assert!(
+            !sig_a.as_deref().unwrap().contains("img-a"),
+            "image refs must be SHA-256 hashed so raw base64/paths are never stored as map keys"
+        );
+        let sig_locate = canonical_vision_image_set(&serde_json::json!({
+            "images": ["img-a", "img-b"],
+            "locate": "Cat Eyes"
+        }));
+        assert_ne!(sig_a, sig_locate);
+        assert!(sig_locate.as_deref().unwrap().ends_with("|locate:cat eyes"));
+        assert!(vision_same_image_repeat_block_message(1, 0, "ok").is_none());
+        let blk = vision_same_image_repeat_block_message(2, 0, "cam-11 shows leak").unwrap();
+        assert!(blk.contains("2 time(s)") && blk.contains("cam-11 shows leak"));
+        let parallel_blk = vision_same_image_repeat_block_message(0, 2, "").unwrap();
+        assert!(
+            parallel_blk.contains("prior completed=0") && parallel_blk.contains("#3"),
+            "parallel batch call #3 must not falsely claim already analyzed 2 times: {parallel_blk}"
+        );
     }
 }

@@ -226,8 +226,9 @@ pub(super) fn run_tool_loop_end<'a>(
                             }
                         };
                         let mut cleaned_final = clean_summary(&final_content, summary_loop_aborted);
+                        let strict_narration = force_summary || is_halted;
                         let mut needs_retry_or_fallback =
-                            !is_acceptable_forced_summary(&cleaned_final);
+                            !is_acceptable_summary_for_mode(&cleaned_final, strict_narration);
                         if !summary_interrupted && needs_retry_or_fallback && force_summary {
                             let retry_instruction = format!(
                                 "{summary_prompt}\n\nYour previous draft was rejected because it was empty, leaked tool syntax, or made a future-tense promise ('I will try...'). Output ONLY the direct final facts and failure/block status right now."
@@ -255,17 +256,23 @@ pub(super) fn run_tool_loop_end<'a>(
                                 let mut retry_aborted = false;
                                 let mut retry_interrupted = false;
                                 while let Some(item) = futures::StreamExt::next(&mut stream).await {
-                                    if let PhaseItem::Done(out) = item {
-                                        retry_raw = out.raw_content;
-                                        retry_aborted = out.loop_aborted;
-                                        retry_interrupted = out.interrupted;
+                                    match item {
+                                        PhaseItem::Event(ev) => yield PhaseItem::Event(ev),
+                                        PhaseItem::Done(out) => {
+                                            retry_raw = out.raw_content;
+                                            retry_aborted = out.loop_aborted;
+                                            retry_interrupted = out.interrupted;
+                                        }
                                     }
                                 }
                                 if retry_interrupted {
                                     summary_interrupted = true;
+                                    // Never persist the rejected Attempt-1 draft after interrupt.
+                                    cleaned_final.clear();
                                 } else {
                                     let retry_cleaned = clean_summary(&retry_raw, retry_aborted);
-                                    if is_acceptable_forced_summary(&retry_cleaned) {
+                                    if is_acceptable_summary_for_mode(&retry_cleaned, strict_narration)
+                                    {
                                         cleaned_final = retry_cleaned;
                                         summary_loop_aborted = retry_aborted;
                                         needs_retry_or_fallback = false;
@@ -684,12 +691,33 @@ pub(super) fn stream_filtered_summary(
     })
 }
 
-pub(super) fn is_acceptable_forced_summary(text: &str) -> bool {
+pub(super) fn forced_summary_reject_reason(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some("empty");
+    }
+    if crate::agent::tool_parser::contains_pseudo_tool_call_leak(trimmed) {
+        return Some("pseudo_tool_call_leak");
+    }
+    if crate::agent::is_narration_without_action(trimmed) {
+        return Some("narration_without_action");
+    }
+    if crate::agent::tool_parser::is_degenerate_final_output(trimmed) {
+        return Some("degenerate_final_output");
+    }
+    None
+}
+
+pub(super) fn is_acceptable_summary_for_mode(text: &str, strict_narration: bool) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty()
         && !crate::agent::tool_parser::contains_pseudo_tool_call_leak(trimmed)
-        && !crate::agent::is_narration_without_action(trimmed)
+        && (!strict_narration || !crate::agent::is_narration_without_action(trimmed))
         && !crate::agent::tool_parser::is_degenerate_final_output(trimmed)
+}
+
+pub(super) fn is_acceptable_forced_summary(text: &str) -> bool {
+    is_acceptable_summary_for_mode(text, true)
 }
 
 fn build_halt_aware_fallback(

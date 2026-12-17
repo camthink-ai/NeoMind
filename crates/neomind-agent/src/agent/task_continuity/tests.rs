@@ -6034,3 +6034,67 @@ fn finalize_operation_skips_trailing_hint_line_in_stderr_when_real_error_precede
         "expected fallback to hint line when no other stderr exists, got: {summary2}"
     );
 }
+
+#[test]
+fn shell_cmd_is_extension_invoke_and_attach_hygiene() {
+    assert!(!super::protocol::shell_cmd_is_extension_invoke(
+        r#"rg "extension invoke" crates/"#
+    ));
+    assert!(!super::protocol::shell_cmd_is_extension_invoke(
+        "echo neomind extension invoke ext cmd"
+    ));
+    assert!(super::protocol::shell_cmd_is_extension_invoke(
+        "/usr/local/bin/neomind --json --format json extension invoke ext cmd"
+    ));
+
+    let mut help_args = serde_json::json!({
+        "command": "neomind extension invoke --help"
+    });
+    let help_cap = super::protocol::attach_chat_prepared_invoke("shell", &mut help_args);
+    assert!(help_cap.read_only);
+    assert!(help_args.get(HOST_ATTACH_ERROR_ARG).is_none());
+
+    // Peek-only idempotency when host ticket is already attached and valid.
+    let ext_id = "ext-peek-hygiene-test";
+    neomind_core::extension::invalidate_instance_capability(ext_id);
+    let generation = neomind_core::extension::begin_instance_generation(ext_id);
+    let cmd = neomind_core::extension::ExtensionCommand {
+        name: "ping".into(),
+        display_name: "Ping".into(),
+        description: "Ping extension".into(),
+        parameters: vec![],
+        effect: Some(neomind_core::extension::CommandEffect::ReadOnly),
+        replay_safety: None,
+        execution: None,
+        ..Default::default()
+    };
+    neomind_core::extension::ExtensionCommandSnapshot::build(
+        ext_id,
+        "1.0.0",
+        None,
+        vec![cmd.clone()],
+        generation.clone(),
+    )
+    .publish_capabilities()
+    .unwrap();
+    let mut peek_args = serde_json::json!({
+        "command": format!("neomind extension invoke {ext_id} ping")
+    });
+    let first_cap = super::protocol::attach_chat_prepared_invoke("shell", &mut peek_args);
+    let first_id = first_cap
+        .prepared_operation_id
+        .expect("first attach must mint prepared_operation_id");
+    let peek_cap = super::protocol::attach_chat_prepared_invoke("shell", &mut peek_args);
+    assert_eq!(
+        peek_cap.prepared_operation_id.as_deref(),
+        Some(first_id.as_str())
+    );
+    assert!(neomind_core::extension::peek_prepared_invoke(&first_id).is_some());
+    let _ = neomind_core::extension::consume_chat_prepared_for_execute(
+        &first_id,
+        ext_id,
+        "ping",
+        &serde_json::json!({}),
+    );
+    neomind_core::extension::invalidate_instance_capability(ext_id);
+}

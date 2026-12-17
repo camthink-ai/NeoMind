@@ -44,26 +44,64 @@ pub async fn process_multimodal_stream_events_with_safeguards(
     let user_message = user_message.to_string();
 
     // Build multimodal message content with images
+    const MAX_CHAT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+    const CHAT_IMAGE_MAX_DIM: u32 = 1280;
+    let http_client = reqwest::Client::new();
     let mut parts = vec![ContentPart::text(&user_message)];
     let mut resolved_mimes: Vec<Option<String>> = vec![None; images.len()];
     for (i, image_data) in images.iter().enumerate() {
         if image_data.starts_with("/api/images/") {
-            let url_owned = image_data.clone();
-            let data_dir = neomind_core::paths::data_dir();
-            let read_res = tokio::task::spawn_blocking(move || {
-                neomind_devices::image_storage::read_internal_image_url(&url_owned, &data_dir)
-            })
-            .await;
-            if let Ok(Ok((bytes, mime))) = read_res {
-                let b64 =
-                    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-                resolved_mimes[i] = Some(mime.to_string());
-                parts.push(ContentPart::image_base64(b64, mime));
-            } else {
-                tracing::warn!(url = %image_data, "Failed to hydrate /api/images/ attachment for multimodal prompt");
+            match crate::image_utils::resolve_image(image_data, &http_client, MAX_CHAT_IMAGE_BYTES)
+                .await
+            {
+                Ok((bytes, mime)) => {
+                    let resized = tokio::task::spawn_blocking(move || {
+                        let (final_bytes, final_mime) =
+                            crate::toolkit::vision::resize_image_if_needed(
+                                bytes,
+                                &mime,
+                                CHAT_IMAGE_MAX_DIM,
+                            );
+                        let b64 = base64::Engine::encode(
+                            &base64::engine::general_purpose::STANDARD,
+                            &final_bytes,
+                        );
+                        (b64, final_mime)
+                    })
+                    .await;
+                    match resized {
+                        Ok((b64, final_mime)) => {
+                            resolved_mimes[i] = Some(final_mime.clone());
+                            parts.push(ContentPart::image_base64(b64, final_mime));
+                        }
+                        Err(e) => {
+                            tracing::warn!(url = %image_data, error = %e, "Failed to process hydrated attachment");
+                            parts.push(ContentPart::text(format!(
+                                "[Note: image attachment #{} ({}) failed to process: {}]",
+                                i + 1,
+                                image_data,
+                                e
+                            )));
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(url = %image_data, error = %e, "Failed to hydrate /api/images/ attachment for multimodal prompt");
+                    parts.push(ContentPart::text(format!(
+                        "[Note: image attachment #{} ({}) could not be loaded: {}]",
+                        i + 1,
+                        image_data,
+                        e
+                    )));
+                }
             }
         } else if let Some(parsed) = crate::image_utils::parse_image_data(image_data) {
             parts.push(ContentPart::image_base64(parsed.base64, parsed.mime_type));
+        } else {
+            parts.push(ContentPart::text(format!(
+                "[Note: image attachment #{} has an unsupported/unreadable format]",
+                i + 1
+            )));
         }
     }
 

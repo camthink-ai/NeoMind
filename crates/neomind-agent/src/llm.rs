@@ -3291,7 +3291,9 @@ impl LlmInterface {
             if let Some(ctx_msg) = turn_context_msg {
                 msgs.push(ctx_msg);
             }
-            msgs.push(user_message);
+            if !is_message_empty(&user_message) {
+                msgs.push(user_message);
+            }
             msgs
         };
 
@@ -3744,14 +3746,48 @@ impl LlmInterface {
         // Backends (Ollama, OpenAI-compatible) have their own num_predict limits.
         let system_msg = Message::system(&system_prompt);
         let turn_context_msg = turn_context.as_deref().map(Message::user);
+        let minimal_fallback_system = Self::with_history_summary(
+            "You are NeoMind, a helpful IoT assistant. Prior history was omitted due to context size limits; answer concisely using only what is directly present below.".to_string(),
+            history,
+        );
         let compact_fallback_system = Self::with_history_summary(
             "You are NeoMind IoT assistant. Summarize results concisely based on the tool results shown.".to_string(),
             history,
         );
-        let minimal_fallback_messages: Vec<Message> = vec![
-            Message::system(&compact_fallback_system),
-            user_message.clone(),
-        ];
+        let is_msg_nonempty = |msg: &Message| -> bool {
+            use neomind_core::Content;
+            match &msg.content {
+                Content::Text(s) => !s.is_empty(),
+                Content::Parts(parts) => !parts.is_empty(),
+            }
+        };
+        let compact_fallback_messages = if let Some(hist) = history {
+            let mut compact = vec![Message::system(&compact_fallback_system)];
+            let non_system: Vec<&Message> = hist
+                .iter()
+                .filter(|m| m.role != neomind_core::MessageRole::System)
+                .collect();
+            let keep = non_system.len().saturating_sub(4);
+            for msg in &non_system[keep..] {
+                compact.push((*msg).clone());
+            }
+            if is_msg_nonempty(&user_message) {
+                compact.push(user_message.clone());
+            }
+            compact
+        } else if is_msg_nonempty(&user_message) {
+            vec![
+                Message::system(&compact_fallback_system),
+                user_message.clone(),
+            ]
+        } else {
+            vec![Message::system(&compact_fallback_system)]
+        };
+        let mut minimal_fallback_messages: Vec<Message> =
+            vec![Message::system(&minimal_fallback_system)];
+        if is_msg_nonempty(&user_message) {
+            minimal_fallback_messages.push(user_message.clone());
+        }
 
         // Helper function to check if a message has empty content
         fn is_message_empty(msg: &Message) -> bool {
@@ -3818,7 +3854,9 @@ impl LlmInterface {
             if let Some(ctx_msg) = turn_context_msg {
                 msgs.push(ctx_msg);
             }
-            msgs.push(user_message);
+            if !is_message_empty(&user_message) {
+                msgs.push(user_message);
+            }
             msgs
         };
 
@@ -3952,11 +3990,11 @@ impl LlmInterface {
         let initial_history_count = history_before_trim.len();
         let initial_est_before = estimated_tokens;
 
-        // Convert stream with context-overflow minimal retry
+        // Convert stream with 2-stage context-overflow recovery (compact recent tool round -> minimal).
         Ok(Box::pin(async_stream::stream! {
             let _fg_guard = fg_guard; // counts as foreground until the stream ends
             let mut stream = wrapped_stream;
-            let mut retried_overflow = false;
+            let mut retry_stage: u8 = 0;
             while let Some(result) = futures::StreamExt::next(&mut stream).await {
                 match result {
                     Ok(neomind_core::llm::backend::StreamEvent::Text(content)) => {
@@ -3988,68 +4026,88 @@ impl LlmInterface {
                             round: None,
                         });
                     }
-                    Err(neomind_core::llm::backend::LlmError::ContextOverflow { prompt_tokens, max_context }) if !retried_overflow => {
-                        retried_overflow = true;
-                        tracing::warn!(
-                            prompt_tokens,
-                            max_context,
-                            "Multimodal context overflow, retrying without prior history"
-                        );
-                        drop(stream);
-                        stream_tool_tracker.lock().await.clear();
-                        *finish_tracker.lock().await = None;
-                        let retry_kept_history = minimal_fallback_messages.len().saturating_sub(2);
-                        let retry_inner_dropped =
-                            initial_history_count.saturating_sub(retry_kept_history);
-                        iface.commit_truncation_snapshot(TruncationSnapshot {
-                            outer_dropped: 0,
-                            inner_dropped: retry_inner_dropped,
-                            estimated_before: initial_est_before,
-                            measured_prompt_tokens: None,
-                        });
-                        let retry_raw_est = Self::estimate_raw_prompt_tokens_with_tools_and_replay(
-                            &minimal_fallback_messages,
-                            None,
-                            max_ctx,
-                            replay_reasoning,
-                        );
-                        *raw_estimate_tracker.lock().await = Some(retry_raw_est);
-                        let retry_input = LlmInput {
-                            messages: minimal_fallback_messages.clone(),
-                            params: neomind_core::llm::backend::GenerationParams {
-                                temperature: Some(eff_temp),
-                                top_p: Some(eff_top_p),
-                                top_k: Some(eff_top_k as u32),
-                                max_tokens: None,
-                                stop: None,
-                                frequency_penalty: None,
-                                presence_penalty: None,
-                                thinking_enabled: retry_thinking.0,
-                                thinking_effort: retry_thinking.1,
-                                max_context: Some(max_ctx),
-                                json_mode: None,
-                                cache_prompt: None,
-                                reasoning_budget: resolve_round_reasoning_budget(
-                                    false,
-                                    false,
-                                    retry_thinking.0,
-                                ),
-                            },
-                            model: Some(model.clone()),
-                            stream: true,
-                            tools: None,
-                            tool_choice: None,
-                        };
-                        let retry_permit = limiter_retry.acquire().await;
-                        match llm_retry.generate_stream_events(retry_input).await {
-                            Ok(retry_stream) => {
-                                stream = PermitStream::new(retry_stream, retry_permit);
-                                continue;
+                    Err(neomind_core::llm::backend::LlmError::ContextOverflow { prompt_tokens, max_context }) => {
+                        retry_stage += 1;
+                        if retry_stage <= 2 {
+                            let (retry_messages, retry_label) = if retry_stage == 1 {
+                                (compact_fallback_messages.clone(), "compact (recent tool round)")
+                            } else {
+                                (minimal_fallback_messages.clone(), "minimal (no history)")
+                            };
+                            tracing::warn!(
+                                prompt_tokens,
+                                max_context,
+                                retry_stage,
+                                %retry_label,
+                                "Multimodal context overflow, retrying with {} strategy",
+                                retry_label
+                            );
+                            drop(stream);
+                            stream_tool_tracker.lock().await.clear();
+                            *finish_tracker.lock().await = None;
+                            *token_tracker.lock().await = None;
+                            let retry_kept_history = retry_messages.len().saturating_sub(2);
+                            let retry_inner_dropped =
+                                initial_history_count.saturating_sub(retry_kept_history);
+                            iface.commit_truncation_snapshot(TruncationSnapshot {
+                                outer_dropped: 0,
+                                inner_dropped: retry_inner_dropped,
+                                estimated_before: initial_est_before,
+                                measured_prompt_tokens: None,
+                            });
+                            let retry_raw_est = Self::estimate_raw_prompt_tokens_with_tools_and_replay(
+                                &retry_messages,
+                                None,
+                                max_ctx,
+                                replay_reasoning,
+                            );
+                            *raw_estimate_tracker.lock().await = Some(retry_raw_est);
+                            let retry_input = LlmInput {
+                                messages: retry_messages,
+                                params: neomind_core::llm::backend::GenerationParams {
+                                    temperature: Some(eff_temp),
+                                    top_p: Some(eff_top_p),
+                                    top_k: Some(eff_top_k as u32),
+                                    max_tokens: None,
+                                    stop: None,
+                                    frequency_penalty: None,
+                                    presence_penalty: None,
+                                    thinking_enabled: retry_thinking.0,
+                                    thinking_effort: retry_thinking.1,
+                                    max_context: Some(max_ctx),
+                                    json_mode: None,
+                                    cache_prompt: None,
+                                    reasoning_budget: resolve_round_reasoning_budget(
+                                        false,
+                                        false,
+                                        retry_thinking.0,
+                                    ),
+                                },
+                                model: Some(model.clone()),
+                                stream: true,
+                                tools: None,
+                                tool_choice: None,
+                            };
+                            let retry_permit = limiter_retry.acquire().await;
+                            match llm_retry.generate_stream_events(retry_input).await {
+                                Ok(retry_stream) => {
+                                    stream = PermitStream::new(retry_stream, retry_permit);
+                                    continue;
+                                }
+                                Err(retry_err) => {
+                                    yield Err(NeoMindError::Llm(format!(
+                                        "Context overflow retry ({}): {}",
+                                        retry_label, retry_err
+                                    )));
+                                    break;
+                                }
                             }
-                            Err(retry_err) => {
-                                yield Err(NeoMindError::Llm(retry_err.to_string()));
-                                break;
-                            }
+                        } else {
+                            yield Err(NeoMindError::Llm(format!(
+                                "Context exceeds model limit ({} > {}) after all retries, please shorten the conversation",
+                                prompt_tokens, max_context
+                            )));
+                            break;
                         }
                     }
                     Err(e) => {

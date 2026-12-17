@@ -162,7 +162,7 @@ fn is_local_companion(id: &str) -> bool {
 }
 
 fn is_single_slot_vlm_candidate(id: &str, backend_id: &str) -> bool {
-    is_local_companion(id) || matches!(backend_id, "llamacpp" | "ollama")
+    is_local_companion(id) || matches!(backend_id, "llamacpp" | "ollama" | "rknn" | "rknn3")
 }
 
 /// True when `inst` has verified multimodal support (via runtime `/props`,
@@ -445,18 +445,30 @@ impl VisionTool {
     }
 
     /// Run VLM analysis on one or more resolved images.
+    #[cfg(test)]
     async fn analyze_images(
         &self,
         images: &[(String, String, Option<String>)],
         prompt: &str,
         model: Option<&str>,
     ) -> Result<String> {
+        self.analyze_images_with_rule(images, prompt, model, true)
+            .await
+    }
+
+    async fn analyze_images_with_rule(
+        &self,
+        images: &[(String, String, Option<String>)],
+        prompt: &str,
+        model: Option<&str>,
+        include_concise_rule: bool,
+    ) -> Result<String> {
         let indexed: Vec<(usize, String, String, Option<String>)> = images
             .iter()
             .enumerate()
             .map(|(idx, (data, mime, label))| (idx + 1, data.clone(), mime.clone(), label.clone()))
             .collect();
-        self.analyze_images_with_indices(&indexed, prompt, model)
+        self.analyze_images_with_indices(&indexed, prompt, model, include_concise_rule)
             .await
     }
 
@@ -467,16 +479,24 @@ impl VisionTool {
         images: &[(usize, String, String, Option<String>)],
         prompt: &str,
         model: Option<&str>,
+        include_concise_rule: bool,
     ) -> Result<String> {
         let candidates = self.resolve_vlm_candidates(model).await?;
         let mut errors: Vec<String> = Vec::new();
-        let is_single_plain =
-            images.len() == 1 && images[0].3.as_deref().is_none_or(|s| s.trim().is_empty());
+        let is_single_plain = images.len() == 1
+            && images[0].0 == 1
+            && images[0].3.as_deref().is_none_or(|s| s.trim().is_empty());
 
+        const CONCISE_VLM_RULE: &str = "\n\nBe concise and factual: report only directly visible objects, readable text/numbers, colors, and anomalies without speculation, repetition, or self-contradiction.";
+        let rule_suffix = if include_concise_rule {
+            CONCISE_VLM_RULE
+        } else {
+            ""
+        };
         let parts = if is_single_plain {
             let (_, data, mime, _) = &images[0];
             vec![
-                ContentPart::text(prompt),
+                ContentPart::text(format!("{prompt}{rule_suffix}")),
                 ContentPart::image_base64(data, mime),
             ]
         } else {
@@ -489,10 +509,17 @@ impl VisionTool {
                     .unwrap_or("unlabeled");
                 manifest.push_str(&format!("- [Image {}] {}\n", orig_idx, tag));
             }
-            manifest.push_str(
-                "\nCompare the images together using their labels/numbers to identify cross-camera relationships, temporal changes, and a concrete conclusion.\n\n",
-            );
+            if images.len() > 1 {
+                manifest.push_str(
+                    "\nCompare the images together using their labels/numbers to identify cross-camera relationships, temporal changes, and a concrete conclusion.\n\n",
+                );
+            } else {
+                manifest.push_str(
+                    "\nAnalyze the labeled/surviving image above carefully, noting its label/index.\n\n",
+                );
+            }
             manifest.push_str(prompt);
+            manifest.push_str(rule_suffix);
 
             let mut out = Vec::with_capacity(1 + images.len() * 2);
             out.push(ContentPart::text(manifest));
@@ -624,7 +651,9 @@ impl VisionTool {
                         .await
                         {
                             Err(_) => {
-                                self.health.write().await.record_failure(id, "timeout");
+                                if retry_remaining >= std::time::Duration::from_secs(15) {
+                                    self.health.write().await.record_failure(id, "timeout");
+                                }
                                 tracing::warn!(
                                     backend_id = %id,
                                     timeout_secs = retry_remaining.as_secs(),
@@ -781,7 +810,7 @@ impl Tool for VisionTool {
             };
             let single_input = [(data, mime.clone(), label.clone())];
             let analysis = self
-                .analyze_images(&single_input, &vlm_prompt, model)
+                .analyze_images_with_rule(&single_input, &vlm_prompt, model, !localize)
                 .await?;
 
             let mut payload = serde_json::json!({
@@ -857,7 +886,7 @@ impl Tool for VisionTool {
             })
             .collect();
         let analysis = self
-            .analyze_images_with_indices(&analyze_inputs, prompt, model)
+            .analyze_images_with_indices(&analyze_inputs, prompt, model, true)
             .await?;
 
         let images_meta: Vec<Value> = resolved
@@ -1595,7 +1624,11 @@ fn validate_url(url: &reqwest::Url) -> Result<()> {
 ///   original bytes so the VLM still receives the image. This covers
 ///   formats the `image` crate can't decode (e.g. TIFF/BMP/HEIC when the
 ///   feature isn't enabled) without blocking the analysis.
-fn resize_image_if_needed(bytes: Vec<u8>, detected_mime: &str, max_dim: u32) -> (Vec<u8>, String) {
+pub(crate) fn resize_image_if_needed(
+    bytes: Vec<u8>,
+    detected_mime: &str,
+    max_dim: u32,
+) -> (Vec<u8>, String) {
     if max_dim == 0 || bytes.is_empty() {
         return (bytes, detected_mime.to_string());
     }

@@ -169,12 +169,22 @@ fn scan_stream_for_masked_errors(text: &str) -> (bool, bool) {
             i += 1;
             continue;
         }
+        if trimmed.starts_with("[Hint:") || trimmed.starts_with("[Note:") {
+            i += 1;
+            continue;
+        }
         if is_shell_command_not_found_line(trimmed) {
             has_masked_err = true;
             i += 1;
             continue;
         }
         let low = trimmed.to_ascii_lowercase();
+        if low == "during handling of the above exception, another exception occurred:"
+            || low == "the above exception was the direct cause of the following exception:"
+        {
+            i += 1;
+            continue;
+        }
         if low.starts_with("traceback (most recent call last):") {
             has_masked_err = true;
             i += 1;
@@ -233,7 +243,7 @@ fn scan_stream_for_masked_errors(text: &str) -> (bool, bool) {
     (has_masked_err, has_substantive)
 }
 
-fn is_masked_command_not_found(stdout: &str, stderr: &str) -> bool {
+pub(crate) fn is_masked_command_not_found(stdout: &str, stderr: &str) -> bool {
     let (err_out, sub_out) = scan_stream_for_masked_errors(stdout);
     let (err_err, sub_err) = scan_stream_for_masked_errors(stderr);
     (err_out || err_err) && !(sub_out || sub_err)

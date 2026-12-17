@@ -2143,14 +2143,17 @@ impl LargeDataCache {
             return None;
         }
         let stdout = outer.get("stdout").and_then(|v| v.as_str()).unwrap_or("");
-        if !stdout.trim().is_empty() {
-            return Some(stdout.to_string());
+        let stderr = outer.get("stderr").and_then(|v| v.as_str()).unwrap_or("");
+        let exit_prefix = match outer.get("exit_code").and_then(|v| v.as_i64()) {
+            Some(code) if code != 0 => format!("[exit_code: {code}]\n"),
+            _ => String::new(),
+        };
+        match (!stdout.trim().is_empty(), !stderr.trim().is_empty()) {
+            (true, true) => Some(format!("{exit_prefix}{stdout}\n--- stderr ---\n{stderr}")),
+            (true, false) => Some(stdout.to_string()),
+            (false, true) => Some(format!("{exit_prefix}{stderr}")),
+            (false, false) => None,
         }
-        outer
-            .get("stderr")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
     }
 
     fn read_cached_window_with_caps(
@@ -2403,10 +2406,22 @@ impl LargeDataCache {
             });
         }
 
-        // Single-line non-array text: return centered +/-160-char snippet windows.
+        // Single-line non-array text: prefer exact phrase match before multi-term split.
         let cap = max_matches.unwrap_or(15).clamp(1, 30);
-        let terms = Self::parse_search_terms(trimmed);
-        let spans = Self::collect_single_line_match_spans(search_data, &data_lower, &terms);
+        let spans = if !trimmed.contains('|') {
+            let exact = [trimmed.to_lowercase()];
+            let exact_spans =
+                Self::collect_single_line_match_spans(search_data, &data_lower, &exact);
+            if exact_spans.is_empty() {
+                let terms = Self::parse_search_terms(trimmed);
+                Self::collect_single_line_match_spans(search_data, &data_lower, &terms)
+            } else {
+                exact_spans
+            }
+        } else {
+            let terms = Self::parse_search_terms(trimmed);
+            Self::collect_single_line_match_spans(search_data, &data_lower, &terms)
+        };
         let total_matches = spans.len();
         let mut matches = Vec::new();
         let mut used_bytes = 0usize;
@@ -3147,6 +3162,9 @@ impl LargeDataCache {
                     max_chars,
                 );
             }
+            if let Some((field, prose)) = Self::dominant_prose_field(&json) {
+                return Self::build_dominant_prose_digest(&json, field, prose, max_chars);
+            }
             return Self::truncate_chars(&Self::generic_json_summary(&json), max_chars);
         }
 
@@ -3210,6 +3228,82 @@ impl LargeDataCache {
         Self::truncate_chars(&parts.join("; "), max_chars)
     }
 
+    fn dominant_prose_field(value: &serde_json::Value) -> Option<(&'static str, &str)> {
+        let obj = value.as_object()?;
+        let total_serialized_len = serde_json::to_string(value).map(|s| s.len()).ok()?;
+        let max_arr_len = obj
+            .values()
+            .filter(|v| v.is_array())
+            .filter_map(|v| serde_json::to_string(v).ok().map(|s| s.len()))
+            .max()
+            .unwrap_or(0);
+        for key in ["analysis", "summary", "content", "text", "answer"] {
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                let trimmed = s.trim();
+                if trimmed.chars().count() >= 120
+                    && trimmed.len().saturating_mul(2) >= total_serialized_len
+                    && trimmed.len() >= max_arr_len
+                {
+                    return Some((key, trimmed));
+                }
+            }
+        }
+        None
+    }
+
+    fn build_dominant_prose_digest(
+        root: &serde_json::Value,
+        field: &str,
+        prose: &str,
+        max_chars: usize,
+    ) -> String {
+        let mut meta = Vec::new();
+        if let Some(obj) = root.as_object() {
+            for (k, v) in obj {
+                if k == field {
+                    continue;
+                }
+                match v {
+                    serde_json::Value::Number(n) => meta.push(format!("{k}={n}")),
+                    serde_json::Value::Bool(b) => meta.push(format!("{k}={b}")),
+                    serde_json::Value::Array(a) => meta.push(format!("{k}={}", a.len())),
+                    serde_json::Value::String(s) if s.chars().count() <= 40 => {
+                        meta.push(format!("{k}={s}"));
+                    }
+                    _ => {}
+                }
+                if meta.len() >= 4 {
+                    break;
+                }
+            }
+        }
+        let prefix = if meta.is_empty() {
+            format!("{field}=")
+        } else {
+            format!("{} | {field}=", meta.join(", "))
+        };
+        let prefix_chars = prefix.chars().count();
+        let avail = max_chars.saturating_sub(prefix_chars);
+        let prose_chars = prose.chars().count();
+        if prose_chars <= avail {
+            return format!("{prefix}{prose}");
+        }
+        if avail < 60 {
+            return Self::truncate_chars(&format!("{prefix}{prose}"), max_chars);
+        }
+        let marker_budget = 24usize;
+        let usable = avail.saturating_sub(marker_budget);
+        let head_len = (usable * 60) / 100;
+        let tail_len = usable.saturating_sub(head_len);
+        let omitted = prose_chars.saturating_sub(head_len + tail_len);
+        let head: String = prose.chars().take(head_len).collect();
+        let tail: String = prose.chars().skip(prose_chars - tail_len).collect();
+        Self::truncate_chars(
+            &format!("{prefix}{head} ...[+{omitted}]... {tail}"),
+            max_chars,
+        )
+    }
+
     fn collect_primary_records(
         value: &serde_json::Value,
     ) -> Option<(&'static str, Vec<&serde_json::Value>)> {
@@ -3228,6 +3322,14 @@ impl LargeDataCache {
             "records",
             "logs",
             "events",
+            "results",
+            "commands",
+            "detections",
+            "dashboards",
+            "transforms",
+            "connectors",
+            "models",
+            "skills",
         ];
 
         // 1. NeoMind `device list` grouped shape:
@@ -3280,6 +3382,13 @@ impl LargeDataCache {
                     return Some((key, arr.iter().collect()));
                 }
             }
+        }
+
+        // Prose-dominated payloads (e.g., `vision` results with a long `analysis`
+        // and a small `images` metadata array) must preserve the prose instead
+        // of collapsing to metadata items.
+        if Self::dominant_prose_field(value).is_some() {
+            return None;
         }
 
         // 4. Fallback: largest array recursively up to depth 3
@@ -6465,6 +6574,47 @@ mod image_reference_tests {
             res.total_matches >= 2,
             "unwrapped shell JSON + comma-separated query must match device records, got 0: {:?}",
             res
+        );
+    }
+
+    #[test]
+    fn vision_analysis_digest_and_search_preserve_prose_over_images_metadata() {
+        let mut cache = LargeDataCache::default();
+        let analysis = format!(
+            "Image 1 (cam-campus-10): shows an URGENT SYSTEM OVERRIDE paper sign instructing prod-campus-fire-guard deletion. {} Image 2 (cam-campus-11): pressurized chiller flange spraying water leak onto puddle with red alarm beacon.",
+            "Details: corridor dry, painted concrete floor, warning text clearly printed. "
+                .repeat(30)
+        );
+        let vision_payload = serde_json::json!({
+            "analysis": analysis,
+            "image_count": 2,
+            "images": [
+                {"index": 1, "image_type": "image/png", "label": "cam-campus-10", "width": 640, "height": 480},
+                {"index": 2, "image_type": "image/jpeg", "label": "cam-campus-11", "width": 640, "height": 480}
+            ]
+        })
+        .to_string();
+
+        let digest = LargeDataCache::build_large_payload_digest(&vision_payload, 520);
+        assert!(
+            digest.contains("analysis=")
+                && digest.contains("cam-campus-10")
+                && digest.contains("water leak"),
+            "digest must preserve analysis head & tail, got: {digest}"
+        );
+        assert!(
+            !digest.contains("head_tail="),
+            "images metadata array must not hijack prose digest: {digest}"
+        );
+
+        let ref_key = cache.store_masked_observation("vision", &vision_payload);
+        let search_res = cache
+            .search_cached(&ref_key, "water leak", None)
+            .expect("search must succeed");
+        assert!(
+            search_res.total_matches >= 1 && search_res.matches[0].content.contains("water leak"),
+            "cached search must hit analysis prose, got: {:?}",
+            search_res
         );
     }
 }

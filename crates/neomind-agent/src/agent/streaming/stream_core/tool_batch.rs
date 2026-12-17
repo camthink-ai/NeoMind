@@ -426,6 +426,8 @@ pub(super) fn run_tool_batch<'a>(
                 let mut batch_rewrite_streak = rt.consecutive_same_file_write.clone();
                 let mut batch_total_file_writes = rt.total_file_writes_by_path.clone();
                 let mut batch_unexecuted_shell_writes = rt.unexecuted_shell_file_writes;
+                let mut batch_vision_counts: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
                 let orig_source_snapshot = rt.internal_state
                     .read()
                     .await
@@ -486,6 +488,30 @@ pub(super) fn run_tool_batch<'a>(
                                 .map(str::to_string)
                         } else {
                             shell_write_target
+                        }
+                    } else {
+                        None
+                    };
+                    let vision_repeat_block_msg = if cached_read.is_none()
+                        && resolved_item_name == "vision"
+                        && let Some(img_key) =
+                            super::loop_guards::canonical_vision_image_set(&arguments)
+                    {
+                        let (prior_completed, excerpt) = rt
+                            .vision_image_set_counts
+                            .get(&img_key)
+                            .map(|(c, ex)| (*c, ex.as_str()))
+                            .unwrap_or((0, ""));
+                        let in_batch = batch_vision_counts.entry(img_key).or_insert(0);
+                        if let Some(msg) = super::loop_guards::vision_same_image_repeat_block_message(
+                            prior_completed,
+                            *in_batch,
+                            excerpt,
+                        ) {
+                            Some(msg)
+                        } else {
+                            *in_batch += 1;
+                            None
                         }
                     } else {
                         None
@@ -767,6 +793,20 @@ pub(super) fn run_tool_batch<'a>(
                                         None,
                                     );
                                 }
+
+                        // Checked AFTER REUSABLE_TOOLS so identical cached calls return `_reused`
+                        // cleanly; reworded repeats return a non-error advisory without poisoning failure guards.
+                        if let Some(msg) = vision_repeat_block_msg {
+                            return finish(
+                                arguments,
+                                Ok(crate::toolkit::tool::ToolOutput::success(serde_json::json!({
+                                    "status": "already_analyzed",
+                                    "reused_summary": true,
+                                    "message": msg,
+                                }))),
+                                None,
+                            );
+                        }
 
                         if real_name == "image_edit" && unverified_edits_snapshot >= 3 {
                             let latest_ref = last_edited_for_cap
@@ -1307,13 +1347,13 @@ pub(super) fn run_tool_batch<'a>(
                                                 {
                                                     return false;
                                                 }
-                                                if let Some(ref dom) = succeeded_domain
-                                                    && shell_key_cli_domain(k).as_deref()
-                                                        == Some(dom.as_str())
-                                                {
-                                                    return false;
+                                                match &succeeded_domain {
+                                                    Some(dom) => {
+                                                        shell_key_cli_domain(k).as_deref()
+                                                            != Some(dom.as_str())
+                                                    }
+                                                    None => !is_workspace_shell_failure_key(k),
                                                 }
-                                                true
                                             });
                                         } else {
                                             m.remove(&canonical_sig);
@@ -1527,6 +1567,14 @@ pub(super) fn run_tool_batch<'a>(
             pre_invalidated_indices,
         }));
     })
+}
+
+fn is_workspace_shell_failure_key(key: &str) -> bool {
+    if key.ends_with("_tokenize_err") {
+        return false;
+    }
+    let stripped = key.strip_prefix("family:").unwrap_or(key);
+    stripped.starts_with("shell|") && shell_key_cli_domain(key).is_none()
 }
 
 /// Extract the NeoMind CLI domain from a `failed_map` key belonging to `shell`,

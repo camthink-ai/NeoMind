@@ -589,6 +589,7 @@ struct FileQueryCollector {
     phrase: String,
     terms: Vec<String>,
     primary: QueryHitBucket,
+    and_bucket: QueryHitBucket,
     fallback: QueryHitBucket,
 }
 
@@ -616,6 +617,7 @@ impl FileQueryCollector {
             phrase,
             terms,
             primary: QueryHitBucket::new(match_cap),
+            and_bucket: QueryHitBucket::new(match_cap),
             fallback: QueryHitBucket::new(match_cap),
         }
     }
@@ -633,6 +635,14 @@ impl FileQueryCollector {
             return;
         }
         if self.primary.match_count == 0
+            && self.terms.len() >= 2
+            && self.terms.iter().all(|t| lower.contains(t.as_str()))
+        {
+            self.and_bucket.record(rel, line_no, line);
+            return;
+        }
+        if self.primary.match_count == 0
+            && self.and_bucket.match_count == 0
             && !self.terms.is_empty()
             && self.terms.iter().any(|t| lower.contains(t.as_str()))
         {
@@ -643,6 +653,8 @@ impl FileQueryCollector {
     fn finish(self) -> (usize, usize, String) {
         let chosen = if self.primary.match_count > 0 || self.or_clauses.is_some() {
             self.primary
+        } else if self.and_bucket.match_count > 0 {
+            self.and_bucket
         } else {
             self.fallback
         };

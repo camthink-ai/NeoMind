@@ -4683,5 +4683,74 @@ mod p0_2_envelope_help_session_tests {
             super::exec::wrapped_mutating_neomind_refusal("sh -c \"echo 'neomind device list'\"")
                 .is_none()
         );
+        // Unquoted CJK command in shell chain/redirect helper must never panic on UTF-8 boundaries.
+        assert!(super::exec::has_unquoted_shell_chain_or_redirect(
+            "echo 你好世界 && echo ok"
+        ));
+        assert!(!super::exec::has_unquoted_shell_chain_or_redirect(
+            "echo '你好世界 && echo ok'"
+        ));
+        assert!(!super::exec::has_unquoted_shell_chain_or_redirect(
+            "echo \"你好世界2>/dev/null\""
+        ));
+        assert!(super::exec::has_unquoted_shell_chain_or_redirect(
+            "echo 你好世界 2>/dev/null"
+        ));
+
+        // Masked command-not-found / traceback ignoring [Hint:] & Python chained-exception separator.
+        assert!(crate::toolkit::tool::is_masked_command_not_found(
+            "zsh:1: foo: command not found\n[Hint: split path]",
+            ""
+        ));
+        assert!(crate::toolkit::tool::is_masked_command_not_found(
+            "",
+            "Traceback (most recent call last):\n  File \"a.py\", line 1\nKeyError: 'x'\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"b.py\", line 2\nRuntimeError: boom"
+        ));
+
+        // Non-refusal: `echo xargs` is not xargs in command position; post-loop `done && neomind ...` is outside the loop.
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "echo xargs && neomind device control dev1 ping"
+            )
+            .is_none()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do neomind device get \"$id\"; done && neomind rule enable r1"
+            )
+            .is_none()
+        );
+
+        // Bypasses that must be refused:
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do timeout 5s FOO=1 neomind device delete \"$id\"; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do neomind dashboard snapshot \"$id\" --out /tmp/a.png; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do neomind dashboard snapshot \"$id\" --share-url; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "/usr/local/bin/neomind device control dev1 cmd1 2>/dev/null; /usr/local/bin/neomind device control dev1 cmd2"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "neomind transform update t1 --enabled false --code 'return 1'; neomind transform update t1 --enabled true --code 'return 2'"
+            )
+            .is_some()
+        );
     }
 }

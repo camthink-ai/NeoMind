@@ -76,6 +76,7 @@ pub(super) struct ReactTurnState {
     pub(super) consecutive_unverified_image_edits: usize,
     pub(super) this_turn_edited_urls: std::collections::HashSet<String>,
     pub(super) last_turn_edited_url: Option<String>,
+    pub(super) vision_image_set_counts: std::collections::HashMap<String, (usize, String)>,
     pub(super) last_round_success_sigs: std::collections::HashSet<String>,
     pub(super) executed_tool_signatures:
         std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
@@ -300,6 +301,8 @@ pub(super) async fn init_turn_state(
     let consecutive_unverified_image_edits: usize = 0;
     let this_turn_edited_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
     let last_turn_edited_url: Option<String> = None;
+    let vision_image_set_counts: std::collections::HashMap<String, (usize, String)> =
+        std::collections::HashMap::new();
     let last_round_success_sigs: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let executed_tool_signatures: std::sync::Arc<
@@ -458,6 +461,7 @@ pub(super) async fn init_turn_state(
         consecutive_unverified_image_edits,
         this_turn_edited_urls,
         last_turn_edited_url,
+        vision_image_set_counts,
         last_round_success_sigs,
         executed_tool_signatures,
         failed_tool_signatures,

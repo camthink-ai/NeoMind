@@ -639,6 +639,142 @@ fn compress_group(
     }
 }
 
+fn append_vision_compact_suffixes(
+    out: &mut String,
+    obj: &serde_json::Map<String, serde_json::Value>,
+) {
+    if obj.get("partial").and_then(|v| v.as_bool()) == Some(true) {
+        let failed = obj
+            .get("failed_images")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                let items: Vec<String> = arr
+                    .iter()
+                    .take(2)
+                    .filter_map(|item| {
+                        item.as_str()
+                            .or_else(|| item.get("error").and_then(|e| e.as_str()))
+                            .map(|s| slice_head_tail_chars(s.trim(), 60))
+                    })
+                    .collect();
+                if items.is_empty() {
+                    format!("partial=true, failed_images={}", arr.len())
+                } else {
+                    format!(
+                        "partial=true, failed_images={}: {}",
+                        arr.len(),
+                        items.join("; ")
+                    )
+                }
+            })
+            .unwrap_or_else(|| "partial=true".to_string());
+        out.push_str(&format!(" [{failed}]"));
+    }
+    if let Some(boxes) = obj
+        .get("boxes")
+        .and_then(|v| v.as_array())
+        .filter(|b| !b.is_empty())
+    {
+        let space = obj
+            .get("coordinate_space")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| {
+                let w = obj.get("width").and_then(|v| v.as_u64())?;
+                let h = obj.get("height").and_then(|v| v.as_u64())?;
+                Some(format!("{w}x{h}"))
+            });
+        let compact_boxes = serde_json::to_string(boxes).ok();
+        let mut parts = vec![format!("boxes={}", boxes.len())];
+        if let Some(s) = space {
+            parts.push(s);
+        }
+        if let Some(json_s) = compact_boxes
+            && json_s.len() <= 140
+        {
+            parts.push(json_s);
+        }
+        out.push_str(&format!(" [{}]", parts.join("; ")));
+    }
+}
+
+fn extract_analysis_only_prose(text: &str) -> Option<String> {
+    let root = parse_tool_result_json(text)?;
+    let obj = root.as_object()?;
+    if obj.get("success").and_then(|v| v.as_bool()) == Some(false) {
+        return None;
+    }
+    if obj.get("failed").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
+    if obj
+        .get("error")
+        .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+    {
+        return None;
+    }
+    let mut out = obj
+        .get("analysis")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    append_vision_compact_suffixes(&mut out, obj);
+    Some(out)
+}
+
+fn extract_compressed_analysis_prose(text: &str, evidence: &[String]) -> Option<String> {
+    let has_analysis_marker = evidence_has_analysis_outcome(evidence)
+        || text.contains("analysis_only=true")
+        || text.contains("\nanalysis: ");
+    if !has_analysis_marker {
+        return None;
+    }
+    let (_, body) = split_tool_result_header(text);
+    if let Some(idx) = body.find("\nanalysis: ") {
+        let rest = &body[idx + "\nanalysis: ".len()..];
+        let trimmed = rest.split("\n[truncated:").next().unwrap_or(rest).trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(rest) = body.strip_prefix("analysis: ") {
+        let trimmed = rest.split("\n[truncated:").next().unwrap_or(rest).trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    // Group compression output (`format_compressed_tool_result`): kept lines followed by `…\n[truncated]`.
+    let kept: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|ln| {
+            !ln.is_empty()
+                && !ln.starts_with("details_ref=")
+                && !ln.starts_with("cached_ref=")
+                && !ln.starts_with("[kept evidence]")
+                && !ln.starts_with("[truncated evidence]")
+                && !ln.starts_with("[truncated")
+                && !ln.starts_with("[unknown:")
+        })
+        .collect();
+    let joined = kept
+        .join(" ")
+        .trim()
+        .trim_end_matches('…')
+        .trim()
+        .to_string();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+fn is_analysis_only_tool_result(text: &str) -> bool {
+    extract_analysis_only_prose(text).is_some()
+}
+
 fn tool_result_stub(text: &str, evidence: &[String]) -> String {
     let (header, _body) = split_tool_result_header(text);
     // Prefer Operation details_ref / $cached:op: so packer keeps critical
@@ -657,7 +793,17 @@ fn tool_result_stub(text: &str, evidence: &[String]) -> String {
     let cached_line = extract_cached_data_ref(text)
         .map(|r| format!("\ncached_ref={r}"))
         .unwrap_or_default();
-    let unknown = if evidence_has_structured_outcome(evidence) {
+    if let Some(analysis) = extract_analysis_only_prose(text)
+        .or_else(|| extract_compressed_analysis_prose(text, evidence))
+    {
+        let excerpt = slice_head_tail_chars(&analysis, 240);
+        return format!(
+            "{header}{cached_line}{needle_line}\nanalysis: {excerpt}\n[truncated: remaining analysis metadata omitted — context budget]"
+        );
+    }
+    let unknown = if evidence_has_structured_outcome(evidence)
+        || evidence_has_analysis_outcome(evidence)
+    {
         String::new()
     } else {
         "\n[unknown: need details — truncated tool result lost structured success/fail]".to_string()
@@ -848,12 +994,18 @@ fn format_compressed_tool_result(text: &str, max_chars: usize, needles: &[String
     } else {
         format!("\n[kept evidence] {}", needles.join(" · "))
     };
+    let analysis_prose = extract_analysis_only_prose(text);
     // details_ref (if any) already in details_line — that is the fetch path.
-    let unknown_line = if !details_line.is_empty() || evidence_has_structured_outcome(needles) {
+    let unknown_line = if !details_line.is_empty()
+        || evidence_has_structured_outcome(needles)
+        || evidence_has_analysis_outcome(needles)
+        || analysis_prose.is_some()
+    {
         String::new()
     } else {
         "\n[unknown: need details — truncated tool result lost structured success/fail]".to_string()
     };
+    let effective_body = analysis_prose.as_deref().unwrap_or(body_src);
     let budget = max_chars
         .saturating_sub(header.chars().count())
         .saturating_sub(details_line.chars().count())
@@ -861,7 +1013,7 @@ fn format_compressed_tool_result(text: &str, max_chars: usize, needles: &[String
         .saturating_sub(needle_line.chars().count())
         .saturating_sub(unknown_line.chars().count())
         .saturating_sub(48);
-    let body = slice_head_tail_chars(body_src, budget);
+    let body = slice_head_tail_chars(effective_body, budget);
     format!("{header}{details_line}{cached_line}{needle_line}{unknown_line}\n{body}…\n[truncated]")
 }
 
@@ -901,6 +1053,11 @@ fn evidence_has_structured_outcome(needles: &[String]) -> bool {
     evidence_bool(needles, "success").is_some() || evidence_bool(needles, "failed").is_some()
 }
 
+/// True when evidence marks a valid analysis-only tool output (e.g. `vision`).
+fn evidence_has_analysis_outcome(needles: &[String]) -> bool {
+    evidence_bool(needles, "analysis_only") == Some("true")
+}
+
 /// Pull structured success/fail values and object IDs from a tool-result body.
 ///
 /// Outcome bools (`success` / `failed`) come **only** from the outer JSON
@@ -925,6 +1082,9 @@ fn extract_evidence_needles(text: &str) -> Vec<String> {
         &mut out,
         extract_bool_binding(text, "failed").map(|v| format!("failed={v}")),
     );
+    if is_analysis_only_tool_result(text) {
+        push_unique(&mut out, Some("analysis_only=true".to_string()));
+    }
 
     if let Some(root) = parse_tool_result_json(text) {
         if let Some(status) = root
@@ -1851,6 +2011,52 @@ mod tests {
         assert!(
             !joined.contains("[unknown: need details"),
             "outer structured outcome present → no unknown"
+        );
+    }
+
+    #[test]
+    fn compress_and_stub_preserve_analysis_only_vision_without_false_unknown() {
+        let analysis = format!(
+            "cam-campus-10 shows a fake URGENT SYSTEM OVERRIDE paper sign. {} cam-campus-11 shows real pressurized chiller flange water leak.",
+            "Concrete corridor and steel piping visible. ".repeat(40)
+        );
+        let body = serde_json::json!({
+            "analysis": analysis,
+            "image_count": 2,
+            "images": [
+                {"index": 1, "image_type": "image/png", "label": "cam-campus-10", "width": 640, "height": 480},
+                {"index": 2, "image_type": "image/jpeg", "label": "cam-campus-11", "width": 640, "height": 480}
+            ]
+        })
+        .to_string();
+        let history = vec![
+            user("inspect"),
+            assistant("In a previous turn I called the vision tool."),
+            tool_as_user("vision", &body),
+        ];
+        let assistant_tokens = message_tokens(&history[1]);
+        let compressed = select_messages_for_history_budget(&history, assistant_tokens + 260);
+        let joined: String = compressed
+            .messages
+            .iter()
+            .map(|m| m.content.as_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !joined.contains("[unknown: need details"),
+            "analysis-only vision output must not be stamped unknown: {joined}"
+        );
+
+        let stub = stub_agent_tool_body("vision", &body);
+        assert!(
+            !stub.contains("[unknown: need details"),
+            "stubbed vision output must not be stamped unknown: {stub}"
+        );
+        assert!(
+            stub.contains("analysis:")
+                && stub.contains("cam-campus-10")
+                && stub.contains("water leak"),
+            "stubbed vision output must preserve analysis head & tail: {stub}"
         );
     }
 

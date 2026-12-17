@@ -365,12 +365,29 @@ pub(super) fn run_round_prep<'a>(
                                         let mut state = rt.internal_state.write().await;
                                         state.register_response(&cleaned);
                                         state.push_message(AgentMessage::assistant(&cleaned));
-                                    } else if !interrupted {
-                                        tracing::warn!("Fallback summary returned empty content after backend error");
-                                        rt.stream_aborted_on_error = true;
-                                        yield PhaseItem::Event(AgentEvent::error(format!("Processing failed: {}", e)));
                                     } else {
+                                        let reason =
+                                            super::final_reply::forced_summary_reject_reason(
+                                                &cleaned,
+                                            )
+                                            .unwrap_or("unacceptable");
+                                        tracing::warn!(
+                                            reason,
+                                            interrupted,
+                                            "Fallback summary rejected after backend error"
+                                        );
+                                        if !rt.content_before_tools.is_empty() {
+                                            yield PhaseItem::Event(
+                                                AgentEvent::TransientIntermediateEnd,
+                                            );
+                                        }
                                         rt.stream_aborted_on_error = true;
+                                        if !interrupted {
+                                            yield PhaseItem::Event(AgentEvent::error(format!(
+                                                "Processing failed: {}",
+                                                e
+                                            )));
+                                        }
                                     }
                                 }
                                 Err(se) => {

@@ -454,11 +454,33 @@ pub fn derive_tool_capability_resolved(
 ///
 /// Returns the capability for write-gate decisions. Call before fingerprint /
 /// gate / execute on the stream path.
+fn sanitize_attach_arguments(arguments: &mut serde_json::Value) {
+    let Some(obj) = arguments.as_object_mut() else {
+        return;
+    };
+    obj.remove(HOST_ATTACH_ERROR_ARG);
+    obj.remove(HOST_TICKET_STRIPPED_ARG);
+    for key in [HOST_PREPARED_OPERATION_ARG, PREPARED_OPERATION_ARG] {
+        let keep = obj
+            .get(key)
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| neomind_core::extension::peek_prepared_invoke(id).is_some());
+        if !keep {
+            obj.remove(key);
+        }
+    }
+    if let Some(cmd) = obj.get("command").and_then(|v| v.as_str())
+        && let Some(stripped) = strip_prepared_id_from_shell_command(cmd)
+    {
+        obj.insert("command".into(), serde_json::Value::String(stripped));
+    }
+}
+
 pub fn attach_chat_prepared_invoke(
     tool_name: &str,
     arguments: &mut serde_json::Value,
 ) -> ToolCapability {
-    strip_host_prepared_from_arguments(arguments);
+    sanitize_attach_arguments(arguments);
     let real = crate::tools::resolve_tool_name(tool_name);
     match real.as_str() {
         "shell" => attach_shell_prepared_invoke(arguments),
@@ -511,10 +533,18 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
         return crate::toolkit::shell::classify_shell_capability_with_args(&cmd, arguments);
     }
 
+    // `neomind extension invoke --help` / `-h` (or `neomind --help` forms) are read-only discovery.
+    if shell_cmd_has_help_flag(&cmd) {
+        return ToolCapability::read_query();
+    }
+
     // Structured params vs --params/--params-file conflict → param error later;
-    // fail closed here (no ticket) so execute reports the conflict.
+    // fail closed here (no ticket) and surface the conflict cleanly in tool_batch.
     if let Err(msg) = crate::toolkit::shell::validate_extension_params_sources(arguments) {
         tracing::warn!(error = %msg, "extension invoke params conflict at attach");
+        if let Some(obj) = arguments.as_object_mut() {
+            obj.insert(HOST_ATTACH_ERROR_ARG.into(), serde_json::Value::String(msg));
+        }
         return ToolCapability::mutating_unknown_sensitive();
     }
 
@@ -689,9 +719,14 @@ fn format_extension_bind_attach_error(
         )
     } else if err.starts_with("authorization failed")
         || err.starts_with("stale prepareable snapshot")
+        || err.starts_with("stale capability generation")
     {
         format!(
             "extension '{ext_id}' was reloaded while preparing '{command}' ({err}). Retry the call once."
+        )
+    } else if err.contains("poisoned") {
+        format!(
+            "extension '{ext_id}' capability store state was unavailable while preparing '{command}' ({err}). Retry or reload the extension."
         )
     } else if err.starts_with("command ") && err.contains("not in prepareable catalog") {
         format!(
@@ -706,9 +741,93 @@ fn format_extension_bind_attach_error(
     }
 }
 
+fn scan_unquoted_shell_tokens(cmd: &str) -> Vec<String> {
+    let mut toks = Vec::new();
+    let mut cur = String::new();
+    let mut in_tok = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for ch in cmd.chars() {
+        if escaped {
+            cur.push(ch);
+            in_tok = true;
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            escaped = true;
+            in_tok = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            in_tok = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            in_tok = true;
+            continue;
+        }
+        if !in_single && !in_double && ch.is_whitespace() {
+            if in_tok {
+                toks.push(std::mem::take(&mut cur));
+                in_tok = false;
+            }
+            continue;
+        }
+        cur.push(ch);
+        in_tok = true;
+    }
+    if in_tok {
+        toks.push(cur);
+    }
+    toks
+}
+
+fn shell_cmd_has_help_flag(cmd: &str) -> bool {
+    scan_unquoted_shell_tokens(cmd)
+        .iter()
+        .any(|t| matches!(t.as_str(), "--help" | "-h"))
+}
+
 pub(crate) fn shell_cmd_is_extension_invoke(cmd: &str) -> bool {
-    let t = cmd.trim();
-    t.contains("extension invoke") || t.contains("extension  invoke")
+    let toks = scan_unquoted_shell_tokens(cmd);
+    let Some(first) = toks.first() else {
+        return false;
+    };
+    let bin = first.rsplit('/').next().unwrap_or(first.as_str());
+    if !bin.eq_ignore_ascii_case("neomind") {
+        return false;
+    }
+    let mut i = 1usize;
+    while i < toks.len() {
+        let tok = toks[i].as_str();
+        if matches!(
+            tok,
+            "--json" | "--verbose" | "-v" | "--quiet" | "-q" | "--no-color" | "--help" | "-h"
+        ) || tok.starts_with("--format=")
+            || tok.starts_with("--url=")
+            || tok.starts_with("--api-base=")
+            || tok.starts_with("--api-key=")
+            || tok.starts_with("--token=")
+            || tok.starts_with("--timeout=")
+        {
+            i += 1;
+            continue;
+        }
+        if matches!(
+            tok,
+            "--format" | "-f" | "--url" | "--api-base" | "--api-key" | "--token" | "--timeout"
+        ) {
+            i += 2;
+            continue;
+        }
+        break;
+    }
+    toks.get(i).map(String::as_str) == Some("extension")
+        && toks.get(i + 1).map(String::as_str) == Some("invoke")
 }
 
 fn parse_extension_invoke_argv(argv: &[String]) -> Option<(String, String, serde_json::Value)> {

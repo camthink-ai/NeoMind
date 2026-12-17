@@ -527,6 +527,34 @@ pub(super) fn run_tool_commit<'a>(
                                     .large_data_cache
                                     .store_source_image_ref(img_ref);
                             }
+                            if let Ok(output) = &execution.result
+                                && output.success
+                                && !output.data.get("_reused").is_some_and(|v| {
+                                    !v.is_null() && *v != serde_json::Value::Bool(false)
+                                })
+                                && output
+                                    .data
+                                    .get("reused_summary")
+                                    .and_then(|v| v.as_bool())
+                                    != Some(true)
+                                && let Some(img_key) =
+                                    super::loop_guards::canonical_vision_image_set(&exec_arguments)
+                            {
+                                let excerpt: String = output
+                                    .data
+                                    .get("analysis")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.trim().chars().take(360).collect())
+                                    .unwrap_or_default();
+                                let entry = rt
+                                    .vision_image_set_counts
+                                    .entry(img_key)
+                                    .or_insert_with(|| (0, String::new()));
+                                entry.0 += 1;
+                                if !excerpt.is_empty() {
+                                    entry.1 = excerpt;
+                                }
+                            }
                         } else if real_name == "shell"
                             && let Ok(output) = &execution.result {
                                 let cmd = exec_arguments
