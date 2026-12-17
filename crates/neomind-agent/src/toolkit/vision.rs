@@ -161,6 +161,10 @@ fn is_local_companion(id: &str) -> bool {
     id.starts_with(LOCAL_COMPANION_PREFIX)
 }
 
+fn is_single_slot_vlm_candidate(id: &str, backend_id: &str) -> bool {
+    is_local_companion(id) || matches!(backend_id, "llamacpp" | "ollama")
+}
+
 /// True when `inst` has verified multimodal support (via runtime `/props`,
 /// model capability registry, or explicit user override) rather than a fuzzy
 /// name heuristic that might falsely mark a text-only model as multimodal.
@@ -182,6 +186,9 @@ pub struct VisionTool {
     /// `resolve_vlm_candidates` skip known-bad backends instead of re-trying
     /// them every call — each 429 also pays a multi-second backoff.
     health: Arc<RwLock<VlmHealthTable>>,
+    /// Per-backend 1-permit queue for single-slot local VLM instances so parallel
+    /// `vision` tool calls serialize cleanly instead of timing out in queue.
+    backend_semaphores: Arc<RwLock<HashMap<String, Arc<tokio::sync::Semaphore>>>>,
 }
 
 impl VisionTool {
@@ -219,7 +226,23 @@ impl VisionTool {
             config,
             http_client,
             health: Arc::new(RwLock::new(VlmHealthTable::default())),
+            backend_semaphores: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    async fn backend_semaphore(&self, id: &str) -> Arc<tokio::sync::Semaphore> {
+        {
+            let guard = self.backend_semaphores.read().await;
+            if let Some(sem) = guard.get(id) {
+                return Arc::clone(sem);
+            }
+        }
+        let mut guard = self.backend_semaphores.write().await;
+        Arc::clone(
+            guard
+                .entry(id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1))),
+        )
     }
 
     /// Resolve VLM candidate runtimes for image analysis, in priority order.
@@ -428,26 +451,43 @@ impl VisionTool {
         prompt: &str,
         model: Option<&str>,
     ) -> Result<String> {
+        let indexed: Vec<(usize, String, String, Option<String>)> = images
+            .iter()
+            .enumerate()
+            .map(|(idx, (data, mime, label))| (idx + 1, data.clone(), mime.clone(), label.clone()))
+            .collect();
+        self.analyze_images_with_indices(&indexed, prompt, model)
+            .await
+    }
+
+    /// Run VLM analysis on resolved images while preserving caller-supplied
+    /// 1-based original image indices across partial batch failures.
+    async fn analyze_images_with_indices(
+        &self,
+        images: &[(usize, String, String, Option<String>)],
+        prompt: &str,
+        model: Option<&str>,
+    ) -> Result<String> {
         let candidates = self.resolve_vlm_candidates(model).await?;
         let mut errors: Vec<String> = Vec::new();
         let is_single_plain =
-            images.len() == 1 && images[0].2.as_deref().is_none_or(|s| s.trim().is_empty());
+            images.len() == 1 && images[0].3.as_deref().is_none_or(|s| s.trim().is_empty());
 
         let parts = if is_single_plain {
-            let (data, mime, _) = &images[0];
+            let (_, data, mime, _) = &images[0];
             vec![
                 ContentPart::text(prompt),
                 ContentPart::image_base64(data, mime),
             ]
         } else {
             let mut manifest = format!("Images provided in order ({} total):\n", images.len());
-            for (idx, (_, _, label)) in images.iter().enumerate() {
+            for (orig_idx, _, _, label) in images {
                 let tag = label
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("unlabeled");
-                manifest.push_str(&format!("- [Image {}] {}\n", idx + 1, tag));
+                manifest.push_str(&format!("- [Image {}] {}\n", orig_idx, tag));
             }
             manifest.push_str(
                 "\nCompare the images together using their labels/numbers to identify cross-camera relationships, temporal changes, and a concrete conclusion.\n\n",
@@ -456,7 +496,7 @@ impl VisionTool {
 
             let mut out = Vec::with_capacity(1 + images.len() * 2);
             out.push(ContentPart::text(manifest));
-            for (idx, (data, mime, label)) in images.iter().enumerate() {
+            for (orig_idx, data, mime, label) in images {
                 let label_suffix = label
                     .as_deref()
                     .map(str::trim)
@@ -465,8 +505,7 @@ impl VisionTool {
                     .unwrap_or_default();
                 out.push(ContentPart::text(format!(
                     "[Image {}]{}",
-                    idx + 1,
-                    label_suffix
+                    orig_idx, label_suffix
                 )));
                 out.push(ContentPart::image_base64(data, mime));
             }
@@ -492,6 +531,38 @@ impl VisionTool {
                 break;
             }
             let remaining_candidates = (candidate_count - idx) as u32;
+            let pre_queue_budget = if remaining_candidates > 1 {
+                (remaining / remaining_candidates)
+                    .max(std::time::Duration::from_secs(30))
+                    .min(remaining)
+            } else {
+                remaining
+            };
+            let _slot_permit = if is_single_slot_vlm_candidate(id, runtime.backend_id().as_str()) {
+                let sem = self.backend_semaphore(id).await;
+                let wait_budget = if remaining_candidates > 1 {
+                    pre_queue_budget
+                } else {
+                    remaining
+                };
+                match tokio::time::timeout(wait_budget, sem.acquire_owned()).await {
+                    Ok(Ok(permit)) => Some(permit),
+                    Ok(Err(_)) | Err(_) => {
+                        errors.push(format!(
+                            "{id}: skipped (queued behind concurrent VLM calls for {}s)",
+                            wait_budget.as_secs()
+                        ));
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            let remaining = overall_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                errors.push(format!("{id}: skipped (total vision budget exhausted)"));
+                break;
+            }
             let candidate_budget = if remaining_candidates > 1 {
                 (remaining / remaining_candidates)
                     .max(std::time::Duration::from_secs(30))
@@ -507,7 +578,9 @@ impl VisionTool {
             .await
             {
                 Err(_) => {
-                    self.health.write().await.record_failure(id, "timeout");
+                    if candidate_budget >= std::time::Duration::from_secs(15) {
+                        self.health.write().await.record_failure(id, "timeout");
+                    }
                     tracing::warn!(
                         backend_id = %id,
                         timeout_secs = candidate_budget.as_secs(),
@@ -756,34 +829,42 @@ impl Tool for VisionTool {
             self.config.max_image_dim.min(MULTI_IMAGE_MAX_DIM)
         };
         let resolved_futs = items.iter().enumerate().map(|(idx, (img_ref, label))| {
+            let img_ref = img_ref.clone();
             let label = label.clone();
             let err_tag = label
                 .as_deref()
                 .map(|l| format!(" ({l})"))
                 .unwrap_or_default();
             async move {
-                self.resolve_image_with_max_dim(img_ref, multi_dim)
-                    .await
-                    .map(|(data, mime, dims, _)| (data, mime, dims, label))
-                    .map_err(|e| {
-                        ToolError::Execution(format!("Image #{}{} failed: {}", idx + 1, err_tag, e))
-                    })
+                match self.resolve_image_with_max_dim(&img_ref, multi_dim).await {
+                    Ok((data, mime, dims, _)) => Ok((idx + 1, data, mime, dims, label)),
+                    Err(e) => Err((
+                        idx + 1,
+                        img_ref,
+                        label,
+                        format!("Image #{}{} failed: {}", idx + 1, err_tag, e),
+                    )),
+                }
             }
         });
-        let resolved = futures::future::try_join_all(resolved_futs).await?;
+        let outcomes = futures::future::join_all(resolved_futs).await;
+        let (resolved, failed_images) = partition_multi_image_outcomes(outcomes)?;
 
-        let analyze_inputs: Vec<(String, String, Option<String>)> = resolved
+        let analyze_inputs: Vec<(usize, String, String, Option<String>)> = resolved
             .iter()
-            .map(|(data, mime, _, label)| (data.clone(), mime.clone(), label.clone()))
+            .map(|(orig_idx, data, mime, _, label)| {
+                (*orig_idx, data.clone(), mime.clone(), label.clone())
+            })
             .collect();
-        let analysis = self.analyze_images(&analyze_inputs, prompt, model).await?;
+        let analysis = self
+            .analyze_images_with_indices(&analyze_inputs, prompt, model)
+            .await?;
 
         let images_meta: Vec<Value> = resolved
             .iter()
-            .enumerate()
-            .map(|(idx, (_, mime, dims, label))| {
+            .map(|(orig_idx, _, mime, dims, label)| {
                 let mut meta = serde_json::json!({
-                    "index": idx + 1,
+                    "index": orig_idx,
                     "image_type": mime,
                 });
                 if let Some(l) = label {
@@ -802,6 +883,10 @@ impl Tool for VisionTool {
             "image_count": images_meta.len(),
             "images": Value::Array(images_meta),
         });
+        if !failed_images.is_empty() {
+            payload["partial"] = serde_json::json!(true);
+            payload["failed_images"] = Value::Array(failed_images);
+        }
         if locate.is_some() {
             payload["note"] = serde_json::json!(
                 "Bounding-box localization (`locate`) applies to single-image calls; pass one image at a time to locate pixel boxes."
@@ -809,6 +894,38 @@ impl Tool for VisionTool {
         }
         Ok(ToolOutput::success(payload))
     }
+}
+
+type MultiImageSuccess = (usize, String, String, Option<(u32, u32)>, Option<String>);
+type MultiImageFailure = (usize, String, Option<String>, String);
+
+fn partition_multi_image_outcomes(
+    outcomes: Vec<std::result::Result<MultiImageSuccess, MultiImageFailure>>,
+) -> Result<(Vec<MultiImageSuccess>, Vec<Value>)> {
+    let mut resolved = Vec::new();
+    let mut failed_images = Vec::new();
+    let mut err_msgs = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            Ok(ok) => resolved.push(ok),
+            Err((index, image, label, msg)) => {
+                err_msgs.push(msg.clone());
+                let mut entry = serde_json::json!({
+                    "index": index,
+                    "image": image,
+                    "error": msg,
+                });
+                if let Some(l) = label {
+                    entry["label"] = serde_json::json!(l);
+                }
+                failed_images.push(entry);
+            }
+        }
+    }
+    if resolved.is_empty() {
+        return Err(ToolError::Execution(err_msgs.join("; ")));
+    }
+    Ok((resolved, failed_images))
 }
 
 // ---------------------------------------------------------------------------
@@ -2649,5 +2766,58 @@ mod candidate_tests {
         assert!(out.contains("1600x1598 pixels"));
         assert!(out.contains("box_1000"));
         assert!(out.contains("overrides any pixel-coordinate format requested above"));
+    }
+
+    #[test]
+    fn partition_multi_image_outcomes_tolerates_partial_failures() {
+        let outcomes = vec![
+            Ok((
+                1,
+                "b64_1".to_string(),
+                "image/jpeg".to_string(),
+                Some((640, 480)),
+                Some("cam1".to_string()),
+            )),
+            Err((
+                2,
+                "/api/images/bad_dir".to_string(),
+                Some("bad".to_string()),
+                "Image #2 (bad) failed: Is a directory".to_string(),
+            )),
+            Ok((
+                3,
+                "b64_3".to_string(),
+                "image/png".to_string(),
+                Some((800, 600)),
+                None,
+            )),
+        ];
+        let (ok, failed) =
+            partition_multi_image_outcomes(outcomes).expect("partial batch succeeds");
+        assert_eq!(ok.len(), 2);
+        assert_eq!(ok[0].0, 1);
+        assert_eq!(ok[1].0, 3);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["index"], 2);
+        assert_eq!(failed[0]["image"], "/api/images/bad_dir");
+
+        let all_err = vec![Err((
+            1,
+            "/api/images/missing".to_string(),
+            None,
+            "Image #1 failed".to_string(),
+        ))];
+        assert!(partition_multi_image_outcomes(all_err).is_err());
+    }
+
+    #[test]
+    fn single_slot_vlm_candidate_checks_backend_id_not_just_instance_id() {
+        assert!(is_single_slot_vlm_candidate(
+            "builtin-lfm25-2.6b",
+            "llamacpp"
+        ));
+        assert!(is_single_slot_vlm_candidate("ollama_1234", "ollama"));
+        assert!(is_single_slot_vlm_candidate("builtin-vlm-minicpm", "rknn3"));
+        assert!(!is_single_slot_vlm_candidate("openai_1234", "openai"));
     }
 }

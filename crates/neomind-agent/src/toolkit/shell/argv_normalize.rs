@@ -114,16 +114,28 @@ pub(crate) fn tokenize_neomind_command(input: &str) -> std::result::Result<Vec<S
                 '\'' if !in_double => in_single = !in_single,
                 '"' if !in_single && prev != '\\' => in_double = !in_double,
                 '|' | '`' if !in_single && !in_double => {
-                    return Err("shell construct outside quotes".to_string())
+                    return Err(
+                        "shell construct outside quotes (pipe or backtick — run ONE bare command without `|`, backticks, or shell chains)"
+                            .to_string(),
+                    )
                 }
-                '<' | '>' if !in_single && !in_double => {
+                '<' if !in_single && !in_double => {
                     return Err(
                         "shell construct outside quotes (do not pass literal angle-bracket placeholders like `<ID>` — substitute the real ID, or quote if literal)"
                             .to_string(),
                     )
                 }
+                '>' if !in_single && !in_double => {
+                    return Err(
+                        "shell construct outside quotes (redirection `>` / `2>&1` / `2>/dev/null` is not allowed here — run ONE bare command without redirections)"
+                            .to_string(),
+                    )
+                }
                 '$' if !in_single && !in_double && prev != '\\' => {
-                    return Err("shell construct outside quotes".to_string())
+                    return Err(
+                        "shell construct outside quotes (shell variable or substitution `$...` is not allowed here — pass literal values inside shell `params`)"
+                            .to_string(),
+                    )
                 }
                 _ => {}
             }

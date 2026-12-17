@@ -356,6 +356,7 @@ pub mod tasks;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use subprocess::strip_truncation_pipeline_base;
 pub use tasks::{
     AdoptOutcome, BackgroundTaskEvent, BackgroundTaskSnapshot, CommandTaskLookup,
     CompletedTaskNotification, SessionTaskManager,
@@ -388,11 +389,10 @@ pub use argv_normalize::{
     unwrap_nested_shell_json_args,
 };
 #[cfg(test)]
-pub(crate) use classify::is_proven_readonly_host_shell;
+pub(crate) use classify::{classify_shell_capability, is_proven_readonly_host_shell};
 pub(crate) use classify::{
-    classify_shell_capability, classify_shell_capability_with_args,
-    is_local_script_invocation_args, is_proven_readonly_host_shell_args,
-    not_in_process_uses_parsed_argv,
+    classify_shell_capability_with_args, is_local_script_invocation_args,
+    is_proven_readonly_host_shell_args, not_in_process_uses_parsed_argv,
 };
 pub(crate) use extension_bind::extension_invoke_params_retry_tip;
 pub use extension_bind::{
@@ -422,7 +422,7 @@ impl Tool for ShellTool {
         // (easy-to-miss list, GUI guard) stays out — discoverable via
         // `neomind <domain> <action> --help` or the skill tool.
         #[cfg(target_os = "macos")]
-        static SLIM: &str = r#"PRIMARY tool: `neomind` CLI (JSON default; omit `--json`) + host shell (macOS/zsh: ifconfig/netstat/scutil/lsof, not ip/ss/free/systemctl).
+        static SLIM: &str = r#"PRIMARY tool: `neomind` CLI (JSON default; omit `--json`) + host shell (macOS/zsh: ifconfig/netstat/vm_stat/lsof, not ip/ss/free/systemctl).
 
 Quick reference (`neomind <domain> --help` or `skill`):
 - Read: `<domain> get <ID>` | `list` (positional ID, never `--id`).

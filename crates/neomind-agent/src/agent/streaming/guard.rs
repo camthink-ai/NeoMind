@@ -343,8 +343,33 @@ pub(crate) fn forced_summary_prompt() -> &'static str {
      do not invent protocols, brands, device types, commands, or a successful search. \
      Describe capability limits only if established by the available tools. \
      Ask one concise question if a user-provided detail would unblock the task. \
-     Do NOT output tool calls or promise that background work will continue. \
+     Do NOT output tool calls, and do NOT write future-tense promises or retry claims \
+     (e.g. 'I will try...', 'Let me check...', '我将尝试...') — execution is ending NOW. \
      Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
+}
+
+pub(crate) fn forced_summary_prompt_for_state(has_errors_or_halted: bool) -> String {
+    if !has_errors_or_halted {
+        return forced_summary_prompt().to_string();
+    }
+    format!(
+        "{}\n\nCRITICAL HONESTY RULE: Execution stopped with tool errors or incomplete progress. \
+         NEVER fabricate, guess, or report outputs from failed tool calls as if they succeeded — \
+         explicitly report what succeeded, what failed or remains unverified, and suggest concrete next steps.",
+        forced_summary_prompt()
+    )
+}
+
+#[cfg(test)]
+mod forced_summary_tests {
+    use super::*;
+
+    #[test]
+    fn forced_summary_prompt_forbids_promises_and_fabrication() {
+        let p = forced_summary_prompt_for_state(true);
+        assert!(p.contains("future-tense promises"));
+        assert!(p.contains("NEVER fabricate"));
+    }
 }
 
 #[cfg(test)]

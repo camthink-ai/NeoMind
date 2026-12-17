@@ -489,12 +489,112 @@ pub(super) enum StderrRedirect {
 /// real shell.
 ///
 /// Returns `(base_command, stderr_redirect, stages)`.
+fn split_outside_quotes_first_pipe(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = s[i..].chars().next()?;
+        let len = ch.len_utf8();
+        if !in_single && ch == '\\' {
+            i += len;
+            if i < bytes.len() {
+                let next_len = s[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                i += next_len;
+            }
+            continue;
+        }
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '|' if !in_single && !in_double => {
+                // Reject `||` logical-OR chain from being misparsed as a pipe stage.
+                if s[i + len..].starts_with('|') {
+                    return None;
+                }
+                return Some((&s[..i], &s[i + len..]));
+            }
+            _ => {}
+        }
+        i += len;
+    }
+    None
+}
+
+fn split_outside_quotes_all_pipes(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = s.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = s[i..].chars().next().unwrap();
+        let len = ch.len_utf8();
+        if !in_single && ch == '\\' {
+            i += len;
+            if i < bytes.len() {
+                let next_len = s[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                i += next_len;
+            }
+            continue;
+        }
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '|' if !in_single && !in_double => {
+                out.push(&s[start..i]);
+                start = i + len;
+            }
+            _ => {}
+        }
+        i += len;
+    }
+    out.push(&s[start..]);
+    out
+}
+
+pub(crate) fn strip_truncation_pipeline_base(trimmed: &str) -> Option<String> {
+    split_truncation_pipeline(trimmed).map(|(base, _, _)| base)
+}
+
 pub(super) fn split_truncation_pipeline(
     trimmed: &str,
 ) -> Option<(String, StderrRedirect, TruncationStages)> {
-    let (base_raw, pipe_part) = match trimmed.split_once('|') {
+    // Only split on `|` outside single/double quotes so quoted `|` / `||` in
+    // transform JS, agent prompts, or search queries never fall back to `/bin/sh -c`
+    // and lose structured `params`.
+    let (base_raw, pipe_part) = match split_outside_quotes_first_pipe(trimmed) {
         Some((b, p)) => (b.trim(), Some(p)),
-        None => (trimmed, None),
+        None => {
+            // If there is an unquoted `||`, do not treat as a single truncation pipeline.
+            let mut in_single = false;
+            let mut in_double = false;
+            let bytes = trimmed.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let ch = trimmed[i..].chars().next()?;
+                let len = ch.len_utf8();
+                if !in_single && ch == '\\' {
+                    i += len
+                        + trimmed[i + len..]
+                            .chars()
+                            .next()
+                            .map(char::len_utf8)
+                            .unwrap_or(0);
+                    continue;
+                }
+                match ch {
+                    '\'' if !in_double => in_single = !in_single,
+                    '"' if !in_single => in_double = !in_double,
+                    '|' if !in_single && !in_double => return None,
+                    _ => {}
+                }
+                i += len;
+            }
+            (trimmed, None)
+        }
     };
     let (base, stderr_redirect) = if let Some(b) = base_raw.strip_suffix("2>&1") {
         (b.trim(), StderrRedirect::MergeIntoStdout)
@@ -508,7 +608,7 @@ pub(super) fn split_truncation_pipeline(
     }
     let mut stages: Vec<(TruncationOp, usize)> = Vec::new();
     if let Some(pipes) = pipe_part {
-        for stage in pipes.split('|') {
+        for stage in split_outside_quotes_all_pipes(pipes) {
             let toks: Vec<&str> = stage.split_whitespace().collect();
             let parsed = match toks.as_slice() {
                 ["cat"] => None,

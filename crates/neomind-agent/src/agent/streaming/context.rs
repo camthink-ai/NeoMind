@@ -847,20 +847,30 @@ fn mask_superseded_file_reads_from(
     masked
 }
 
+/// Scale the prior-turn bulky observation threshold to the opened context
+/// budget: keeps small edge windows (<=16K) at 6 KB while letting 64K/128K
+/// sessions retain moderate CLI outputs (~18 KB `device list`) across turns
+/// instead of triggering 18-call `$cached` read-back thrashing.
+fn prior_bulky_min_bytes_for_budget(history_budget: usize) -> usize {
+    (history_budget.saturating_mul(4) / 10).clamp(OBS_MASK_PRIOR_BULKY_MIN_BYTES, 48_000)
+}
+
 /// Deterministically fold noisy tool observations (`--help`, failed tool calls,
-/// stale skill guides, and bulky >=6KB outputs) from completed prior user turns
+/// stale skill guides, and bulky outputs) from completed prior user turns
 /// before `prior_end_idx` in the cloned LLM request window (never mutating persisted
 /// `state.memory`). Preserves the immediately preceding user turn's `skill` guides
 /// so follow-up turns (e.g. `"继续"`) keep active CLI/workflow syntax without re-loading.
-pub(crate) fn fold_prior_turn_tool_observations(
+pub(crate) fn fold_prior_turn_tool_observations_with_budget(
     messages: &mut [AgentMessage],
     unsummarized_start: usize,
     prior_end_idx: usize,
+    history_budget: usize,
     cache: &mut LargeDataCache,
 ) -> usize {
     let end = prior_end_idx.min(messages.len());
     let start = unsummarized_start.min(end);
     let skill_floor = protected_skill_floor(messages, start, end, 1);
+    let bulky_min_bytes = prior_bulky_min_bytes_for_budget(history_budget);
     let mut folded = 0usize;
     for idx in start..end {
         if messages[idx].role != "tool"
@@ -874,10 +884,8 @@ pub(crate) fn fold_prior_turn_tool_observations(
         let is_skill = messages[idx].tool_call_name.as_deref() == Some("skill");
         let min_bytes = if is_help || is_failed || is_skill {
             OBS_MASK_PRIOR_NOISE_MIN_BYTES
-        } else if body.len() >= OBS_MASK_PRIOR_BULKY_MIN_BYTES
-            && !is_file_read_cached_window(&messages[idx])
-        {
-            OBS_MASK_PRIOR_BULKY_MIN_BYTES
+        } else if body.len() >= bulky_min_bytes && !is_file_read_cached_window(&messages[idx]) {
+            bulky_min_bytes
         } else {
             continue;
         };
@@ -1151,10 +1159,11 @@ pub(crate) fn apply_turn_observation_masking_with_opts(
     let mut prior_folded = stale_reads;
     if let Some(prior_end_mem) = fold_prior_before_mem_idx {
         let local_prior_end = prior_end_mem.saturating_sub(drained).min(messages.len());
-        prior_folded += fold_prior_turn_tool_observations(
+        prior_folded += fold_prior_turn_tool_observations_with_budget(
             messages,
             unsummarized_start,
             local_prior_end,
+            history_budget,
             &mut state.large_data_cache,
         );
     }
@@ -4106,6 +4115,53 @@ mod tests {
     }
 
     #[test]
+    fn prior_turn_bulky_threshold_scales_with_budget_and_keeps_noise_folding() {
+        assert_eq!(prior_bulky_min_bytes_for_budget(10_000), 6_000);
+        assert_eq!(prior_bulky_min_bytes_for_budget(100_000), 40_000);
+        assert_eq!(prior_bulky_min_bytes_for_budget(200_000), 48_000);
+
+        let device_list_18kb = "device_row ".repeat(1_700); // ~18.7 KB
+        let failed_msg = format!("Tool execution failed: {}", "x".repeat(400));
+        let build_msgs = || {
+            vec![
+                AgentMessage::user("devices?"),
+                AgentMessage::assistant("ok"),
+                AgentMessage::tool_result("shell", &device_list_18kb),
+                AgentMessage::assistant("err"),
+                AgentMessage::tool_result("shell", &failed_msg),
+                AgentMessage::user("check again"),
+            ]
+        };
+
+        // Large 128K window keeps 18.7 KB device list verbatim while still folding errors.
+        let mut big_msgs = build_msgs();
+        let mut cache_big = LargeDataCache::new();
+        let folded_big = fold_prior_turn_tool_observations_with_budget(
+            &mut big_msgs,
+            0,
+            5,
+            100_000,
+            &mut cache_big,
+        );
+        assert_eq!(folded_big, 1);
+        assert_eq!(big_msgs[2].content.as_ref(), device_list_18kb);
+        assert!(big_msgs[4].content.starts_with("[masked observation:"));
+
+        // Small 16K window still folds 18.7 KB outputs.
+        let mut small_msgs = build_msgs();
+        let mut cache_small = LargeDataCache::new();
+        let folded_small = fold_prior_turn_tool_observations_with_budget(
+            &mut small_msgs,
+            0,
+            5,
+            10_000,
+            &mut cache_small,
+        );
+        assert_eq!(folded_small, 2);
+        assert!(small_msgs[2].content.starts_with("[masked observation:"));
+    }
+
+    #[test]
     fn progressive_masking_stops_at_low_watermark_and_keeps_newer_outputs() {
         let mut cache = LargeDataCache::new();
         let big = "METRIC_DUMP ".repeat(900); // ~2.7K tokens each
@@ -4585,7 +4641,7 @@ mod tests {
         let mut state = AgentInternalState::new("superseded-file-ops".into());
         let old_code = "print('old')\n".repeat(120); // > 1000B
         let new_code = "print('new')\n".repeat(120);
-        let bulky_list = "{\"devices\":[\"cam-1\",\"cam-2\"]}\n".repeat(220); // > 6000B
+        let bulky_list = "{\"devices\":[\"cam-1\",\"cam-2\"]}\n".repeat(1400); // > 40KB for 100K budget
 
         let mut write1 = AgentMessage::assistant("writing v1");
         write1.tool_calls = Some(vec![crate::agent::types::ToolCall {
@@ -4664,7 +4720,7 @@ mod tests {
         );
         assert!(
             window[2].content.starts_with(MASKED_OBSERVATION_PREFIX),
-            "prior-turn >=6KB shell output must fold even on 100K window: {}",
+            "prior-turn >40KB shell output must fold on 100K window: {}",
             window[2].content
         );
         assert!(

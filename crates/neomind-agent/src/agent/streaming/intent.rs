@@ -1050,20 +1050,59 @@ pub(crate) fn failure_circuit_fingerprint(
     let real = crate::tools::resolve_tool_name(tool_name);
     if real.as_str() == "shell"
         && let Some(cmd) = canonical.get("command").and_then(|v| v.as_str())
-        && let Some(stripped) = strip_churn_flags_for_failure_circuit(cmd)
     {
-        let mut adjusted = canonical.clone();
-        if let Some(obj) = adjusted.as_object_mut() {
-            obj.insert("command".into(), serde_json::Value::String(stripped));
+        let trimmed = cmd.trim();
+        let base_cmd = if crate::agent::task_continuity::shell_cmd_is_extension_invoke(trimmed) {
+            trimmed.to_string()
+        } else {
+            crate::toolkit::shell::strip_truncation_pipeline_base(trimmed)
+                .unwrap_or_else(|| trimmed.to_string())
+        };
+        let is_neomind_prefixed = base_cmd
+            .split_whitespace()
+            .next()
+            .is_some_and(|w| w.eq_ignore_ascii_case("neomind"));
+        if is_neomind_prefixed
+            && crate::toolkit::shell::tokenize_neomind_command(&base_cmd).is_err()
+        {
+            let mut words = base_cmd.split_whitespace();
+            let _ = words.next();
+            let sanitize = |raw: Option<&str>, fallback: &str| -> String {
+                let s: String = raw
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if s.is_empty() {
+                    fallback.to_string()
+                } else {
+                    s
+                }
+            };
+            let domain = sanitize(words.next(), "cli");
+            let action = sanitize(words.next(), "cmd");
+            return format!("shell:family:{domain}_{action}_tokenize_err");
         }
-        return canonical_tool_call_fingerprint_from_canonical(real.as_str(), &adjusted);
+        if let Some((stripped, strip_structured_params)) =
+            strip_churn_flags_for_failure_circuit(&base_cmd)
+        {
+            let mut adjusted = canonical.clone();
+            if let Some(obj) = adjusted.as_object_mut() {
+                obj.insert("command".into(), serde_json::Value::String(stripped));
+                if strip_structured_params {
+                    obj.remove("params");
+                }
+            }
+            return canonical_tool_call_fingerprint_from_canonical(real.as_str(), &adjusted);
+        }
     }
     canonical_tool_call_fingerprint_from_canonical(real.as_str(), &canonical)
 }
 
 /// Drop high-churn payload flags from known wedge families. Returns `None`
 /// when the command is not in those families (caller keeps the original fp).
-fn strip_churn_flags_for_failure_circuit(cmd: &str) -> Option<String> {
+fn strip_churn_flags_for_failure_circuit(cmd: &str) -> Option<(String, bool)> {
     let Ok(argv) = crate::toolkit::shell::tokenize_neomind_command(cmd.trim()) else {
         return None;
     };
@@ -1071,6 +1110,7 @@ fn strip_churn_flags_for_failure_circuit(cmd: &str) -> Option<String> {
     let flags: &[&str] = match (domain, action) {
         ("transform", "create" | "update") => &["--code", "-c"],
         ("dashboard", "create" | "update" | "add-components") => &["--components"],
+        ("extension", "invoke") => &["--params", "-p", "--params-file"],
         _ => return None,
     };
     let mut out = Vec::with_capacity(argv.len());
@@ -1098,7 +1138,8 @@ fn strip_churn_flags_for_failure_circuit(cmd: &str) -> Option<String> {
         i += 1;
     }
     // Stable token serialization (preserve multi-word arg boundaries).
-    Some(serde_json::to_string(&out).unwrap_or_else(|_| out.join(" ")))
+    let serialized = serde_json::to_string(&out).unwrap_or_else(|_| out.join(" "));
+    Some((serialized, flags.contains(&"--params")))
 }
 
 /// Back-compat alias used by unit tests.
@@ -1106,6 +1147,7 @@ fn strip_churn_flags_for_failure_circuit(cmd: &str) -> Option<String> {
 fn strip_transform_code_flag_for_failure_circuit(cmd: &str) -> Option<String> {
     strip_churn_flags_for_failure_circuit(cmd)
         .filter(|_| cmd.contains("transform create") || cmd.contains("transform update"))
+        .map(|(s, _)| s)
 }
 
 fn canonical_tool_call_fingerprint_from_canonical(
@@ -1159,19 +1201,39 @@ pub(crate) fn mutating_write_fingerprint(
     tool_name: &str,
     arguments: &serde_json::Value,
 ) -> Option<String> {
-    // canonicalize_tool_arguments strips `_new_operation` first, then maps
-    // CLI aliases — so the flag never enters the business fingerprint.
     let canonical =
         crate::agent::task_continuity::canonicalize_tool_arguments(tool_name, arguments);
     let real = crate::tools::resolve_tool_name(tool_name);
     let cap =
         crate::agent::task_continuity::derive_tool_capability_resolved(real.as_str(), &canonical);
+    mutating_write_fingerprint_resolved(real.as_str(), &canonical, &cap)
+}
+
+/// Same as [`mutating_write_fingerprint`] using an already-classified
+/// [`ToolCapability`] (e.g. from `attach_chat_prepared_invoke`) so
+/// `extension invoke` classify/prepare is not repeated.
+pub(crate) fn mutating_write_fingerprint_with_cap(
+    tool_name: &str,
+    arguments: &serde_json::Value,
+    cap: &crate::agent::task_continuity::ToolCapability,
+) -> Option<String> {
+    let canonical =
+        crate::agent::task_continuity::canonicalize_tool_arguments(tool_name, arguments);
+    let real = crate::tools::resolve_tool_name(tool_name);
+    mutating_write_fingerprint_resolved(real.as_str(), &canonical, cap)
+}
+
+fn mutating_write_fingerprint_resolved(
+    real_tool_name: &str,
+    canonical: &serde_json::Value,
+    cap: &crate::agent::task_continuity::ToolCapability,
+) -> Option<String> {
     if cap.read_only {
         return None;
     }
     Some(canonical_tool_call_fingerprint_from_canonical(
-        real.as_str(),
-        &canonical,
+        real_tool_name,
+        canonical,
     ))
 }
 

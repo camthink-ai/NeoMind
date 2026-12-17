@@ -6,6 +6,7 @@ use super::*;
 struct CliCommandIndex {
     top_domains: std::collections::HashSet<String>,
     nested_unique: std::collections::HashMap<String, (String, String)>,
+    nested_shared: std::collections::HashMap<String, Vec<String>>,
     domain_list_str: String,
 }
 
@@ -186,7 +187,9 @@ impl ShellTool {
 
             for d in root.get_subcommands() {
                 let parent = d.get_name();
-                if parent == "help" {
+                if d.is_hide_set()
+                    || !neomind_cli_ops::dispatch::is_in_process_top_level_command(parent)
+                {
                     continue;
                 }
                 top_domains.insert(parent.to_string());
@@ -213,17 +216,26 @@ impl ShellTool {
             }
             top_domain_list.sort();
             let mut nested_unique = std::collections::HashMap::new();
+            let mut nested_shared = std::collections::HashMap::new();
             for (sub_or_alias, owners) in candidates {
                 let mut deduped = owners;
                 deduped.sort();
                 deduped.dedup();
                 if deduped.len() == 1 {
                     nested_unique.insert(sub_or_alias, deduped.into_iter().next().unwrap());
+                } else {
+                    let mut parents: Vec<String> = deduped.into_iter().map(|(p, _)| p).collect();
+                    parents.sort();
+                    parents.dedup();
+                    if !parents.is_empty() {
+                        nested_shared.insert(sub_or_alias, parents);
+                    }
                 }
             }
             CliCommandIndex {
                 top_domains,
                 nested_unique,
+                nested_shared,
                 domain_list_str: top_domain_list.join(", "),
             }
         })
@@ -240,20 +252,23 @@ impl ShellTool {
         }
         let skill_target = match domain {
             "device-onboarding" | "device-management" | "onboarding" => Some(("device", None)),
-            "rule-management" | "rules" => Some(("rule", None)),
-            "dashboard-management" | "dashboards" => Some(("dashboard", None)),
-            "extension-development" | "extension-dev" | "extension-management" | "extensions" => {
+            "rule-management" => Some(("rule", None)),
+            "dashboard-management" => Some(("dashboard", None)),
+            "extension-development" | "extension-dev" | "extension-management" => {
                 Some(("extension", None))
             }
             "connector-management" | "broker" => Some(("connector", None)),
-            "agent-management" | "automation-management" | "agents" => Some(("agent", None)),
-            "transform-management" | "transforms" => Some(("transform", None)),
+            "agent-management" | "automation-management" => Some(("agent", None)),
+            "transform-management" => Some(("transform", None)),
             "widget-management" | "widget-development" | "widget-dev" => Some(("widget", None)),
-            "message-management" | "notification-management" | "notification" | "notify" => {
-                Some(("message", None))
-            }
+            "message-management"
+            | "notification-management"
+            | "notification"
+            | "notify"
+            | "alerts"
+            | "channels" => Some(("message", None)),
             "data-push-management" | "data-push" => Some(("push", None)),
-            "llm-management" | "model" => Some(("llm", None)),
+            "llm-management" | "model" | "models" => Some(("llm", None)),
             "settings-management" => Some(("settings", None)),
             "system-management" => Some(("system", None)),
             "system-info" => Some(("system", Some("info"))),
@@ -264,16 +279,41 @@ impl ShellTool {
                 Some(sub) => format!("neomind {real_domain} {sub} ..."),
                 None => format!("neomind {real_domain} ..."),
             };
+            let label = if matches!(
+                domain,
+                "model" | "models" | "broker" | "notify" | "notification" | "alerts" | "channels"
+            ) {
+                "an alias"
+            } else {
+                "a skill ID"
+            };
             return Some((
                 real_domain.to_string(),
                 forced_sub.map(str::to_string),
-                format!("`{domain}` is a skill ID, not a CLI domain. Run `{cmd_preview}`."),
+                format!("`{domain}` is {label}, not a CLI domain. Run `{cmd_preview}`."),
             ));
         }
 
         let idx = Self::cli_command_index();
         if idx.top_domains.contains(domain) {
             return None;
+        }
+        if let Some(singular) = domain
+            .strip_suffix("es")
+            .filter(|s| idx.top_domains.contains(*s))
+            .or_else(|| {
+                domain
+                    .strip_suffix('s')
+                    .filter(|s| idx.top_domains.contains(*s))
+            })
+        {
+            return Some((
+                singular.to_string(),
+                None,
+                format!(
+                    "`{domain}` is a plural form, not a CLI domain. Run `neomind {singular} ...`."
+                ),
+            ));
         }
         if let Some((parent, sub)) = idx.nested_unique.get(domain) {
             let note = format!(
@@ -808,11 +848,20 @@ impl ShellTool {
                             })
                             .or_else(|| {
                                 if !domain.starts_with('-') {
-                                    Some(format!(
-                                        "Unknown domain `{}`. Valid domains: {}.",
-                                        domain,
-                                        Self::cli_command_index().domain_list_str
-                                    ))
+                                    let idx = Self::cli_command_index();
+                                    if let Some(owners) = idx.nested_shared.get(domain) {
+                                        Some(format!(
+                                            "Missing <domain> before `{domain}` — `{domain}` is a subcommand under: {}. Use `neomind <domain> {domain} ...`. Valid domains: {}.",
+                                            owners.join(", "),
+                                            idx.domain_list_str
+                                        ))
+                                    } else {
+                                        Some(format!(
+                                            "Unknown domain `{}`. Valid domains: {}.",
+                                            domain,
+                                            idx.domain_list_str
+                                        ))
+                                    }
                                 } else {
                                     None
                                 }

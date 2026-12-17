@@ -1694,8 +1694,18 @@ impl SessionTaskManager {
         }
 
         if notify_on_next_user_turn {
-            // Do not clear notify_stop_on_next_user_turn when returning the UI stop snapshot.
-            return Self::collect_action_result(&entry, false);
+            // Do not drain the stdout/stderr incremental cursors when returning
+            // the UI stop snapshot — `drain_completions_for_user_turn` needs
+            // those unread bytes so the LLM learns what the stopped task produced.
+            return TaskActionResult {
+                snapshot: entry.snapshot(),
+                stdout: String::new(),
+                stderr: String::new(),
+                dropped_bytes: 0,
+                matched_pattern: None,
+                matched_prior_output: false,
+                consecutive_empty_waits: 0,
+            };
         }
         Self::collect_action_result(&entry, true)
     }
@@ -3428,6 +3438,62 @@ mod tests {
             snap.output_tail.contains("stderr diagnostic line"),
             "combined snapshot output_tail must retain stderr alongside stdout: {}",
             snap.output_tail
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_from_user_preserves_unread_output_for_next_user_turn() {
+        let mgr = SessionTaskManager::new();
+        let out = Arc::new(Mutex::new(ByteRing::new(STDOUT_RING_BYTES)));
+        let err = Arc::new(Mutex::new(ByteRing::new(STDERR_RING_BYTES)));
+        out.lock()
+            .unwrap()
+            .push(b"scanned 192.168.1.10\nscanned 192.168.1.20\n");
+
+        let entry = Arc::new(TaskEntry {
+            id: "t-user-stop".to_string(),
+            session_id: "s-user-stop".to_string(),
+            command: "python3 scan.py".to_string(),
+            working_dir: None,
+            started_at: Instant::now(),
+            started_at_ms: 1_000,
+            max_ttl: Duration::from_secs(60),
+            stdout: out,
+            stderr: err,
+            state: Mutex::new(TaskState {
+                status: BackgroundTaskStatus::Running,
+                finished_at: None,
+                finished_at_ms: None,
+                elapsed_ms: 0,
+                manually_stopped: false,
+                notify_stop_on_next_user_turn: false,
+                consumed_by_llm: false,
+                unnotified_completion: false,
+                pending_requeue: None,
+                consecutive_empty_waits: 0,
+            }),
+            pid: AtomicU32::new(0),
+            done_notify: Arc::new(Notify::new()),
+            output_notify: Arc::new(Notify::new()),
+            stop_tx: tokio::sync::watch::channel(false).0,
+        });
+        mgr.inner.lock().unwrap().tasks.insert(
+            ("s-user-stop".to_string(), "t-user-stop".to_string()),
+            Arc::clone(&entry),
+        );
+
+        let ui_res = mgr
+            .stop_from_user("s-user-stop", "t-user-stop")
+            .await
+            .expect("stop_from_user");
+        assert!(ui_res.stdout.is_empty());
+
+        let notes = mgr.drain_completions_for_user_turn("s-user-stop");
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0].stdout.contains("192.168.1.10"),
+            "next user turn must receive unread stdout from user-stopped task: {:?}",
+            notes[0]
         );
     }
 }

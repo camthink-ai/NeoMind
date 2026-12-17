@@ -88,23 +88,32 @@ pub(super) fn run_tool_loop_end<'a>(
                         crate::agent::types::agent_messages_to_core(&compacted)
                     };
 
-                    // Detect whether tool results contain errors to tailor the prompt
+                    // Detect whether tool results contain errors or turn halted to tailor the prompt
                     let has_errors = last_round_has_errors;
+                    let is_halted = matches!(
+                        rt.internal_state.read().await.task_state.status,
+                        crate::agent::task_continuity::TaskStatus::Halted { .. }
+                    );
+                    let has_unverified_or_error =
+                        has_errors || rt.has_unrecovered_tool_failure || is_halted;
 
                     let summary_base = if skill_exploration_exhausted {
-                        super::super::guard::guide_exploration_brief()
+                        super::super::guard::guide_exploration_brief().to_string()
                     } else if force_summary {
-                        super::super::guard::forced_summary_prompt()
-                    } else if has_errors {
-                        "Some tool calls above returned errors. If the user's question can \
-                        already be answered from the successful results, answer it now. \
-                        Otherwise explain the failure in plain language and suggest what the \
-                        user can do. Reply in the same language as the user. Do NOT output any tool calls — give a direct text response."
+                        super::super::guard::forced_summary_prompt_for_state(
+                            has_unverified_or_error,
+                        )
+                    } else if has_unverified_or_error {
+                        "Some tool calls above returned errors. Answer using ONLY facts \
+                        supported by successful tool results. NEVER fabricate, guess, or \
+                        report outputs from failed tool calls as if they succeeded — \
+                        explicitly state what failed or remains unverified and suggest what the \
+                        user can do. Reply in the same language as the user. Do NOT output any tool calls — give a direct text response.".to_string()
                     } else {
                         "Based on the tool execution results in the conversation above, \
                         answer the user's question concisely. Reply in the same language as the user. Do NOT output any tool calls. \
                         If information that ONLY the user can provide is missing, ask ONE \
-                        concise clarifying question instead of guessing."
+                        concise clarifying question instead of guessing.".to_string()
                     };
                     let summary_fact_block = if skill_exploration_exhausted {
                         None
@@ -129,7 +138,7 @@ pub(super) fn run_tool_loop_end<'a>(
                         .unwrap_or_default();
                     let mut summary_prompt = match summary_fact_block {
                         Some(block) => format!("{summary_base}\n\n{block}"),
-                        None => summary_base.to_string(),
+                        None => summary_base,
                     };
                     if let Some(bg_note) = super::round_prep::format_running_bg_tasks_note(&running_bg, false) {
                         summary_prompt.push_str(&bg_note);
@@ -145,6 +154,10 @@ pub(super) fn run_tool_loop_end<'a>(
                     let needs_summary_transient_reset = !rt.content_before_tools.is_empty();
                     let mut summary_emitted_transient = false;
                     let mut summary_loop_aborted = false;
+                    let mut summary_interrupted = false;
+                    // Buffer forced/halted summaries so unvalidated future-tense promises
+                    // never stream live to the UI before post-generation validation runs.
+                    let emit_summary_live = !skill_exploration_exhausted && !force_summary;
 
                     match summary_result {
                         Ok(sum_stream) => {
@@ -152,7 +165,7 @@ pub(super) fn run_tool_loop_end<'a>(
                                 Box::pin(sum_stream),
                                 rt.safeguards.max_stream_duration,
                                 rt.safeguards.interrupt_signal.clone(),
-                                !skill_exploration_exhausted,
+                                emit_summary_live,
                                 true,
                                 needs_summary_transient_reset,
                                 "tool-phase summary",
@@ -164,6 +177,7 @@ pub(super) fn run_tool_loop_end<'a>(
                                         final_content = out.raw_content;
                                         summary_emitted_transient = out.emitted_any;
                                         summary_loop_aborted = out.loop_aborted;
+                                        summary_interrupted = out.interrupted;
                                     }
                                 }
                             }
@@ -199,24 +213,79 @@ pub(super) fn run_tool_loop_end<'a>(
                         }
                         yield PhaseItem::Event(AgentEvent::content(final_content.clone()));
                     } else {
-                        let cleaned_raw = remove_tool_calls_from_response(&final_content);
-                        let cleaned_final = if summary_loop_aborted {
-                            neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
-                                &cleaned_raw,
-                            )
-                        } else {
-                            neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
-                                &cleaned_raw,
-                            )
+                        let clean_summary = |raw: &str, aborted: bool| -> String {
+                            let stripped = remove_tool_calls_from_response(raw);
+                            if aborted {
+                                neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
+                                    &stripped,
+                                )
+                            } else {
+                                neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                                    &stripped,
+                                )
+                            }
                         };
-                        if cleaned_final.trim().is_empty()
-                            || crate::agent::tool_parser::contains_pseudo_tool_call_leak(
-                                &cleaned_final,
-                            )
-                        {
-                            final_content = format_tool_results(&deduped_results);
+                        let mut cleaned_final = clean_summary(&final_content, summary_loop_aborted);
+                        let mut needs_retry_or_fallback =
+                            !is_acceptable_forced_summary(&cleaned_final);
+                        if !summary_interrupted && needs_retry_or_fallback && force_summary {
+                            let retry_instruction = format!(
+                                "{summary_prompt}\n\nYour previous draft was rejected because it was empty, leaked tool syntax, or made a future-tense promise ('I will try...'). Output ONLY the direct final facts and failure/block status right now."
+                            );
+                            if let Ok(retry_stream) = rt
+                                .llm_interface
+                                .chat_stream_summary_for_task(
+                                    rt.original_request_for_llm(),
+                                    &retry_instruction,
+                                    &summary_history,
+                                    true,
+                                )
+                                .await
+                            {
+                                let mut stream = stream_filtered_summary(
+                                    Box::pin(retry_stream),
+                                    rt.safeguards.max_stream_duration,
+                                    rt.safeguards.interrupt_signal.clone(),
+                                    false,
+                                    true,
+                                    false,
+                                    "tool-phase summary retry",
+                                );
+                                let mut retry_raw = String::new();
+                                let mut retry_aborted = false;
+                                let mut retry_interrupted = false;
+                                while let Some(item) = futures::StreamExt::next(&mut stream).await {
+                                    if let PhaseItem::Done(out) = item {
+                                        retry_raw = out.raw_content;
+                                        retry_aborted = out.loop_aborted;
+                                        retry_interrupted = out.interrupted;
+                                    }
+                                }
+                                if retry_interrupted {
+                                    summary_interrupted = true;
+                                } else {
+                                    let retry_cleaned = clean_summary(&retry_raw, retry_aborted);
+                                    if is_acceptable_forced_summary(&retry_cleaned) {
+                                        cleaned_final = retry_cleaned;
+                                        summary_loop_aborted = retry_aborted;
+                                        needs_retry_or_fallback = false;
+                                    }
+                                }
+                            }
+                        }
+
+                        if summary_interrupted {
+                            rt.stream_aborted_on_error = true;
+                            final_content = cleaned_final;
+                        } else if needs_retry_or_fallback {
+                            final_content = build_halt_aware_fallback(
+                                &deduped_results,
+                                is_halted || has_unverified_or_error,
+                                rt.session_prefers_chinese,
+                            );
                             tracing::info!(
-                                "Summary call produced empty content, using formatted tool results ({} chars)",
+                                "Summary call rejected or empty (halted={}), using halt-aware fallback ({} chars)",
+                                is_halted,
                                 final_content.len()
                             );
                             if needs_summary_transient_reset || summary_emitted_transient {
@@ -613,4 +682,53 @@ pub(super) fn stream_filtered_summary(
             interrupted,
         });
     })
+}
+
+pub(super) fn is_acceptable_forced_summary(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && !crate::agent::tool_parser::contains_pseudo_tool_call_leak(trimmed)
+        && !crate::agent::is_narration_without_action(trimmed)
+        && !crate::agent::tool_parser::is_degenerate_final_output(trimmed)
+}
+
+fn build_halt_aware_fallback(
+    deduped_results: &[(String, String)],
+    halted_or_error: bool,
+    prefer_chinese: bool,
+) -> String {
+    if !halted_or_error {
+        return format_tool_results(deduped_results);
+    }
+    let header = if prefer_chinese {
+        "任务因工具调用未取得有效进展或连续失败而停止，未能完成最终汇总。"
+    } else {
+        "Execution stopped after repeated unsuccessful tool attempts without reaching a verified result."
+    };
+    if deduped_results.is_empty() {
+        return header.to_string();
+    }
+    let body = format_tool_results(deduped_results);
+    format!("{header}\n\n{body}")
+}
+
+#[cfg(test)]
+mod forced_summary_tests {
+    use super::*;
+
+    #[test]
+    fn forced_summary_rejects_dangling_promise_and_builds_honest_halt_fallback() {
+        assert!(!is_acceptable_forced_summary(
+            "I'll try a different, reliable path to retrieve the device inventory."
+        ));
+        assert!(!is_acceptable_forced_summary(""));
+        assert!(is_acceptable_forced_summary(
+            "The command `neomind list` failed because `list` is not a valid top-level subcommand; use `neomind device list` instead."
+        ));
+
+        let fb_zh = build_halt_aware_fallback(&[], true, true);
+        assert!(fb_zh.contains("停止"), "{fb_zh}");
+        let fb_en = build_halt_aware_fallback(&[], true, false);
+        assert!(fb_en.contains("Execution stopped"), "{fb_en}");
+    }
 }

@@ -3666,6 +3666,7 @@ impl LlmInterface {
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         // Check early before user_message is moved into the messages vec.
         *self.last_finish_reason.lock().await = None;
+        self.last_stream_tool_calls.lock().await.clear();
         let has_user_images = user_message.has_images();
 
         let model_arc = Arc::clone(&self.model);
@@ -3741,26 +3742,16 @@ impl LlmInterface {
 
         // Don't set max_tokens — let the LLM backend use its own default.
         // Backends (Ollama, OpenAI-compatible) have their own num_predict limits.
-
-        let params = neomind_core::llm::backend::GenerationParams {
-            temperature: Some(eff_temp),
-            top_p: Some(eff_top_p),
-            top_k: Some(eff_top_k as u32),
-            max_tokens: None,
-            stop: None,
-            frequency_penalty: None,
-            presence_penalty: None,
-            thinking_enabled,
-            thinking_effort,
-            max_context: Some(max_ctx),
-            // Chat path — no JSON constraint (structured extraction sets this).
-            json_mode: None,
-            cache_prompt: None,
-            reasoning_budget: None,
-        };
-
         let system_msg = Message::system(&system_prompt);
         let turn_context_msg = turn_context.as_deref().map(Message::user);
+        let compact_fallback_system = Self::with_history_summary(
+            "You are NeoMind IoT assistant. Summarize results concisely based on the tool results shown.".to_string(),
+            history,
+        );
+        let minimal_fallback_messages: Vec<Message> = vec![
+            Message::system(&compact_fallback_system),
+            user_message.clone(),
+        ];
 
         // Helper function to check if a message has empty content
         fn is_message_empty(msg: &Message) -> bool {
@@ -3871,6 +3862,7 @@ impl LlmInterface {
             .await;
 
         let replay_reasoning = self.replays_reasoning().await;
+        let calibration_factor = self.prompt_calibration_factor().await;
         let raw_prompt_est = Self::estimate_raw_prompt_tokens_with_tools_and_replay(
             &messages,
             tools_input.as_deref(),
@@ -3878,6 +3870,46 @@ impl LlmInterface {
             replay_reasoning,
         );
         self.note_raw_prompt_estimate(raw_prompt_est).await;
+        let estimated_tokens =
+            crate::agent::token_calibration::apply_calibration(raw_prompt_est, calibration_factor);
+
+        let (thinking_enabled, thinking_effort) = if thinking_enabled == Some(true)
+            && estimated_tokens > long_prompt_thinking_threshold(max_ctx)
+        {
+            tracing::info!(
+                estimated_tokens,
+                "Requesting dynamic thinking disable for large multimodal prompt"
+            );
+            self.effective_thinking_control(Some(false)).await
+        } else {
+            (thinking_enabled, thinking_effort)
+        };
+        let tool_choice_none = matches!(
+            tool_choice,
+            Some(neomind_core::llm::backend::ToolChoice::None)
+        );
+        let round_reasoning_budget = resolve_round_reasoning_budget_with_prompt_mode(
+            include_tools,
+            keep_full_prompt,
+            false,
+            thinking_enabled,
+            tool_choice_none,
+        );
+        let params = neomind_core::llm::backend::GenerationParams {
+            temperature: Some(eff_temp),
+            top_p: Some(eff_top_p),
+            top_k: Some(eff_top_k as u32),
+            max_tokens: None,
+            stop: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            thinking_enabled,
+            thinking_effort,
+            max_context: Some(max_ctx),
+            json_mode: None,
+            cache_prompt: None,
+            reasoning_budget: round_reasoning_budget,
+        };
 
         self.observe_send_boundary(
             &messages,
@@ -3891,7 +3923,7 @@ impl LlmInterface {
         let input = LlmInput {
             messages,
             params,
-            model: Some(model),
+            model: Some(model.clone()),
             stream: true,
             tools: tools_input,
             tool_choice,
@@ -3901,7 +3933,7 @@ impl LlmInterface {
         let llm = self.get_runtime().await?;
 
         let stream = llm
-            .generate_stream(input)
+            .generate_stream_events(input)
             .await
             .map_err(|e| NeoMindError::Llm(e.to_string()))?;
 
@@ -3909,34 +3941,121 @@ impl LlmInterface {
         let permit = self.limiter.acquire().await;
         let fg_guard = ForegroundChatGuard::acquire();
         let wrapped_stream = PermitStream::new(stream, permit);
+        let retry_thinking = self.effective_thinking_control(Some(false)).await;
+        let llm_retry = llm.clone();
+        let limiter_retry = self.limiter.clone();
         let token_tracker = self.last_prompt_tokens.clone();
         let finish_tracker = self.last_finish_reason.clone();
+        let stream_tool_tracker = self.last_stream_tool_calls.clone();
+        let raw_estimate_tracker = self.last_raw_prompt_estimate.clone();
         let iface = self.clone();
+        let initial_history_count = history_before_trim.len();
+        let initial_est_before = estimated_tokens;
 
-        // Convert stream
+        // Convert stream with context-overflow minimal retry
         Ok(Box::pin(async_stream::stream! {
             let _fg_guard = fg_guard; // counts as foreground until the stream ends
             let mut stream = wrapped_stream;
+            let mut retried_overflow = false;
             while let Some(result) = futures::StreamExt::next(&mut stream).await {
                 match result {
-                    Ok((content, is_thinking)) => {
-                        let (clean, saw_len) = extract_finish_length_marker(&content, is_thinking);
-                        if saw_len {
-                            *finish_tracker.lock().await =
-                                Some(neomind_core::llm::backend::FinishReason::Length);
-                        }
-                        let (clean, is_thinking, tokens) = extract_token_marker(&clean, is_thinking);
-                        if let Some(t) = tokens {
-                            // Record invalid (0/MAX) too — End must not look like
-                            // missing usage. ContextUsage UI gates on plausible.
-                            *token_tracker.lock().await = Some(t);
-                            iface.bind_measured_prompt_tokens(t);
-                        }
-                        if !clean.is_empty() {
-                            yield Ok((clean, is_thinking));
+                    Ok(neomind_core::llm::backend::StreamEvent::Text(content)) => {
+                        if !content.is_empty() {
+                            yield Ok((content, false));
                         }
                     }
-                    Err(e) => yield Err(NeoMindError::Llm(e.to_string())),
+                    Ok(neomind_core::llm::backend::StreamEvent::Thinking(thinking)) => {
+                        if !thinking.is_empty() {
+                            yield Ok((thinking, true));
+                        }
+                    }
+                    Ok(neomind_core::llm::backend::StreamEvent::Usage { prompt_tokens, .. }) => {
+                        *token_tracker.lock().await = Some(prompt_tokens);
+                        iface.bind_measured_prompt_tokens(prompt_tokens);
+                    }
+                    Ok(neomind_core::llm::backend::StreamEvent::Finish(reason)) => {
+                        let mut guard = finish_tracker.lock().await;
+                        if guard.is_none() || reason == neomind_core::llm::backend::FinishReason::Length {
+                            *guard = Some(reason);
+                        }
+                    }
+                    Ok(neomind_core::llm::backend::StreamEvent::ToolCall { id, name, arguments }) => {
+                        stream_tool_tracker.lock().await.push(crate::agent::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                            result: None,
+                            round: None,
+                        });
+                    }
+                    Err(neomind_core::llm::backend::LlmError::ContextOverflow { prompt_tokens, max_context }) if !retried_overflow => {
+                        retried_overflow = true;
+                        tracing::warn!(
+                            prompt_tokens,
+                            max_context,
+                            "Multimodal context overflow, retrying without prior history"
+                        );
+                        drop(stream);
+                        stream_tool_tracker.lock().await.clear();
+                        *finish_tracker.lock().await = None;
+                        let retry_kept_history = minimal_fallback_messages.len().saturating_sub(2);
+                        let retry_inner_dropped =
+                            initial_history_count.saturating_sub(retry_kept_history);
+                        iface.commit_truncation_snapshot(TruncationSnapshot {
+                            outer_dropped: 0,
+                            inner_dropped: retry_inner_dropped,
+                            estimated_before: initial_est_before,
+                            measured_prompt_tokens: None,
+                        });
+                        let retry_raw_est = Self::estimate_raw_prompt_tokens_with_tools_and_replay(
+                            &minimal_fallback_messages,
+                            None,
+                            max_ctx,
+                            replay_reasoning,
+                        );
+                        *raw_estimate_tracker.lock().await = Some(retry_raw_est);
+                        let retry_input = LlmInput {
+                            messages: minimal_fallback_messages.clone(),
+                            params: neomind_core::llm::backend::GenerationParams {
+                                temperature: Some(eff_temp),
+                                top_p: Some(eff_top_p),
+                                top_k: Some(eff_top_k as u32),
+                                max_tokens: None,
+                                stop: None,
+                                frequency_penalty: None,
+                                presence_penalty: None,
+                                thinking_enabled: retry_thinking.0,
+                                thinking_effort: retry_thinking.1,
+                                max_context: Some(max_ctx),
+                                json_mode: None,
+                                cache_prompt: None,
+                                reasoning_budget: resolve_round_reasoning_budget(
+                                    false,
+                                    false,
+                                    retry_thinking.0,
+                                ),
+                            },
+                            model: Some(model.clone()),
+                            stream: true,
+                            tools: None,
+                            tool_choice: None,
+                        };
+                        let retry_permit = limiter_retry.acquire().await;
+                        match llm_retry.generate_stream_events(retry_input).await {
+                            Ok(retry_stream) => {
+                                stream = PermitStream::new(retry_stream, retry_permit);
+                                continue;
+                            }
+                            Err(retry_err) => {
+                                yield Err(NeoMindError::Llm(retry_err.to_string()));
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        yield Err(NeoMindError::Llm(e.to_string()));
+                        break;
+                    }
                 }
             }
         }))
@@ -4685,25 +4804,12 @@ pub(crate) fn extract_skill_id_from_result(result_str: &str) -> String {
 }
 
 /// Extract in-band token usage marker from a stream chunk.
-/// Returns (clean_content, is_thinking, extracted_prompt_tokens).
-/// The marker format is `\n__NEOMIND_TOKEN_PROMPT:NN__`.
+/// Extract optional `__NEOMIND_TOKEN_PROMPT:NN__` marker from legacy text streams.
 ///
 /// Preserves meter kinds: `Some(0)` / `Some(u32::MAX)` mean invalid
 /// (reported but unusable); `None` means usage was never reported. Do not
 /// collapse invalid → None — that incorrectly opens truncation auto-compact.
-fn extract_finish_length_marker(content: &str, is_thinking: bool) -> (String, bool) {
-    if is_thinking {
-        return (content.to_string(), false);
-    }
-    const MARKER: &str = "\n__NEOMIND_FINISH:length__";
-    const BARE_MARKER: &str = "__NEOMIND_FINISH:length__";
-    if content.contains(BARE_MARKER) {
-        let stripped = content.replace(MARKER, "").replace(BARE_MARKER, "");
-        return (stripped, true);
-    }
-    (content.to_string(), false)
-}
-
+#[cfg(test)]
 fn extract_token_marker(content: &str, is_thinking: bool) -> (String, bool, Option<u32>) {
     if is_thinking {
         return (content.to_string(), is_thinking, None);

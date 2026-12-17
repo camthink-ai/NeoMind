@@ -923,7 +923,8 @@ impl Tool for MemoryTool {
                     serde_json::json!({
                         "target": target,
                         "content": content,
-                        "chars": content.chars().count()
+                        "chars": content.chars().count(),
+                        "_note": "Historical memory notes may be outdated. Always verify live environment, system, device, or file state with current tools before reporting current status."
                     })
                 } else {
                     match target {
@@ -937,7 +938,8 @@ impl Tool for MemoryTool {
                             let mut obj = serde_json::json!({
                                 "target": target,
                                 "content": content,
-                                "chars": content.chars().count()
+                                "chars": content.chars().count(),
+                                "_note": "Historical memory notes may be outdated. Always verify live environment, system, device, or file state with current tools before reporting current status."
                             });
                             if !custom_files.is_empty() {
                                 obj["available_custom_notes"] = serde_json::json!(
@@ -1028,7 +1030,7 @@ impl Tool for MemoryTool {
                 Ok(ToolOutput::success(result))
             }
             _ => Err(ToolError::InvalidArguments(format!(
-                "Unknown action '{}'. Available actions: add, replace, remove, read, list, create",
+                "Unknown action '{}'. Available actions: add, replace, rewrite, remove, read, list, create",
                 action
             ))),
         }

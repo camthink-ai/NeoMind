@@ -126,21 +126,117 @@ fn is_shell_banner_line(line: &str) -> bool {
             .all(|c| matches!(c, '=' | '-' | '*' | '#' | '_' | ':' | ' ' | '\t'))
 }
 
-fn is_masked_command_not_found(stdout: &str, stderr: &str) -> bool {
-    let mut has_not_found = false;
+fn is_clap_error_header(low: &str) -> bool {
+    low.starts_with("error: unrecognized subcommand")
+        || low.starts_with("error: unexpected argument")
+        || low.starts_with("error: invalid value")
+        || low.starts_with("error: the following required arguments were not provided")
+        || low.starts_with("error: a value is required")
+        || low.starts_with("error: cannot find subcommand")
+}
+
+fn is_python_exception_line(trimmed: &str) -> bool {
+    let Some((head, _)) = trimmed.split_once(':') else {
+        // Bare exception name without message (e.g. `KeyError`, `StopIteration`).
+        let first = trimmed.split_whitespace().next().unwrap_or("");
+        return (first.ends_with("Error") || first.ends_with("Exception"))
+            && first
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+    };
+    let head = head.trim();
+    !head.is_empty()
+        && head
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && (head.ends_with("Error")
+            || head.ends_with("Exception")
+            || head.ends_with("Interrupt")
+            || head == "SystemExit"
+            || head == "StopIteration"
+            || head == "Warning")
+}
+
+fn scan_stream_for_masked_errors(text: &str) -> (bool, bool) {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut has_masked_err = false;
     let mut has_substantive = false;
-    for line in stdout.lines().chain(stderr.lines()) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+    let mut i = 0usize;
+    while i < lines.len() {
+        let raw = lines[i];
+        let trimmed = raw.trim();
+        if is_shell_banner_line(trimmed) {
+            i += 1;
             continue;
         }
         if is_shell_command_not_found_line(trimmed) {
-            has_not_found = true;
-        } else if !is_shell_banner_line(trimmed) {
-            has_substantive = true;
+            has_masked_err = true;
+            i += 1;
+            continue;
         }
+        let low = trimmed.to_ascii_lowercase();
+        if low.starts_with("traceback (most recent call last):") {
+            has_masked_err = true;
+            i += 1;
+            let mut saw_frame = false;
+            while i < lines.len() {
+                let next_raw = lines[i];
+                let next_trim = next_raw.trim();
+                if next_trim.is_empty() {
+                    i += 1;
+                    continue;
+                }
+                let next_low = next_trim.to_ascii_lowercase();
+                if next_raw.starts_with(' ')
+                    || next_raw.starts_with('\t')
+                    || next_low.starts_with("file \"")
+                    || next_trim.chars().all(|c| matches!(c, '^' | '~' | ' '))
+                {
+                    saw_frame = true;
+                    i += 1;
+                    continue;
+                }
+                if saw_frame && is_python_exception_line(next_trim) {
+                    i += 1;
+                }
+                break;
+            }
+            continue;
+        }
+        if is_clap_error_header(&low) {
+            has_masked_err = true;
+            i += 1;
+            while i < lines.len() {
+                let next_raw = lines[i];
+                let next_trim = next_raw.trim();
+                if next_trim.is_empty() {
+                    i += 1;
+                    continue;
+                }
+                let next_low = next_trim.to_ascii_lowercase();
+                if next_low.starts_with("tip:")
+                    || next_low.starts_with("usage:")
+                    || next_low.starts_with("for more information, try")
+                    || next_raw.starts_with(' ')
+                    || next_raw.starts_with('\t')
+                {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        has_substantive = true;
+        i += 1;
     }
-    has_not_found && !has_substantive
+    (has_masked_err, has_substantive)
+}
+
+fn is_masked_command_not_found(stdout: &str, stderr: &str) -> bool {
+    let (err_out, sub_out) = scan_stream_for_masked_errors(stdout);
+    let (err_err, sub_err) = scan_stream_for_masked_errors(stderr);
+    (err_out || err_err) && !(sub_out || sub_err)
 }
 
 fn shell_body_succeeded(body: &Value) -> bool {
@@ -841,5 +937,62 @@ mod tests {
 
         assert_eq!(schema["type"], "object");
         assert!(schema["properties"]["name"]["type"] == "string");
+    }
+
+    #[test]
+    fn shell_body_succeeded_rejects_masked_clap_and_python_pipeline_errors() {
+        let masked_clap = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "error: unrecognized subcommand 'list'\nUsage: neomind [OPTIONS] <COMMAND>\n",
+            "stderr": ""
+        });
+        assert!(!effective_success(
+            "shell",
+            &ToolOutput::success(masked_clap)
+        ));
+
+        let masked_py = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nKeyError: 'missing_key'\n",
+            "stderr": ""
+        });
+        assert!(!effective_success("shell", &ToolOutput::success(masked_py)));
+
+        let masked_clap_tip = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "error: unexpected argument '--bogus' found\n\n  tip: to pass '--bogus' as a value, use '-- --bogus'\n\nUsage: neomind device list [OPTIONS]\n\nFor more information, try '--help'.\n",
+            "stderr": ""
+        });
+        assert!(!effective_success(
+            "shell",
+            &ToolOutput::success(masked_clap_tip)
+        ));
+
+        let usage_metric = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "Usage: 42%\n",
+            "stderr": ""
+        });
+        assert!(effective_success(
+            "shell",
+            &ToolOutput::success(usage_metric)
+        ));
+
+        let usage_help = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "Usage: neomind device <COMMAND>\n",
+            "stderr": ""
+        });
+        assert!(effective_success("shell", &ToolOutput::success(usage_help)));
+
+        let masked_ok_with_data = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "total: 40\nonline: 10\n",
+            "stderr": ""
+        });
+        assert!(effective_success(
+            "shell",
+            &ToolOutput::success(masked_ok_with_data)
+        ));
     }
 }

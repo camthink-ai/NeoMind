@@ -210,12 +210,15 @@ pub(crate) fn command_similarity_key(command: &str) -> String {
             _ => domain,
         }
     } else {
-        tokens
+        let parts: Vec<String> = tokens
             .iter()
             .take(2)
-            .map(|t| t.to_ascii_lowercase())
-            .collect::<Vec<_>>()
-            .join(" ")
+            .map(|t| {
+                t.trim_matches(|c| c == '"' || c == '\'')
+                    .to_ascii_lowercase()
+            })
+            .collect();
+        parts.join(" ")
     }
 }
 
@@ -259,6 +262,7 @@ pub(crate) fn is_window_churn_exempt(key: &str) -> bool {
         key,
         "device write-metric"
             | "device get"
+            | "device latest"
             | "device history"
             | "widget get"
             | "dashboard get"
@@ -811,5 +815,30 @@ mod web_search_tracker_tests {
         tracker.record_outcome(true);
         let msg = tracker.check_and_reserve("delta topic").unwrap_err();
         assert!(msg.contains("after 2 consecutive"));
+    }
+
+    #[test]
+    fn device_latest_is_exempt_from_churn_and_cd_host_cmds_share_key() {
+        assert!(is_window_churn_exempt("device latest"));
+        let cmds: std::collections::VecDeque<String> = [
+            "neomind device latest 200505",
+            "neomind device latest 79A22D",
+            "neomind device latest 200501",
+            "neomind device latest 200503",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert!(similar_command_streak(&cmds).is_none());
+        assert!(windowed_command_churn(&cmds).is_none());
+
+        assert_eq!(
+            command_similarity_key(
+                "cd \"/var/lib/neomind/data/images/200501/image_data\" && mkdir -p /tmp/200501"
+            ),
+            command_similarity_key(
+                "cd /var/lib/neomind/data/images/200501/image_data && rm -rf /tmp/200501"
+            )
+        );
     }
 }

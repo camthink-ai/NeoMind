@@ -5593,17 +5593,53 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
 
 #[test]
 fn attach_shell_prepared_invoke_handles_dot_params_and_identical_payload() {
+    use neomind_core::extension::{
+        CommandEffect, ExtensionCommand, ExtensionCommandSnapshot, MetricDataType,
+        ParameterDefinition, begin_instance_generation, invalidate_instance_capability,
+    };
+
+    let ext_id = "image-analyzer-dot-params-test";
+    invalidate_instance_capability(ext_id);
+    let generation = begin_instance_generation(ext_id);
+    let cmd = ExtensionCommand {
+        name: "analyze_image".into(),
+        display_name: "Analyze Image".into(),
+        description: "Analyze an image".into(),
+        parameters: vec![ParameterDefinition {
+            name: "image".into(),
+            display_name: "Image".into(),
+            description: "Image path or URL".into(),
+            param_type: MetricDataType::String,
+            required: true,
+            default_value: None,
+            min: None,
+            max: None,
+            options: vec![],
+        }],
+        effect: Some(CommandEffect::ReadOnly),
+        replay_safety: None,
+        execution: None,
+        ..Default::default()
+    };
+    ExtensionCommandSnapshot::build(ext_id, "1.0.0", None, vec![cmd], generation)
+        .publish_capabilities()
+        .unwrap();
+
     let mut dot_args = serde_json::json!({
-        "command": "neomind extension invoke image-analyzer analyze_image --params.image=/Users/shenmingming/Desktop/person.png"
+        "command": format!("neomind extension invoke {ext_id} analyze_image --params.image=/Users/shenmingming/Desktop/person.png")
     });
     let _ = attach_shell_prepared_invoke(&mut dot_args);
     assert!(
         dot_args.get(HOST_ATTACH_ERROR_ARG).is_none(),
         "dot-params must normalize cleanly without attach error: {dot_args}"
     );
+    assert!(
+        dot_args.get(HOST_PREPARED_OPERATION_ARG).is_some(),
+        "dot-params must mint prepared ticket: {dot_args}"
+    );
     assert_eq!(
         dot_args["command"],
-        "neomind extension invoke image-analyzer analyze_image"
+        format!("neomind extension invoke {ext_id} analyze_image")
     );
     assert_eq!(
         dot_args["params"],
@@ -5611,7 +5647,7 @@ fn attach_shell_prepared_invoke_handles_dot_params_and_identical_payload() {
     );
 
     let mut dup_args = serde_json::json!({
-        "command": "neomind extension invoke image-analyzer analyze_image --params {\"image\":\"/api/images/d7737f51.png\"}",
+        "command": format!("neomind extension invoke {ext_id} analyze_image --params {{\"image\":\"/api/images/d7737f51.png\"}}"),
         "params": {"image": "/api/images/d7737f51.png"}
     });
     let _ = attach_shell_prepared_invoke(&mut dup_args);
@@ -5619,6 +5655,12 @@ fn attach_shell_prepared_invoke_handles_dot_params_and_identical_payload() {
         dup_args.get(HOST_ATTACH_ERROR_ARG).is_none(),
         "identical params + --params must not emit attach error: {dup_args}"
     );
+    assert!(
+        dup_args.get(HOST_PREPARED_OPERATION_ARG).is_some(),
+        "identical params + --params must mint prepared ticket: {dup_args}"
+    );
+
+    invalidate_instance_capability(ext_id);
 }
 
 #[test]

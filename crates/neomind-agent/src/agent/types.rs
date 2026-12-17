@@ -2135,6 +2135,24 @@ impl LargeDataCache {
         )
     }
 
+    fn unwrap_shell_envelope_payload(raw: &str) -> Option<String> {
+        let outer = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+        let is_shell_envelope = (outer.get("stdout").is_some() || outer.get("stderr").is_some())
+            && (outer.get("exit_code").is_some() || outer.get("command").is_some());
+        if !is_shell_envelope {
+            return None;
+        }
+        let stdout = outer.get("stdout").and_then(|v| v.as_str()).unwrap_or("");
+        if !stdout.trim().is_empty() {
+            return Some(stdout.to_string());
+        }
+        outer
+            .get("stderr")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+    }
+
     fn read_cached_window_with_caps(
         &self,
         reference: &str,
@@ -2152,7 +2170,9 @@ impl LargeDataCache {
                 reference
             )
         })?;
-        let total_chars = entry.data.chars().count();
+        let unwrapped = Self::unwrap_shell_envelope_payload(&entry.data);
+        let source_data: &str = unwrapped.as_deref().unwrap_or(&entry.data);
+        let total_chars = source_data.chars().count();
         if char_offset > total_chars {
             return Err(format!(
                 "char_offset {} is beyond the end of the cached content (total_chars {})",
@@ -2168,7 +2188,7 @@ impl LargeDataCache {
         // (an empty-but-truncated window would loop the model).
         let mut content = String::new();
         let mut used_bytes = 0usize;
-        for ch in entry.data.chars().skip(char_offset).take(requested) {
+        for ch in source_data.chars().skip(char_offset).take(requested) {
             let ch_bytes = ch.len_utf8();
             if !content.is_empty() && used_bytes + ch_bytes > max_bytes {
                 break;
@@ -2296,21 +2316,21 @@ impl LargeDataCache {
             return Err("query must not be empty".to_string());
         }
 
-        let total_chars = entry.data.chars().count();
-        let data_lower = entry.data.to_lowercase();
-        let parsed_json = serde_json::from_str::<serde_json::Value>(&entry.data).ok();
+        // Unwrap shell tool JSON envelopes (`{"command":..., "exit_code":..., "stdout": "..."}`)
+        // so `$cached:op:...` / `$cached:obs_shell#...` search operates on the unescaped
+        // `stdout` (or `stderr`) payload rather than failing on JSON-escaped `\n` lines.
+        let unwrapped_payload = Self::unwrap_shell_envelope_payload(&entry.data);
+        let search_data: &str = unwrapped_payload.as_deref().unwrap_or(&entry.data);
+        let parsed_json = serde_json::from_str::<serde_json::Value>(search_data).ok();
+
+        let total_chars = search_data.chars().count();
+        let data_lower = search_data.to_lowercase();
 
         if let Some(ref json) = parsed_json
             && let Some((_, arr)) = Self::collect_primary_records(json)
         {
             let cap = max_matches.unwrap_or(15).clamp(1, 40);
-            let mut hit_indices = Self::match_json_array_indices(&arr, trimmed, false);
-            if hit_indices.is_empty()
-                && !trimmed.contains('|')
-                && trimmed.split_whitespace().count() > 1
-            {
-                hit_indices = Self::match_json_array_indices(&arr, trimmed, true);
-            }
+            let hit_indices = Self::match_json_array_indices_ranked(&arr, trimmed);
             let total_matches = hit_indices.len();
             let mut matches = Vec::new();
             let mut used_bytes = 0usize;
@@ -2341,24 +2361,18 @@ impl LargeDataCache {
             });
         }
 
-        if entry.data.contains('\n') {
+        if search_data.contains('\n') {
             let cap = max_matches.unwrap_or(20).clamp(1, 50);
             let lines: Vec<(usize, &str)> = {
                 let mut out = Vec::new();
                 let mut char_pos = 0usize;
-                for line in entry.data.lines() {
+                for line in search_data.lines() {
                     out.push((char_pos, line));
                     char_pos += line.chars().count() + 1;
                 }
                 out
             };
-            let mut hit_lines = Self::match_text_lines(&lines, trimmed, false);
-            if hit_lines.is_empty()
-                && !trimmed.contains('|')
-                && trimmed.split_whitespace().count() > 1
-            {
-                hit_lines = Self::match_text_lines(&lines, trimmed, true);
-            }
+            let hit_lines = Self::match_text_lines_ranked(&lines, trimmed);
             let total_matches = hit_lines.len();
             let mut matches = Vec::new();
             let mut used_bytes = 0usize;
@@ -2392,7 +2406,7 @@ impl LargeDataCache {
         // Single-line non-array text: return centered +/-160-char snippet windows.
         let cap = max_matches.unwrap_or(15).clamp(1, 30);
         let terms = Self::parse_search_terms(trimmed);
-        let spans = Self::collect_single_line_match_spans(&entry.data, &data_lower, &terms);
+        let spans = Self::collect_single_line_match_spans(search_data, &data_lower, &terms);
         let total_matches = spans.len();
         let mut matches = Vec::new();
         let mut used_bytes = 0usize;
@@ -3522,65 +3536,181 @@ impl LargeDataCache {
         Self::truncate_chars(&item.to_string(), max_chars)
     }
 
-    fn parse_search_terms(query: &str) -> Vec<String> {
+    pub(crate) fn parse_search_terms(query: &str) -> Vec<String> {
+        let mut terms = Vec::new();
+        for raw in query
+            .split(|c: char| c.is_whitespace() || matches!(c, '|' | ',' | ';' | '，' | '；' | '、'))
+        {
+            let cleaned = raw
+                .trim_matches(|c: char| {
+                    matches!(
+                        c,
+                        ',' | ';' | ':' | '.' | '"' | '\'' | '(' | ')' | '[' | ']' | '`'
+                    )
+                })
+                .to_lowercase();
+            if !cleaned.is_empty() && !terms.contains(&cleaned) {
+                terms.push(cleaned);
+            }
+        }
+        terms
+    }
+
+    fn count_matched_tokens(haystack_lower: &str, tokens: &[String]) -> usize {
+        tokens
+            .iter()
+            .filter(|tok| haystack_lower.contains(tok.as_str()))
+            .count()
+    }
+
+    fn match_json_array_indices_ranked(arr: &[&serde_json::Value], query: &str) -> Vec<usize> {
+        let lowered: Vec<String> = arr
+            .iter()
+            .map(|item| item.to_string().to_lowercase())
+            .collect();
         if query.contains('|') {
-            query
+            let clauses: Vec<String> = query
                 .split('|')
                 .map(|t| t.trim().to_lowercase())
                 .filter(|t| !t.is_empty())
-                .collect()
-        } else {
-            vec![query.trim().to_lowercase()]
+                .collect();
+            return lowered
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, s)| {
+                    clauses
+                        .iter()
+                        .any(|c| s.contains(c.as_str()))
+                        .then_some(idx)
+                })
+                .collect();
         }
-    }
-
-    fn text_matches_query(haystack_lower: &str, query: &str, and_tokens: bool) -> bool {
-        if query.contains('|') {
-            return query
-                .split('|')
-                .map(|t| t.trim().to_lowercase())
-                .filter(|t| !t.is_empty())
-                .any(|term| haystack_lower.contains(&term));
-        }
-        if and_tokens {
-            return query
-                .split_whitespace()
-                .map(|t| t.to_lowercase())
-                .all(|tok| haystack_lower.contains(&tok));
-        }
-        haystack_lower.contains(&query.trim().to_lowercase())
-    }
-
-    fn match_json_array_indices(
-        arr: &[&serde_json::Value],
-        query: &str,
-        and_tokens: bool,
-    ) -> Vec<usize> {
-        arr.iter()
+        let phrase = query.trim().to_lowercase();
+        let exact: Vec<usize> = lowered
+            .iter()
             .enumerate()
-            .filter_map(|(idx, item)| {
-                let s = item.to_string().to_lowercase();
-                Self::text_matches_query(&s, query, and_tokens).then_some(idx)
+            .filter_map(|(idx, s)| s.contains(phrase.as_str()).then_some(idx))
+            .collect();
+        if !exact.is_empty() {
+            return exact;
+        }
+        let tokens = Self::parse_search_terms(query);
+        if tokens.len() <= 1 {
+            if let Some(tok) = tokens.first() {
+                return lowered
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, s)| s.contains(tok.as_str()).then_some(idx))
+                    .collect();
+            }
+            return Vec::new();
+        }
+        let and_hits: Vec<usize> = lowered
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, s)| {
+                tokens
+                    .iter()
+                    .all(|tok| s.contains(tok.as_str()))
+                    .then_some(idx)
             })
-            .collect()
+            .collect();
+        if !and_hits.is_empty() {
+            return and_hits;
+        }
+        let mut scored: Vec<(usize, usize)> = lowered
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, s)| {
+                let count = Self::count_matched_tokens(s, &tokens);
+                (count > 0).then_some((idx, count))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        scored.into_iter().map(|(idx, _)| idx).collect()
     }
 
-    fn match_text_lines<'a>(
+    fn match_text_lines_ranked<'a>(
         lines: &'a [(usize, &'a str)],
         query: &str,
-        and_tokens: bool,
     ) -> Vec<(usize, usize, &'a str)> {
-        lines
+        if query.contains('|') {
+            let clauses: Vec<String> = query
+                .split('|')
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
+            return lines
+                .iter()
+                .enumerate()
+                .filter_map(|(line_idx, (char_offset, line))| {
+                    let lower = line.to_lowercase();
+                    clauses
+                        .iter()
+                        .any(|c| lower.contains(c.as_str()))
+                        .then_some((line_idx, *char_offset, *line))
+                })
+                .collect();
+        }
+        let phrase = query.trim().to_lowercase();
+        let exact: Vec<(usize, usize, &'a str)> = lines
             .iter()
             .enumerate()
             .filter_map(|(line_idx, (char_offset, line))| {
-                let lower = line.to_lowercase();
-                Self::text_matches_query(&lower, query, and_tokens).then_some((
+                line.to_lowercase().contains(phrase.as_str()).then_some((
                     line_idx,
                     *char_offset,
                     *line,
                 ))
             })
+            .collect();
+        if !exact.is_empty() {
+            return exact;
+        }
+        let tokens = Self::parse_search_terms(query);
+        if tokens.len() <= 1 {
+            if let Some(tok) = tokens.first() {
+                return lines
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(line_idx, (char_offset, line))| {
+                        line.to_lowercase().contains(tok.as_str()).then_some((
+                            line_idx,
+                            *char_offset,
+                            *line,
+                        ))
+                    })
+                    .collect();
+            }
+            return Vec::new();
+        }
+        let and_hits: Vec<(usize, usize, &'a str)> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(line_idx, (char_offset, line))| {
+                let lower = line.to_lowercase();
+                tokens
+                    .iter()
+                    .all(|tok| lower.contains(tok.as_str()))
+                    .then_some((line_idx, *char_offset, *line))
+            })
+            .collect();
+        if !and_hits.is_empty() {
+            return and_hits;
+        }
+        let mut scored: Vec<(usize, usize, &'a str, usize)> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(line_idx, (char_offset, line))| {
+                let lower = line.to_lowercase();
+                let count = Self::count_matched_tokens(&lower, &tokens);
+                (count > 0).then_some((line_idx, *char_offset, *line, count))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+        scored
+            .into_iter()
+            .map(|(line_idx, char_offset, line, _)| (line_idx, char_offset, line))
             .collect()
     }
 
@@ -6294,6 +6424,47 @@ mod image_reference_tests {
         assert_eq!(
             summarize_tool_args("file_write", &serde_json::json!({"_compacted_args": true})),
             "?"
+        );
+    }
+
+    #[test]
+    fn search_cached_unwraps_shell_json_envelope_and_supports_comma_multi_term_queries() {
+        let mut cache = LargeDataCache::default();
+        let inner_payload = serde_json::json!({
+            "success": true,
+            "data": {
+                "summary": {"total": 2, "online": 1, "offline": 1},
+                "types": [{
+                    "type": "ne302_cam",
+                    "devices": {
+                        "list": [
+                            {"id": "cam-1", "online": true, "status": "online", "transport_connected": false, "last_seen": "2026-12-17T01:00:00Z"},
+                            {"id": "cam-2", "online": false, "status": "offline", "transport_connected": false, "last_seen": "2026-12-16T01:00:00Z"}
+                        ]
+                    }
+                }]
+            }
+        });
+        let shell_envelope = serde_json::json!({
+            "command": "neomind device list",
+            "exit_code": 0,
+            "stdout": serde_json::to_string_pretty(&inner_payload).unwrap(),
+            "stderr": ""
+        })
+        .to_string();
+        let ref_key = cache.store_masked_observation("shell", &shell_envelope);
+
+        let res = cache
+            .search_cached(
+                &ref_key,
+                "device count, online, status, transport_connected, last_seen",
+                None,
+            )
+            .expect("cached search must succeed");
+        assert!(
+            res.total_matches >= 2,
+            "unwrapped shell JSON + comma-separated query must match device records, got 0: {:?}",
+            res
         );
     }
 }

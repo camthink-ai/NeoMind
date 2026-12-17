@@ -263,35 +263,16 @@ impl FileReadTool {
         };
 
         if let Some(q) = query {
-            let terms: Vec<String> = if q.contains('|') {
-                q.split('|')
-                    .map(|t| t.trim().to_lowercase())
-                    .filter(|t| !t.is_empty())
-                    .collect()
-            } else {
-                vec![q.to_lowercase()]
-            };
             let match_cap = args
                 .get("limit")
                 .and_then(|v| v.as_u64())
                 .map(|v| (v as usize).clamp(1, 200))
                 .unwrap_or(50);
-            let mut text = String::new();
-            let mut match_count = 0usize;
-            let mut returned_matches = 0usize;
+            let mut collector = FileQueryCollector::new(q, match_cap);
             for (idx, line) in content.lines().enumerate() {
-                let lower = line.to_lowercase();
-                if terms.iter().any(|t| lower.contains(t)) {
-                    match_count += 1;
-                    if returned_matches < match_cap {
-                        let entry = format!("{}: {line}\n", idx + 1);
-                        if text.chars().count() + entry.chars().count() <= MAX_OUTPUT_CHARS {
-                            text.push_str(&entry);
-                            returned_matches += 1;
-                        }
-                    }
-                }
+                collector.observe_line(None, idx + 1, line);
             }
+            let (match_count, returned_matches, text) = collector.finish();
             let state = FileState::of(&resolved).ok();
             let truncated = returned_matches < match_count;
             let mut payload = serde_json::json!({
@@ -470,14 +451,6 @@ impl FileReadTool {
         const MAX_DIR_VISITED: usize = 2000;
         const MAX_SCAN_FILE_BYTES: u64 = 1024 * 1024;
 
-        let terms: Vec<String> = if q.contains('|') {
-            q.split('|')
-                .map(|t| t.trim().to_lowercase())
-                .filter(|t| !t.is_empty())
-                .collect()
-        } else {
-            vec![q.to_lowercase()]
-        };
         let match_cap = args
             .get("limit")
             .and_then(|v| v.as_u64())
@@ -491,9 +464,7 @@ impl FileReadTool {
         let mut queue = std::collections::VecDeque::from([(resolved.to_path_buf(), 0usize)]);
         let mut files_scanned = 0usize;
         let mut scan_capped = false;
-        let mut match_count = 0usize;
-        let mut returned_matches = 0usize;
-        let mut text = String::new();
+        let mut collector = FileQueryCollector::new(q, match_cap);
 
         while let Some((dir, depth)) = queue.pop_front() {
             let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -547,17 +518,7 @@ impl FileReadTool {
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_else(|_| name.to_string());
                 for (idx, line) in body.lines().enumerate() {
-                    let lower = line.to_lowercase();
-                    if terms.iter().any(|t| lower.contains(t)) {
-                        match_count += 1;
-                        if returned_matches < match_cap {
-                            let entry = format!("{rel}:{}: {line}\n", idx + 1);
-                            if text.chars().count() + entry.chars().count() <= MAX_OUTPUT_CHARS {
-                                text.push_str(&entry);
-                                returned_matches += 1;
-                            }
-                        }
-                    }
+                    collector.observe_line(Some(&rel), idx + 1, line);
                 }
             }
             if scan_capped {
@@ -565,6 +526,7 @@ impl FileReadTool {
             }
         }
 
+        let (match_count, returned_matches, text) = collector.finish();
         let truncated = returned_matches < match_count || scan_capped;
         Ok(ToolOutput::success(serde_json::json!({
             "path": resolved.display().to_string(),
@@ -580,6 +542,111 @@ impl FileReadTool {
                 resolved.display()
             ),
         })))
+    }
+}
+
+struct QueryHitBucket {
+    match_cap: usize,
+    match_count: usize,
+    returned_matches: usize,
+    text: String,
+    text_chars: usize,
+}
+
+impl QueryHitBucket {
+    fn new(match_cap: usize) -> Self {
+        Self {
+            match_cap,
+            match_count: 0,
+            returned_matches: 0,
+            text: String::new(),
+            text_chars: 0,
+        }
+    }
+
+    fn record(&mut self, rel: Option<&str>, line_no: usize, line: &str) {
+        self.match_count += 1;
+        if self.returned_matches < self.match_cap {
+            let entry = match rel {
+                Some(r) => format!("{r}:{line_no}: {line}\n"),
+                None => format!("{line_no}: {line}\n"),
+            };
+            let entry_chars = entry.chars().count();
+            if self.text_chars + entry_chars <= MAX_OUTPUT_CHARS {
+                self.text.push_str(&entry);
+                self.text_chars += entry_chars;
+                self.returned_matches += 1;
+            }
+        }
+    }
+}
+
+/// Two-tier query collector for `file_read`: prefers exact phrase or `|` OR-clauses
+/// across all scanned lines, falling back to multi-term matching only when the
+/// primary pass yields zero matches.
+struct FileQueryCollector {
+    or_clauses: Option<Vec<String>>,
+    phrase: String,
+    terms: Vec<String>,
+    primary: QueryHitBucket,
+    fallback: QueryHitBucket,
+}
+
+impl FileQueryCollector {
+    fn new(query: &str, match_cap: usize) -> Self {
+        let or_clauses = if query.contains('|') {
+            Some(
+                query
+                    .split('|')
+                    .map(|t| t.trim().to_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let phrase = query.trim().to_lowercase();
+        let terms = if or_clauses.is_some() {
+            Vec::new()
+        } else {
+            crate::agent::types::LargeDataCache::parse_search_terms(query)
+        };
+        Self {
+            or_clauses,
+            phrase,
+            terms,
+            primary: QueryHitBucket::new(match_cap),
+            fallback: QueryHitBucket::new(match_cap),
+        }
+    }
+
+    fn observe_line(&mut self, rel: Option<&str>, line_no: usize, line: &str) {
+        let lower = line.to_lowercase();
+        if let Some(ref clauses) = self.or_clauses {
+            if clauses.iter().any(|c| lower.contains(c.as_str())) {
+                self.primary.record(rel, line_no, line);
+            }
+            return;
+        }
+        if !self.phrase.is_empty() && lower.contains(self.phrase.as_str()) {
+            self.primary.record(rel, line_no, line);
+            return;
+        }
+        if self.primary.match_count == 0
+            && !self.terms.is_empty()
+            && self.terms.iter().any(|t| lower.contains(t.as_str()))
+        {
+            self.fallback.record(rel, line_no, line);
+        }
+    }
+
+    fn finish(self) -> (usize, usize, String) {
+        let chosen = if self.primary.match_count > 0 || self.or_clauses.is_some() {
+            self.primary
+        } else {
+            self.fallback
+        };
+        (chosen.match_count, chosen.returned_matches, chosen.text)
     }
 }
 
@@ -942,5 +1009,49 @@ mod tests {
                     .contains("PUBLIC_REL_OK")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn file_read_query_prefers_exact_phrase_and_symbols_over_loose_term_bag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.rs");
+        std::fs::write(
+            &path,
+            "fn alpha_only() {}\nfn beta_only() {}\n// target phrase: alpha beta\nfn find_me(x: i32) -> i32 { x }\n",
+        )
+        .unwrap();
+        let tool = FileReadTool::new(dir.path().to_path_buf());
+
+        // Exact multi-word phrase must match only line 3, not lines 1 & 2 via loose token bag.
+        let phrase_res = tool
+            .execute(serde_json::json!({
+                "path": path.to_str().unwrap(),
+                "query": "alpha beta"
+            }))
+            .await
+            .unwrap();
+        assert_eq!(phrase_res.data["match_count"], serde_json::json!(1));
+        assert!(
+            phrase_res.data["content"]
+                .as_str()
+                .unwrap()
+                .contains("alpha beta")
+        );
+
+        // Symbol-bearing query (`.` / `(`) must match exact symbol in directory search too.
+        let sym_res = tool
+            .execute(serde_json::json!({
+                "path": dir.path().to_str().unwrap(),
+                "query": "find_me("
+            }))
+            .await
+            .unwrap();
+        assert_eq!(sym_res.data["match_count"], serde_json::json!(1));
+        assert!(
+            sym_res.data["content"]
+                .as_str()
+                .unwrap()
+                .contains("fn find_me(x: i32)")
+        );
     }
 }

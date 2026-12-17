@@ -294,19 +294,15 @@ impl ChatLoopProgress {
 /// it lacks a needed capability or keeps hitting permission/environment errors.
 /// Resets cleanly whenever ANY non-`file_write`/`file_edit` tool succeeds with
 /// zero errors, so legitimate multi-step workflows are never interrupted.
-#[cfg(test)]
-const THRASH_CONSECUTIVE_FAILED_LIMIT: usize = 5;
-#[cfg(test)]
-const THRASH_UNVERIFIED_FAILURE_LIMIT: usize = 6;
+pub(super) const THRASH_CONSECUTIVE_FAILED_LIMIT: usize = 5;
+pub(super) const THRASH_UNVERIFIED_FAILURE_LIMIT: usize = 6;
 
-#[cfg(test)]
 #[derive(Default, Debug)]
 pub(super) struct ThrashGuard {
     pub(super) consecutive_failed_rounds: usize,
     pub(super) unverified_failure_streak: usize,
 }
 
-#[cfg(test)]
 impl ThrashGuard {
     pub(super) fn observe_round(
         &mut self,
@@ -330,6 +326,10 @@ impl ThrashGuard {
         self.consecutive_failed_rounds >= THRASH_CONSECUTIVE_FAILED_LIMIT
             || self.unverified_failure_streak >= THRASH_UNVERIFIED_FAILURE_LIMIT
     }
+}
+
+pub(super) fn all_failed_round_grounding_note() -> &'static str {
+    "\n\nGROUNDING: Every tool call in this round FAILED and returned NO results. Fix the arguments or switch to a different approach. If you stop here, report the failure honestly — NEVER fabricate or guess outputs for failed tool calls."
 }
 
 /// Loop-break decision (pure, tested): after `LOOP_BREAK_AFTER_FAILURES`

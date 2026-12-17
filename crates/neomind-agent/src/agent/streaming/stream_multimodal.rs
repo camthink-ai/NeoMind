@@ -45,8 +45,24 @@ pub async fn process_multimodal_stream_events_with_safeguards(
 
     // Build multimodal message content with images
     let mut parts = vec![ContentPart::text(&user_message)];
-    for image_data in &images {
-        if let Some(parsed) = crate::image_utils::parse_image_data(image_data) {
+    let mut resolved_mimes: Vec<Option<String>> = vec![None; images.len()];
+    for (i, image_data) in images.iter().enumerate() {
+        if image_data.starts_with("/api/images/") {
+            let url_owned = image_data.clone();
+            let data_dir = neomind_core::paths::data_dir();
+            let read_res = tokio::task::spawn_blocking(move || {
+                neomind_devices::image_storage::read_internal_image_url(&url_owned, &data_dir)
+            })
+            .await;
+            if let Ok(Ok((bytes, mime))) = read_res {
+                let b64 =
+                    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+                resolved_mimes[i] = Some(mime.to_string());
+                parts.push(ContentPart::image_base64(b64, mime));
+            } else {
+                tracing::warn!(url = %image_data, "Failed to hydrate /api/images/ attachment for multimodal prompt");
+            }
+        } else if let Some(parsed) = crate::image_utils::parse_image_data(image_data) {
             parts.push(ContentPart::image_base64(parsed.base64, parsed.mime_type));
         }
     }
@@ -77,8 +93,9 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         .iter()
         .enumerate()
         .map(|(i, data_url)| {
-            let mime_type =
-                crate::image_utils::parse_image_data(data_url).map(|p| p.mime_type.to_string());
+            let mime_type = resolved_mimes[i].clone().or_else(|| {
+                crate::image_utils::parse_image_data(data_url).map(|p| p.mime_type.to_string())
+            });
             let data = if data_url.starts_with("/api/images/") {
                 data_url.clone()
             } else {

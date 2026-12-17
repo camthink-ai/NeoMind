@@ -585,7 +585,46 @@ pub(super) fn run_tool_batch<'a>(
 
                         // `$cached:` read-back: served from the cache in
                         // full — no registry execution, no reuse bookkeeping.
+                        // Still track failures (e.g. unknown `$cached:` ref) in `failed_map`
+                        // so repeated bogus reads hit the circuit breaker.
                         if let Some(output) = cached_read {
+                            if !output.success || output.error.is_some() {
+                                let cached_sig = super::super::intent::canonical_tool_call_fingerprint(
+                                    &name,
+                                    &arguments,
+                                );
+                                let hit = {
+                                    let mut m =
+                                        failed_map.lock().unwrap_or_else(|e| e.into_inner());
+                                    if let Some(msg) = m.get(&cached_sig).and_then(
+                                        |(failures, last_err)| {
+                                            loop_break_message_with_limit(
+                                                *failures,
+                                                LOOP_BREAK_AFTER_FAILURES,
+                                                last_err,
+                                            )
+                                        },
+                                    ) {
+                                        Some(msg)
+                                    } else {
+                                        let err_msg = output
+                                            .error
+                                            .clone()
+                                            .unwrap_or_else(|| "cached read failed".to_string());
+                                        let entry = m.entry(cached_sig).or_insert((0, String::new()));
+                                        entry.0 += 1;
+                                        entry.1 = err_msg;
+                                        None
+                                    }
+                                };
+                                if let Some(msg) = hit {
+                                    return finish(
+                                        arguments,
+                                        Err(crate::toolkit::ToolError::Execution(msg)),
+                                        None,
+                                    );
+                                }
+                            }
                             return finish(arguments, Ok(output), None);
                         }
                         // Enforce the request-scoped exclusion even for a model
@@ -820,13 +859,93 @@ pub(super) fn run_tool_batch<'a>(
                         // NM-240: bind PreparedInvoke id to this dispatch
                         // before write-gate / execute (no global FIFO claim).
                         let mut arguments = arguments;
-                        let _cap = crate::agent::task_continuity::attach_chat_prepared_invoke(
+                        crate::agent::task_continuity::strip_host_prepared_from_arguments(
+                            &mut arguments,
+                        );
+                        let cap = crate::agent::task_continuity::attach_chat_prepared_invoke(
                             &name,
                             &mut arguments,
                         );
+                        if let Some(attach_err) = arguments
+                            .get(crate::agent::task_continuity::HOST_ATTACH_ERROR_ARG)
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                        {
+                            let loop_break_hit = {
+                                let mut m = failed_map.lock().unwrap_or_else(|e| e.into_inner());
+                                let hit = m
+                                    .get(&canonical_sig)
+                                    .and_then(|(failures, last_err)| {
+                                        loop_break_message_with_limit(
+                                            *failures,
+                                            LOOP_BREAK_AFTER_FAILURES,
+                                            last_err,
+                                        )
+                                        .map(|msg| (*failures, msg))
+                                    })
+                                    .or_else(|| {
+                                        family_failure_key.as_ref().and_then(|fam_key| {
+                                            m.get(fam_key).and_then(|(failures, last_err)| {
+                                                loop_break_message_with_limit(
+                                                    *failures,
+                                                    FAMILY_LOOP_BREAK_AFTER_FAILURES,
+                                                    last_err,
+                                                )
+                                                .map(|msg| (*failures, msg))
+                                            })
+                                        })
+                                    });
+                                if hit.is_none() {
+                                    let entry = m
+                                        .entry(canonical_sig.clone())
+                                        .or_insert((0, String::new()));
+                                    entry.0 += 1;
+                                    entry.1 = attach_err.clone();
+                                    if let Some(ref fam_key) = family_failure_key {
+                                        let fe = m
+                                            .entry(fam_key.clone())
+                                            .or_insert((0, String::new()));
+                                        fe.0 += 1;
+                                        fe.1 = attach_err.clone();
+                                    }
+                                }
+                                hit
+                            };
+                            if let Some((failures, msg)) = loop_break_hit {
+                                tracing::warn!(
+                                    tool = %name,
+                                    failures,
+                                    "Loop break: repeated failing attach/invoke call reached failure-circuit threshold ({}×) this turn — refusing to re-execute",
+                                    failures
+                                );
+                                return finish(
+                                    arguments,
+                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                    None,
+                                );
+                            }
+                            return finish(
+                                arguments,
+                                Err(crate::toolkit::error::ToolError::InvalidArguments(attach_err)),
+                                None,
+                            );
+                        }
                         let mut tracked_operation_id: Option<String> = None;
                         if let Some(fp) = (!is_unregistered_tool)
-                            .then(|| super::super::intent::mutating_write_fingerprint(&name, &arguments))
+                            .then(|| {
+                                if cap.prepared_operation_id.is_some() {
+                                    super::super::intent::mutating_write_fingerprint_with_cap(
+                                        &name,
+                                        &arguments,
+                                        &cap,
+                                    )
+                                } else {
+                                    super::super::intent::mutating_write_fingerprint(
+                                        &name,
+                                        &arguments,
+                                    )
+                                }
+                            })
                             .flatten()
                         {
                             use crate::agent::task_continuity::{
@@ -847,7 +966,7 @@ pub(super) fn run_tool_batch<'a>(
                                         WriteDispatch::Execute { .. }
                                     );
                             let loop_break_hit = {
-                                let m = failed_map.lock().unwrap();
+                                let m = failed_map.lock().unwrap_or_else(|e| e.into_inner());
                                 m.get(&canonical_sig)
                                     .and_then(|(failures, last_err)| {
                                         loop_break_message_with_limit(
@@ -927,7 +1046,9 @@ pub(super) fn run_tool_batch<'a>(
                                             .clone()
                                             .unwrap_or_else(|| "prefer_known failure".to_string());
                                         let loop_msg = {
-                                            let mut m = failed_map.lock().unwrap();
+                                            let mut m = failed_map
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner());
                                             let entry = m
                                                 .entry(canonical_sig.clone())
                                                 .or_insert((0, String::new()));
@@ -1005,7 +1126,7 @@ pub(super) fn run_tool_batch<'a>(
                                 Vec::new()
                             };
                             let ro_break_hit = {
-                                let m = failed_map.lock().unwrap();
+                                let m = failed_map.lock().unwrap_or_else(|e| e.into_inner());
                                 m.get(&canonical_sig)
                                     .and_then(|(failures, last_err)| {
                                         if is_unregistered_tool {
@@ -1159,15 +1280,46 @@ pub(super) fn run_tool_batch<'a>(
                                             .get("identical")
                                             .and_then(|v| v.as_bool())
                                             == Some(true);
-                                    let mut m = failed_map.lock().unwrap();
-                                    if tracked_operation_id.is_some() && !is_identical_noop {
-                                        // A real state change invalidates prior failure
-                                        // strikes (whereas an identical file_write no-op must not).
-                                        m.clear();
-                                    } else if !is_identical_noop {
-                                        m.remove(&canonical_sig);
-                                        if let Some(ref fam_key) = family_failure_key {
-                                            m.remove(fam_key);
+                                    let mut m =
+                                        failed_map.lock().unwrap_or_else(|e| e.into_inner());
+                                    if !is_identical_noop {
+                                        if tracked_operation_id.is_some() && real_name != "shell" {
+                                            // Real non-shell state mutation invalidates prior strikes
+                                            // for that tool family without wiping unrelated tool errors.
+                                            let prefix = format!("{real_name}|");
+                                            let fam_prefix = format!("family:{real_name}|");
+                                            m.retain(|k, _| {
+                                                !k.starts_with(&prefix)
+                                                    && !k.starts_with(&fam_prefix)
+                                                    && k != &canonical_sig
+                                                    && family_failure_key.as_deref()
+                                                        != Some(k.as_str())
+                                            });
+                                        } else if tracked_operation_id.is_some()
+                                            && real_name == "shell"
+                                        {
+                                            let succeeded_domain =
+                                                shell_key_cli_domain(&canonical_sig);
+                                            m.retain(|k, _| {
+                                                if k == &canonical_sig
+                                                    || family_failure_key.as_deref()
+                                                        == Some(k.as_str())
+                                                {
+                                                    return false;
+                                                }
+                                                if let Some(ref dom) = succeeded_domain
+                                                    && shell_key_cli_domain(k).as_deref()
+                                                        == Some(dom.as_str())
+                                                {
+                                                    return false;
+                                                }
+                                                true
+                                            });
+                                        } else {
+                                            m.remove(&canonical_sig);
+                                            if let Some(ref fam_key) = family_failure_key {
+                                                m.remove(fam_key);
+                                            }
                                         }
                                     }
                                     None
@@ -1188,7 +1340,7 @@ pub(super) fn run_tool_batch<'a>(
                                 Err(e) => Some(e.to_string()),
                             };
                             if let Some(err) = failed_now {
-                                let mut m = failed_map.lock().unwrap();
+                                let mut m = failed_map.lock().unwrap_or_else(|e| e.into_inner());
                                 let entry = m
                                     .entry(canonical_sig.clone())
                                     .or_insert((0, String::new()));
@@ -1375,4 +1527,37 @@ pub(super) fn run_tool_batch<'a>(
             pre_invalidated_indices,
         }));
     })
+}
+
+/// Extract the NeoMind CLI domain from a `failed_map` key belonging to `shell`,
+/// returning `None` for non-shell keys or `_tokenize_err` synthetic buckets.
+fn shell_key_cli_domain(key: &str) -> Option<String> {
+    if key.ends_with("_tokenize_err") {
+        return None;
+    }
+    let stripped = key.strip_prefix("family:").unwrap_or(key);
+    let body = stripped.strip_prefix("shell|")?.trim();
+    if body.starts_with('{')
+        && let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(arr) = map.get("argv").and_then(|v| v.as_array())
+    {
+        let argv: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        return neomind_cli_ops::json_arg::domain_action_from_argv(&argv)
+            .map(|(d, _)| d.to_string());
+    }
+    if body.starts_with('[')
+        && let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(body)
+    {
+        let argv: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        return neomind_cli_ops::json_arg::domain_action_from_argv(&argv)
+            .map(|(d, _)| d.to_string());
+    }
+    let argv = crate::toolkit::shell::tokenize_neomind_command(body).ok()?;
+    neomind_cli_ops::json_arg::domain_action_from_argv(&argv).map(|(d, _)| d.to_string())
 }

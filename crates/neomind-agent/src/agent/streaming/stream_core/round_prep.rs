@@ -339,7 +339,7 @@ pub(super) fn run_round_prep<'a>(
                                         Box::pin(s),
                                         rt.safeguards.max_stream_duration,
                                         rt.safeguards.interrupt_signal.clone(),
-                                        true,
+                                        false,
                                         false,
                                         false,
                                         "backend-error fallback summary",
@@ -360,15 +360,8 @@ pub(super) fn run_round_prep<'a>(
                                     } else {
                                         neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned_raw)
                                     };
-                                    if aborted || cleaned != cleaned_raw.trim() {
-                                        yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
-                                        if !cleaned.trim().is_empty() {
-                                            yield PhaseItem::Event(AgentEvent::content(cleaned.clone()));
-                                        }
-                                    }
-                                    if !cleaned.trim().is_empty()
-                                        && !crate::agent::tool_parser::contains_pseudo_tool_call_leak(&cleaned)
-                                    {
+                                    if super::final_reply::is_acceptable_forced_summary(&cleaned) {
+                                        yield PhaseItem::Event(AgentEvent::content(cleaned.clone()));
                                         let mut state = rt.internal_state.write().await;
                                         state.register_response(&cleaned);
                                         state.push_message(AgentMessage::assistant(&cleaned));

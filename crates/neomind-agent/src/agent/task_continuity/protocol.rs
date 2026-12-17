@@ -458,6 +458,7 @@ pub fn attach_chat_prepared_invoke(
     tool_name: &str,
     arguments: &mut serde_json::Value,
 ) -> ToolCapability {
+    strip_host_prepared_from_arguments(arguments);
     let real = crate::tools::resolve_tool_name(tool_name);
     match real.as_str() {
         "shell" => attach_shell_prepared_invoke(arguments),
@@ -478,8 +479,13 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if cmd.trim().is_empty() {
-        return ToolCapability::mutating_unknown_sensitive();
+    if cmd.trim().is_empty()
+        || arguments
+            .get("task_id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        return crate::toolkit::shell::classify_shell_capability_with_args(&cmd, arguments);
     }
 
     // NM-247: host ticket already on this dispatch — peek only (no remint).
@@ -502,7 +508,7 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
 
     // Non-extension shell: ordinary CLI classify (no PreparedInvoke token).
     if !shell_cmd_is_extension_invoke(&cmd) {
-        return crate::toolkit::shell::classify_shell_capability(&cmd);
+        return crate::toolkit::shell::classify_shell_capability_with_args(&cmd, arguments);
     }
 
     // Structured params vs --params/--params-file conflict → param error later;
@@ -519,8 +525,9 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
     let argv = match crate::toolkit::shell::tokenize_neomind_command(cmd.trim()) {
         Ok(a) => a,
         Err(e) => {
-            let tip = crate::toolkit::shell::extension_invoke_params_retry_tip();
-            let msg = format!("could not tokenize extension invoke command ({e}) — {tip}");
+            let msg = format!(
+                "could not tokenize extension invoke command ({e}) — run ONE bare command with NO pipes (`|`), redirections (`2>&1`, `>`), loops, or `$var`/`$(...)`. Pass JSON via the shell `params` object."
+            );
             tracing::warn!(
                 error = %e,
                 stage = "attach_classify",
@@ -575,9 +582,20 @@ pub(super) fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) ->
         tracing::warn!(
             extension_id = %ext_id,
             command = %command,
+            error = ?bind.error,
             stage = "attach_classify",
             "extension invoke classify produced no PreparedInvoke ticket"
         );
+        if let Some(err) = bind.error.as_deref()
+            && let Some(obj) = arguments.as_object_mut()
+        {
+            obj.insert(
+                HOST_ATTACH_ERROR_ARG.into(),
+                serde_json::Value::String(format_extension_bind_attach_error(
+                    &ext_id, &command, err, true,
+                )),
+            );
+        }
     }
     match bind.effect {
         neomind_core::extension::CommandEffect::ReadOnly => {
@@ -639,6 +657,13 @@ fn attach_extension_tool_prepared_invoke(
             PREPARED_OPERATION_ARG.into(),
             serde_json::Value::String(op_id.clone()),
         );
+    } else if let Some(err) = bind.error.as_deref()
+        && let Some(obj) = arguments.as_object_mut()
+    {
+        obj.insert(
+            HOST_ATTACH_ERROR_ARG.into(),
+            serde_json::Value::String(format_extension_bind_attach_error(ext_id, cmd, err, false)),
+        );
     }
     match bind.effect {
         neomind_core::extension::CommandEffect::ReadOnly => {
@@ -650,7 +675,38 @@ fn attach_extension_tool_prepared_invoke(
     }
 }
 
-fn shell_cmd_is_extension_invoke(cmd: &str) -> bool {
+fn format_extension_bind_attach_error(
+    ext_id: &str,
+    command: &str,
+    err: &str,
+    is_shell: bool,
+) -> String {
+    if err.starts_with("no prepareable snapshot")
+        || err.starts_with("no active capability generation")
+    {
+        format!(
+            "extension '{ext_id}' is not installed or not loaded ({err}). Run `neomind extension list` to inspect available extensions; do not retry invoking an unavailable extension."
+        )
+    } else if err.starts_with("authorization failed")
+        || err.starts_with("stale prepareable snapshot")
+    {
+        format!(
+            "extension '{ext_id}' was reloaded while preparing '{command}' ({err}). Retry the call once."
+        )
+    } else if err.starts_with("command ") && err.contains("not in prepareable catalog") {
+        format!(
+            "extension '{ext_id}' has no command '{command}' ({err}). Run `neomind extension commands {ext_id}` to inspect available commands."
+        )
+    } else if is_shell {
+        format!(
+            "extension invoke '{ext_id}/{command}' rejected: {err}. Pass required fields via shell `params` object (run `neomind extension commands {ext_id}` to inspect the schema)."
+        )
+    } else {
+        format!("extension invoke '{ext_id}/{command}' rejected: {err}.")
+    }
+}
+
+pub(crate) fn shell_cmd_is_extension_invoke(cmd: &str) -> bool {
     let t = cmd.trim();
     t.contains("extension invoke") || t.contains("extension  invoke")
 }

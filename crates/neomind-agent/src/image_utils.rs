@@ -308,9 +308,20 @@ pub async fn resolve_image(
                 ImageStorageError::InvalidPathComponent(_) => {
                     ImageIoError::PermissionDenied(e.to_string())
                 }
-                ImageStorageError::IoError(_) => ImageIoError::InvalidArguments(format!(
-                    "Failed to read /api/images/ URL {input}: {e}"
-                )),
+                ImageStorageError::IoError(io_err) => {
+                    let hint = if matches!(io_err.kind(), std::io::ErrorKind::IsADirectory)
+                        || io_err.to_string().contains("Is a directory")
+                    {
+                        " (target is a directory, not an image file — pass a full image file URL/path)"
+                    } else if matches!(io_err.kind(), std::io::ErrorKind::NotFound) {
+                        " (image file not found — verify the exact image URL/path returned by a tool or upload)"
+                    } else {
+                        ""
+                    };
+                    ImageIoError::InvalidArguments(format!(
+                        "Failed to read /api/images/ URL {input}: {io_err}{hint}"
+                    ))
+                }
                 ImageStorageError::UnknownFileType => {
                     ImageIoError::InvalidArguments(format!("Unrecognized image file for {input}"))
                 }
@@ -1249,6 +1260,34 @@ mod tests {
                     "unexpected error for {bad}: {msg}"
                 );
             }
+        }
+
+        #[serial_test::serial]
+        #[tokio::test]
+        async fn resolve_image_directory_under_api_images_explains_directory_error() {
+            let temp_dir = std::env::temp_dir();
+            let test_data_dir = temp_dir.join(format!(
+                "neomind_test_api_dir_hint_{}",
+                uuid::Uuid::new_v4()
+            ));
+            crate::testing_helpers::setup_test_image_dir(&test_data_dir)
+                .expect("Failed to set up test image directory");
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::set_var("NEOMIND_DATA_DIR", test_data_dir.to_str().unwrap()) };
+
+            let client = make_client();
+            let err = resolve_image("/api/images/test-device-001", &client, 10 * 1024 * 1024)
+                .await
+                .expect_err("directory path under /api/images/ must fail");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("directory, not an image file"),
+                "directory error must explain directory vs image file: {msg}"
+            );
+
+            // SAFETY: Test-scoped environment override serialized within the test harness.
+            unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
+            let _ = crate::testing_helpers::cleanup_test_image_dir(&test_data_dir);
         }
     }
 }

@@ -8,6 +8,7 @@ use super::*;
 ///   (only proven query variants are read-only).
 /// - Compound / non-CLI / unparseable: [`ToolCapability::mutating_unknown_sensitive`]
 ///   — absence of a write keyword is **not** proof of read-only.
+#[cfg(test)]
 pub(crate) fn classify_shell_capability(
     cmd: &str,
 ) -> crate::agent::task_continuity::ToolCapability {
@@ -65,6 +66,13 @@ fn classify_shell_capability_with_args_inner(
 
     if super::is_literal_task_param_misuse(cmd) {
         return ToolCapability::read_query();
+    }
+
+    if args
+        .get(crate::agent::task_continuity::HOST_ATTACH_ERROR_ARG)
+        .is_some()
+    {
+        return ToolCapability::mutating_unknown_sensitive();
     }
 
     let trimmed = cmd.trim();
@@ -775,28 +783,11 @@ pub(crate) fn is_local_script_invocation_args(args: &Value) -> bool {
     false
 }
 
-/// Split `&&` / `;` sequences (first separator wins), ignoring empties.
+/// Split `&&` / `;` sequences outside single/double quotes (first separator wins), ignoring empties.
 pub(super) fn split_shell_sequence(trimmed: &str) -> Option<Vec<String>> {
-    let has_sep = trimmed.contains("&&") || trimmed.contains(';');
-    if !has_sep {
-        return None;
-    }
-    let sep = if let Some(amp) = trimmed.find("&&") {
-        if let Some(semi) = trimmed.find(';') {
-            if semi < amp { ";" } else { "&&" }
-        } else {
-            "&&"
-        }
-    } else {
-        ";"
-    };
-    let parts: Vec<String> = trimmed
-        .split(sep)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    if parts.len() > 1 { Some(parts) } else { None }
+    let (_, parts) = super::subprocess::split_shell_chain_outside_quotes(trimmed)?;
+    let out: Vec<String> = parts.into_iter().map(str::to_string).collect();
+    (out.len() > 1).then_some(out)
 }
 
 /// Policy pin: after a successful argv tokenize, `NotInProcess` must spawn

@@ -45,6 +45,7 @@ pub(super) fn run_tool_commit<'a>(
                 let mut round_progress_results: Vec<(String, String)> = Vec::new();
                 let mut round_has_errors = false;
                 let mut round_had_recovery_success = false;
+                let mut round_had_non_edit_success = false;
                 let mut round_other_progress = false;
                 let mut round_had_skill = false;
                 let mut round_had_successful_mutation = false;
@@ -446,11 +447,20 @@ pub(super) fn run_tool_commit<'a>(
                         mut edit_orig_ref,
                         mut edit_is_reused,
                     ) = (String::new(), false, false, None::<String>, false);
+                    let is_empty_cached_search = real_name == "file_read"
+                        && execution.result.as_ref().is_ok_and(|out| {
+                            out.data.get("reference").and_then(|v| v.as_str()).is_some_and(|r| r.starts_with("$cached:"))
+                                && out.data.get("match_count").and_then(|v| v.as_u64()) == Some(0)
+                        });
                     if succeeded {
                         if !is_identical_noop_write
+                            && !is_empty_cached_search
                             && (real_name != "skill" || is_skill_mutation)
                         {
                             round_had_recovery_success = true;
+                            if !matches!(real_name.as_str(), "file_write" | "file_edit") {
+                                round_had_non_edit_success = true;
+                            }
                         }
                         if real_name == "image_edit" {
                             if let Ok(output) = &execution.result {
@@ -873,7 +883,10 @@ pub(super) fn run_tool_commit<'a>(
                         super::super::dedup::windowed_command_churn(&rt.recently_executed_commands)
                     && (round_has_errors
                         || count >= 5
-                        || !super::super::dedup::is_multi_resource_create_key(&key))
+                        || !(super::super::dedup::is_multi_resource_create_key(&key)
+                            || (round_had_shell_success
+                                && !rt.has_unrecovered_tool_failure
+                                && count <= super::super::dedup::WINDOW_CHURN_THRESHOLD)))
                     {
                         let is_neomind_cli = rt.recently_executed_commands
                             .back()
@@ -1050,6 +1063,16 @@ pub(super) fn run_tool_commit<'a>(
                         })
                         .map(|op| op.operation_id.clone())
                 };
+                if round_has_errors
+                    && !round_had_recovery_success
+                    && let Some((_, last_res)) = tool_call_results.last_mut()
+                    && !last_res.contains("GROUNDING:")
+                {
+                    last_res.push_str(super::loop_guards::all_failed_round_grounding_note());
+                }
+                let thrash_halted =
+                    rt.thrash_guard
+                        .observe_round(round_has_errors, round_had_non_edit_success);
                 let file_rewrite_stalled_halt =
                     rt.file_rewrite_blocks >= 2 || rt.total_file_rewrite_blocks >= 2;
                 let mut progress_decision =
@@ -1071,6 +1094,19 @@ pub(super) fn run_tool_commit<'a>(
                             identical_rounds: rt
                                 .file_rewrite_blocks
                                 .max(rt.total_file_rewrite_blocks),
+                        };
+                }
+                if matches!(
+                    progress_decision,
+                    crate::agent::task_continuity::ProgressDecision::Allow
+                ) && thrash_halted
+                {
+                    progress_decision =
+                        crate::agent::task_continuity::ProgressDecision::HaltNoProgress {
+                            identical_rounds: rt
+                                .thrash_guard
+                                .consecutive_failed_rounds
+                                .max(rt.thrash_guard.unverified_failure_streak),
                         };
                 }
                 let chat_repeating = matches!(
@@ -1107,6 +1143,10 @@ pub(super) fn run_tool_commit<'a>(
                         }
                         _ if file_rewrite_stalled_halt => {
                             "Repeated full-file rewrites without running or verifying the file — generating final response..."
+                                .to_string()
+                        }
+                        _ if thrash_halted => {
+                            "Repeated failing tool calls without progress — generating final response..."
                                 .to_string()
                         }
                         _ => "Repeated the same calls with no new information — generating final response..."

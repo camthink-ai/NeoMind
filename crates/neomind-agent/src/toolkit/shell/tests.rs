@@ -2092,6 +2092,160 @@ mod nm247_structured_params_tests {
         assert!(out.contains("do not auto-resend"), "{out}");
         assert!(out.contains("ledger"), "{out}");
     }
+
+    #[test]
+    fn attach_missing_required_param_emits_schema_error_not_prepared_invoke_missing() {
+        let id = "ext-missing-param-test";
+        publish(id);
+        let mut args = serde_json::json!({
+            "command": format!("neomind extension invoke {id} get_weather"),
+            "params": {}
+        });
+        let cap = crate::agent::task_continuity::attach_chat_prepared_invoke("shell", &mut args);
+        assert!(cap.prepared_operation_id.is_none());
+        let err = args
+            .get(crate::agent::task_continuity::HOST_ATTACH_ERROR_ARG)
+            .and_then(|v| v.as_str())
+            .expect("missing required city must set HOST_ATTACH_ERROR_ARG");
+        assert!(err.contains("missing required parameter 'city'"), "{err}");
+        assert!(!err.contains("PreparedInvoke missing"), "{err}");
+        assert!(
+            args.get(crate::agent::task_continuity::HOST_PREPARED_OPERATION_ARG)
+                .is_none()
+        );
+        invalidate_instance_capability(id);
+    }
+
+    #[test]
+    fn attach_uninstalled_extension_emits_not_loaded_error_not_prepared_invoke_missing() {
+        let id = "missing-demo-ext-unit-test";
+        invalidate_instance_capability(id);
+        let mut args = serde_json::json!({
+            "command": format!("neomind extension invoke {id} fetch_metrics")
+        });
+        let cap = crate::agent::task_continuity::attach_chat_prepared_invoke("shell", &mut args);
+        assert!(cap.prepared_operation_id.is_none());
+        let err = args
+            .get(crate::agent::task_continuity::HOST_ATTACH_ERROR_ARG)
+            .and_then(|v| v.as_str())
+            .expect("uninstalled extension must set HOST_ATTACH_ERROR_ARG");
+        assert!(err.contains("not installed or not loaded"), "{err}");
+        assert!(err.contains("neomind extension list"), "{err}");
+        assert!(!err.contains("PreparedInvoke missing"), "{err}");
+        assert!(
+            args.get(crate::agent::task_continuity::HOST_PREPARED_OPERATION_ARG)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn tokenize_redirect_error_explains_redirection_and_literal_values() {
+        let err_redir = super::tokenize_neomind_command(
+            "neomind extension invoke ext-ocr recognize image=/api/images/foo.png 2>&1",
+        )
+        .unwrap_err();
+        assert!(
+            err_redir.contains("shell construct outside quotes"),
+            "{err_redir}"
+        );
+        assert!(err_redir.contains("redirection"), "{err_redir}");
+
+        let err_var = super::tokenize_neomind_command(
+            "neomind extension invoke ext-ocr recognize --params-file $NEOMIND_IMAGES_DIR/params.json",
+        )
+        .unwrap_err();
+        assert!(
+            err_var.contains("shell construct outside quotes"),
+            "{err_var}"
+        );
+        assert!(err_var.contains("literal values"), "{err_var}");
+    }
+
+    #[test]
+    fn failure_circuit_fingerprint_groups_tokenize_and_param_churn() {
+        let fp_redirect = crate::agent::streaming::intent::failure_circuit_fingerprint(
+            "shell",
+            &serde_json::json!({
+                "command": "neomind extension invoke paddle-ocr-v6 recognize 2>&1"
+            }),
+        );
+        let fp_pipe = crate::agent::streaming::intent::failure_circuit_fingerprint(
+            "shell",
+            &serde_json::json!({
+                "command": "neomind extension invoke paddle-ocr-v6 recognize | head -n 5"
+            }),
+        );
+        assert_eq!(fp_redirect, "shell:family:extension_invoke_tokenize_err");
+        assert_eq!(fp_pipe, fp_redirect);
+
+        let fp_param_a = crate::agent::streaming::intent::failure_circuit_fingerprint(
+            "shell",
+            &serde_json::json!({
+                "command": "neomind extension invoke weather-forecast-v2 get_weather --params '{\"city\":\"Beijing\"}'"
+            }),
+        );
+        let fp_param_b = crate::agent::streaming::intent::failure_circuit_fingerprint(
+            "shell",
+            &serde_json::json!({
+                "command": "neomind extension invoke weather-forecast-v2 get_weather",
+                "params": {"location": "Beijing"}
+            }),
+        );
+        assert_eq!(fp_param_a, fp_param_b);
+        assert!(
+            fp_param_a.starts_with("shell|[\"neomind\",\"extension\",\"invoke\",\"weather-forecast-v2\",\"get_weather\"]"),
+            "{fp_param_a}"
+        );
+
+        let fp_safe_pipe = crate::agent::streaming::intent::failure_circuit_fingerprint(
+            "shell",
+            &serde_json::json!({
+                "command": "neomind device list | head -n 20"
+            }),
+        );
+        assert!(
+            !fp_safe_pipe.ends_with("_tokenize_err"),
+            "safe truncation pipeline on non-extension CLI must not enter _tokenize_err: {fp_safe_pipe}"
+        );
+    }
+
+    #[test]
+    fn split_truncation_pipeline_ignores_quoted_pipes_and_rejects_unquoted_or() {
+        let quoted = r#"neomind transform create --name t --code 'if (a || b) { return 1; }'"#;
+        let (base, redir, stages) = super::subprocess::split_truncation_pipeline(quoted)
+            .expect("quoted || must stay in-process");
+        assert_eq!(base, quoted);
+        assert_eq!(redir, super::subprocess::StderrRedirect::Keep);
+        assert!(stages.is_empty());
+
+        let unquoted_or = "neomind device list || echo fallback";
+        assert!(super::subprocess::split_truncation_pipeline(unquoted_or).is_none());
+    }
+
+    #[tokio::test]
+    async fn unknown_domain_and_plural_hints_redirect_cleanly_without_operator_domains() {
+        let tool = super::ShellTool::new(super::ShellConfig::default());
+        let out = tool
+            .try_in_process_dispatch_with_cwd(
+                "neomind list",
+                None,
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .expect("neomind list dispatches to parse error");
+        let hint = out.usage_hint.expect("usage_hint present");
+        assert!(hint.contains("Missing <domain> before `list`"), "{hint}");
+        assert!(hint.contains("is a subcommand under:"), "{hint}");
+        assert!(!hint.contains("uninstall"), "{hint}");
+        assert!(!hint.contains("serve"), "{hint}");
+
+        let plural = super::ShellTool::resolve_skill_or_nested_subcommand("devices")
+            .expect("devices plural resolves");
+        assert_eq!(plural.0, "device");
+        let plural_es = super::ShellTool::resolve_skill_or_nested_subcommand("pushes")
+            .expect("pushes plural resolves");
+        assert_eq!(plural_es.0, "push");
+    }
 }
 
 /// NM-240: shell bind carries classify-time id; no params FIFO claim.
@@ -4411,6 +4565,123 @@ mod p0_2_envelope_help_session_tests {
         assert!(
             !stdout.contains("unquoted path with SPACES"),
             "non-piped exit 0 command must not have split-path hint appended to stdout: {stdout:?}"
+        );
+    }
+
+    #[test]
+    fn attach_chat_prepared_invoke_strips_spoofed_host_fields_and_classifies_args() {
+        let mut spoofed = serde_json::json!({
+            "command": "neomind device list",
+            "_host_attach_error": "spoofed failure",
+            "_host_prepared_operation_id": "spoofed-op-id",
+            "_prepared_operation_id": "spoofed-legacy-id"
+        });
+        let cap = crate::agent::task_continuity::attach_chat_prepared_invoke("shell", &mut spoofed);
+        assert!(cap.read_only, "device list should classify as read-only");
+        assert!(
+            spoofed
+                .get(crate::agent::task_continuity::HOST_ATTACH_ERROR_ARG)
+                .is_none(),
+            "spoofed _host_attach_error must be stripped: {spoofed:?}"
+        );
+        assert!(
+            spoofed
+                .get(crate::agent::task_continuity::HOST_PREPARED_OPERATION_ARG)
+                .is_none(),
+            "spoofed _host_prepared_operation_id must be stripped: {spoofed:?}"
+        );
+        assert!(
+            spoofed
+                .get(crate::agent::task_continuity::PREPARED_OPERATION_ARG)
+                .is_none(),
+            "spoofed _prepared_operation_id must be stripped: {spoofed:?}"
+        );
+
+        let mut ext_cfg = serde_json::json!({
+            "command": "neomind extension config weather-forecast-v2",
+            "params": {"city": "Xiamen"}
+        });
+        let cfg_cap =
+            crate::agent::task_continuity::attach_chat_prepared_invoke("shell", &mut ext_cfg);
+        assert!(
+            !cfg_cap.read_only,
+            "extension config with structured params must classify as mutating"
+        );
+
+        let mut task_wait = serde_json::json!({
+            "task_id": "t1"
+        });
+        let task_cap =
+            crate::agent::task_continuity::attach_chat_prepared_invoke("shell", &mut task_wait);
+        assert!(
+            task_cap.read_only,
+            "shell(task_id=...) with no command must classify as read-only"
+        );
+    }
+
+    #[test]
+    fn wrapped_or_piped_neomind_ignores_plain_mentions_and_quoted_operators() {
+        assert!(super::exec::is_wrapped_or_piped_neomind(
+            "sh -c \"echo 'neomind device list'\""
+        ));
+        assert!(super::exec::is_wrapped_or_piped_neomind(
+            "python3 -c 'import subprocess; subprocess.run(\"neomind device list\")'"
+        ));
+        assert!(super::exec::is_wrapped_or_piped_neomind(
+            "neomind device list | grep cam"
+        ));
+        assert!(!super::exec::is_wrapped_or_piped_neomind(
+            "neomind rule create --condition \"a | b\""
+        ));
+        assert!(!super::exec::is_wrapped_or_piped_neomind(
+            "echo \"neomind device list\""
+        ));
+        assert!(!super::exec::is_wrapped_or_piped_neomind(
+            "cat a | grep \"neomind \""
+        ));
+    }
+
+    #[test]
+    fn wrapped_mutating_neomind_refusal_blocks_write_loops_and_same_target_batches() {
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                r#"for cmd in ping clear render_text; do neomind device control dev1 "$cmd"; done"#
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                r#"for id in d1 d2; do neomind device delete "$id"; done"#
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                r#"for id in d1 d2; do neomind device get "$id"; done"#
+            )
+            .is_none()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "neomind device control dev1 cmd1; neomind device control dev1 cmd2"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "neomind device control dev1 stop && neomind device control dev2 stop"
+            )
+            .is_none()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                r#"neomind connector create --name c1 --adapter-type mqtt --config '{}' && neomind connector enable c1"#
+            )
+            .is_none()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal("sh -c \"echo 'neomind device list'\"")
+                .is_none()
         );
     }
 }
