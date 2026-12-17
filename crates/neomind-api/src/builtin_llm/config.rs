@@ -43,9 +43,8 @@ pub struct BuiltinConfig {
     /// of 29375 (main builtin) and 29376 (a hot manual-VLM port seen in the
     /// field on Jetson boxes). `NEOMIND_BUILTIN_VLM_PORT` overrides.
     pub vlm_port: u16,
-    /// Companion ctx OVERRIDE (`NEOMIND_BUILTIN_VLM_CTX`). `None` = the
-    /// companion follows the SHARED ctx override / its model default — the
-    /// pre-split behavior where the main-model env also moved the companion.
+    /// Companion ctx OVERRIDE (`NEOMIND_BUILTIN_VLM_CTX`). `None` = follow
+    /// the companion model's `default_ctx` independently of main `ctx`.
     pub vlm_ctx: Option<usize>,
     /// Companion KV-quant override (`NEOMIND_BUILTIN_VLM_KV`); None = follow
     /// the shared `kv_quant`.
@@ -349,16 +348,17 @@ impl WatchdogRecovery {
     pub(crate) fn degrade_vlm(&mut self) {
         self.vlm_degraded = true;
     }
-    pub(crate) fn refresh(&mut self, mut cfg: BuiltinConfig) -> (BuiltinConfig, bool) {
+    pub(crate) fn refresh(&mut self, mut cfg: BuiltinConfig) -> (BuiltinConfig, bool, bool) {
         let pins = (cfg.ngl, cfg.vlm_ngl);
-        let changed = pins != self.pins;
-        if changed {
-            if pins.0 != self.pins.0 {
-                self.main_degraded = false;
-            }
-            if pins.1 != self.pins.1 {
-                self.vlm_degraded = false;
-            }
+        let main_changed = pins.0 != self.pins.0;
+        let vlm_changed = pins.1 != self.pins.1;
+        if main_changed {
+            self.main_degraded = false;
+        }
+        if vlm_changed {
+            self.vlm_degraded = false;
+        }
+        if main_changed || vlm_changed {
             self.pins = pins;
         }
         if self.main_degraded {
@@ -367,7 +367,7 @@ impl WatchdogRecovery {
         if self.vlm_degraded {
             cfg.vlm_ngl = None;
         }
-        (cfg, changed)
+        (cfg, main_changed, vlm_changed)
     }
 }
 
@@ -700,16 +700,17 @@ mod watchdog_regressions {
             ngl: Some(8),
             ..Default::default()
         };
-        let (cfg, changed) = recovery.refresh(updated.clone());
-        assert!(!changed);
+        let (cfg, main_changed, vlm_changed) = recovery.refresh(updated.clone());
+        assert!(!main_changed && !vlm_changed);
         assert_eq!(cfg.ctx, Some(32768));
         assert!(!cfg.kv_quant);
         assert_eq!(cfg.ngl, None);
-        let (cfg, changed) = recovery.refresh(BuiltinConfig {
+        let (cfg, main_changed, vlm_changed) = recovery.refresh(BuiltinConfig {
             ngl: Some(16),
             ..updated
         });
-        assert!(changed);
+        assert!(main_changed);
+        assert!(!vlm_changed);
         assert_eq!(cfg.ngl, Some(16));
     }
 }

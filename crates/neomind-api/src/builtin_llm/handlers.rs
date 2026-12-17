@@ -3150,17 +3150,18 @@ async fn spawn_builtin_server(
                 }
             };
             let mmproj_attached = mmproj.is_some();
-            let ngl = super::vram::resolve_spawn_ngl(&super::vram::NglQuery {
+            let ngl = super::vram::resolve_spawn_ngl_async(super::vram::OwnedNglQuery {
                 explicit: cfg.ngl,
-                binary: &binary,
-                model_path: &model_path,
-                mmproj: mmproj.as_deref(),
+                binary: binary.clone(),
+                model_path: model_path.clone(),
+                mmproj: mmproj.clone(),
                 ctx,
                 port: cfg.port,
                 kv_bytes_per_token_f16: def.and_then(|d| d.kv_bytes_per_token),
                 kv_const_bytes: def.and_then(|d| d.kv_const_bytes),
                 kv_quant: cfg.kv_quant,
-            });
+            })
+            .await;
             (model_path, ctx, mmproj, mmproj_attached, false, ngl, None)
         };
     let server_cfg = LlamaServerConfig {
@@ -3413,18 +3414,19 @@ async fn spawn_companion_server(
         // GPU offload sizing with the COMPANION's own scope: its port (reclaim
         // must not count the still-running main server's VRAM as freeing) and
         // the merged cfg (dedicated VLM_NGL/KV overrides applied above).
-        let ngl = super::vram::resolve_spawn_ngl(&super::vram::NglQuery {
+        let ngl = super::vram::resolve_spawn_ngl_async(super::vram::OwnedNglQuery {
             explicit: ccfg.ngl,
-            binary: &binary,
-            model_path: &model_path,
-            mmproj: mmproj.as_deref(),
+            binary: binary.clone(),
+            model_path: model_path.clone(),
+            mmproj: mmproj.clone(),
             ctx,
             port: cfg.vlm_port,
             kv_bytes_per_token_f16: model_def(&installed.manifest.id)
                 .and_then(|d| d.kv_bytes_per_token),
             kv_const_bytes: model_def(&installed.manifest.id).and_then(|d| d.kv_const_bytes),
             kv_quant: ccfg.kv_quant,
-        });
+        })
+        .await;
         (model_path, ctx, mmproj, mmproj_attached, false, ngl, None)
     };
     let server_cfg = LlamaServerConfig {

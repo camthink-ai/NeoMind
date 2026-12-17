@@ -162,19 +162,31 @@ fn parse_gpu_memory_csv_with_visible(
             return None;
         }
         let mut indices: Vec<usize> = Vec::new();
-        let mut stopped_by_negative = false;
         let mut saw_uuid_or_mig = false;
+        let mut saw_invalid = false;
         for raw in vis_trim.split(',') {
             let tok = raw.trim();
+            if tok.is_empty() {
+                // Per NVIDIA CUDA spec, any invalid/empty entry stops enumeration.
+                saw_invalid = true;
+                break;
+            }
             if let Ok(signed) = tok.parse::<i64>() {
                 if signed < 0 {
                     // Per NVIDIA CUDA spec, the first negative device index stops enumeration.
-                    stopped_by_negative = true;
                     break;
                 }
-                indices.push(signed as usize);
+                if let Ok(idx) = usize::try_from(signed) {
+                    indices.push(idx);
+                } else {
+                    break;
+                }
             } else if tok.starts_with("GPU-") || tok.starts_with("MIG-") {
                 saw_uuid_or_mig = true;
+            } else {
+                // Unrecognized non-index, non-UUID token terminates CUDA enumeration.
+                saw_invalid = true;
+                break;
             }
         }
         if !indices.is_empty() {
@@ -182,7 +194,7 @@ fn parse_gpu_memory_csv_with_visible(
                 .into_iter()
                 .filter_map(|idx| rows_parsed.get(idx).copied())
                 .collect()
-        } else if saw_uuid_or_mig && !stopped_by_negative {
+        } else if saw_uuid_or_mig && !saw_invalid {
             // UUID/MIG entries — cannot match by integer row index; pick best across visible rows.
             rows_parsed
         } else {
@@ -427,6 +439,38 @@ pub struct NglQuery<'a> {
     pub kv_bytes_per_token_f16: Option<u32>,
     pub kv_const_bytes: Option<u64>,
     pub kv_quant: bool,
+}
+
+#[derive(Clone)]
+pub struct OwnedNglQuery {
+    pub explicit: Option<u16>,
+    pub binary: std::path::PathBuf,
+    pub model_path: std::path::PathBuf,
+    pub mmproj: Option<std::path::PathBuf>,
+    pub ctx: usize,
+    pub port: u16,
+    pub kv_bytes_per_token_f16: Option<u32>,
+    pub kv_const_bytes: Option<u64>,
+    pub kv_quant: bool,
+}
+
+pub async fn resolve_spawn_ngl_async(q: OwnedNglQuery) -> Option<u16> {
+    tokio::task::spawn_blocking(move || {
+        resolve_spawn_ngl(&NglQuery {
+            explicit: q.explicit,
+            binary: &q.binary,
+            model_path: &q.model_path,
+            mmproj: q.mmproj.as_deref(),
+            ctx: q.ctx,
+            port: q.port,
+            kv_bytes_per_token_f16: q.kv_bytes_per_token_f16,
+            kv_const_bytes: q.kv_const_bytes,
+            kv_quant: q.kv_quant,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 pub fn resolve_spawn_ngl(q: &NglQuery<'_>) -> Option<u16> {
@@ -739,8 +783,15 @@ mod tests {
         assert!(parse_gpu_memory_csv_with_visible(csv, Some("-1,0")).is_none());
         assert!(parse_gpu_memory_csv_with_visible(csv, Some("none")).is_none());
 
-        // UUID/MIG entries fall back cleanly to best across visible rows:
+        // UUID/MIG entries (even followed by `-1`) fall back to best across visible rows:
         let uuid = parse_gpu_memory_csv_with_visible(csv, Some("GPU-abc")).expect("GPU UUID");
         assert_eq!(uuid.free_bytes, 15_876 * MIB);
+        let uuid_term =
+            parse_gpu_memory_csv_with_visible(csv, Some("GPU-abc,-1")).expect("GPU UUID,-1");
+        assert_eq!(uuid_term.free_bytes, 15_876 * MIB);
+
+        // Leading invalid token stops enumeration per CUDA spec:
+        assert!(parse_gpu_memory_csv_with_visible(csv, Some("foo,0")).is_none());
+        assert!(parse_gpu_memory_csv_with_visible(csv, Some(",0")).is_none());
     }
 }

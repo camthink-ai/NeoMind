@@ -813,24 +813,30 @@ fn is_priority_anomaly_device(d: &serde_json::Value) -> bool {
 }
 
 /// Extract a descending sort key for `last_seen` (handles RFC3339 strings and
-/// integer Unix timestamps in seconds or milliseconds).
+/// integer Unix timestamps in seconds, milliseconds, microseconds, or nanoseconds).
 fn device_last_seen_epoch_ms(d: &serde_json::Value) -> Option<i64> {
     let v = d.get("last_seen")?;
     if let Some(n) = v.as_i64() {
         if n <= 0 {
             return None;
         }
-        // Normalize seconds (< 1e12) vs milliseconds (>= 1e12).
-        return Some(if n < 1_000_000_000_000 {
-            n.saturating_mul(1000)
-        } else {
+        // Normalize ns (>= 1e18), µs (>= 1e15), ms (>= 1e12), and s (< 1e12).
+        let ms = if n >= 1_000_000_000_000_000_000 {
+            n / 1_000_000
+        } else if n >= 1_000_000_000_000_000 {
+            n / 1_000
+        } else if n >= 1_000_000_000_000 {
             n
-        });
+        } else {
+            n.saturating_mul(1000)
+        };
+        return (ms > 0).then_some(ms);
     }
     if let Some(s) = v.as_str()
         && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s.trim())
     {
-        return Some(dt.timestamp_millis());
+        let ms = dt.timestamp_millis();
+        return (ms > 0).then_some(ms);
     }
     None
 }
@@ -4247,5 +4253,30 @@ mod tests {
             "param validation error on known command must NOT attach irrelevant write-metric hint: {param_err}"
         );
         server.await.unwrap();
+    }
+
+    #[test]
+    fn device_last_seen_normalizes_units_and_rejects_epoch_zero() {
+        assert_eq!(device_last_seen_epoch_ms(&json!({"last_seen": 0})), None);
+        assert_eq!(
+            device_last_seen_epoch_ms(&json!({"last_seen": "1970-01-01T00:00:00Z"})),
+            None
+        );
+        assert_eq!(
+            device_last_seen_epoch_ms(&json!({"last_seen": 1_700_000_000_i64})),
+            Some(1_700_000_000_000)
+        );
+        assert_eq!(
+            device_last_seen_epoch_ms(&json!({"last_seen": 1_700_000_000_000_i64})),
+            Some(1_700_000_000_000)
+        );
+        assert_eq!(
+            device_last_seen_epoch_ms(&json!({"last_seen": 1_700_000_000_000_000_i64})),
+            Some(1_700_000_000_000)
+        );
+        assert_eq!(
+            device_last_seen_epoch_ms(&json!({"last_seen": 1_700_000_000_000_000_000_i64})),
+            Some(1_700_000_000_000)
+        );
     }
 }

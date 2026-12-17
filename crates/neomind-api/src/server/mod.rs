@@ -952,7 +952,26 @@ pub async fn run_with_shutdown(
                                 crate::builtin_llm::state::BootstrapOutcome::Failed(e) => {
                                     tracing::warn!(error = %e, "Builtin LLM bootstrap failed");
                                 }
-                                _ => {}
+                                crate::builtin_llm::state::BootstrapOutcome::Disabled => {
+                                    let mdir = crate::builtin_llm::handlers::models_dir(&data_dir);
+                                    if !cfg.stopped
+                                        && cfg.vlm_enabled
+                                        && crate::builtin_llm::handlers::installed_companion(&mdir)
+                                            .is_some()
+                                        && !crate::builtin_llm::server::health_check(cfg.vlm_port)
+                                            .await
+                                        && let Err(reason) =
+                                            crate::builtin_llm::handlers::ensure_companion(
+                                                &data_dir, &cfg, &manager,
+                                            )
+                                            .await
+                                    {
+                                        tracing::warn!(
+                                            ?reason,
+                                            "builtin llm bootstrap: vision companion spawn skipped/failed"
+                                        );
+                                    }
+                                }
                             }
                             break;
                         }
@@ -978,14 +997,7 @@ pub async fn run_with_shutdown(
                     // (2026-10-15 near-miss). Only a genuinely wedged server
                     // (5 min unresponsive) gets the kill-then-respawn
                     // escalation.
-                    let mut wedged_cycles: u32 = 0;
-                    // Consecutive failed starts while an operator pin is in
-                    // effect. A pin that cannot start is a proven-impossible
-                    // configuration, not a transient; retrying it forever was
-                    // the 2026-10-30 crash loop. After 2 failures this process
-                    // drops the pin so the auto-sizer can degrade (partial
-                    // offload / CPU) — the systemd file is NOT modified, so a
-                    // service restart still honors the operator's pin.
+                    let mut main_wedged_since: Option<tokio::time::Instant> = None;
                     let mut pinned_failures: u32 = 0;
                     let mut vlm_pinned_failures: u32 = 0;
                     let mut vlm_wedged_since: Option<tokio::time::Instant> = None;
@@ -1001,16 +1013,21 @@ pub async fn run_with_shutdown(
                         }
                         let _engine_change =
                             crate::builtin_llm::config::ENGINE_CHANGE_LOCK.lock().await;
-                        let (latest, pins_changed) =
+                        let (latest, main_pin_changed, vlm_pin_changed) =
                             recovery.refresh(crate::builtin_llm::config::BuiltinConfig::from_env());
                         cfg = latest;
-                        if pins_changed {
+                        if main_pin_changed {
                             pinned_failures = 0;
+                        }
+                        if vlm_pin_changed {
                             vlm_pinned_failures = 0;
                         }
                         if cfg.stopped {
-                            // `stopped` = deliberate API stop; the watchdog
-                            // must not respawn what the user turned off.
+                            // `stopped` = deliberate API stop; clear transient wedge/backoff
+                            // timers so a later restart starts clean.
+                            vlm_wedged_since = None;
+                            vlm_backoff_until = None;
+                            main_wedged_since = None;
                             continue;
                         }
                         // Monitor the VLM companion independently on every tick (supports
@@ -1021,6 +1038,7 @@ pub async fn run_with_shutdown(
                         {
                             if crate::builtin_llm::server::health_check(cfg.vlm_port).await {
                                 vlm_wedged_since = None;
+                                vlm_backoff_until = None;
                                 vlm_pinned_failures = 0;
                             } else {
                                 let vlm_alive =
@@ -1072,7 +1090,13 @@ pub async fn run_with_shutdown(
                                             vlm_pinned_failures = 0;
                                         }
                                         Err(reason) => {
-                                            if cfg.vlm_ngl.is_some() {
+                                            if matches!(
+                                                reason,
+                                                crate::builtin_llm::handlers::CompanionSkip::Other(
+                                                    _
+                                                )
+                                            ) && cfg.vlm_ngl.is_some()
+                                            {
                                                 vlm_pinned_failures =
                                                     vlm_pinned_failures.saturating_add(1);
                                                 if vlm_pinned_failures >= 2 {
@@ -1102,6 +1126,7 @@ pub async fn run_with_shutdown(
                             }
                         } else {
                             vlm_wedged_since = None;
+                            vlm_backoff_until = None;
                         }
 
                         if !cfg.enabled {
@@ -1112,7 +1137,7 @@ pub async fn run_with_shutdown(
                         if crate::builtin_llm::server::health_check(cfg.port).await {
                             poll = Duration::from_secs(30);
                             backoff = Duration::from_secs(30);
-                            wedged_cycles = 0;
+                            main_wedged_since = None;
                             continue;
                         }
                         // Port dead. Only an incident when a model is
@@ -1122,28 +1147,29 @@ pub async fn run_with_shutdown(
                             continue;
                         }
                         if crate::builtin_llm::server::is_llama_server_alive_on_port(cfg.port) {
-                            wedged_cycles += 1;
-                            if wedged_cycles < 10 {
-                                // Alive but not answering yet — wait it out.
+                            let since =
+                                *main_wedged_since.get_or_insert_with(tokio::time::Instant::now);
+                            if since.elapsed() < Duration::from_secs(300) {
+                                // Alive but not answering yet — wait it out up to 5 min wall-clock.
                                 tracing::debug!(
                                     port = cfg.port,
-                                    wedged_cycles,
+                                    wedged_secs = since.elapsed().as_secs(),
                                     "builtin llm watchdog: llama-server alive but not answering — waiting"
                                 );
                                 continue;
                             }
                             tracing::warn!(
                                 port = cfg.port,
-                                "builtin llm watchdog: llama-server alive but unresponsive for ~5min — killing and respawning"
+                                "builtin llm watchdog: llama-server alive but unresponsive for >=5min — killing and respawning"
                             );
                             crate::builtin_llm::server::stop_llama_server_on_port_and_wait(
                                 cfg.port,
                                 Duration::from_secs(5),
                             )
                             .await;
-                            wedged_cycles = 0;
+                            main_wedged_since = None;
                         } else {
-                            wedged_cycles = 0;
+                            main_wedged_since = None;
                             // Process gone (the OOM case): wait cleanly for handle cleanup.
                             crate::builtin_llm::server::stop_llama_server_on_port_and_wait(
                                 cfg.port,
@@ -1621,23 +1647,37 @@ pub(crate) fn should_defer_background_summary(
 }
 
 fn is_long_running_http_route(path: &str) -> bool {
-    path == "/api/extensions/upload/file"
-        || path == "/api/extensions/market/install"
-        || path == "/api/frontend-components/market/install"
-        || path == "/api/builtin-llm/upload-model"
-        || path == "/api/builtin-llm/import-local"
-        || path == "/api/builtin-llm/restart"
-        || path == "/api/builtin-llm/runtime/revert"
-        || path == "/api/llm/generate"
-        || path == "/api/settings/backup"
-        || path == "/api/chat"
-        || path.starts_with("/api/events/ws")
-        || (path.starts_with("/api/extensions/")
-            && (path.ends_with("/command") || path.ends_with("/stream")))
-        || (path.starts_with("/api/agents/")
-            && (path.ends_with("/execute") || path.ends_with("/invoke") || path.ends_with("/test")))
-        || (path.starts_with("/api/sessions/")
-            && (path.ends_with("/compact") || path.ends_with("/chat")))
+    if matches!(
+        path,
+        "/api/extensions/upload/file"
+            | "/api/extensions/market/install"
+            | "/api/frontend-components/market/install"
+            | "/api/builtin-llm/upload-model"
+            | "/api/builtin-llm/import-local"
+            | "/api/builtin-llm/restart"
+            | "/api/builtin-llm/stop"
+            | "/api/builtin-llm/runtime/revert"
+            | "/api/llm/generate"
+            | "/api/settings/backup"
+            | "/api/chat"
+            | "/api/agents/test-preview"
+            | "/api/events/ws"
+    ) {
+        return true;
+    }
+    let segs: Vec<&str> = path.split('/').collect();
+    match segs.as_slice() {
+        ["", "api", "extensions", id, "command" | "invoke" | "stream"] => !id.is_empty(),
+        [
+            "",
+            "api",
+            "agents",
+            id,
+            "execute" | "invoke" | "test" | "dry-run",
+        ] => !id.is_empty(),
+        ["", "api", "sessions", id, "compact" | "chat"] => !id.is_empty(),
+        _ => false,
+    }
 }
 
 async fn selective_request_timeout(
@@ -1761,14 +1801,23 @@ mod server_tests {
         assert!(is_long_running_http_route("/api/builtin-llm/upload-model"));
         assert!(is_long_running_http_route("/api/builtin-llm/import-local"));
         assert!(is_long_running_http_route("/api/builtin-llm/restart"));
+        assert!(is_long_running_http_route("/api/builtin-llm/stop"));
         assert!(is_long_running_http_route("/api/extensions/upload/file"));
         assert!(is_long_running_http_route("/api/extensions/market/install"));
         assert!(is_long_running_http_route(
             "/api/extensions/yolo-video/command"
         ));
         assert!(is_long_running_http_route(
+            "/api/extensions/yolo-video/invoke"
+        ));
+        assert!(is_long_running_http_route(
             "/api/extensions/yolo-video/stream"
         ));
+        assert!(!is_long_running_http_route(
+            "/api/extensions/yolo-video/assets/js/stream"
+        ));
+        assert!(is_long_running_http_route("/api/agents/a1/dry-run"));
+        assert!(is_long_running_http_route("/api/agents/test-preview"));
         assert!(is_long_running_http_route("/api/settings/backup"));
         assert!(is_long_running_http_route("/api/sessions/abc/compact"));
         assert!(is_long_running_http_route("/api/sessions/abc/chat"));

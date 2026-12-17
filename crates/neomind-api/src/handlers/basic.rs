@@ -149,7 +149,7 @@ pub async fn readiness_handler(State(state): State<ServerState>) -> Json<Readine
             };
             if !alive {
                 notes.push(format!(
-                    "builtin LLM instance '{}' is configured but its server process is not running",
+                    "builtin LLM instance '{}' is configured but its server process is not healthy / not running",
                     inst.id
                 ));
             }

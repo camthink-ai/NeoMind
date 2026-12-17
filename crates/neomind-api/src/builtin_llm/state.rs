@@ -361,17 +361,18 @@ pub async fn bootstrap(
                 }
             };
             let mmproj_attached = mmproj.is_some();
-            let ngl = super::vram::resolve_spawn_ngl(&super::vram::NglQuery {
+            let ngl = super::vram::resolve_spawn_ngl_async(super::vram::OwnedNglQuery {
                 explicit: cfg.ngl,
-                binary: &binary,
-                model_path: &model_path,
-                mmproj: mmproj.as_deref(),
+                binary: binary.clone(),
+                model_path: model_path.clone(),
+                mmproj: mmproj.clone(),
                 ctx: effective_ctx,
                 port: cfg.port,
                 kv_bytes_per_token_f16: def.kv_bytes_per_token,
                 kv_const_bytes: def.kv_const_bytes,
                 kv_quant: cfg.kv_quant,
-            });
+            })
+            .await;
             (
                 model_path,
                 effective_ctx,

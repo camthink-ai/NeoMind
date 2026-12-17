@@ -197,10 +197,14 @@ fn prune_dead_locked(servers: &mut Vec<LlamaServerProcess>) {
 
 #[cfg(unix)]
 fn kill_pid_force(pid: u32) {
-    let _ = std::process::Command::new("kill")
-        .arg("-9")
-        .arg(pid.to_string())
-        .status();
+    if let Ok(pid_t) = libc::pid_t::try_from(pid)
+        && pid_t > 0
+    {
+        // SAFETY: `pid_t` is a validated strictly-positive PID from our spawned Child.
+        unsafe {
+            libc::kill(pid_t, libc::SIGKILL);
+        }
+    }
 }
 
 #[cfg(not(unix))]
@@ -236,29 +240,14 @@ pub fn stop_all_llama_servers() {
 
 async fn stop_llama_server_entries_and_wait(servers: Vec<LlamaServerProcess>, timeout: Duration) {
     let futs = servers.into_iter().map(|s| async move {
-        match s.child.try_lock() {
-            Ok(mut child) => {
+        let _ = tokio::time::timeout(timeout, async {
+            let mut child = s.child.lock().await;
+            if matches!(child.try_wait(), Ok(None)) {
                 let _ = child.start_kill();
-                let _ = tokio::time::timeout(timeout, child.wait()).await;
+                let _ = child.wait().await;
             }
-            _ => {
-                if let Some(pid) = s.pid {
-                    #[cfg(unix)]
-                    // SAFETY: `pid` came from our spawned `Child::id()` and we immediately
-                    // bound-wait on `s.child` below.
-                    unsafe {
-                        libc::kill(pid as libc::pid_t, libc::SIGKILL);
-                    }
-                    #[cfg(not(unix))]
-                    kill_pid_force(pid);
-                }
-                let _ = tokio::time::timeout(timeout, async {
-                    let mut child = s.child.lock().await;
-                    let _ = child.wait().await;
-                })
-                .await;
-            }
-        }
+        })
+        .await;
     });
     futures::future::join_all(futs).await;
 }
@@ -391,13 +380,16 @@ fn page_size_bytes() -> u64 {
 }
 
 pub async fn health_check(port: u16) -> bool {
+    static HEALTH_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = HEALTH_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
     let url = format!("http://127.0.0.1:{}/health", port);
-    match reqwest::Client::new()
-        .get(&url)
-        .timeout(Duration::from_secs(2))
-        .send()
-        .await
-    {
+    match client.get(&url).send().await {
         Ok(r) => r.status().is_success(),
         Err(_) => false,
     }
@@ -426,25 +418,20 @@ pub async fn wait_healthy_loop(port: u16, timeout: Duration) -> bool {
 async fn wait_healthy_loop_checking_child(
     port: u16,
     timeout: Duration,
-    child: &mut tokio::process::Child,
+    child: &std::sync::Arc<tokio::sync::Mutex<tokio::process::Child>>,
 ) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     while tokio::time::Instant::now() < deadline {
-        // Child died before the port answered → bind failure (or crash):
-        // fail immediately, never "succeed" against a foreign listener.
-        if let Ok(Some(_)) = child.try_wait() {
+        // Acquire lock strictly for instantaneous `try_wait()` so concurrent stops
+        // can lock `s.child` cleanly without contended raw-PID kill races.
+        if matches!(child.lock().await.try_wait(), Ok(Some(_))) {
             return false;
         }
         if health_check(port).await {
-            // Settle window: a healthy answer may come from a FOREIGN
-            // listener while our child is still starting and about to die
-            // on bind (python3-style startup can take hundreds of ms). Stay
-            // in the window long enough that a bind failure would surface
-            // (~500 ms), re-checking both child liveness and the port.
             let settle = tokio::time::Instant::now() + Duration::from_millis(500);
             let mut died = false;
             while tokio::time::Instant::now() < settle {
-                if let Ok(Some(_)) = child.try_wait() {
+                if matches!(child.lock().await.try_wait(), Ok(Some(_))) {
                     died = true;
                     break;
                 }
@@ -453,8 +440,6 @@ async fn wait_healthy_loop_checking_child(
             if died {
                 return false;
             }
-            // Our child survived the settle window with the port healthy —
-            // accept. (A legit llama-server never exits this fast.)
             return true;
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -732,20 +717,10 @@ impl LlamaServerProcess {
     }
 
     pub async fn wait_healthy(&mut self, timeout: Duration) -> anyhow::Result<()> {
-        let healthy = {
-            let mut child = match self.child.try_lock() {
-                Ok(c) => c,
-                Err(_) => anyhow::bail!("llama-server handle is being stopped concurrently"),
-            };
-            wait_healthy_loop_checking_child(self.port, timeout, &mut child).await
-        };
+        let healthy = wait_healthy_loop_checking_child(self.port, timeout, &self.child).await;
         if healthy {
             return Ok(());
         }
-        // Distinguish a dead child (crash / SIGILL / bind failure — the loop
-        // returns within ~300ms of exit) from a genuine timeout. The old
-        // message always blamed the timeout, which sent the b11609 SIGILL
-        // investigation down the wrong path ("slow to load").
         let mut why = format!("did not become healthy in {:?}", timeout);
         if let Ok(mut child) = self.child.try_lock()
             && let Ok(Some(status)) = child.try_wait()

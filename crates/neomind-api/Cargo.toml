@@ -145,12 +145,12 @@ flate2 = "1"
 # Image processing (decode headers for dimensions)
 image = { workspace = true }
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 # Static file embedding (optional, requires 'static' feature)
 rust-embed = { version = "8", optional = true }
 mime_guess = { version = "2", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # Live-LLM integration eval suites — gated behind `live-eval` so default
 # `cargo test --workspace` and `cargo clippy --all-targets` do not compile them.

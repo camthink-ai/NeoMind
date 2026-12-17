@@ -410,13 +410,19 @@ async fn maybe_materialize_image_value(
     timestamp_secs: i64,
     metric_value: neomind_devices::mdl::MetricValue,
 ) -> neomind_devices::mdl::MetricValue {
-    let raw = match &metric_value {
-        neomind_devices::mdl::MetricValue::String(s) => s.clone(),
-        _ => return metric_value,
+    let is_b64 = match &metric_value {
+        neomind_devices::mdl::MetricValue::String(s) => {
+            neomind_devices::image_storage::looks_like_base64_image(s)
+        }
+        _ => false,
     };
-    if !neomind_devices::image_storage::looks_like_base64_image(&raw) {
+    if !is_b64 {
         return metric_value;
     }
+    let neomind_devices::mdl::MetricValue::String(raw) = &metric_value else {
+        return metric_value;
+    };
+    let raw = raw.clone();
     let dev_for_log = device_id.clone();
     let met_for_log = metric_name.clone();
     match tokio::task::spawn_blocking(move || {
