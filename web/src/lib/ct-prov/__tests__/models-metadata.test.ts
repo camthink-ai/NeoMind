@@ -5,6 +5,7 @@ import {
   findCtProvType,
   isFriendlyFirmwareName,
   listApProvisionModels,
+  modelNameFromBleName,
   modelNameFromCode,
   modelToDeviceType,
   pruneIncompleteConfigSections,
@@ -57,10 +58,11 @@ const TYPES: CtProvDeviceTypeRef[] = [
   {
     device_type: 'ek410_Eink',
     ct_prov: {
+      model_code: 4,
       model_name: 'EK410',
       ap_ssid_families: ['EK410'],
       softap_default_host: '192.168.4.1',
-      supported_discovery: ['softap'],
+      supported_discovery: ['ble', 'ap', 'softap'],
     },
   },
 ]
@@ -89,6 +91,14 @@ describe('ct-prov DeviceTypes metadata resolution', () => {
 
   it('resolves model_code and AP model list including softap discovery', () => {
     expect(modelNameFromCode(3, TYPES)).toBe('NE503')
+    expect(modelNameFromCode(4, TYPES)).toBe('EK410')
+    expect(modelNameFromCode(4)).toBe('EK410')
+    expect(modelNameFromBleName('EK410-603839', TYPES)).toBe('EK410')
+    expect(modelNameFromBleName('EK410-603839')).toBe('EK410')
+    expect(modelNameFromBleName('ek410_603839')).toBe('EK410')
+    expect(modelNameFromBleName('NE503C-603839')).toBe('NE503')
+    expect(modelNameFromBleName('CT-AP-603839', TYPES)).toBeUndefined()
+    expect(modelNameFromBleName('NE-603839', TYPES)).toBeUndefined()
     expect(findCtProvType(TYPES, 'NE101')?.device_type).toBe('ne101_camera')
     const models = listApProvisionModels(TYPES)
     expect(models.map((m) => m.model).sort()).toEqual([

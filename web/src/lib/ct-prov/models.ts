@@ -6,6 +6,7 @@
  */
 
 import { SOFTAP_DEFAULT_HOST } from './constants'
+import { MODEL_CODE_NAMES } from './discovery'
 
 /** Plan §2.6 SoftAP hosts — last-resort fallbacks when DeviceTypes lack ct_prov. */
 export const PLAN_SOFTAP_HOST_FALLBACK: Readonly<Record<string, string>> = {
@@ -384,11 +385,30 @@ export function modelNameFromCode(
     const hit = deviceTypes.find((t) => t.ct_prov?.model_code === modelCode)
     if (hit?.ct_prov?.model_name) return hit.ct_prov.model_name
   }
-  // Plan / discovery fallbacks (also in discovery.MODEL_CODE_NAMES)
-  if (modelCode === 0x01) return 'NE101'
-  if (modelCode === 0x02) return 'NE301'
-  if (modelCode === 0x03) return 'NE503'
-  return undefined
+  return MODEL_CODE_NAMES[modelCode]
+}
+
+/**
+ * Derive canonical model name from a BLE advertised name such as
+ * `EK410-603839` or `NE301-A1B2C3`. Returns undefined for generic
+ * prefixes (`CT-...`, `NE-...`) or unrecognized names.
+ */
+export function modelNameFromBleName(
+  name?: string | null,
+  deviceTypes?: CtProvDeviceTypeRef[] | null,
+): string | undefined {
+  if (!name) return undefined
+  const m = /^([A-Za-z][A-Za-z0-9]+)[-_][0-9A-Fa-f]{4,}$/.exec(name.trim())
+  if (!m) return undefined
+  const prefix = normalizeModel(m[1]!)
+  if (prefix === 'CT' || prefix === 'NE') return undefined
+  const fromMeta = findCtProvType(deviceTypes, prefix)
+  if (fromMeta?.ct_prov?.model_name) return fromMeta.ct_prov.model_name
+  if (MODEL_TO_DEVICE_TYPE_FALLBACK[prefix]) return prefix
+  const fallbackMatch = Object.keys(MODEL_TO_DEVICE_TYPE_FALLBACK)
+    .filter((k) => prefix.startsWith(k))
+    .sort((a, b) => b.length - a.length)[0]
+  return fallbackMatch
 }
 
 /**

@@ -53,7 +53,8 @@ describe('ct-prov FakeTransport session path', () => {
     expect(opts.optionalServices).toContain(CT_PROV_SERVICE_UUID)
     // Legacy web path used namePrefix NE — must stay for Service-Data-only ADV.
     expect(CT_PROV_WEB_BLE_NAME_PREFIXES).toContain('NE')
-    expect(CT_PROV_WEB_BLE_NAME_PREFIXES).toContain('EK410')
+    expect(CT_PROV_WEB_BLE_NAME_PREFIXES).toContain('EK')
+    expect(CT_PROV_WEB_BLE_NAME_PREFIXES.some((p) => 'EK410'.startsWith(p))).toBe(true)
   })
 
   it('runs device.info.get → capabilities.get → config.set → session.close', async () => {

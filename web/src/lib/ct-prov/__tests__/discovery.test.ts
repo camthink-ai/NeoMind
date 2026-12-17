@@ -7,6 +7,7 @@ import {
   parseApSsid,
   parseMeta,
 } from '../discovery'
+import { CT_PROV_SERVICE_UUID_LE } from '../constants'
 import { ADVERTISING_VECTORS, META_VECTORS, NAME_VECTORS } from '../vectors'
 
 describe('ct-prov advertising / META golden vectors', () => {
@@ -86,6 +87,52 @@ describe('ct-prov advertising / META golden vectors', () => {
       modelHint: 'NE503',
       style: 'legacy-family',
     })
+    expect(parseApSsid('EK410_603839')).toEqual({
+      macSuffix: '603839',
+      modelHint: 'EK410',
+      style: 'legacy-family',
+    })
     expect(parseApSsid('Office-WiFi')).toBeNull()
+    expect(parseApSsid('EK410-A1B2C3')).toEqual({
+      macSuffix: 'A1B2C3',
+      modelHint: 'EK410',
+      style: 'legacy-family',
+    })
+    expect(parseApSsid('NE302-84C102')).toEqual({
+      macSuffix: '84C102',
+      modelHint: 'NE302',
+      style: 'legacy-family',
+    })
+    expect(parseApSsid('ek410_603839')).toEqual({
+      macSuffix: '603839',
+      modelHint: 'EK410',
+      style: 'legacy-family',
+    })
+    expect(parseApSsid('EK410-e37d627a')).toEqual({
+      macSuffix: 'E37D627A',
+      modelHint: 'EK410',
+      style: 'legacy-family',
+    })
+  })
+
+  it('parses EK410 modelCode 0x04 advertising frame', () => {
+    const adv = new Uint8Array([
+      0x02, 0x01, 0x06,
+      0x17, 0x21,
+      ...CT_PROV_SERVICE_UUID_LE,
+      0x01, 0x04, 0xE3, 0x7D, 0x62, 0x02,
+    ])
+    const parsed = parseAdvertisingData(adv)
+    expect(parsed).toMatchObject({
+      formatVersion: 1,
+      formatVersionSupported: true,
+      payloadFieldsReliable: true,
+      modelCode: 0x04,
+      modelCodeName: 'EK410',
+      macSuffix: 'E37D62',
+      displayName: 'EK410-E37D62',
+      busy: false,
+      provisionable: true,
+    })
   })
 })

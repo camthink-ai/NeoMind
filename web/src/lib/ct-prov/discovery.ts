@@ -11,6 +11,7 @@ export const MODEL_CODE_NAMES: Readonly<Record<number, string>> = {
   0x02: 'NE301',
   // SoftAP already recognizes NE503; BLE code reserved for firmware alignment.
   0x03: 'NE503',
+  0x04: 'EK410',
 }
 
 const NAME_PATTERN = /^[A-Z0-9-]{9,17}$/
@@ -154,7 +155,7 @@ export function metaMatchesAdvertisedName(
   return advertisedName === meta.name
 }
 
-/** SoftAP SSID patterns: CT-AP-<MAC6> or <MODEL>_<MAC6>. */
+/** SoftAP SSID patterns: CT-AP-<MAC6> or <MODEL>_<MAC6..8> / <MODEL>-<MAC6..8>. */
 export function parseApSsid(ssid: string): {
   macSuffix: string
   modelHint?: string
@@ -164,10 +165,10 @@ export function parseApSsid(ssid: string): {
   if (ct) {
     return { macSuffix: ct[1]!.toUpperCase(), style: 'ct-ap' }
   }
-  const legacy = /^(NE\d+[A-Z0-9]*)_([0-9A-Fa-f]{6})$/.exec(ssid)
+  const legacy = /^((?:NE|EK)\d+[A-Z0-9]*)[-_]([0-9A-Fa-f]{6,8})$/i.exec(ssid)
   if (legacy) {
     return {
-      modelHint: legacy[1],
+      modelHint: legacy[1]!.toUpperCase(),
       macSuffix: legacy[2]!.toUpperCase(),
       style: 'legacy-family',
     }

@@ -54,7 +54,7 @@ const CT_META = normalizeBleUuid(CT_PROV_META_UUID)
  * Legacy web path used `namePrefix: 'NE'`. Keep a services filter (for stacks
  * that do match Service Data / UUID lists) and OR name prefixes for families.
  */
-export const CT_PROV_WEB_BLE_NAME_PREFIXES = ['NE', 'EK410'] as const
+export const CT_PROV_WEB_BLE_NAME_PREFIXES = ['NE', 'EK'] as const
 
 /** Shared `requestDevice` options for scan + connect re-request. */
 export function ctProvWebBluetoothRequestOptions(): BluetoothRequestDeviceOptions {
@@ -216,7 +216,20 @@ async function scanTauri(
     if (stopped) return
     let added = false
     for (const d of found) {
-      if (seen.has(d.address)) continue
+      if (seen.has(d.address)) {
+        if (d.name) {
+          const existing = devices.find((item) => item.id === d.address)
+          if (existing && (!existing.name || existing.name === existing.discovered?.displayName && !existing.discovered?.advertisedName)) {
+            existing.name = d.name
+            if (existing.discovered) {
+              const nameBytes = [1 + d.name.length, 0x09, ...Array.from(d.name, (c) => c.charCodeAt(0))]
+              existing.discovered = applyScanResponse(existing.discovered, nameBytes)
+            }
+            added = true
+          }
+        }
+        continue
+      }
       const hasCt = deviceHasCtService(d)
       const fromAdv = tryParseAdvFromServiceData(d.serviceData)
       let discovered = fromAdv

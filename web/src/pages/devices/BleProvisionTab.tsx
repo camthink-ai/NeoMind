@@ -12,6 +12,7 @@ import { useCtProvision } from '@/hooks/useCtProvision'
 import {
   formatProvUserMessage,
   isTauriEnv,
+  modelNameFromBleName,
   modelNameFromCode,
   type CtScanDevice,
 } from '@/lib/ct-prov'
@@ -186,15 +187,21 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
         <div className="min-h-0 w-full flex-1 space-y-2.5 overflow-y-auto pb-2">
           {ct.scannedDevices.map((dev) => {
             const busy = dev.discovered?.busy
+            const nameModel = modelNameFromBleName(
+              dev.discovered?.advertisedName || dev.name,
+              deviceTypes,
+            )
             const codeName =
               dev.discovered?.modelCode != null
                 ? modelNameFromCode(dev.discovered.modelCode, deviceTypes) ||
                   dev.discovered.modelCodeName
                 : dev.discovered?.modelCodeName
+            const modelLabel = nameModel || codeName
             const label =
-              dev.discovered?.displayName ||
+              dev.discovered?.advertisedName ||
               dev.name ||
-              codeName ||
+              dev.discovered?.displayName ||
+              modelLabel ||
               dev.id
             return (
               <button
@@ -212,7 +219,7 @@ export function BleProvisionTab({ onComplete, dismissSignal = 0 }: BleProvisionT
                   <p className="mt-0.5 text-xs text-muted-foreground">
                     {busy
                       ? t('devices:ble.busy')
-                      : codeName || t('devices:ble.tabTitle')}
+                      : modelLabel || t('devices:ble.tabTitle')}
                     {dev.discovered?.macSuffix ? ` · ${dev.discovered.macSuffix}` : ''}
                   </p>
                 </div>
