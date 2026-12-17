@@ -22,17 +22,16 @@
 # Cleanup only SIGTERM/SIGKILL PIDs this run started and recorded under DATA_DIR/pids
 # — never kill by port of an unrelated listener.
 #
-# Deletes nothing. Each run works in a data directory of its own,
-# <NEOMIND_UPGRADE_DATA_DIR>/run-<time>-<pid>, so a wrong value for that
-# variable cannot cost a real installation; earlier runs stay until removed by
-# hand. The API key the run creates never enters the report directory.
+# Creates an isolated subdirectory under <NEOMIND_UPGRADE_DATA_DIR>/run-<time>-<pid>
+# on every run (only the temporary $SECRETS_DIR is removed on exit; earlier run
+# dirs remain until removed by hand). The API key never enters $OUT_DIR.
 set -euo pipefail
 
 DATA_ROOT="${NEOMIND_UPGRADE_DATA_DIR:-/tmp/neomind-upgrade-test}"
 OUT_DIR="${NEOMIND_UPGRADE_OUT:-/tmp/neomind-upgrade-verify}"
 # Prefer generic NEOMIND_BIN_FROM / NEOMIND_BIN_TIP, then versioned 152/151..131 aliases.
 if [[ -n "${NEOMIND_BIN_FROM:-}" || -n "${NEOMIND_BIN_TIP:-}" ]]; then
-  BIN_FROM="${NEOMIND_BIN_FROM:-${NEOMIND_BIN_151:-${NEOMIND_BIN_150:-${NEOMIND_BIN_149:-}}}}"
+  BIN_FROM="${NEOMIND_BIN_FROM:-${NEOMIND_BIN_151:-${NEOMIND_BIN_150:-${NEOMIND_BIN_149:-${NEOMIND_BIN_148:-${NEOMIND_BIN_147:-${NEOMIND_BIN_146:-${NEOMIND_BIN_145:-${NEOMIND_BIN_144:-${NEOMIND_BIN_143:-${NEOMIND_BIN_142:-${NEOMIND_BIN_141:-${NEOMIND_BIN_140:-${NEOMIND_BIN_133:-${NEOMIND_BIN_134:-${NEOMIND_BIN_132:-${NEOMIND_BIN_131:-}}}}}}}}}}}}}}}}}"
   BIN_TIP="${NEOMIND_BIN_TIP:-${NEOMIND_BIN_152:-${NEOMIND_BIN_151:-${NEOMIND_BIN_150:-}}}}"
 elif [[ -n "${NEOMIND_BIN_152:-}" ]]; then
   BIN_FROM="${NEOMIND_BIN_151:-${NEOMIND_BIN_150:-${NEOMIND_BIN_149:-${NEOMIND_BIN_148:-${NEOMIND_BIN_147:-${NEOMIND_BIN_146:-${NEOMIND_BIN_145:-${NEOMIND_BIN_144:-${NEOMIND_BIN_143:-${NEOMIND_BIN_142:-${NEOMIND_BIN_141:-${NEOMIND_BIN_140:-${NEOMIND_BIN_133:-${NEOMIND_BIN_134:-${NEOMIND_BIN_132:-${NEOMIND_BIN_131:-}}}}}}}}}}}}}}}}"
@@ -115,7 +114,13 @@ fi
 
 port_listening() {
   local port="$1"
-  lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1
+  elif command -v ss >/dev/null 2>&1; then
+    ss -ltn "sport = :$port" 2>/dev/null | awk 'NR>1 {found=1} END{exit !found}'
+  else
+    python3 -c 'import socket, sys; s = socket.socket(); s.settimeout(0.5); rc = s.connect_ex(("127.0.0.1", int(sys.argv[1]))); s.close(); sys.exit(0 if rc == 0 else 1)' "$port"
+  fi
 }
 
 # Refuse to take over an already-bound port. Must run before any serve start
@@ -133,7 +138,7 @@ assert_ports_free() {
 
 assert_ports_free
 
-# Only TERM/KILL PIDs this run started and recorded in PID_DIR.
+# Terminate processes started by this run (SIGTERM, escalating to SIGKILL if needed).
 # Never kill by port — an unrelated listener on the test port must survive.
 stop_serve() {
   local tag="$1"
@@ -492,7 +497,7 @@ verify_after_upgrade() {
   check_get "/dashboards" "upgrade-dashboard" dashboards
   check_get "/agents" "upgrade-structured-agent" agents
 
-  SID=$(python3 -c 'import json; print(json.load(open("'"$OUT_DIR"'/expect.json")).get("session_id",""))')
+  SID=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("session_id",""))' "$OUT_DIR/expect.json")
   if [[ -n "$SID" ]]; then
     code=$(curl -sS -o "$OUT_DIR/verify-chat.json" -w "%{http_code}" \
       -H "Authorization: Bearer ${API_KEY}" \
