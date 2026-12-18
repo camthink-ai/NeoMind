@@ -4706,7 +4706,8 @@ fn shell_cmd_is_extension_invoke_and_attach_hygiene() {
 }
 
 #[test]
-fn system_goal_status_ignores_recovered_same_turn_and_prior_turn_failures_while_preserving_unresolved_states() {
+fn system_goal_status_ignores_recovered_same_turn_and_prior_turn_failures_while_preserving_unresolved_states()
+ {
     let ok = StructuredResult::with_body(true, "succeeded", "{}", None);
     let err = StructuredResult::with_body(false, "error", "{}", None);
 
@@ -4920,7 +4921,8 @@ fn system_goal_status_ignores_recovered_same_turn_and_prior_turn_failures_while_
     // 10. In-flight Prepared / Running -> Incomplete("operation_in_progress").
     let mut ts10 = TaskState::default();
     ts10.note_user_turn();
-    let op_prep = ts10.begin_new_operation("shell", None, r#"{"command":"neomind device list"}"#, None);
+    let op_prep =
+        ts10.begin_new_operation("shell", None, r#"{"command":"neomind device list"}"#, None);
     assert_eq!(
         ts10.system_goal_status(),
         SystemGoalStatus::Incomplete {

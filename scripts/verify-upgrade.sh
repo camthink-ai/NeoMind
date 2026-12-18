@@ -353,18 +353,10 @@ seed_v131() {
     "name": "upgrade-structured-agent",
     "description": "upgrade seed structured agent",
     "user_prompt": "Report battery status for upgrade-sensor-001",
-    "execution_mode": "structured",
-    "schedule": { "schedule_type": "manual" },
-    "resources": [
-      {
-        "resource_id": "device:upgrade-sensor-001:values.battery",
-        "resource_type": "metric",
-        "name": "battery"
-      }
-    ],
-    "output_schema": [
-      { "name": "status", "field_type": { "type": "text" } }
-    ]
+    "trigger": { "kind": "manual" },
+    "input": { "requirements": [] },
+    "tool_policy": "disabled",
+    "output": { "fields": [], "publish": false }
   }' "$OUT_DIR/seed-agent.json" agent
 
   SESSION_JSON=$(api POST /sessions -d '{}')

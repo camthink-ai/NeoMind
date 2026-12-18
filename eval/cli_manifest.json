@@ -924,6 +924,9 @@
    "create": [
     "--body",
     "--cooldown",
+    "--description",
+    "--enabled",
+    "--for-duration",
     "--format",
     "--help",
     "--json",
@@ -990,7 +993,9 @@
    "update": [
     "--body",
     "--cooldown",
+    "--description",
     "--enabled",
+    "--for-duration",
     "--format",
     "--help",
     "--id",
