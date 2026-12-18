@@ -5010,4 +5010,39 @@ mod p0_2_envelope_help_session_tests {
         assert!(classify_shell_capability("env").read_only);
         assert!(classify_shell_capability("env -iu FOO ls").read_only);
     }
+
+    #[tokio::test]
+    async fn shell_rejects_leaked_tool_call_xml_tags_without_spawning() {
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10000,
+        });
+        for bad in [
+            "neomind dashboard add-components dash-1 --params</arg_key><arg_value>{\"components\":[]}",
+            "<tool_call>{\"name\":\"shell\",\"arguments\":{\"command\":\"ls\"}}</tool_call>",
+            "echo hi</arg_value>",
+        ] {
+            let err = tool
+                .execute(serde_json::json!({ "command": bad }))
+                .await
+                .unwrap_err();
+            match err {
+                ToolError::InvalidArguments(msg) => {
+                    assert!(
+                        msg.contains("XML") || msg.contains("tool-call"),
+                        "unexpected message: {msg}"
+                    );
+                }
+                other => panic!("expected InvalidArguments for `{bad}`, got {other:?}"),
+            }
+        }
+
+        // Legitimate shell redirections, heredocs, and HTML text remain allowed.
+        let ok_echo = tool
+            .execute(serde_json::json!({ "command": "echo '<html><body>ok</body></html>'" }))
+            .await
+            .expect("ordinary HTML echo must still run");
+        assert_eq!(ok_echo.data["exit_code"], 0);
+    }
 }

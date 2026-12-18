@@ -551,6 +551,21 @@ Quick reference (`neomind <domain> --help` or `skill`):
             ));
         }
 
+        if let Some(tag) = [
+            "</arg_key>",
+            "<arg_value>",
+            "</arg_value>",
+            "<tool_call>",
+            "</tool_call>",
+        ]
+        .iter()
+        .find(|&&t| command.contains(t))
+        {
+            return Err(ToolError::InvalidArguments(format!(
+                "command contains leaked tool-call XML tag `{tag}`; pass a plain shell command string without XML tool-call delimiters"
+            )));
+        }
+
         match self.detect_task_command_misuse(command) {
             Some(TaskCommandMisuse::Dispatch { task_id, action }) => {
                 let mut synth_args = serde_json::json!({
