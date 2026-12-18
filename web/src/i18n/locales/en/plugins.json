@@ -173,7 +173,11 @@
       },
       "gemma4-e2b": {
         "name": "Gemma4-E2B",
-        "notes": "Official Google QAT quant — vision built in"
+        "notes": "Legacy Google QAT vision model (kept if already installed on disk)"
+      },
+      "minicpm5-2b": {
+        "name": "MiniCPM5-2B",
+        "notes": "Legacy compact model (kept if already installed on disk)"
       },
       "minicpm-v-4.7-1b": {
         "name": "MiniCPM-V-4.7-1B",

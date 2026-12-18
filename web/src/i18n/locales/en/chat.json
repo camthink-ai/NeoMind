@@ -260,23 +260,12 @@
   "goalStatus": {
     "label": "System goal status",
     "notApplicable": "No constrained goal to verify for this turn (not a success claim).",
-    "incomplete": "Goal incomplete — evidence {{level}}. {{reason}}",
-    "completeEligible": "Command evidence {{level}} (structured complete allowed{{physical}}).",
-    "completeEligiblePhysical": "; physical effect verified",
-    "completeEligibleNoPhysical": "; physical effect not verified",
-    "completed": "Goal completed (evidence {{id}}).",
+    "incomplete": "Goal incomplete: {{reason}}",
     "halted": "Goal halted: {{reason}}",
     "unknownWriteHalted": "Paused: a platform write outcome could not be confirmed — verify state before re-running",
     "details": "Details",
     "hideDetails": "Hide",
     "cancelled": "Goal cancelled.",
-    "level": {
-      "none": "none",
-      "config_success": "config only",
-      "command_dispatched": "command dispatched",
-      "device_acknowledged": "device acknowledged",
-      "physical_effect_verified": "physical effect verified"
-    },
     "endReason": {
       "normal": "ended normally",
       "interrupted": "interrupted",

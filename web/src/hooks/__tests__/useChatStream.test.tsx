@@ -298,9 +298,6 @@ describe('useChatStream', () => {
         goalStatus: {
           status: 'incomplete',
           reason: 'need command_dispatched',
-          level: 'config_success',
-          task_complete_ok: false,
-          physical_ok: false,
         },
       } as ServerMessage)
     })
@@ -310,9 +307,6 @@ describe('useChatStream', () => {
     expect(result.goalStatus).toEqual({
       status: 'incomplete',
       reason: 'need command_dispatched',
-      level: 'config_success',
-      task_complete_ok: false,
-      physical_ok: false,
     })
     expect(result.endReason).toBe('normal')
   })
@@ -333,7 +327,6 @@ describe('useChatStream', () => {
     const result = onEnd.mock.calls[0][0] as StreamEndResult
     expect(result.goalStatus).toEqual({ status: 'not_applicable' })
     expect(result.endReason).toBe('interrupted')
-    expect(result.goalStatus?.status).not.toBe('completed')
   })
 
   it('end with u32::MAX does not replace a previously valid meter', async () => {

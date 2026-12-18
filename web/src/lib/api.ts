@@ -18,7 +18,6 @@ import { sessionsApi } from "./api/sessions";
 import { telemetryApi } from "./api/telemetry";
 import { systemApi } from "./api/system";
 import { automationApi } from "./api/automation";
-import { memoryApi } from "./api/memory";
 import { extensionsApi } from "./api/extensions";
 import { agentsApi } from "./api/agents";
 import { dataPushApi } from "./api/dataPush";
@@ -36,7 +35,6 @@ export const api = {
   ...telemetryApi,
   ...systemApi,
   ...automationApi,
-  ...memoryApi,
   ...extensionsApi,
   ...agentsApi,
   ...dataPushApi,

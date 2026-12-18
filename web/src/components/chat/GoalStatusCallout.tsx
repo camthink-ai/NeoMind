@@ -1,16 +1,8 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, ChevronDown, Info } from "lucide-react"
-import type { GoalEvidenceLevel, StreamEndReason, SystemGoalStatus } from "@/types"
+import type { StreamEndReason, SystemGoalStatus } from "@/types"
 import { cn } from "@/lib/utils"
-
-const LEVEL_KEYS: Record<GoalEvidenceLevel, string> = {
-  none: "chat:goalStatus.level.none",
-  config_success: "chat:goalStatus.level.config_success",
-  command_dispatched: "chat:goalStatus.level.command_dispatched",
-  device_acknowledged: "chat:goalStatus.level.device_acknowledged",
-  physical_effect_verified: "chat:goalStatus.level.physical_effect_verified",
-}
 
 const END_REASON_KEYS: Record<StreamEndReason, string> = {
   normal: "chat:goalStatus.endReason.normal",
@@ -36,7 +28,7 @@ export function GoalStatusCallout({
   let body: string | null = null
   let techDetail: string | null = null
   // Tone: not_applicable / incomplete stay muted — never success styling.
-  let tone: "muted" | "warn" | "ok" = "muted"
+  let tone: "muted" | "warn" = "muted"
   switch (status.status) {
     case "not_applicable":
       // Default N/A line is debug chrome; abnormal endReason still shows.
@@ -45,23 +37,9 @@ export function GoalStatusCallout({
       break
     case "incomplete":
       body = t("chat:goalStatus.incomplete", {
-        level: t(LEVEL_KEYS[status.level]),
         reason: status.reason,
       })
       tone = "warn"
-      break
-    case "complete_eligible":
-      body = t("chat:goalStatus.completeEligible", {
-        level: t(LEVEL_KEYS[status.level]),
-        physical: status.physical_ok
-          ? t("chat:goalStatus.completeEligiblePhysical")
-          : t("chat:goalStatus.completeEligibleNoPhysical"),
-      })
-      tone = status.physical_ok ? "ok" : "muted"
-      break
-    case "completed":
-      body = t("chat:goalStatus.completed", { id: status.evidence_id })
-      tone = "ok"
       break
     case "halted": {
       const unknownMatch = status.reason.match(/write outcome unknown on operation\s+([^\s—]+)/i)
@@ -79,7 +57,9 @@ export function GoalStatusCallout({
       tone = "muted"
       break
     default:
-      body = t("chat:goalStatus.label")
+      // Retired historical statuses (e.g. completed / complete_eligible) stay quiet
+      // unless an abnormal endReason also needs surfacing.
+      body = null
   }
   // "ended normally" is default turn chrome — only abnormal ends for users.
   const showReasonLine =
@@ -90,7 +70,6 @@ export function GoalStatusCallout({
     <div
       className={cn(
         "mt-2 rounded-lg px-3.5 py-2.5 text-xs leading-relaxed",
-        tone === "ok" && "bg-success-light text-foreground",
         tone === "warn" && "bg-warning-light text-foreground",
         tone === "muted" && "bg-muted-20 text-muted-foreground",
       )}

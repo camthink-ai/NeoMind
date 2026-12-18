@@ -173,7 +173,11 @@
       },
       "gemma4-e2b": {
         "name": "Gemma4-E2B",
-        "notes": "Google 官方 QAT 量化 —— 自带视觉（可发图）"
+        "notes": "旧版 Google QAT 视觉模型（仅磁盘已安装时保留使用）"
+      },
+      "minicpm5-2b": {
+        "name": "MiniCPM5-2B",
+        "notes": "旧版轻量模型（仅磁盘已安装时保留使用）"
       },
       "minicpm-v-4.7-1b": {
         "name": "MiniCPM-V-4.7-1B",

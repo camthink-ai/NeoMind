@@ -215,8 +215,7 @@ export class DynamicComponentRegistry {
 
         // For IIFE bundles, use script tag injection instead of dynamic import
         // IIFE assigns to a global variable, which we can access after script loads
-        // Use global_name from API if available, otherwise fall back to type-based mapping
-        const globalName = def.global_name || this.getGlobalNameForType(type, def.extension_id)
+        const globalName = def.global_name
 
         if (!globalName) {
           console.error(`[DynamicRegistry] No global_name defined for component: ${type}`)
@@ -283,30 +282,6 @@ export class DynamicComponentRegistry {
       // Return null instead of throwing to allow graceful fallback
       return null
     }
-  }
-
-  /**
-   * Get the global variable name for an extension's IIFE bundle
-   * This is a fallback for extensions that don't define global_name in their manifest
-   * @deprecated Extensions should define global_name in their manifest.json
-   */
-  private getGlobalNameForType(type: string, _extensionId?: string): string | undefined {
-    // Map component types to their global variable names (from vite.config.ts name field)
-    // NOTE: This is a fallback for legacy extensions. New extensions should define global_name in manifest.json
-    const globalNames: Record<string, string> = {
-      'weather-card': 'WeatherForecastV2Components',
-      'image-card': 'ImageAnalyzerV2Components',
-      'yolo-card': 'YoloVideoV2Components',
-    }
-
-    // Direct type lookup first (most reliable)
-    if (globalNames[type]) {
-      console.warn(`[DynamicRegistry] Using hardcoded global_name for ${type}. Please update manifest.json to include global_name field.`)
-      return globalNames[type]
-    }
-
-    // Return undefined instead of deriving by extensionId substring so extensions must configure manifest.json global_name
-    return undefined
   }
 
   /**

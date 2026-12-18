@@ -22,6 +22,7 @@ import {
 import { cn } from "@/lib/utils"
 import { isBackgroundResultToolCall } from "@/lib/assistantTurnSegments"
 import { formatElapsedMs } from "@/lib/utils/format"
+import { useLiveElapsed } from "@/hooks/useLiveElapsed"
 import type { ToolCall } from "@/types"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { ThinkingBlock } from "./ThinkingBlock"
@@ -41,7 +42,7 @@ interface TurnTimelineProps {
   currentRound?: number
   /** Cleaned final answer — used to avoid echoing it as an intermediate output. */
   finalContent?: string
-  /** Turn-level start timestamp (ms) forwarded to inline ThinkingBlock while streaming. */
+  /** Turn-level start timestamp (ms): drives the live Execution process header timer and Round 1's ThinkingBlock handoff. */
   streamStartedAt?: number
 }
 
@@ -138,6 +139,7 @@ export function TurnTimeline({
   streamStartedAt,
 }: TurnTimelineProps) {
   const { t } = useTranslation("chat")
+  const liveTurnElapsed = useLiveElapsed(streamStartedAt, isStreaming)
   const rounds = buildRounds({
     toolCalls,
     roundThinking,
@@ -228,7 +230,17 @@ export function TurnTimeline({
           )}
           <span className={cn("min-w-0 truncate", isStreaming && "chat-shimmer-text")}>
             {bgSummaryLabel ?? `${t("chat:timeline.title")} · ${counts}`}
-            {!isStreaming && durationMs > 0 ? ` · ${formatElapsedMs(durationMs)}` : ""}
+            {isStreaming && liveTurnElapsed ? (
+              <>
+                {" · "}
+                <span className="tabular-nums">{liveTurnElapsed}</span>
+              </>
+            ) : !isStreaming && durationMs > 0 ? (
+              <>
+                {" · "}
+                <span className="tabular-nums">{formatElapsedMs(durationMs)}</span>
+              </>
+            ) : null}
           </span>
           {!isStreaming && hasError && (
             <AlertCircle className="h-4 w-4 shrink-0 text-error" aria-hidden="true" />
@@ -256,7 +268,7 @@ export function TurnTimeline({
                   thinking={group.thinking}
                   inline
                   defaultExpanded={false}
-                  startedAt={streamStartedAt}
+                  startedAt={group.round === 1 ? streamStartedAt : undefined}
                   // Shimmer on the thinking row itself while this round has no active tool calls or output yet.
                   isStreaming={
                     isActive &&

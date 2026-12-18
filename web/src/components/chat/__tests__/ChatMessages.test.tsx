@@ -33,9 +33,6 @@ describe('goalStatus footer gating', () => {
         {
           status: 'incomplete',
           reason: 'config only',
-          level: 'config_success',
-          task_complete_ok: false,
-          physical_ok: false,
         },
         'normal',
         false,
@@ -316,9 +313,6 @@ describe('ChatMessages', () => {
         goalStatus: {
           status: 'incomplete',
           reason: 'config only',
-          level: 'config_success',
-          task_complete_ok: false,
-          physical_ok: false,
         },
         endReason: 'normal',
       },

@@ -514,9 +514,6 @@ describe('auto-continue single-turn unification and dedupeContentConcat', () => 
     const incompleteStatus = {
       status: 'incomplete' as const,
       reason: 'Paused before completion',
-      level: 'none' as const,
-      task_complete_ok: false,
-      physical_ok: false,
     }
     const raw: Message[] = [
       { id: 'u1', role: 'user', content: 'run task', timestamp: 1000 },
@@ -530,9 +527,9 @@ describe('auto-continue single-turn unification and dedupeContentConcat', () => 
 
     const merged2 = mergeMessagesForDisplay([
       ...raw,
-      { id: 'a-cont', role: 'assistant', content: 'All done now.', goalStatus: { status: 'completed', evidence_id: 'ev-1' }, endReason: 'normal', timestamp: 1003 },
+      { id: 'a-cont', role: 'assistant', content: 'All done now.', goalStatus: { status: 'not_applicable' }, endReason: 'normal', timestamp: 1003 },
     ])
-    expect(merged2[1].goalStatus).toEqual({ status: 'completed', evidence_id: 'ev-1' })
+    expect(merged2[1].goalStatus).toEqual({ status: 'not_applicable' })
     expect(merged2[1].endReason).toBe('normal')
   })
 })

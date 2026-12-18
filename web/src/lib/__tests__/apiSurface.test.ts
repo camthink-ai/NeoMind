@@ -1,4 +1,4 @@
-/// Runtime smoke for the api.ts split (2026-09): the barrel composes 17
+/// Runtime smoke for the api.ts split (2026-09): the barrel composes 16
 /// domain modules; static checks (tsc + member-conservation script) cover
 /// types, this guards the RUNTIME composition — every expected member is a
 /// function on the composed object, and the legacy helper exports still
@@ -32,9 +32,8 @@ describe('api surface (post-split composition)', () => {
       'getDeviceTelemetrySummary', // telemetry
       'checkServerUpgrade', 'bulkAcknowledgeMessages', // system (two blocks)
       'getRule', // automation
-      'getMidTermMemory', // memory
       'listExtensionTypes', // extensions
-      'listAgents', // agents
+      'listAgents', 'exportAllMemory', // agents & system memory
       'createPushTarget', // dataPush
     ]
     for (const key of expected) {
@@ -89,9 +88,10 @@ describe('api surface (post-split composition)', () => {
   // 289 -> 291 when Chat file preview added `previewChatFile` and `downloadChatFile`.
   // 291 -> 292 when Cloud AI capability preview added `lookupModelCapabilities`.
   // 292 -> 294 when Phase 5 Skills workflow added `matchSkills` and `validateSkill`.
-  it('member count grows only by deliberate additions (294)', () => {
+  // 294 -> 284 when 1.5.2 cleanup removed legacy memoryApi (5) and legacy unrouted memory file aliases in agentsApi (5).
+  it('member count grows only by deliberate additions (284)', () => {
     const keys = Object.keys(api)
-    expect(keys.length).toBe(294)
+    expect(keys.length).toBe(284)
   })
 })
 

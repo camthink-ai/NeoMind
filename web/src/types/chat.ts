@@ -87,14 +87,6 @@ export interface Message {
   attachments?: ChatAttachment[]
 }
 
-/** Evidence ladder from the backend (snake_case wire tags). */
-export type GoalEvidenceLevel =
-  | 'none'
-  | 'config_success'
-  | 'command_dispatched'
-  | 'device_acknowledged'
-  | 'physical_effect_verified'
-
 /**
  * System-judged goal status on End — never derived by scanning reply text.
  * `not_applicable` is NOT verified success.
@@ -104,22 +96,8 @@ export type SystemGoalStatus =
   | {
       status: 'incomplete'
       reason: string
-      level: GoalEvidenceLevel
       operation_id?: string
-      task_complete_ok: boolean
-      physical_ok: boolean
     }
-  | {
-      status: 'complete_eligible'
-      level: GoalEvidenceLevel
-      operation_id?: string
-      device_id?: string
-      command?: string
-      delivery?: string
-      task_complete_ok: boolean
-      physical_ok: boolean
-    }
-  | { status: 'completed'; evidence_id: string }
   | { status: 'halted'; reason: string }
   | { status: 'cancelled' }
 

@@ -255,23 +255,12 @@
   "goalStatus": {
     "label": "系统目标状态",
     "notApplicable": "本轮无约束目标可核验（不等于已成功）。",
-    "incomplete": "目标未完成 — 证据等级 {{level}}。{{reason}}",
-    "completeEligible": "命令证据 {{level}}（结构化完成已允许{{physical}}）。",
-    "completeEligiblePhysical": "；物理效果已核验",
-    "completeEligibleNoPhysical": "；物理效果未核验",
-    "completed": "目标已完成（证据 {{id}}）。",
+    "incomplete": "目标未完成：{{reason}}",
     "halted": "目标已中止：{{reason}}",
     "unknownWriteHalted": "已暂停：有一项平台写操作结果未确认，请先核对状态后再决定是否重跑",
     "details": "详情",
     "hideDetails": "收起",
     "cancelled": "目标已取消。",
-    "level": {
-      "none": "无",
-      "config_success": "仅配置成功",
-      "command_dispatched": "命令已下发",
-      "device_acknowledged": "设备已确认",
-      "physical_effect_verified": "物理效果已核验"
-    },
     "endReason": {
       "normal": "正常结束",
       "interrupted": "已中断",

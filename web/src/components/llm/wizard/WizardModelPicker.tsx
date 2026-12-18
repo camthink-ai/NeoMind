@@ -75,8 +75,13 @@ export function WizardModelPicker({
 
   const sel = models.find((m) => m.id === selectedModelId)
   const activeId = status?.active_model ?? status?.model_id
+  const canQueueCompanion =
+    Boolean(sel) &&
+    !sel?.installed &&
+    !selMainHasVision &&
+    !companionInstalled
   const effectiveQueueCompanionId =
-    sel?.vision !== true &&
+    canQueueCompanion &&
     alsoInstallCompanionId &&
     models.some(
       (m) =>
@@ -87,6 +92,9 @@ export function WizardModelPicker({
     )
       ? alsoInstallCompanionId
       : null
+  const visibleVlmEntries = selMainHasVision
+    ? vlmEntries.filter((m) => m.installed)
+    : vlmEntries
 
   return (
     <div className="space-y-3 rounded-lg border border-border bg-card p-5">
@@ -230,7 +238,12 @@ export function WizardModelPicker({
                 {t('plugins:llm.companionHint')}
               </span>
             </div>
-            {vlmEntries.map((m) => {
+            {selMainHasVision && (
+              <p className="text-xs text-muted-foreground">
+                {t('plugins:llm.companionNotNeeded')}
+              </p>
+            )}
+            {visibleVlmEntries.map((m) => {
               const isInstalledCompanion = m.installed
               const running = status?.companion?.model_id === m.id && status.companion.running
               const companionName = getModelName(m)
@@ -280,8 +293,7 @@ export function WizardModelPicker({
                     </Button>
                   ) : (
                     <div className="flex shrink-0 items-center gap-2">
-                      {!models.find((c) => c.id === selectedModelId && c.role !== 'vlm')
-                        ?.installed && (
+                      {canQueueCompanion && (
                         <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-muted-foreground">
                           <input
                             type="checkbox"

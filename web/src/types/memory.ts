@@ -1,21 +1,3 @@
-// ========== Memory Types ==========
-
-export interface MemoryEntry {
-  id: string
-  content: string
-  importance: number
-  created_at: number
-  accessed_count?: number
-  last_accessed?: number
-  embedding?: number[]
-}
-
-export interface MemoryConsolidation {
-  consolidated_count: number
-  remaining_count: number
-  message: string
-}
-
 // ========== System Memory Configuration Types ==========
 
 export interface MemorySystemConfig {

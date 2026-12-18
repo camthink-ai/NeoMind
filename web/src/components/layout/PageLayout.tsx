@@ -283,8 +283,8 @@ export function PageLayout({
           </div>
         </div>
       ) : isMobile && hideFooterOnMobile && footer ? (
-        /* Hidden mount point for footer content (e.g., Pagination) so hooks like
-           useWindowScrollLoad still run for mobile infinite scroll */
+        /* Hidden mount point for footer content (e.g., Pagination) so IntersectionObserver
+           sentinels like MobileInfiniteSentinel still run for mobile infinite scroll */
         <div className="hidden">{footer}</div>
       ) : null}
     </div>
