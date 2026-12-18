@@ -864,3 +864,82 @@ echo ok
     );
     assert_eq!(trim_repetitive_loop_tail(legitimate), legitimate);
 }
+
+#[test]
+fn detects_and_trims_paraphrased_closing_paragraph_loops_without_dividers() {
+    let rt11_t2 = "\
+已核查并更新完成。
+
+请直接指示下一步。
+
+（以上为完整汇总，可直接用于核查报告）
+
+如需，我可以立即执行：**趋势对比**或**异常排查**中的任一项，或继续汇总为报告。请给出具体方向。
+
+---
+
+（说明：以上为对已取回数据的完整呈现，未产生未验证的额外操作；如需后续动作，请明确指令。）
+
+是否需要我直接开始执行某个分析任务？请指示。
+
+（当前状态：5 台设备主指标已全部取回并汇总，等待用户下一步指令。）
+
+请告诉我接下来要做什么。例如：趋势对比、异常排查、某台设备分析、或给出报告格式要求。直接指令即可。";
+
+    assert!(
+        is_repetitive_output_loop(rt11_t2),
+        "paraphrased closing handoff paragraphs without repeated dividers (rt-11 T2) must be detected"
+    );
+    let trimmed_rt11 = trim_repetitive_loop_tail(rt11_t2);
+    assert!(
+        trimmed_rt11.contains("已核查并更新完成。")
+            && !trimmed_rt11.contains("请告诉我接下来要做什么"),
+        "trimmed output must preserve prefix and drop trailing paraphrased disclaimers: {trimmed_rt11}"
+    );
+    assert!(!is_repetitive_output_loop(&trimmed_rt11));
+
+    let rt12_t2 = "\
+## 执行结果
+| 项目 | 结果 |
+|---|---|
+| `reports/rt12_plan_exec.md` | 已写入（35 行） |
+| `chiller-01_coolant_temp_alarm` | 已创建 |
+
+以上即为完成交付，如需后续动作请明确指示。
+
+（注：由于规则创建与文件写入均已完成，本次任务已满足原请求，不再重复解释。若你希望我主动执行启用操作，可立即发起。）
+
+如需我立即启用规则，回复\"启用\"即可；否则继续排查根因，回复\"根因排查\"。
+
+以上为任务交付说明。请确认是否需要继续执行规则启用或根因排查。
+
+（若任务到此为止，可给出最终摘要；若需要，执行动作。）";
+
+    assert!(
+        is_repetitive_output_loop(rt12_t2),
+        "paraphrased delivery closing paragraphs after table (rt-12 T2) must be detected"
+    );
+    let trimmed_rt12 = trim_repetitive_loop_tail(rt12_t2);
+    assert!(
+        trimmed_rt12.contains("| `chiller-01_coolant_temp_alarm` | 已创建 |")
+            && !trimmed_rt12.contains("（若任务到此为止"),
+        "trimmed rt-12 output must preserve report table and drop trailing paraphrased disclaimers: {trimmed_rt12}"
+    );
+    assert!(!is_repetitive_output_loop(&trimmed_rt12));
+
+    let distinct_paras = "\
+冷库区域温度在过去两小时内保持平稳运行，巡检日志未见制冷压缩机异常停机记录。
+
+配电房三相电压均在额定误差范围内波动，UPS 后备电池健康度检测维持正常水平。
+
+仓储车间湿度传感器已完成季度人工校准，当前采集频率满足厂区节能审计要求。
+
+外排风系统变频风机运行噪声低于环保标准上限，滤网压差仍在免清洗区间之内。
+
+建议下周一例行巡检时重点抽检北侧货梯门封条密封性，并同步归档本周期维保工单。";
+    assert!(
+        !is_repetitive_output_loop(distinct_paras),
+        "5 distinct multi-topic summary paragraphs must NOT false-trip paraphrased loop detector"
+    );
+    assert_eq!(trim_repetitive_loop_tail(distinct_paras), distinct_paras);
+}

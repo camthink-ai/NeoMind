@@ -755,6 +755,144 @@ fn find_short_line_repetition_loop_cut_line(text: &str) -> Option<usize> {
     None
 }
 
+fn build_2char_shingles(s: &str) -> Vec<u64> {
+    let chars: Vec<char> = s
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    if chars.len() < 2 {
+        return Vec::new();
+    }
+    let mut out: Vec<u64> = chars
+        .windows(2)
+        .map(|w| ((w[0] as u64) << 32) | (w[1] as u64))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn sorted_shingle_union_overlap(target: &[u64], others: &[&[u64]]) -> (usize, f64) {
+    if target.is_empty() {
+        return (0, 0.0);
+    }
+    let hits = target
+        .iter()
+        .filter(|sh| others.iter().any(|o| o.binary_search(sh).is_ok()))
+        .count();
+    (hits, hits as f64 / target.len() as f64)
+}
+
+/// Detect contiguous trailing paraphrased closing-paragraph loops outside code
+/// fences, markdown tables, and headings — even without `---` dividers.
+/// Returns `slice[1].start_line` so the first closing paragraph stays intact
+/// while subsequent paraphrased handoff/disclaimer repeats are stripped.
+fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize> {
+    struct ParaInfo {
+        start_line: usize,
+        compact_len: usize,
+        numeric_runs: usize,
+        shingles: Vec<u64>,
+    }
+
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() < 5 {
+        return None;
+    }
+
+    let mut in_fence = false;
+    let mut cur_start: Option<usize> = None;
+    let mut cur_buf = String::new();
+    let mut tail_paras: Vec<ParaInfo> = Vec::new();
+
+    let flush_para =
+        |cur_start: &mut Option<usize>, cur_buf: &mut String, out: &mut Vec<ParaInfo>| {
+            if let Some(start_line) = cur_start.take() {
+                let trimmed = cur_buf.trim();
+                if !trimmed.is_empty() {
+                    let compact_len = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+                    let numeric_runs = count_ascii_numeric_runs(trimmed);
+                    let shingles = build_2char_shingles(trimmed);
+                    out.push(ParaInfo {
+                        start_line,
+                        compact_len,
+                        numeric_runs,
+                        shingles,
+                    });
+                }
+                cur_buf.clear();
+            }
+        };
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let single_line_fence =
+                trimmed.starts_with("```") && !is_multiline_fence_delimiter(trimmed);
+            if !single_line_fence {
+                in_fence = !in_fence;
+            }
+            flush_para(&mut cur_start, &mut cur_buf, &mut tail_paras);
+            tail_paras.clear();
+            continue;
+        }
+        if in_fence || trimmed.starts_with('|') || trimmed.starts_with('#') {
+            flush_para(&mut cur_start, &mut cur_buf, &mut tail_paras);
+            tail_paras.clear();
+            continue;
+        }
+        if trimmed.is_empty() || is_divider_line(trimmed) {
+            flush_para(&mut cur_start, &mut cur_buf, &mut tail_paras);
+            continue;
+        }
+        if cur_start.is_none() {
+            cur_start = Some(idx);
+        } else {
+            cur_buf.push('\n');
+        }
+        cur_buf.push_str(trimmed);
+    }
+    flush_para(&mut cur_start, &mut cur_buf, &mut tail_paras);
+
+    if tail_paras.len() < 5 {
+        return None;
+    }
+
+    let max_start = tail_paras.len().saturating_sub(5);
+    for start in 0..=max_start {
+        let slice = &tail_paras[start..];
+        let total = slice.len();
+        if slice.iter().any(|p| {
+            !(6..=160).contains(&p.compact_len) || p.numeric_runs > 1 || p.shingles.len() < 5
+        }) {
+            continue;
+        }
+
+        let is_paraphrased =
+            |(hits, ov): (usize, f64)| (hits >= 4 && ov >= 0.16) || (hits >= 3 && ov >= 0.25);
+        let mut stats = vec![(0usize, 0.0f64); total];
+        for i in 0..total {
+            let others: Vec<&[u64]> = slice
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, p)| p.shingles.as_slice())
+                .collect();
+            stats[i] = sorted_shingle_union_overlap(&slice[i].shingles, &others);
+        }
+
+        if !is_paraphrased(stats[0]) {
+            continue;
+        }
+        let paraphrased_count = stats.iter().filter(|&&s| is_paraphrased(s)).count();
+        if paraphrased_count >= 4 && paraphrased_count * 10 >= total * 7 {
+            return Some(slice[1].start_line);
+        }
+    }
+    None
+}
+
 /// Detect degenerate prose outputs stuck repeating the same sentence/clause many
 /// times (observed on small edge models spilling repetitive monologues after
 /// thinking budget exhaustion or in-context imitation of prior loops).
@@ -840,6 +978,7 @@ pub fn is_repetitive_output_loop(text: &str) -> bool {
     }
     find_repetitive_section_loop_cut_line(text).is_some()
         || find_short_line_repetition_loop_cut_line(text).is_some()
+        || find_paraphrased_closing_paragraph_loop_cut_line(text).is_some()
 }
 
 /// Truncate detected repetition loops before feeding them back into retry
@@ -942,6 +1081,7 @@ fn trim_repetitive_loop_tail_impl(text: &str) -> String {
     for mut cut in [
         find_repetitive_section_loop_cut_line(text),
         find_short_line_repetition_loop_cut_line(text),
+        find_paraphrased_closing_paragraph_loop_cut_line(text),
     ]
     .into_iter()
     .flatten()
