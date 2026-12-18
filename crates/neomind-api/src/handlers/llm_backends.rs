@@ -385,27 +385,6 @@ pub async fn get_backend_handler(
     }))
 }
 
-/// Create a new LLM backend instance
-///
-/// POST /api/llm-backends
-/// Parse an API-facing backend type string (used by create + protocol
-/// switch on update).
-fn parse_backend_type(s: &str) -> Option<LlmBackendType> {
-    match s {
-        "ollama" => Some(LlmBackendType::Ollama),
-        "llamacpp" => Some(LlmBackendType::LlamaCpp),
-        "openai" => Some(LlmBackendType::OpenAi),
-        "anthropic" => Some(LlmBackendType::Anthropic),
-        "google" => Some(LlmBackendType::Google),
-        "xai" => Some(LlmBackendType::XAi),
-        "qwen" => Some(LlmBackendType::Qwen),
-        "deepseek" => Some(LlmBackendType::DeepSeek),
-        "glm" => Some(LlmBackendType::GLM),
-        "minimax" => Some(LlmBackendType::MiniMax),
-        _ => None,
-    }
-}
-
 #[utoipa::path(
     post,
     path = "/api/llm-backends",
@@ -422,7 +401,7 @@ pub async fn create_backend_handler(
     let manager = get_manager()?;
 
     // Parse backend type
-    let backend_type = parse_backend_type(&req.backend_type).ok_or_else(|| {
+    let backend_type = LlmBackendType::from_name(&req.backend_type).ok_or_else(|| {
         ErrorResponse::bad_request(format!("Unknown backend type: {}", req.backend_type))
     })?;
 
@@ -461,7 +440,7 @@ pub async fn create_backend_handler(
                 // Fallback to name-based detection
                 let mut caps = req
                     .capabilities
-                    .unwrap_or_else(|| get_default_capabilities(&backend_type));
+                    .unwrap_or_else(|| LlmBackendInstance::default_capabilities(&backend_type));
                 adjust_capabilities_for_model(&req.model, &mut caps);
                 caps
             }
@@ -470,7 +449,7 @@ pub async fn create_backend_handler(
         // For non-Ollama backends, use provided capabilities or defaults with name-based adjustment
         let mut caps = req
             .capabilities
-            .unwrap_or_else(|| get_default_capabilities(&backend_type));
+            .unwrap_or_else(|| LlmBackendInstance::default_capabilities(&backend_type));
         adjust_capabilities_for_model(&req.model, &mut caps);
         caps
     };
@@ -552,7 +531,7 @@ pub async fn update_backend_handler(
     // `anthropic_…` after switching to openai) — IDs are opaque and
     // referenced by active_id / sessions, so they never change.
     if let Some(new_type_str) = req.backend_type.as_deref() {
-        let new_type = parse_backend_type(new_type_str).ok_or_else(|| {
+        let new_type = LlmBackendType::from_name(new_type_str).ok_or_else(|| {
             ErrorResponse::bad_request(format!("Unknown backend type: {new_type_str}"))
         })?;
         if new_type != instance.backend_type {
@@ -562,7 +541,7 @@ pub async fn update_backend_handler(
                 to = ?new_type,
                 "Backend type (protocol) changed"
             );
-            let mut caps = get_default_capabilities(&new_type);
+            let mut caps = LlmBackendInstance::default_capabilities(&new_type);
             adjust_capabilities_for_model(&instance.model, &mut caps);
             instance.backend_type = new_type;
             instance.capabilities = caps;
@@ -1691,92 +1670,6 @@ fn detect_ollama_model_context(model_name: &str) -> usize {
     neomind_agent::llm_backends::backends::ollama::detect_model_context(model_name)
 }
 
-/// Get default capabilities for a backend type
-fn get_default_capabilities(backend_type: &LlmBackendType) -> BackendCapabilities {
-    match backend_type {
-        LlmBackendType::Ollama => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: true,
-            supports_thinking: true,
-            supports_tools: true,
-            max_context: 8192,
-            ..Default::default()
-        },
-        LlmBackendType::OpenAi => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: true,
-            supports_thinking: false,
-            supports_tools: true,
-            max_context: 128000,
-            ..Default::default()
-        },
-        LlmBackendType::Anthropic => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: true,
-            supports_thinking: false,
-            supports_tools: true,
-            max_context: 200000,
-            ..Default::default()
-        },
-        LlmBackendType::Google => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: true,
-            supports_thinking: false,
-            supports_tools: true,
-            max_context: 1000000,
-            ..Default::default()
-        },
-        LlmBackendType::XAi => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: false,
-            supports_thinking: false,
-            supports_tools: false,
-            max_context: 128000,
-            ..Default::default()
-        },
-        LlmBackendType::Qwen => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: true,
-            supports_thinking: false,
-            supports_tools: true,
-            max_context: 32768,
-            ..Default::default()
-        },
-        LlmBackendType::DeepSeek => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: false,
-            supports_thinking: false,
-            supports_tools: true,
-            max_context: 65536,
-            ..Default::default()
-        },
-        LlmBackendType::GLM => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: false,
-            supports_thinking: false,
-            supports_tools: true,
-            max_context: 131072,
-            ..Default::default()
-        },
-        LlmBackendType::MiniMax => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: true,
-            supports_thinking: false,
-            supports_tools: true,
-            max_context: 512000,
-            ..Default::default()
-        },
-        LlmBackendType::LlamaCpp => BackendCapabilities {
-            supports_streaming: true,
-            supports_multimodal: false,
-            supports_thinking: true,
-            supports_tools: true,
-            max_context: 4096,
-            ..Default::default()
-        },
-    }
-}
-
 /// Adjust capabilities based on the actual model name.
 /// This refines the default backend-type capabilities with model-specific knowledge.
 fn adjust_capabilities_for_model(model_name: &str, capabilities: &mut BackendCapabilities) {
@@ -2138,10 +2031,10 @@ pub async fn lookup_model_capabilities_handler(
     let backend_type = query
         .backend_type
         .as_deref()
-        .and_then(parse_backend_type)
+        .and_then(LlmBackendType::from_name)
         .unwrap_or(LlmBackendType::OpenAi);
 
-    let mut caps = get_default_capabilities(&backend_type);
+    let mut caps = LlmBackendInstance::default_capabilities(&backend_type);
     adjust_capabilities_for_model(model, &mut caps);
 
     let matched_registry = neomind_core::llm::registry::lookup_max_input_tokens(model).is_some()

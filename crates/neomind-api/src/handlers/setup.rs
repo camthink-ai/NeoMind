@@ -327,19 +327,17 @@ pub async fn save_llm_config_handler(
     }
 
     // Validate provider
-    let valid_providers = ["ollama", "openai", "anthropic", "google", "xai", "llamacpp"];
-    if !valid_providers.contains(&req.provider.as_str()) {
-        return Err(ErrorResponse {
+    let backend_type =
+        neomind_storage::LlmBackendType::from_name(&req.provider).ok_or_else(|| ErrorResponse {
             status: StatusCode::BAD_REQUEST,
             code: "INVALID_PROVIDER".to_string(),
-            message: format!("Provider must be one of: {}", valid_providers.join(", ")),
+            message: format!("Unknown LLM provider: {}", req.provider),
             request_id: None,
             hint: None,
-        });
-    }
+        })?;
 
     // Validate model (llama.cpp loads model at server startup, so model name is optional)
-    if req.model.is_empty() && req.provider != "llamacpp" {
+    if req.model.is_empty() && backend_type != neomind_storage::LlmBackendType::LlamaCpp {
         return Err(ErrorResponse {
             status: StatusCode::BAD_REQUEST,
             code: "INVALID_MODEL".to_string(),
@@ -351,8 +349,9 @@ pub async fn save_llm_config_handler(
 
     // Save to settings storage
     // Convert LlmConfigRequest to LlmSettingsRequest
+    let provider = backend_type.as_str().to_string();
     let settings_req = config::LlmSettingsRequest {
-        backend: req.provider.clone(),
+        backend: provider.clone(),
         endpoint: req.endpoint.clone(),
         model: req.model.clone(),
         api_key: req.api_key.clone(),
@@ -372,14 +371,14 @@ pub async fn save_llm_config_handler(
 
     tracing::info!(
         category = "setup",
-        provider = req.provider,
+        provider = provider,
         model = req.model,
         "LLM configured and saved during setup"
     );
 
     Ok(Json(serde_json::json!({
         "message": "LLM configuration saved",
-        "provider": req.provider,
+        "provider": provider,
         "model": req.model
     })))
 }

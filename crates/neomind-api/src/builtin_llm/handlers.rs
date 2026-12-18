@@ -34,7 +34,6 @@ use neomind_core::builtin_llm::manifest::{
     MmprojFile, ModelManifest, ModelPackageFile, load_manifest, model_def, save_manifest,
 };
 use neomind_core::builtin_llm::runtime::{RuntimeVariant, detect_host_hardware};
-use neomind_core::builtin_llm::variant::Quant;
 use neomind_storage::{LlmBackendInstance, LlmBackendType};
 
 use super::config::BuiltinConfig;
@@ -107,31 +106,6 @@ pub(crate) fn models_dir(data_dir: &Path) -> PathBuf {
 // ---------------------------------------------------------------------------
 // Pinned download source (HuggingFace)
 // ---------------------------------------------------------------------------
-
-/// Filename *in the HF repo*. Note: this differs from our local
-/// [`model_file_name`] (`lfm25-2.6b-q4_k_m.gguf`) — the repo names files
-/// `LFM2.5-2.6B-Q4_K_M.gguf`. We download from the HF name but store under
-/// the local canonical name (the manifest + llama-server only care about the
-/// local path).
-fn hf_file_name(quant: Quant) -> &'static str {
-    match quant {
-        Quant::Q4_K_M => "LFM2.5-2.6B-Q4_K_M.gguf",
-        Quant::Q8_0 => "LFM2.5-2.6B-Q8_0.gguf",
-        Quant::QAD_Q4_0 => "LFM2.5-2.6B-QAD-Q4_0.gguf",
-    }
-}
-
-/// Official LFS SHA256 for each quant (pinned 2026-08-20). LFS blobs are
-/// content-addressed, so these stay valid unless the repo owner re-uploads the
-/// file under the same name. If a download ever fails with a sha mismatch,
-/// re-capture from the HF API and update both arms.
-fn hf_sha256(quant: Quant) -> &'static str {
-    match quant {
-        Quant::Q4_K_M => "79fdf00351b46cf26f020aead28d01889886be87c55fa0eb907e6f9b00bfee14",
-        Quant::Q8_0 => "36587fdf27bdfc69caf2637273679a0870ec155162161bde6fd16e8c70bdb757",
-        Quant::QAD_Q4_0 => "a247afd6414918eac8e520a9e6137dc271235461ecbe1180462221d5b8d40b03",
-    }
-}
 
 /// Convert a compiled-in curated def into the unified catalog shape, so the
 /// picker / download / spawn treat remote and builtin models identically.
@@ -277,51 +251,23 @@ fn resolve_model(model_id: Option<&str>) -> Result<super::catalog::CatalogModel,
     )))
 }
 
-/// Resolve an explicit quant override (`env quant_override`). `None`
-/// = no override -> the catalog / registry entry wins (`resolve_source` uses
-/// `def.hf_repo`, `def.hf_file`, `def.sha256`, `def.file_name` directly).
-///
-/// Legacy multi-quant tables exist only for `lfm25-2.6b` (`q4_k_m` / `q8_0` /
-/// `qad_q4_0`) and `minicpm5-2b` (`q4_k_m` / `q8_0`). Curated single-quant
-/// models (`sparkx2.6-1.7b`, `sparkx2.6-4b`, `lfm3-1.7b`, `qwen3.5-4b`, VLM
-/// companions, and catalog-only imports) accept their own `def.quant` as a
-/// no-op (`Ok(None)`) and reject any other override instead of falling back
-/// to LFM filenames/SHA256s.
-fn resolve_quant(
+/// Validate an explicit quant override (`env quant_override`) against the
+/// catalog / registry entry's single declared `quant`.
+fn validate_quant_override(
     cfg: &BuiltinConfig,
     def: &super::catalog::CatalogModel,
-) -> Result<Option<Quant>, ErrorResponse> {
+) -> Result<(), ErrorResponse> {
     let Some(q) = cfg.quant_override.as_deref() else {
-        return Ok(None);
+        return Ok(());
     };
-    if !matches!(def.id.as_str(), "lfm25-2.6b" | "minicpm5-2b") {
-        let canonical = def.quant.to_ascii_lowercase();
-        if q.eq_ignore_ascii_case(&canonical) {
-            return Ok(None);
-        }
-        return Err(ErrorResponse::bad_request(format!(
-            "unsupported quant '{q}' for {} (supported: {canonical})",
-            def.id
-        )));
+    let canonical = def.quant.to_ascii_lowercase();
+    if q.eq_ignore_ascii_case(&canonical) {
+        return Ok(());
     }
-    let supported: &[&str] = if def.id == "lfm25-2.6b" {
-        &["q4_k_m", "q8_0", "qad_q4_0"]
-    } else {
-        &["q4_k_m", "q8_0"]
-    };
-    if !supported.contains(&q) {
-        return Err(ErrorResponse::bad_request(format!(
-            "unsupported quant '{q}' for {} (supported: {})",
-            def.id,
-            supported.join("/")
-        )));
-    }
-    match q {
-        "q4_k_m" => Ok(Some(Quant::Q4_K_M)),
-        "q8_0" => Ok(Some(Quant::Q8_0)),
-        "qad_q4_0" => Ok(Some(Quant::QAD_Q4_0)),
-        _ => unreachable!("filtered above"),
-    }
+    Err(ErrorResponse::bad_request(format!(
+        "unsupported quant '{q}' for {} (supported: {canonical})",
+        def.id
+    )))
 }
 
 /// effective_ctx (env override / per-model default) + the spawn-time RAM
@@ -1129,24 +1075,8 @@ pub(crate) fn resolve_rknn3_download_plan(
     Ok(plan)
 }
 
-/// Download source for a def: HF repo + file + sha. Every model downloads its
-/// registry entry directly; the env `quant_override` selects a different
-/// quant. resolve_quant self-validates per model (supported-set gate), so no
-/// default-model-only gate here: this branch previously (a) hardcoded
-/// LiquidAI's repo — a MiniCPM override went looking for MiniCPM files in
-/// the LFM repo and 404'd — and (b) blocked quant overrides for every
-/// non-default model including catalog-only ones.
-fn resolve_source(
-    cfg: &BuiltinConfig,
-    def: &super::catalog::CatalogModel,
-) -> (String, String, String) {
-    if let Ok(Some(quant)) = resolve_quant(cfg, def) {
-        return (
-            super::sources::hf_file_url(&def.hf_repo, &quant_file_name(&def.id, quant)),
-            quant_sha256(&def.id, quant).to_string(),
-            quant_local_file_name(&def.id, quant),
-        );
-    }
+/// Download source for a def: HF repo + file + sha + local filename.
+fn resolve_source(def: &super::catalog::CatalogModel) -> (String, String, String) {
     (
         super::sources::hf_file_url(&def.hf_repo, &def.hf_file),
         def.sha256.clone(),
@@ -1155,9 +1085,7 @@ fn resolve_source(
 }
 
 /// Download source for the model's vision projector: `(url, sha256, local
-/// file_name)`. Deliberately IGNORES the quant override — the projector is
-/// quant-independent (it wraps the vision tower, not the text weights), so
-/// every quant of a model shares the same mmproj file.
+/// file_name)`.
 fn resolve_mmproj_source(def: &super::catalog::CatalogModel) -> Option<(String, String, String)> {
     let mm = def.mmproj.as_ref()?;
     Some((
@@ -1165,40 +1093,6 @@ fn resolve_mmproj_source(def: &super::catalog::CatalogModel) -> Option<(String, 
         mm.sha256.clone(),
         mm.file_name.clone(),
     ))
-}
-
-/// Local file name for a quant-override download: the model's own prefix
-/// (the old shared helper hardcoded the LFM prefix — MiniCPM overrides
-/// landed in models/minicpm5-2b/ under lfm-named files).
-fn quant_local_file_name(model_id: &str, quant: Quant) -> String {
-    format!("{}-{}.gguf", model_id, quant.key())
-}
-
-/// Official per-quant file names for quant-override downloads of the
-/// default model (verified against the openbmb repo listing 2026-09-14).
-fn quant_file_name(model_id: &str, quant: Quant) -> String {
-    match (model_id, quant) {
-        ("minicpm5-2b", Quant::Q4_K_M) => "MiniCPM5-2B-Q4_K_M.gguf".to_string(),
-        ("minicpm5-2b", Quant::Q8_0) => "MiniCPM5-2B-Q8_0.gguf".to_string(),
-        // LFM default (model_id "lfm25-2.6b") and any future default: the
-        // hf_* tables carry the official names.
-        _ => hf_file_name(quant).to_string(),
-    }
-}
-
-/// Official LFS SHA256 per quant for the default model (captured from the
-/// repo's LFS pointers 2026-09-14; blobs are content-addressed so these
-/// hold unless the owner re-uploads under the same name).
-fn quant_sha256(model_id: &str, quant: Quant) -> &'static str {
-    match (model_id, quant) {
-        ("minicpm5-2b", Quant::Q4_K_M) => {
-            "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd"
-        }
-        ("minicpm5-2b", Quant::Q8_0) => {
-            "c5415f8989bf88a8288f1b55a3cc371af53c07b0faa220a63bd7a990cfaba078"
-        }
-        _ => hf_sha256(quant),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2521,7 +2415,8 @@ pub async fn download_handler(
         super::runtime_manager::runtime_gate(active.as_deref(), min_runtime)
             .map_err(ErrorResponse::conflict)?;
     }
-    let (url, sha, file_name) = resolve_source(&cfg, &def);
+    validate_quant_override(&cfg, &def)?;
+    let (url, sha, file_name) = resolve_source(&def);
     // Vision projector source (quant-override independent — see
     // resolve_mmproj_source). None = text-only model.
     let mmproj_src = resolve_mmproj_source(&def);
@@ -5557,84 +5452,17 @@ mod quant_override_tests {
         }
     }
 
-    fn minicpm_def() -> super::super::catalog::CatalogModel {
-        let mut c = stale_catalog_entry("minicpm5-2b");
-        c.hf_repo = "openbmb/MiniCPM5-2B-GGUF".to_string();
-        c.hf_file = "MiniCPM5-2B-Q4_K_M.gguf".to_string();
-        c
-    }
-
-    fn lfm_def() -> super::super::catalog::CatalogModel {
-        let mut c = stale_catalog_entry("lfm25-2.6b");
-        c.quant = "qad_q4_0".to_string();
-        c.hf_repo = "LiquidAI/LFM2.5-2.6B-GGUF".to_string();
-        c.hf_file = "LFM2.5-2.6B-QAD-Q4_0.gguf".to_string();
-        c
-    }
-
-    /// QAD on the MiniCPM default used to sail through resolve_quant and
-    /// produce a Q4_K_M download verified against the LFM QAD sha — a
-    /// guaranteed 1.5 GB dead download per attempt. It must be REJECTED.
-    #[test]
-    fn qad_rejected_for_minicpm() {
-        let err = resolve_quant(&cfg_with_quant("qad_q4_0"), &minicpm_def()).unwrap_err();
-        assert!(
-            err.message.contains("unsupported quant"),
-            "got: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn quant_set_follows_model() {
-        assert!(resolve_quant(&cfg_with_quant("qad_q4_0"), &lfm_def()).is_ok());
-        assert!(resolve_quant(&cfg_with_quant("q8_0"), &minicpm_def()).is_ok());
-        assert!(resolve_quant(&cfg_with_quant("q4_k_m"), &minicpm_def()).is_ok());
-    }
-
-    /// A MiniCPM quant override must verify against the OFFICIAL openbmb
-    /// sha (not the LFM table) and land under the model's OWN local name
-    /// (the old shared helper hardcoded the lfm25 prefix).
-    #[test]
-    fn minicpm_override_source_and_name() {
-        let (url, sha, file) = resolve_source(&cfg_with_quant("q8_0"), &minicpm_def());
-        assert!(url.contains("openbmb/MiniCPM5-2B-GGUF"), "url: {url}");
-        assert!(url.ends_with("MiniCPM5-2B-Q8_0.gguf"), "url: {url}");
-        assert_eq!(
-            sha,
-            "c5415f8989bf88a8288f1b55a3cc371af53c07b0faa220a63bd7a990cfaba078"
-        );
-        assert!(
-            file.starts_with("minicpm5-2b-") && file.ends_with(".gguf"),
-            "local name must follow the model, got: {file}"
-        );
-    }
-
-    /// LFM remains on its own official repo + shas through the override path.
-    #[test]
-    fn lfm_override_source_unchanged() {
-        let (url, sha, _) = resolve_source(&cfg_with_quant("q8_0"), &lfm_def());
-        assert!(url.contains("LiquidAI/LFM2.5-2.6B-GGUF"), "url: {url}");
-        assert_eq!(
-            sha,
-            "36587fdf27bdfc69caf2637273679a0870ec155162161bde6fd16e8c70bdb757"
-        );
-    }
-
     #[test]
     fn single_quant_curated_model_keeps_own_source_and_rejects_other_quants() {
         let spark = builtin_to_catalog(model_def("sparkx2.6-1.7b").expect("sparkx2.6-1.7b"));
-        assert!(matches!(
-            resolve_quant(&cfg_with_quant("q4_k_m"), &spark),
-            Ok(None)
-        ));
-        let (url, sha, file) = resolve_source(&cfg_with_quant("q4_k_m"), &spark);
+        assert!(validate_quant_override(&cfg_with_quant("q4_k_m"), &spark).is_ok());
+        let (url, sha, file) = resolve_source(&spark);
         assert!(url.contains("XHToken/Spark-X2.6-1.7B-GGUF"), "url: {url}");
         assert!(url.ends_with("Spark-X2.6-1.7B-Q4_K_M.gguf"), "url: {url}");
         assert_eq!(sha, spark.sha256);
         assert_eq!(file, "sparkx2.6-1.7b-q4_k_m.gguf");
 
-        let err = resolve_quant(&cfg_with_quant("q8_0"), &spark).unwrap_err();
+        let err = validate_quant_override(&cfg_with_quant("q8_0"), &spark).unwrap_err();
         assert!(
             err.message
                 .contains("unsupported quant 'q8_0' for sparkx2.6-1.7b"),

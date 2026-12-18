@@ -162,44 +162,55 @@ pub async fn list_devices(
         let example_results = fetch_examples(client, &example_ids).await;
 
         for (type_name, devs) in &typed_groups {
-            let group_online = devs.iter().filter(|d| device_is_online(d)).count();
-
-            let mut type_entry = json!({
-                "type": type_name,
-                "metric_fields": [],
-                "online": group_online,
-                "offline": devs.len() - group_online,
-            });
-
-            // Add example data if available
-            if let Some(example_id) = example_ids
+            let (field_names, command_names) = if let Some(example_id) = example_ids
                 .iter()
                 .find(|(t, _)| t == type_name)
                 .map(|(_, id)| id.as_str())
                 && let Some(metrics) = example_results.get(example_id)
             {
-                let (field_names, command_names) = build_example(metrics);
-                type_entry["metric_fields"] = field_names;
-                type_entry["command_fields"] = command_names;
-            }
-
-            // Device list for this type
-            type_entry["devices"] = build_device_list(devs);
-            types_response.push(type_entry);
+                build_example(metrics)
+            } else {
+                (json!([]), json!([]))
+            };
+            types_response.push(build_type_group_entry(
+                type_name,
+                devs,
+                command_names,
+                field_names,
+            ));
         }
     } else {
         // Too many devices — skip enrichment, just return groups
         for (type_name, devs) in &typed_groups {
-            let group_online = devs.iter().filter(|d| device_is_online(d)).count();
-            types_response.push(json!({
-                "type": type_name,
-                "metric_fields": [],
-                "online": group_online,
-                "offline": devs.len() - group_online,
-                "devices": build_device_list(devs),
-            }));
+            types_response.push(build_type_group_entry(
+                type_name,
+                devs,
+                json!([]),
+                json!([]),
+            ));
         }
     }
+
+    // Surface active online and controllable device types first so stale offline
+    // types never bury live devices in large inventories.
+    types_response.sort_by(|a, b| {
+        let online_a = a.get("online").and_then(|v| v.as_u64()).unwrap_or(0);
+        let online_b = b.get("online").and_then(|v| v.as_u64()).unwrap_or(0);
+        let has_cmds_a = a
+            .get("command_fields")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| !arr.is_empty());
+        let has_cmds_b = b
+            .get("command_fields")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| !arr.is_empty());
+        let name_a = a.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let name_b = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        online_b
+            .cmp(&online_a)
+            .then_with(|| has_cmds_b.cmp(&has_cmds_a))
+            .then_with(|| name_a.cmp(name_b))
+    });
 
     // Build ungrouped entries (same 4-state fields as typed list)
     let ungrouped_response: Vec<serde_json::Value> =
@@ -230,6 +241,49 @@ pub async fn list_devices(
     }
 
     Ok(CliResponse::success(response, "Devices listed"))
+}
+
+/// Collect up to 20 online device IDs for a type group (most recently seen first).
+fn collect_online_device_ids(devs: &[serde_json::Value]) -> Vec<String> {
+    let mut online: Vec<&serde_json::Value> = devs.iter().filter(|d| device_is_online(d)).collect();
+    online.sort_by(
+        |a, b| match (device_last_seen_epoch_ms(a), device_last_seen_epoch_ms(b)) {
+            (Some(ta), Some(tb)) => tb.cmp(&ta),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        },
+    );
+    online
+        .into_iter()
+        .filter_map(extract_device_id)
+        .take(20)
+        .collect()
+}
+
+/// Build a single `types[]` group object with `online_ids`, `command_fields`, and
+/// `devices` ordered ahead of `metric_fields`.
+fn build_type_group_entry(
+    type_name: &str,
+    devs: &[serde_json::Value],
+    command_names: serde_json::Value,
+    field_names: serde_json::Value,
+) -> serde_json::Value {
+    let group_online = devs.iter().filter(|d| device_is_online(d)).count();
+    let mut obj = serde_json::Map::new();
+    obj.insert("type".to_string(), json!(type_name));
+    obj.insert("online".to_string(), json!(group_online));
+    obj.insert("offline".to_string(), json!(devs.len() - group_online));
+    if group_online > 0 {
+        obj.insert(
+            "online_ids".to_string(),
+            json!(collect_online_device_ids(devs)),
+        );
+    }
+    obj.insert("command_fields".to_string(), command_names);
+    obj.insert("devices".to_string(), build_device_list(devs));
+    obj.insert("metric_fields".to_string(), field_names);
+    serde_json::Value::Object(obj)
 }
 
 /// Unified online check — must match per-type `group_online` counting.
@@ -4278,5 +4332,94 @@ mod tests {
             device_last_seen_epoch_ms(&json!({"last_seen": 1_700_000_000_000_000_000_i64})),
             Some(1_700_000_000_000)
         );
+    }
+
+    #[tokio::test]
+    async fn list_devices_prioritizes_online_and_controllable_types_first() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("");
+                let body = if path.starts_with("/api/devices?") {
+                    json!({
+                        "success": true,
+                        "data": {
+                            "devices": [
+                                {"id":"tm-1","name":"TM","status":"offline","device_type":"TM","online":false,"transport_connected":false,"last_seen":null,"effective_offline_timeout_secs":300},
+                                {"id":"cust-1","name":"Custom","status":"offline","device_type":"custom_z","online":false,"transport_connected":false,"last_seen":null,"effective_offline_timeout_secs":300},
+                                {"id":"act-1","name":"Actuator","status":"offline","device_type":"actuator_a","online":false,"transport_connected":false,"last_seen":null,"effective_offline_timeout_secs":300},
+                                {"id":"disp-1","name":"Display","status":"online","device_type":"display_z","online":true,"transport_connected":true,"last_seen":"2026-12-17T10:00:00Z","effective_offline_timeout_secs":180}
+                            ],
+                            "count": 4,
+                            "pagination": {"page":1,"limit":500,"total":4,"total_pages":1}
+                        }
+                    })
+                } else if path == "/api/devices/disp-1/current" {
+                    json!({
+                        "success": true,
+                        "data": {
+                            "metrics": {"battery": {"value": 95}},
+                            "commands": [{"name": "render_text"}, {"name": "clear"}]
+                        }
+                    })
+                } else if path == "/api/devices/act-1/current" {
+                    json!({
+                        "success": true,
+                        "data": {
+                            "metrics": {"state": {"value": "idle"}},
+                            "commands": [{"name": "toggle"}]
+                        }
+                    })
+                } else {
+                    json!({
+                        "success": true,
+                        "data": {
+                            "metrics": {"val": {"value": 1}},
+                            "commands": []
+                        }
+                    })
+                }
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
+        let out = list_devices(&client, None, None, false).await.unwrap();
+        drop(server);
+        assert!(out.success);
+        let types = out.data.as_ref().unwrap()["types"].as_array().unwrap();
+        let ordered: Vec<&str> = types
+            .iter()
+            .filter_map(|t| t.get("type").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(ordered, vec!["display_z", "actuator_a", "TM", "custom_z"]);
+        assert_eq!(types[0]["online_ids"], json!(["disp-1"]));
+        assert!(types[1].get("online_ids").is_none());
+        let keys: Vec<&String> = types[0].as_object().unwrap().keys().collect();
+        let pos_cmds = keys.iter().position(|k| *k == "command_fields").unwrap();
+        let pos_devs = keys.iter().position(|k| *k == "devices").unwrap();
+        let pos_metrics = keys.iter().position(|k| *k == "metric_fields").unwrap();
+        assert!(pos_cmds < pos_metrics && pos_devs < pos_metrics);
     }
 }

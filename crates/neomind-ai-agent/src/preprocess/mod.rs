@@ -1,6 +1,4 @@
-//! Preprocessors (timeseries / vision / external). M1 stubs + external normalize.
-
-pub mod external;
+//! Preprocessors (timeseries / vision / external). M1 stubs.
 
 use crate::model::EffectivePlan;
 

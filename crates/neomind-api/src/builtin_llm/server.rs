@@ -384,6 +384,7 @@ pub async fn health_check(port: u16) -> bool {
     let client = HEALTH_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .no_proxy()
+            .pool_max_idle_per_host(0)
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())

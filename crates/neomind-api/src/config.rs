@@ -399,21 +399,8 @@ impl LlmSettingsRequest {
     /// Convert to LlmSettings.
     pub fn to_llm_settings(&self) -> LlmSettings {
         use neomind_storage::LlmBackendType;
-        // Parse backend string to LlmBackendType
-        let backend_type = match self.backend.as_str() {
-            "ollama" => LlmBackendType::Ollama,
-            "openai" => LlmBackendType::OpenAi,
-            "anthropic" => LlmBackendType::Anthropic,
-            "google" => LlmBackendType::Google,
-            "xai" => LlmBackendType::XAi,
-            "qwen" => LlmBackendType::Qwen,
-            "deepseek" => LlmBackendType::DeepSeek,
-            "glm" => LlmBackendType::GLM,
-
-            "minimax" => LlmBackendType::MiniMax,
-
-            _ => LlmBackendType::Ollama, // default
-        };
+        let backend_type =
+            LlmBackendType::from_name(&self.backend).unwrap_or(LlmBackendType::Ollama);
         let backend = LlmSettings {
             backend: backend_type,
             ..Default::default()

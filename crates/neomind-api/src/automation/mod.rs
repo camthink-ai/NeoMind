@@ -8,7 +8,6 @@
 //! - **Unified Types**: Single `Automation` enum that wraps transforms and rules
 //! - **Shared Resources**: Common templates, devices, and metrics for all types
 
-pub mod device_type_generator;
 pub mod discovery;
 pub mod error;
 pub mod metric_publish;
@@ -21,9 +20,6 @@ pub mod types;
 pub use types::*;
 
 // Re-export core types with common aliases
-pub use device_type_generator::{
-    DeviceCapabilities, DeviceTypeGenerator, GenerationConfig, ValidationResult,
-};
 pub use error::{AutomationError, Result};
 
 // Re-export discovery module

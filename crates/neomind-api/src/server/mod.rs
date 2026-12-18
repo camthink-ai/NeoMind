@@ -13,16 +13,12 @@ pub mod router;
 pub mod state;
 pub mod system_context;
 pub mod system_metrics;
-pub mod tools;
 pub mod types;
 pub mod uninstall_service;
 
 // Re-export commonly used types
 pub use install_service::ExtensionInstallService;
 pub use uninstall_service::{ExtensionUninstallService, UninstallReport};
-
-// Re-export tools
-pub use tools::TransformTool;
 
 // Re-export commonly used types
 pub use middleware::rate_limit_middleware;
@@ -1131,6 +1127,7 @@ pub async fn run_with_shutdown(
 
                         if !cfg.enabled {
                             // Main local LLM disabled (e.g. cloud LLM + local VLM companion).
+                            main_wedged_since = None;
                             continue;
                         }
 
@@ -1144,6 +1141,7 @@ pub async fn run_with_shutdown(
                         // actually installed — otherwise "stopped" is the
                         // normal not-configured state.
                         if crate::builtin_llm::handlers::installed_model(&mdir).is_none() {
+                            main_wedged_since = None;
                             continue;
                         }
                         if crate::builtin_llm::server::is_llama_server_alive_on_port(cfg.port) {

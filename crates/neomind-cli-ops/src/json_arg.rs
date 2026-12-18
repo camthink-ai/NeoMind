@@ -14,6 +14,33 @@ use serde_json::Value;
 /// `'…'` / `"…"`, and a leftover unpaired trailing/leading quote that
 /// produces serde's "trailing characters" error.
 pub fn parse_json_arg(raw: &str) -> Result<Value> {
+    let trimmed = raw.trim();
+    // Try strict JSON first and after stripping matching outer shell quotes so
+    // valid UTF-8 typographic quotes inside JSON string values (e.g. `“计划”`)
+    // are never turned into unescaped ASCII `"`.
+    if let Ok(v) = serde_json::from_str(trimmed) {
+        return Ok(v);
+    }
+    let mut outer_stripped = trimmed.to_string();
+    for _ in 0..2 {
+        let next = strip_matching_outer_quotes(&outer_stripped);
+        if next == outer_stripped {
+            break;
+        }
+        outer_stripped = next.trim().to_string();
+    }
+    if outer_stripped != trimmed
+        && let Ok(v) = serde_json::from_str(&outer_stripped)
+    {
+        return Ok(v);
+    }
+    let edge_stripped = strip_unpaired_edge_quotes(&outer_stripped);
+    if edge_stripped != outer_stripped
+        && let Ok(v) = serde_json::from_str(&edge_stripped)
+    {
+        return Ok(v);
+    }
+
     let normalized = normalize_json_arg(raw);
     match serde_json::from_str(&normalized) {
         Ok(v) => Ok(v),
@@ -176,13 +203,19 @@ fn normalize_json_arg(raw: &str) -> String {
 }
 
 fn strip_matching_outer_quotes(s: &str) -> String {
-    let bytes = s.as_bytes();
-    if bytes.len() < 2 {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
         return s.to_string();
-    }
-    let (first, last) = (bytes[0], bytes[bytes.len() - 1]);
-    if (first == b'\'' && last == b'\'') || (first == b'"' && last == b'"') {
-        return s[1..s.len() - 1].to_string();
+    };
+    let Some(last) = chars.next_back() else {
+        return s.to_string();
+    };
+    let matches_pair = matches!(
+        (first, last),
+        ('\'', '\'') | ('"', '"') | ('\u{201C}', '\u{201D}') | ('\u{2018}', '\u{2019}')
+    );
+    if matches_pair {
+        return chars.as_str().to_string();
     }
     s.to_string()
 }
@@ -498,6 +531,31 @@ mod tests {
         let raw = "\u{201C}{\"a\":1}\u{201D}";
         let v = parse_json_arg(raw).unwrap();
         assert_eq!(v, json!({"a": 1}));
+    }
+
+    #[test]
+    fn chinese_smart_quotes_inside_json_strings_preserved() {
+        let raw =
+            r#"{"text":"把\u{201C}解决所有问题\u{201D}拆分为\u{201C}完成一个个小步骤\u{201D}"}"#
+                .replace("\\u{201C}", "\u{201C}")
+                .replace("\\u{201D}", "\u{201D}");
+        let v = parse_json_arg(&raw).unwrap();
+        assert_eq!(
+            v["text"].as_str(),
+            Some("把\u{201C}解决所有问题\u{201D}拆分为\u{201C}完成一个个小步骤\u{201D}")
+        );
+
+        let wrapped = format!("'{raw}'");
+        let v2 = parse_json_arg(&wrapped).unwrap();
+        assert_eq!(v2, v);
+
+        let trailing = format!("{raw}'");
+        let v3 = parse_json_arg(&trailing).unwrap();
+        assert_eq!(v3, v);
+
+        let typo_wrapped = format!("\u{201C}{raw}\u{201D}");
+        let v4 = parse_json_arg(&typo_wrapped).unwrap();
+        assert_eq!(v4, v);
     }
 
     #[test]

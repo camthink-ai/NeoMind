@@ -1,9 +1,7 @@
 //! Side-effect boundary: notify, controlled actions, ai:* publish.
 
-mod command_guard;
 mod notifier;
 
-pub use command_guard::CommandGuard;
 pub use notifier::{FakeNotifyPort, Notifier};
 
 use std::sync::Arc;

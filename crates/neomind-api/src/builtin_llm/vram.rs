@@ -163,12 +163,10 @@ fn parse_gpu_memory_csv_with_visible(
         }
         let mut indices: Vec<usize> = Vec::new();
         let mut saw_uuid_or_mig = false;
-        let mut saw_invalid = false;
         for raw in vis_trim.split(',') {
             let tok = raw.trim();
             if tok.is_empty() {
                 // Per NVIDIA CUDA spec, any invalid/empty entry stops enumeration.
-                saw_invalid = true;
                 break;
             }
             if let Ok(signed) = tok.parse::<i64>() {
@@ -185,7 +183,6 @@ fn parse_gpu_memory_csv_with_visible(
                 saw_uuid_or_mig = true;
             } else {
                 // Unrecognized non-index, non-UUID token terminates CUDA enumeration.
-                saw_invalid = true;
                 break;
             }
         }
@@ -194,7 +191,7 @@ fn parse_gpu_memory_csv_with_visible(
                 .into_iter()
                 .filter_map(|idx| rows_parsed.get(idx).copied())
                 .collect()
-        } else if saw_uuid_or_mig && !saw_invalid {
+        } else if saw_uuid_or_mig {
             // UUID/MIG entries — cannot match by integer row index; pick best across visible rows.
             rows_parsed
         } else {
@@ -789,8 +786,16 @@ mod tests {
         let uuid_term =
             parse_gpu_memory_csv_with_visible(csv, Some("GPU-abc,-1")).expect("GPU UUID,-1");
         assert_eq!(uuid_term.free_bytes, 15_876 * MIB);
+        let uuid_trailing_comma =
+            parse_gpu_memory_csv_with_visible(csv, Some("GPU-abc,")).expect("GPU UUID trailing ,");
+        assert_eq!(uuid_trailing_comma.free_bytes, 15_876 * MIB);
+        let uuid_trailing_bad =
+            parse_gpu_memory_csv_with_visible(csv, Some("GPU-abc,foo")).expect("GPU UUID,foo");
+        assert_eq!(uuid_trailing_bad.free_bytes, 15_876 * MIB);
 
-        // Leading invalid token stops enumeration per CUDA spec:
+        // Leading invalid token stops enumeration before any valid UUID/index:
+        assert!(parse_gpu_memory_csv_with_visible(csv, Some("foo,GPU-abc")).is_none());
+        assert!(parse_gpu_memory_csv_with_visible(csv, Some(",GPU-abc")).is_none());
         assert!(parse_gpu_memory_csv_with_visible(csv, Some("foo,0")).is_none());
         assert!(parse_gpu_memory_csv_with_visible(csv, Some(",0")).is_none());
     }

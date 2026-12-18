@@ -5,7 +5,6 @@ pub mod hooks;
 mod prompt_builder;
 pub mod single_pass;
 pub mod structured;
-mod tool_loop;
 
 pub use alert::{
     alert_from_model_text, alert_from_structured_result, evidence_shows_overload,
@@ -20,7 +19,6 @@ pub use structured::{
     clean_model_response, extract_json_for_fields, extract_json_object, project_output_fields,
     structured_system_addon, structured_system_addon_with_alert,
 };
-pub use tool_loop::ToolLoopRunner;
 
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
