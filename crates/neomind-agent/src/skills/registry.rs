@@ -164,57 +164,121 @@ impl SkillRegistry {
         let mut count = 0;
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("md") {
-                match std::fs::read_to_string(&path) {
-                    Ok(content) => match parser::parse_skill(&content) {
-                        Ok(mut skill) => {
-                            // Startup identity validation (review 2026-11-17):
-                            // a file whose body id disagrees with its filename,
-                            // or whose id collides with a builtin, used to load
-                            // anyway — resurrecting the update-id-mismatch
-                            // shadow after restart. Skip with a loud warning.
-                            let file_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                            if skill.metadata.id != file_stem {
-                                tracing::warn!(
-                                    path = %path.display(),
-                                    body_id = %skill.metadata.id,
-                                    "Skipping user skill: frontmatter id does not match the filename"
-                                );
-                                continue;
-                            }
-                            if self
-                                .skills
-                                .get(&skill.metadata.id)
-                                .is_some_and(|s| s.metadata.origin == SkillOrigin::Builtin)
-                            {
-                                tracing::warn!(
-                                    path = %path.display(),
-                                    skill_id = %skill.metadata.id,
-                                    "Skipping user skill: id collides with a builtin skill (builtins are read-only)"
-                                );
-                                continue;
-                            }
-                            skill.metadata.origin = SkillOrigin::User;
-                            let id = skill.metadata.id.clone();
-                            tracing::debug!(skill_id = %id, path = %path.display(), "Loaded user skill");
-                            self.insert(skill);
-                            count += 1;
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                path = %path.display(),
-                                error = %e,
-                                "Failed to parse user skill file"
-                            );
-                        }
-                    },
-                    Err(e) => {
-                        tracing::warn!(path = %path.display(), error = %e, "Failed to read skill file");
-                    }
-                }
+            if path.extension().and_then(|e| e.to_str()) == Some("md")
+                && self.load_user_skill_file(&path, None) == Some(true)
+            {
+                count += 1;
             }
         }
         tracing::info!(count, dir = %dir.display(), "Loaded user skills");
+    }
+
+    /// Read and validate one `<dir>/<id>.md` file into the in-memory registry.
+    /// Returns `Some(true)` if inserted/updated, `Some(false)` if unchanged, or
+    /// `None` if unreadable/invalid/colliding with a builtin.
+    fn load_user_skill_file(&mut self, path: &Path, expected_id: Option<&str>) -> Option<bool> {
+        let file_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if let Some(req_id) = expected_id
+            && file_stem != req_id
+        {
+            return None;
+        }
+        let content = match std::fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(e) => {
+                if expected_id.is_none() {
+                    tracing::warn!(path = %path.display(), error = %e, "Failed to read skill file");
+                }
+                return None;
+            }
+        };
+        let mut skill = match parser::parse_skill(&content) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "Failed to parse user skill file");
+                return None;
+            }
+        };
+        // Startup / hot-sync identity validation: body id must agree with filename
+        // and never shadow a read-only builtin.
+        if skill.metadata.id != file_stem || skill.body.trim().is_empty() {
+            tracing::warn!(
+                path = %path.display(),
+                body_id = %skill.metadata.id,
+                "Skipping user skill: frontmatter id/body invalid for filename"
+            );
+            return None;
+        }
+        if let Some(existing) = self.skills.get(&skill.metadata.id) {
+            if existing.metadata.origin == SkillOrigin::Builtin {
+                tracing::warn!(
+                    path = %path.display(),
+                    skill_id = %skill.metadata.id,
+                    "Skipping user skill: id collides with a builtin skill (builtins are read-only)"
+                );
+                return None;
+            }
+            if existing.metadata.name == skill.metadata.name
+                && existing.metadata.description == skill.metadata.description
+                && existing.metadata.summary == skill.metadata.summary
+                && existing.metadata.triggers == skill.metadata.triggers
+                && existing.metadata.not_for == skill.metadata.not_for
+                && existing.body == skill.body
+            {
+                return Some(false);
+            }
+        }
+        skill.metadata.origin = SkillOrigin::User;
+        tracing::debug!(skill_id = %skill.metadata.id, path = %path.display(), "Synced user skill from disk");
+        self.insert(skill);
+        Some(true)
+    }
+
+    /// Hot-sync a single user skill from `<data_dir>/skills/<id>.md` if it was
+    /// created or edited directly on disk. Returns `true` when the in-memory
+    /// entry changed (so callers can invalidate per-turn load caches).
+    pub fn sync_user_skill_from_disk(&mut self, data_dir: &Path, id: &str) -> bool {
+        if !is_safe_skill_id(id) {
+            return false;
+        }
+        if self
+            .skills
+            .get(id)
+            .is_some_and(|s| s.metadata.origin == SkillOrigin::Builtin)
+        {
+            return false;
+        }
+        let path = data_dir.join("skills").join(format!("{id}.md"));
+        if !path.is_file() {
+            return false;
+        }
+        self.load_user_skill_file(&path, Some(id)) == Some(true)
+    }
+
+    /// Hot-sync all valid user skills under `<data_dir>/skills/*.md`, returning
+    /// the IDs whose in-memory entries were inserted or updated.
+    pub fn sync_user_skills_from_dir(&mut self, data_dir: &Path) -> Vec<String> {
+        let dir = data_dir.join("skills");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut changed = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_safe_skill_id(stem) {
+                continue;
+            }
+            if self.load_user_skill_file(&path, Some(stem)) == Some(true) {
+                changed.push(stem.to_string());
+            }
+        }
+        changed
     }
 
     /// Insert a skill.

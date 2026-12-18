@@ -525,6 +525,15 @@ impl Tool for SkillTool {
 
         match action {
             "list" => {
+                if let Some(ref dir) = self.data_dir {
+                    let changed = {
+                        let mut w = self.registry.write().await;
+                        w.sync_user_skills_from_dir(dir)
+                    };
+                    for id in changed {
+                        let _ = TURN_LOADED_SKILLS.try_with(|t| t.invalidate_skill(&id));
+                    }
+                }
                 let registry_guard = self.registry.read().await;
                 let mut all: Vec<&skills::Skill> = registry_guard.list();
                 all.sort_by(|a, b| {
@@ -695,6 +704,15 @@ impl Tool for SkillTool {
                         ));
                     }
                 };
+                if let Some(ref dir) = self.data_dir {
+                    let changed = {
+                        let mut w = self.registry.write().await;
+                        w.sync_user_skill_from_disk(dir, id)
+                    };
+                    if changed {
+                        let _ = TURN_LOADED_SKILLS.try_with(|t| t.invalidate_skill(id));
+                    }
+                }
                 let registry_guard = self.registry.read().await;
                 // Resolution is DETERMINISTIC and declared, never scored:
                 //   1. exact skill id
@@ -2084,6 +2102,40 @@ mod tests {
             .unwrap();
         assert_eq!(after_delete.data["user_count"], 0);
         assert_eq!(after_delete.data["count"], builtin_total);
+
+        // Editing <data_dir>/skills/<id>.md directly on disk must hot-sync on
+        // the next `skill(action="load")` even within the same turn.
+        let disk_v1 = "---\nid: disk-sync-sop\nname: Disk SOP\ndescription: Disk hot-sync test.\ntriggers: [disk]\n---\n## 1. Original disk body\nRun `neomind device list`.\n";
+        std::fs::create_dir_all(dir.path().join("skills")).unwrap();
+        std::fs::write(dir.path().join("skills/disk-sync-sop.md"), disk_v1).unwrap();
+
+        super::with_turn_loaded_skills(std::sync::Arc::new(super::TurnLoadedSkills::default()), async {
+            let loaded1 = tool
+                .execute(serde_json::json!({"action": "load", "id": "disk-sync-sop"}))
+                .await
+                .unwrap();
+            assert!(
+                loaded1.data["guide"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Original disk body")
+            );
+            let disk_v2 = "---\nid: disk-sync-sop\nname: Disk SOP\ndescription: Disk hot-sync test.\ntriggers: [disk]\n---\n## 0. Updated on disk\nRun `neomind rule list`.\n";
+            std::fs::write(dir.path().join("skills/disk-sync-sop.md"), disk_v2).unwrap();
+            let loaded2 = tool
+                .execute(serde_json::json!({"action": "load", "id": "disk-sync-sop"}))
+                .await
+                .unwrap();
+            assert!(
+                loaded2.data["guide"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Updated on disk"),
+                "direct disk edit must hot-sync into skill load: {:?}",
+                loaded2.data
+            );
+        })
+        .await;
     }
 
     #[tokio::test]

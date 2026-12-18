@@ -820,6 +820,57 @@ fn is_file_older_than(path: &Path, max_age_secs: i64) -> bool {
         .unwrap_or(false)
 }
 
+/// Build candidate log directories in priority order:
+/// 1. `$NEOMIND_DATA_DIR/logs` (when set and non-empty)
+/// 2. `<server_data_dir>/logs` (active running server `data_dir`, e.g. sandboxed server)
+/// 3. Project-relative `data/logs`, macOS/Linux/Windows Tauri app dirs, `~/.neomind/logs`.
+fn resolve_log_dirs(
+    env_data_dir: Option<&str>,
+    server_data_dir: Option<&str>,
+    home: &str,
+    appdata: &str,
+) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(d) = env_data_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        dirs.push(std::path::PathBuf::from(d).join("logs"));
+    }
+    if let Some(d) = server_data_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = std::path::PathBuf::from(d).join("logs");
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    dirs.extend([
+        std::path::PathBuf::from("data/logs"),
+        // macOS Tauri path
+        std::path::PathBuf::from(home)
+            .join("Library/Application Support/com.neomind.neomind/data/logs"),
+        // Linux Tauri path
+        std::path::PathBuf::from(home).join(".local/share/com.neomind.neomind/data/logs"),
+        // Windows Tauri path
+        std::path::PathBuf::from(appdata).join("com.neomind.neomind/data/logs"),
+        // Fallback: ~/.neomind/logs/
+        std::path::PathBuf::from(home).join(".neomind/logs"),
+    ]);
+    dirs
+}
+
+/// Query active server's `data_dir` via `GET /system/info` with a short timeout.
+async fn fetch_active_server_data_dir() -> Option<String> {
+    let client = neomind_cli_ops::dispatch::DispatchContext::from_env().api_client();
+    let resp = tokio::time::timeout(
+        tokio::time::Duration::from_secs(2),
+        client.get("/system/info"),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    resp.pointer("/data/data_dir")
+        .or_else(|| resp.get("data_dir"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
 /// Run logs command.
 async fn run_logs(
     tail: usize,
@@ -830,25 +881,29 @@ async fn run_logs(
     use std::fs::File;
     use std::io::{BufRead, BufReader, Seek};
 
-    // Search log directories: project data/logs/, macOS Tauri, Linux Tauri, Windows Tauri
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_default();
     let appdata = std::env::var("APPDATA").unwrap_or_default();
+    let env_data_dir = std::env::var("NEOMIND_DATA_DIR").ok();
 
-    let log_dirs = [
-        std::path::PathBuf::from("data/logs"),
-        // Current Tauri path (≥ 0.9.2): <app_data>/data/logs/
-        // macOS
-        std::path::PathBuf::from(&home)
-            .join("Library/Application Support/com.neomind.neomind/data/logs"),
-        // Linux
-        std::path::PathBuf::from(&home).join(".local/share/com.neomind.neomind/data/logs"),
-        // Windows
-        std::path::PathBuf::from(&appdata).join("com.neomind.neomind/data/logs"),
-        // Fallback: ~/.neomind/logs/
-        std::path::PathBuf::from(&home).join(".neomind/logs"),
-    ];
+    let env_has_logs = env_data_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|d| std::path::Path::new(d).join("logs").exists());
+    let server_data_dir = if env_has_logs {
+        None
+    } else {
+        fetch_active_server_data_dir().await
+    };
+
+    let log_dirs = resolve_log_dirs(
+        env_data_dir.as_deref(),
+        server_data_dir.as_deref(),
+        &home,
+        &appdata,
+    );
 
     let log_dir = log_dirs.iter().find(|d| d.exists()).ok_or_else(|| {
         let paths: String = log_dirs
@@ -2007,5 +2062,31 @@ mod since_tests {
             "  at crate::module::func (no leading timestamp)",
             Some(cutoff)
         ));
+    }
+
+    #[test]
+    fn resolve_log_dirs_prioritizes_env_and_server_data_dir() {
+        let dirs = resolve_log_dirs(
+            Some("/tmp/env-neomind"),
+            Some("/content/sandboxes/w5/neomind Application Support mqeecv_p"),
+            "/root",
+            "",
+        );
+        assert_eq!(dirs[0], std::path::PathBuf::from("/tmp/env-neomind/logs"));
+        assert_eq!(
+            dirs[1],
+            std::path::PathBuf::from(
+                "/content/sandboxes/w5/neomind Application Support mqeecv_p/logs"
+            )
+        );
+        // Same path in env and server is deduplicated cleanly.
+        let dedup = resolve_log_dirs(Some("/tmp/same"), Some("/tmp/same"), "/root", "");
+        assert_eq!(
+            dedup
+                .iter()
+                .filter(|p| *p == &std::path::PathBuf::from("/tmp/same/logs"))
+                .count(),
+            1
+        );
     }
 }

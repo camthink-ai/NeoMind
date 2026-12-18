@@ -33,7 +33,7 @@ pub enum SkillCategory {
 }
 
 /// Trigger conditions for matching a skill.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillTriggers {
     /// Keywords that trigger this skill (case-insensitive matching).
     #[serde(default)]
@@ -53,7 +53,7 @@ pub struct SkillTriggers {
 /// fires when the user's message mentions "widget", whether or not any
 /// tool by that name exists. (Read once as "stale bindings to a
 /// nonexistent widget tool" — they are neither bindings nor stale.)
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolTarget {
     pub tool: String,
     #[serde(default)]

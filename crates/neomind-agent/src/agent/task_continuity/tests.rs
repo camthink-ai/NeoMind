@@ -4066,6 +4066,17 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
     assert!(PendingBulkDelete::is_confirm_message(
         "确认，帮我删掉这两条临时规则（`tmp-test-rule-1` 和 `tmp-test-rule-2`）就行，其他三条正式规则不要动。删完帮我确认下。"
     ));
+    assert!(PendingBulkDelete::is_confirm_message(
+        "确认删除这两条临时规则。删完后麻烦帮我再查一下规则列表，确认原有的两条正式规则都还在。"
+    ));
+    assert!(PendingBulkDelete::is_confirm_message(
+        "我刚才已经确认过了呀。这里再明确回复一次：**确认删除** `tmp-test-rule-1` 和 `tmp-test-rule-2` 这两条临时规则，请现在执行删除，删完后再用规则列表确认原有的两条正式规则都还在。"
+    ));
+    assert!(!PendingBulkDelete::is_confirm_message("删完后还能恢复吗？"));
+    assert!(!PendingBulkDelete::is_confirm_message(
+        "确认删除，但先备份再删"
+    ));
+    assert!(!PendingBulkDelete::is_confirm_message("晚点再删掉"));
     assert!(!PendingBulkDelete::is_confirm_message("确认，先别删"));
     assert!(!PendingBulkDelete::is_confirm_message("其他不要动"));
     assert!(!PendingBulkDelete::is_confirm_message("确认？"));

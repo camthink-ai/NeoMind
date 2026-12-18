@@ -123,6 +123,11 @@ fn has_confirmation_caveat(trimmed: &str, lower: &str) -> bool {
         || lower.contains("n't")
 }
 
+/// Strip simple Markdown emphasis (`**` / `__`) used around confirmation phrases.
+fn strip_markdown_emphasis(msg: &str) -> String {
+    msg.replace("**", "").replace("__", "")
+}
+
 /// Non-target scope-preservation clause (e.g. `"其他三条正式规则不要动"`,
 /// `"don't touch the other rules"`). Ignored ONLY when nested inside an explicit
 /// affirmative confirmation so a user confirming deletion of the listed items while
@@ -192,8 +197,92 @@ fn is_scope_preservation_clause(clause: &str) -> bool {
     starts_other && keeps_intact
 }
 
+/// Post-deletion read-only verification request (e.g. `"删完后麻烦帮我再查一下规则列表"`,
+/// `"删完后再用规则列表确认原有的两条正式规则都还在"`). Stripped ONLY inside an
+/// explicit bulk-delete confirmation so `"再查"` (check afterwards) does not masquerade
+/// as `"晚点再删"` (delay deletion).
+fn is_post_delete_verify_clause(clause: &str) -> bool {
+    let trimmed = clause.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '。' | '.' | '，' | ',' | ';' | '；' | '!' | '！')
+    });
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains('?')
+        || trimmed.contains('？')
+        || [
+            "不", "别", "未", "取消", "算了", "先", "如果", "若", "但", "不过", "恢复", "吗", "呢",
+            "能否", "是否", "再删", "后删",
+        ]
+        .iter()
+        .any(|k| trimmed.contains(k))
+        || [
+            "not", "never", "cancel", "wait", "before", "unless", "if", "but", "undo", "recover",
+        ]
+        .iter()
+        .any(|w| contains_ascii_word(&lower, w))
+    {
+        return false;
+    }
+    let starts_after_delete = ["删完后", "删完", "删除完", "删除后"]
+        .iter()
+        .any(|p| trimmed.starts_with(p))
+        || ["after deleting", "after deletion", "once deleted"]
+            .iter()
+            .any(|p| lower.starts_with(p));
+    let asks_readonly_check = ["查", "看", "核对", "列", "确认"]
+        .iter()
+        .any(|v| trimmed.contains(v))
+        || ["check", "verify", "list", "show", "confirm"]
+            .iter()
+            .any(|w| contains_ascii_word(&lower, w));
+    starts_after_delete && asks_readonly_check
+}
+
+/// Benign lead-in sentence immediately preceding an explicit `确认删除` / `confirm delete`
+/// clause (e.g. `"我刚才已经确认过了呀"`, `"这里再明确回复一次"`). Must contain zero
+/// cancellation, question, or deferral cues.
+fn is_reconfirmation_lead_in(clause: &str) -> bool {
+    let trimmed = clause.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '。' | '.' | '，' | ',' | ';' | '；' | '!' | '！')
+    });
+    if trimmed.is_empty() || trimmed.chars().count() > 40 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains('?')
+        || trimmed.contains('？')
+        || [
+            "不", "别", "未", "取消", "算了", "晚", "等", "先", "如果", "若", "但", "不过", "吗",
+            "呢",
+        ]
+        .iter()
+        .any(|k| trimmed.contains(k))
+        || [
+            "not", "never", "no", "cancel", "wait", "before", "later", "unless", "if", "but",
+        ]
+        .iter()
+        .any(|w| contains_ascii_word(&lower, w))
+    {
+        return false;
+    }
+    [
+        "我已经确认",
+        "我刚才已经确认",
+        "刚才已经确认",
+        "再明确回复一次",
+        "再次确认",
+    ]
+    .iter()
+    .any(|p| trimmed.contains(p))
+        || ["i already confirmed", "confirming again", "reconfirming"]
+            .iter()
+            .any(|p| lower.contains(p))
+}
+
 fn split_confirm_clauses(msg: &str) -> Vec<&str> {
-    msg.split([',', '，', ';', '；', '。', '.', '\n'])
+    msg.split([',', '，', ';', '；', '。', '.', '：', ':', '\n'])
         .map(str::trim)
         .filter(|c| !c.is_empty())
         .collect()
@@ -310,31 +399,54 @@ impl PendingBulkDelete {
             "removing all",
         ];
 
-        // When a bulk-delete reply starts with an explicit affirmative ack clause
-        // (e.g. "确认，帮我删掉…就行，其他三条正式规则不要动。"), strip benign
-        // non-target preservation clauses before checking for cancellations/caveats.
-        let raw_clauses = split_confirm_clauses(trimmed);
-        let starts_with_ack = raw_clauses.first().is_some_and(|first| {
-            let fl = first.to_ascii_lowercase();
-            clause_is_pure_ack(first) || starts_with_explicit_bulk_confirm_prefix(first, &fl)
-        });
-        let effective_owned: Option<String> =
-            if allow_bulk_phrases && starts_with_ack && raw_clauses.len() > 1 {
-                let kept: Vec<&str> = raw_clauses
-                    .iter()
-                    .enumerate()
-                    .filter(|(idx, c)| *idx == 0 || !is_scope_preservation_clause(c))
-                    .map(|(_, c)| *c)
-                    .collect();
-                if kept.len() < raw_clauses.len() {
-                    Some(kept.join("，"))
-                } else {
-                    None
-                }
+        // Strip Markdown emphasis (`**确认删除**` -> `确认删除`) and, when a bulk-delete
+        // reply begins with an affirmative ack (or benign reconfirmation lead-in + explicit
+        // `确认删除`), strip trailing scope-preservation (`其他...不要动`) and read-only
+        // post-delete verify clauses (`删完后再查列表`) before caveat/cancel checks.
+        let normalized_owned = strip_markdown_emphasis(trimmed);
+        let normalized = normalized_owned.as_str();
+        let raw_clauses = split_confirm_clauses(normalized);
+        let confirm_start_idx = raw_clauses.iter().enumerate().find_map(|(idx, c)| {
+            let cl = c.to_ascii_lowercase();
+            let is_confirm_clause =
+                clause_is_pure_ack(c) || starts_with_explicit_bulk_confirm_prefix(c, &cl);
+            if is_confirm_clause
+                && (idx == 0
+                    || raw_clauses[..idx]
+                        .iter()
+                        .all(|p| is_reconfirmation_lead_in(p)))
+            {
+                Some(idx)
             } else {
                 None
-            };
-        let effective = effective_owned.as_deref().unwrap_or(trimmed);
+            }
+        });
+        let starts_with_ack = confirm_start_idx.is_some();
+        let effective_owned: Option<String> = if allow_bulk_phrases
+            && let Some(ci) = confirm_start_idx
+            && (ci > 0 || raw_clauses.len() > 1)
+        {
+            let kept: Vec<&str> = raw_clauses
+                .iter()
+                .enumerate()
+                .filter(|(idx, c)| {
+                    if *idx < ci {
+                        return false;
+                    }
+                    *idx == ci
+                        || (!is_scope_preservation_clause(c) && !is_post_delete_verify_clause(c))
+                })
+                .map(|(_, c)| *c)
+                .collect();
+            if !kept.is_empty() && kept.len() < raw_clauses.len() {
+                Some(kept.join("，"))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let effective = effective_owned.as_deref().unwrap_or(normalized);
         let effective_lower = effective.to_ascii_lowercase();
 
         if Self::is_cancel_message(effective)
