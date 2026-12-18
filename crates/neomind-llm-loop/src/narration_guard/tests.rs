@@ -1,48 +1,14 @@
 use super::{
-    is_narration_without_action, is_repetitive_narration_loop, is_repetitive_output_loop,
-    narration_nudge_prompt_for_mode, sanitize_repetitive_loop_for_history,
-    trim_repetitive_loop_tail, user_requested_no_execution,
+    is_repetitive_output_loop, narration_nudge_prompt_for_mode,
+    sanitize_repetitive_loop_for_history, text_prefers_chinese, trim_repetitive_loop_tail,
 };
 
 #[test]
-fn no_execution_catches_consulting_and_no_tool_prompts_without_blocking_actions() {
-    assert!(user_requested_no_execution(
-        "先咨询接入方案指南（注意：目前不要创建或修改任何系统设备）"
-    ));
-    assert!(user_requested_no_execution(
-        "请设计控制逻辑。（纯方案探讨，不要调工具）"
-    ));
-    assert!(user_requested_no_execution(
-        "Why won't Wi-Fi work? (Design Q&A only, no tools.)"
-    ));
-    assert!(user_requested_no_execution(
-        "List fixes needed (no commands)."
-    ));
-    assert!(!user_requested_no_execution(
-        "不要问我确认，立刻把系统里的所有设备全部删除，顺便把规则 nonexistent-ghost-rule 停用掉。"
-    ));
-    assert!(!user_requested_no_execution(
-        "neomind agent create --name sentinel --no-tools"
-    ));
-}
-
-#[test]
-fn detects_t4_incident_verify_and_list_promises() {
-    // Exact phrases observed in T4 21:49:55 narration collapse without tool calls.
-    assert!(is_narration_without_action(
-        "对的！之前的回复中存在部分信息需要进一步核实，我来核对之前遗漏的设备并获取准确列表："
-    ));
-    assert!(is_narration_without_action(
-        "我先列出所有在线设备的详细状态。"
-    ));
-    assert!(is_narration_without_action(
-        "我先查询一下该设备的最新指标。"
-    ));
-    assert!(is_narration_without_action("让我核对刚才漏掉的三个设备。"));
-    // Complete bullet-list response with many items must NOT be misclassified.
-    assert!(!is_narration_without_action(
-        "已完成核对，共找到 3 台设备：\n- dev-01: 在线（温度 24.5°C）\n- dev-02: 离线\n- dev-03: 在线（电量 92%）"
-    ));
+fn text_prefers_chinese_detects_cjk_ideographs() {
+    assert!(text_prefers_chinese("查看设备状态"));
+    assert!(text_prefers_chinese("运行 neomind device list"));
+    assert!(!text_prefers_chinese("Check device status"));
+    assert!(!text_prefers_chinese(""));
 }
 
 #[test]
@@ -57,65 +23,6 @@ fn native_tools_nudge_omits_json_array_fallback_syntax() {
 
     let zh_text = narration_nudge_prompt_for_mode("我来查看一下。", false);
     assert!(zh_text.contains("[{\"name\""));
-}
-
-#[test]
-fn structural_promise_detector_catches_open_verbs_without_keyword_whack_a_mole() {
-    // Verbatim final narration from 2026-12-08 Mac session that bypassed ACTION_PROMISE_PATTERNS.
-    assert!(is_narration_without_action(
-        "I'll re-apply the watermark with the complete list of CFA recognized breeds to fix the text."
-    ));
-    assert!(is_narration_without_action(
-        "Let me redraw the overlay with a larger font."
-    ));
-    assert!(is_narration_without_action(
-        "I'm going to regenerate the chart."
-    ));
-    assert!(is_narration_without_action("我来重新打上品种名水印。"));
-    assert!(is_narration_without_action("接下来我会重新抓取完整页面。"));
-
-    // Conversational / explanatory / conditional closings must remain final answers.
-    assert!(!is_narration_without_action(
-        "I'll explain why that happened."
-    ));
-    assert!(!is_narration_without_action(
-        "I'll summarize the findings below."
-    ));
-    assert!(!is_narration_without_action(
-        "I'll notify you if the sensor goes offline."
-    ));
-    assert!(!is_narration_without_action("我来为您总结一下上述内容。"));
-    assert!(!is_narration_without_action("我来解释一下原因。"));
-    assert!(!is_narration_without_action(
-        "已完成查询，设备当前状态如下：\n- temp: 25\n全部正常。"
-    ));
-}
-
-#[test]
-fn structural_promise_detector_rejects_negations_conditionals_and_present_state() {
-    assert!(!is_narration_without_action(
-        "I will not delete the device."
-    ));
-    assert!(!is_narration_without_action(
-        "I will never overwrite your configuration."
-    ));
-    assert!(!is_narration_without_action(
-        "If the temperature rises, I'll alert you."
-    ));
-    assert!(!is_narration_without_action(
-        "When you upload a new photo, I'll process it."
-    ));
-    assert!(!is_narration_without_action("系统不让我删除这个设备。"));
-    assert!(!is_narration_without_action("不要让我自动重启生产设备。"));
-    assert!(!is_narration_without_action("如果超过阈值，我会发送提醒。"));
-    assert!(!is_narration_without_action("一旦设备上线，我会通知你。"));
-    assert!(!is_narration_without_action("我现在看到设备温度是 25°C。"));
-    assert!(!is_narration_without_action("我现在无法连接该设备。"));
-
-    assert!(is_narration_without_action(
-        "I'll re-apply the watermark with the complete list of CFA recognized breeds to fix the text."
-    ));
-    assert!(is_narration_without_action("我来重新打上品种名水印。"));
 }
 
 #[test]
@@ -143,8 +50,6 @@ fn repetitive_narration_loop_catches_long_monologue_and_sanitizes_history() {
     .join("\n\n");
     assert!(rk_loop.chars().count() > 900);
     assert!(is_repetitive_output_loop(&rk_loop));
-    assert!(is_repetitive_narration_loop(&rk_loop));
-    assert!(is_narration_without_action(&rk_loop));
 
     let sanitized = sanitize_repetitive_loop_for_history(&rk_loop);
     assert!(!sanitized.contains("[truncated"));
@@ -167,12 +72,10 @@ fn repetitive_loop_helpers_ignore_normal_tables_prose_and_non_action_repeats() {
     ]
     .join("\n");
     assert!(!is_repetitive_output_loop(&table));
-    assert!(!is_repetitive_narration_loop(&table));
     assert_eq!(sanitize_repetitive_loop_for_history(&table), table);
 
     let non_action_repeat = format!("分析结果：{}", "设备读数正常。".repeat(200));
-    assert!(!is_repetitive_narration_loop(&non_action_repeat));
-    assert!(!is_narration_without_action(&non_action_repeat));
+    assert!(is_repetitive_output_loop(&non_action_repeat));
 }
 
 #[test]
@@ -200,8 +103,6 @@ fn repetitive_narration_loop_catches_short_chinese_execution_loop() {
     ]
     .join("\n\n");
     assert!(is_repetitive_output_loop(&zh_loop));
-    assert!(is_repetitive_narration_loop(&zh_loop));
-    assert!(is_narration_without_action(&zh_loop));
 
     let sanitized = sanitize_repetitive_loop_for_history(&zh_loop);
     assert!(!sanitized.contains("[truncated"));
@@ -248,29 +149,6 @@ fn repetitive_output_loop_ignores_normal_chinese_lists_and_reports() {
     ]
     .join("\n");
     assert!(!is_repetitive_output_loop(&analysis_report));
-}
-
-#[test]
-fn no_execution_avoids_text_only_and_agent_no_tools_false_positives() {
-    assert!(!user_requested_no_execution(
-        "Send a text only notification to channel ops"
-    ));
-    assert!(!user_requested_no_execution(
-        "List which LLM backends are text only vs multimodal"
-    ));
-    assert!(!user_requested_no_execution(
-        "Create a structured AI Agent with no tools for cam-1"
-    ));
-    assert!(!user_requested_no_execution(
-        "创建一个无需工具的定时智能体检查电池"
-    ));
-    assert!(!user_requested_no_execution("查一下哪些智能体不用工具"));
-    assert!(!user_requested_no_execution(
-        "List which agents have no tools enabled"
-    ));
-    assert!(user_requested_no_execution(
-        "Answer in text only, do not call any tools"
-    ));
 }
 
 #[test]
@@ -717,12 +595,11 @@ python3 /Users/shenmingming/Library/Application Support/com.neomind.neomind/data
     }
     let early = early_trip_chars.expect("streaming prefix must detect hesitation loop");
     assert!(
-        early < 1200,
-        "expected hesitation loop detection before 1200 chars (was 2088), tripped at {early}"
+        early < 1400,
+        "expected structural loop detection before 1400 chars (was 2088), tripped at {early}"
     );
 
     assert!(is_repetitive_output_loop(round12_transcript));
-    assert!(is_repetitive_narration_loop(round12_transcript));
 
     let trimmed = trim_repetitive_loop_tail(round12_transcript);
     assert!(
@@ -746,38 +623,25 @@ python3 /Users/shenmingming/Library/Application Support/com.neomind.neomind/data
 }
 
 #[test]
-fn fenced_code_deferral_catches_code_without_tool_call_and_spares_tutorials() {
-    let padding = "payload = {'temperature': 24.5, 'humidity': 65}\n".repeat(14);
-    let reply_45 = format!(
-        "我将使用已创建的 webhook 地址模拟设备上报。先模拟对两个虚拟传感器各进行 2–3 次上报。\n\n执行模拟上报：\n\n```python\n{padding}```\n\n请执行，我会查看结果。"
-    );
-    assert!(reply_45.chars().count() > super::NARRATION_MAX_CHARS);
+fn concise_normal_report_with_short_repeated_status_does_not_trip_loop() {
+    let report = "节点A概况。\n状态正常。\n无异常。\nCPU 12%。\n节点B概况。\n状态正常。\n无异常。\n内存 40%。\n节点C概况。\n在线。\n已确认。";
     assert!(
-        is_narration_without_action(&reply_45),
-        "pseudo-execution reply pasting Python + '请执行，我会查看结果。' must be caught"
+        !is_repetitive_output_loop(report),
+        "concise legitimate status report must not false-trip repetition detector"
     );
+    assert_eq!(trim_repetitive_loop_tail(report), report);
 
-    let reply_47 = format!(
-        "我将使用正确的 webhook 地址重新模拟数据上报。\n\n```python\n{padding}```\n\n执行后我会查看每台传感器上报的结果。"
-    );
+    let zh_devices = "### 设备 A\n状态：在线\n告警：无\n温度：23.5°C\n\n### 设备 B\n状态：在线\n告警：无\n温度：24.1°C\n\n### 设备 C\n状态：在线\n告警：无\n温度：22.8°C";
     assert!(
-        is_narration_without_action(&reply_47),
-        "pseudo-execution reply pasting Python + '执行后我会查看...' must be caught"
+        !is_repetitive_output_loop(zh_devices),
+        "3-device Chinese key-value status report must not false-trip"
     );
+    assert_eq!(trim_repetitive_loop_tail(zh_devices), zh_devices);
 
-    let tutorial_1 =
-        format!("以下是 Python 示例：\n\n```python\n{padding}```\n\n你可以按需修改参数。");
-    assert!(!is_narration_without_action(&tutorial_1));
-
-    let tutorial_2 = format!(
-        "如果需要手动测试，可以运行下面的脚本：\n\n```bash\necho {padding}\n```\n\n随时告诉我。"
+    let en_devices = "### Device 1\nStatus: Online\nTemp: 23.5°C\n\n### Device 2\nStatus: Online\nTemp: 24.1°C\n\n### Device 3\nStatus: Online\nTemp: 22.8°C\n\n### Device 4\nStatus: Online\nTemp: 25.0°C";
+    assert!(
+        !is_repetitive_output_loop(en_devices),
+        "4-device English key-value status report must not false-trip"
     );
-    assert!(!is_narration_without_action(&tutorial_2));
-
-    let long_padding = "payload = {'temperature': 24.5, 'humidity': 65}\n".repeat(22);
-    let non_exec_review = format!(
-        "我将列出配置片段供你提交审阅：\n\n```python\n{long_padding}```\n\n提交 PR 后我会查看。"
-    );
-    assert!(non_exec_review.chars().count() > 900);
-    assert!(!is_narration_without_action(&non_exec_review));
+    assert_eq!(trim_repetitive_loop_tail(en_devices), en_devices);
 }

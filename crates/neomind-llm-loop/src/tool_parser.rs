@@ -1062,7 +1062,23 @@ pub fn is_degenerate_final_output(content: &str) -> bool {
     match serde_json::from_str::<serde_json::Value>(trimmed) {
         Ok(v) => match v {
             serde_json::Value::Array(a) => a.is_empty(),
-            serde_json::Value::Object(o) => o.is_empty(),
+            serde_json::Value::Object(o) => {
+                o.is_empty()
+                    || o.contains_key("_new_operation")
+                    || (o.get("command").and_then(|v| v.as_str()).is_some()
+                        && o.keys().all(|k| {
+                            matches!(
+                                k.as_str(),
+                                "command"
+                                    | "description"
+                                    | "timeout"
+                                    | "background"
+                                    | "stdin"
+                                    | "workdir"
+                                    | "_new_operation"
+                            )
+                        }))
+            }
             // A literal `null` reply is as empty as an empty string.
             serde_json::Value::Null => true,
             _ => false,
@@ -1075,6 +1091,18 @@ pub fn is_degenerate_final_output(content: &str) -> bool {
 /// `[call] [tool] shell(command="...")` or `[Called tools: ...]`
 /// instead of producing a genuine user-facing answer.
 pub fn contains_pseudo_tool_call_leak(content: &str) -> bool {
+    let trimmed = content.trim();
+    if trimmed
+        .to_ascii_lowercase()
+        .starts_with("in a previous turn i called ")
+    {
+        return true;
+    }
+    if (trimmed.starts_with("（思考中）") || trimmed.starts_with("(思考中)"))
+        && !trimmed.contains("\n\n")
+    {
+        return true;
+    }
     content.lines().any(|line| {
         let mut t = line.trim_start();
         while let Some(bullet) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
@@ -1703,5 +1731,25 @@ mod string_aware_tests {
         assert!(!contains_pseudo_tool_call_leak(
             "扫描已完成，共发现 3 台局域网设备（192.168.1.1）。"
         ));
+        assert!(contains_pseudo_tool_call_leak(
+            "In a previous turn I called the shell tool with cmd: neomind device list and received: ok."
+        ));
+        assert!(contains_pseudo_tool_call_leak(
+            "（思考中）现有数据缺口：device list 返回 0，需继续核实。"
+        ));
+        assert!(!contains_pseudo_tool_call_leak(
+            "（思考中）已掌握数据。\n\n**1. 结果**\n- 共 40 台设备。"
+        ));
+    }
+
+    #[test]
+    fn is_degenerate_final_output_flags_bare_tool_arg_json_only() {
+        assert!(is_degenerate_final_output(
+            r#"{"command":"neomind device history cam-01","description":"Fetch telemetry","_new_operation":true}"#
+        ));
+        assert!(is_degenerate_final_output(
+            r#"{"command":"ls -la","timeout":30}"#
+        ));
+        assert!(!is_degenerate_final_output(r#"{"status":"ok","count":3}"#));
     }
 }

@@ -1,8 +1,4 @@
-use super::promise::{
-    ACTION_PROMISE_PATTERNS, PROMISE_HEAD_CHARS, chinese_promise_pattern_hits, contains_cjk,
-    english_promise_pattern_hits, has_structural_chinese_action_promise,
-    has_structural_english_action_promise,
-};
+use super::policy::text_prefers_chinese as contains_cjk;
 
 fn strip_enclosing_brackets(s: &str) -> Option<&str> {
     let mut chars = s.chars();
@@ -185,66 +181,6 @@ fn extract_normalized_prose_clauses(text: &str) -> Vec<(String, String)> {
     clauses
 }
 
-fn is_hesitation_filler_clause(norm: &str) -> bool {
-    if is_standalone_chinese_hesitation_loop_key(norm)
-        || matches!(
-            norm,
-            "好" | "好的"
-                | "调用 shell"
-                | "调用shell"
-                | "调用工具"
-                | "我现在调用"
-                | "我现在调用工具"
-                | "我现在调用 shell"
-                | "我现在调用shell"
-                | "我调用 shell"
-                | "我调用shell"
-                | "我会调用 shell"
-                | "我会调用shell"
-                | "我将调用 shell"
-                | "我将调用shell"
-                | "我现在真正调用"
-                | "我现在真正调用工具"
-                | "现在真正调用"
-                | "现在真正调用工具"
-                | "现在开始调用"
-                | "我执行"
-                | "我来执行"
-                | "我将执行"
-                | "我会执行"
-                | "执行调用"
-                | "完成调用准备"
-                | "结束思考，执行调用"
-                | "开始调用"
-                | "execute"
-                | "executing"
-                | "calling shell"
-                | "calling tool"
-                | "run now"
-                | "running now"
-        )
-    {
-        return true;
-    }
-    let char_count = norm.chars().count();
-    char_count <= 18
-        && (norm.starts_with('我')
-            || norm.starts_with("现在")
-            || norm.starts_with("好，我")
-            || norm.starts_with("好的，我")
-            || norm.starts_with("调用")
-            || norm.starts_with("执行"))
-        && (norm.contains("调用 shell")
-            || norm.contains("调用shell")
-            || norm.contains("调用工具")
-            || norm.contains("执行脚本")
-            || norm.contains("运行脚本")
-            || norm.contains("运行 python")
-            || norm.contains("运行python")
-            || norm.contains("执行 python")
-            || norm.contains("执行python"))
-}
-
 fn window_has_short_loop(window: &[(String, String)]) -> bool {
     if window.len() < 8 {
         return false;
@@ -257,17 +193,9 @@ fn window_has_short_loop(window: &[(String, String)]) -> bool {
     let mut max_consec = 0usize;
     let mut cur_consec = 0usize;
     let mut prev_norm: Option<&str> = None;
-    let mut window_hesitation = 0usize;
-    let mut window_hesitation_max = 0usize;
     for (orig, norm) in window {
         let c = counts.entry(norm.as_str()).or_insert(0);
         *c += 1;
-        if is_hesitation_filler_clause(norm.as_str()) {
-            window_hesitation += 1;
-            if *c > window_hesitation_max {
-                window_hesitation_max = *c;
-            }
-        }
         let trimmed_orig = orig.trim_start();
         if !trimmed_orig.starts_with("- ") && !trimmed_orig.starts_with("* ") {
             let nb = non_bullet_counts.entry(norm.as_str()).or_insert(0);
@@ -306,32 +234,42 @@ fn window_has_short_loop(window: &[(String, String)]) -> bool {
     let tail_unique_ratio = tail_counts.len() as f64 / tail.len() as f64;
 
     let tail12 = &window[window.len().saturating_sub(12)..];
-    let mut tail12_hesitation = 0usize;
-    let mut hesitation_counts: std::collections::HashMap<&str, usize> =
+    let mut tail12_short_counts: std::collections::HashMap<&str, usize> =
         std::collections::HashMap::new();
-    let mut hesitation_max = 0usize;
-    for (_, norm) in tail12 {
-        if is_hesitation_filler_clause(norm.as_str()) {
-            tail12_hesitation += 1;
-            let hc = hesitation_counts.entry(norm.as_str()).or_insert(0);
-            *hc += 1;
-            if *hc > hesitation_max {
-                hesitation_max = *hc;
+    let mut tail12_short_total = 0usize;
+    let mut tail12_short_max = 0usize;
+    for (orig, norm) in tail12 {
+        let t = orig.trim_start();
+        if !t.starts_with("- ")
+            && !t.starts_with("* ")
+            && !t.contains('|')
+            && !t.contains(':')
+            && !t.contains('：')
+            && norm.chars().filter(|ch| !ch.is_whitespace()).count() <= 18
+        {
+            tail12_short_total += 1;
+            let sc = tail12_short_counts.entry(norm.as_str()).or_insert(0);
+            *sc += 1;
+            if *sc > tail12_short_max {
+                tail12_short_max = *sc;
             }
         }
     }
+    let tail12_short_unique_ratio = if tail12_short_total == 0 {
+        1.0
+    } else {
+        tail12_short_counts.len() as f64 / tail12_short_total as f64
+    };
 
     max_consec >= 4
         || (tail.len() >= 8 && tail_max >= 4 && tail_unique_ratio <= 0.50)
         || (non_bullet_max_count >= 5 && unique_ratio <= 0.50)
-        || (non_bullet_max_count >= 5 && unique_ratio <= 0.40)
         || (window.len() >= 12 && non_bullet_max_count >= 3 && unique_ratio <= 0.40)
         || (window.len() >= 8 && non_bullet_non_trivial_max_count >= 4 && unique_ratio <= 0.50)
-        || (tail12.len() >= 10 && tail12_hesitation >= 6 && hesitation_max >= 2)
-        || (window.len() >= 8
-            && window_hesitation * 2 >= window.len()
-            && window_hesitation >= 5
-            && window_hesitation_max >= 2)
+        || (tail12.len() >= 10
+            && tail12_short_total >= 6
+            && tail12_short_max >= 3
+            && tail12_short_unique_ratio <= 0.75)
 }
 
 /// Detect degenerate prose outputs stuck repeating the same sentence/clause many
@@ -416,82 +354,6 @@ pub fn is_repetitive_output_loop(text: &str) -> bool {
     }
     let tail16 = &clauses[clauses.len().saturating_sub(16)..];
     window_has_short_loop(tail16)
-}
-
-fn is_standalone_chinese_hesitation_loop_key(norm: &str) -> bool {
-    matches!(
-        norm,
-        "执行"
-            | "执行中"
-            | "开始执行"
-            | "现在执行"
-            | "好，执行"
-            | "好的，执行"
-            | "我直接执行"
-            | "调用"
-            | "开始调用"
-            | "现在调用"
-            | "我直接调用"
-            | "我将直接调用"
-            | "我现在直接调用"
-            | "尝试执行"
-            | "执行尝试"
-            | "开始"
-    )
-}
-
-/// True when a degenerate repetition loop is repeating unexecuted action /
-/// tool-call promises (so `TurnPolicy` can recover via a forced tool round even
-/// though total response length exceeded `NARRATION_MAX_CHARS`).
-pub fn is_repetitive_narration_loop(text: &str) -> bool {
-    if !is_repetitive_output_loop(text) {
-        return false;
-    }
-    let trimmed = text.trim();
-    let head: String = trimmed.chars().take(PROMISE_HEAD_CHARS).collect();
-    let head_lower = head.to_lowercase();
-    if ACTION_PROMISE_PATTERNS.iter().any(|p| {
-        if p.is_ascii() {
-            english_promise_pattern_hits(&head_lower, p)
-        } else {
-            chinese_promise_pattern_hits(&head, p)
-        }
-    }) || has_structural_english_action_promise(&head_lower)
-        || has_structural_chinese_action_promise(&head)
-    {
-        return true;
-    }
-    let clauses = extract_normalized_prose_clauses(text);
-    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for (_, norm) in &clauses {
-        *counts.entry(norm.as_str()).or_insert(0) += 1;
-    }
-    for (orig, norm) in &clauses {
-        if counts.get(norm.as_str()).copied().unwrap_or(0) < 2 {
-            continue;
-        }
-        let orig_lower = orig.to_lowercase();
-        if has_structural_english_action_promise(norm)
-            || has_structural_chinese_action_promise(orig)
-            || ACTION_PROMISE_PATTERNS.iter().any(|p| {
-                if p.is_ascii() {
-                    english_promise_pattern_hits(&orig_lower, p)
-                } else {
-                    chinese_promise_pattern_hits(orig, p)
-                }
-            })
-            || norm.contains("call the shell tool")
-            || norm.contains("call the tool")
-            || norm.contains("invoke the tool")
-            || orig.contains("调用工具")
-            || orig.contains("调用 shell")
-            || orig.contains("调用shell")
-            || is_hesitation_filler_clause(norm)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Truncate detected repetition loops before feeding them back into retry
@@ -602,19 +464,19 @@ fn trim_repetitive_loop_tail_impl(text: &str) -> String {
         for (_, norm) in tail {
             *tail_counts.entry(norm.as_str()).or_insert(0) += 1;
         }
-        let mut tail_keys: std::collections::HashSet<&str> = tail_counts
-            .into_iter()
-            .filter_map(|(k, c)| {
-                (c >= 3 || (c >= 2 && is_hesitation_filler_clause(k))).then_some(k)
-            })
-            .collect();
-        // Also capture consecutive trailing pairs (e.g. `A\nA`)
-        if let Some((_, last_norm)) = clauses.last()
-            && clauses.len() >= 2
-            && clauses[clauses.len() - 2].1 == *last_norm
-        {
-            tail_keys.insert(last_norm.as_str());
-        }
+        let tail_keys: std::collections::HashSet<&str> = {
+            let mut keys: std::collections::HashSet<&str> = tail_counts
+                .into_iter()
+                .filter_map(|(k, c)| (c >= 3).then_some(k))
+                .collect();
+            if let Some((_, last_norm)) = clauses.last()
+                && clauses.len() >= 2
+                && clauses[clauses.len() - 2].1 == *last_norm
+            {
+                keys.insert(last_norm.as_str());
+            }
+            keys
+        };
         if tail_keys.is_empty() {
             continue;
         }
@@ -631,9 +493,7 @@ fn trim_repetitive_loop_tail_impl(text: &str) -> String {
             }
             let line_clauses = line_normalized_prose_clauses(trimmed);
             if !line_clauses.is_empty()
-                && line_clauses.iter().all(|c| {
-                    tail_keys.contains(c.as_str()) || is_hesitation_filler_clause(c.as_str())
-                })
+                && line_clauses.iter().all(|c| tail_keys.contains(c.as_str()))
             {
                 cut -= 1;
                 continue;
@@ -654,10 +514,7 @@ fn trim_repetitive_loop_tail_impl(text: &str) -> String {
                     if !prev_trimmed.starts_with("```")
                         && !prev_trimmed.starts_with('|')
                         && !prev_clauses.is_empty()
-                        && prev_clauses.iter().all(|c| {
-                            tail_keys.contains(c.as_str())
-                                || is_hesitation_filler_clause(c.as_str())
-                        })
+                        && prev_clauses.iter().all(|c| tail_keys.contains(c.as_str()))
                     {
                         skipped_trailing_orphan = true;
                         cut = probe - 1;
@@ -674,15 +531,7 @@ fn trim_repetitive_loop_tail_impl(text: &str) -> String {
         }
         if cut < lines.len() {
             let candidate = lines[..cut].join("\n");
-            let cand_clauses = extract_normalized_prose_clauses(&candidate);
-            let tail8_hesitation = cand_clauses[cand_clauses.len().saturating_sub(8)..]
-                .iter()
-                .filter(|(_, norm)| is_hesitation_filler_clause(norm.as_str()))
-                .count();
-            if !candidate.trim().is_empty()
-                && !is_repetitive_output_loop(&candidate)
-                && tail8_hesitation < 4
-            {
+            if !candidate.trim().is_empty() && !is_repetitive_output_loop(&candidate) {
                 return candidate;
             }
         }
@@ -701,16 +550,12 @@ fn trim_repetitive_loop_tail_impl(text: &str) -> String {
         .into_iter()
         .filter_map(|(k, c)| {
             let non_ws = k.chars().filter(|ch| !ch.is_whitespace()).count();
-            ((c >= 3 && (non_ws >= 4 || contains_cjk(k)))
-                || c >= 4
-                || (c >= 2 && is_hesitation_filler_clause(k)))
-            .then_some(k)
+            ((c >= 3 && (non_ws >= 4 || contains_cjk(k))) || c >= 4).then_some(k)
         })
         .collect();
 
     let mut kept_lines: Vec<&str> = Vec::new();
     let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut total_hesitation_seen = 0usize;
     let mut in_fence = false;
 
     'outer: for raw_line in &lines {
@@ -727,12 +572,6 @@ fn trim_repetitive_loop_tail_impl(text: &str) -> String {
             continue;
         }
         for norm in line_normalized_prose_clauses(trimmed) {
-            if is_hesitation_filler_clause(norm.as_str()) {
-                total_hesitation_seen += 1;
-                if total_hesitation_seen >= 4 {
-                    break 'outer;
-                }
-            }
             if loop_keys.contains(norm.as_str()) {
                 let entry = counts.entry(norm).or_insert(0);
                 *entry += 1;
