@@ -567,6 +567,16 @@ impl TaskState {
         pending
     }
 
+    /// True when an unconfirmed bulk-delete gate has already fired for `domain`
+    /// in `current_turn`. Prevents an LLM from bypassing an active same-turn
+    /// confirmation block by splitting a blocked batch into solo deletes before
+    /// the user responds in a follow-up turn.
+    pub fn has_same_turn_pending_bulk_delete(&self, domain: &str, current_turn: u64) -> bool {
+        self.pending_bulk_delete
+            .as_ref()
+            .is_some_and(|p| p.domain == domain && p.turn == current_turn)
+    }
+
     /// True when a previous turn recorded a bulk-delete confirmation for `domain`,
     /// `current_turn` is the immediately following turn (`pending.turn + 1`), and
     /// `latest_user_msg` is an explicit affirmative confirmation (not a refusal or

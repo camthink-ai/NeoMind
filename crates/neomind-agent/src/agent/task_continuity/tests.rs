@@ -4100,6 +4100,11 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
 
     let mut ts = TaskState::default();
     let _ = ts.record_pending_bulk_delete("rule".to_string(), vec!["r1".into(), "r2".into()], 5);
+    assert!(ts.has_same_turn_pending_bulk_delete("rule", 5));
+    assert!(!ts.has_same_turn_pending_bulk_delete("device", 5));
+    assert!(!ts.has_same_turn_pending_bulk_delete("rule", 6));
+    let merged = ts.record_pending_bulk_delete("rule".to_string(), vec!["r1".into()], 5);
+    assert_eq!(merged.targets, vec!["r1".to_string(), "r2".to_string()]);
     let expired = ts.expire_stale_pending_bulk_delete(6, "好的，帮我查一下设备状态");
     assert_eq!(expired.as_ref().map(|(_, r)| *r), Some("superseded"));
     assert!(ts.pending_bulk_delete.is_none());

@@ -241,8 +241,14 @@ pub(super) fn run_tool_batch<'a>(
                                 latest_user,
                                 &all_targets[0],
                             );
+                        let same_turn_pending = {
+                            let st = rt.internal_state.read().await;
+                            st.task_state
+                                .has_same_turn_pending_bulk_delete(&domain, rt.call_site_turn)
+                        };
                         let bulk_behavior = all_targets.len()
                             >= super::super::tool_exec::BULK_DELETE_MIN_TARGETS
+                            || same_turn_pending
                             || narrowed_wrong_target
                             || (!narrowed_single
                                 && super::super::tool_exec::user_requests_bulk_delete(latest_user));
@@ -332,7 +338,7 @@ pub(super) fn run_tool_batch<'a>(
                                 targets: pending.targets.clone(),
                                 message: ui_msg,
                             });
-                            blocked_bulk_domains.insert(domain, all_targets);
+                            blocked_bulk_domains.insert(domain, pending.targets);
                         }
                     }
                 }
