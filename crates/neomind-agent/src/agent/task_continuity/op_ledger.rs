@@ -74,10 +74,7 @@ impl TaskState {
             created_at_ms: now,
             updated_at_ms: now,
         });
-        if !matches!(
-            self.status,
-            TaskStatus::Cancelled | TaskStatus::Completed { .. }
-        ) {
+        if !matches!(self.status, TaskStatus::Cancelled) {
             self.status = TaskStatus::Active;
         }
         id

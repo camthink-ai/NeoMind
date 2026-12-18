@@ -65,9 +65,7 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
             .len()
             .saturating_sub(usize::from(has_trailing_user));
         let fold_prior_len = prior_len_excluding_unanswered_bg_results(&state.memory, prior_len);
-        let has_prior_work = prior_len > 0
-            || state.task_state.goal.is_some()
-            || !state.task_state.operations.is_empty();
+        let has_prior_work = prior_len > 0 || !state.task_state.operations.is_empty();
         let is_continuation = is_continue_phrase && has_prior_work;
 
         let mut section = state.task_state.to_prompt_section();

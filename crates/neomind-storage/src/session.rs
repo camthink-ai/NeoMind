@@ -1899,10 +1899,7 @@ mod tests {
             goal_status: Some(serde_json::json!({
                 "status": "incomplete",
                 "reason": "missing delivery",
-                "level": "none",
-                "operation_id": "op-1",
-                "task_complete_ok": false,
-                "physical_ok": false
+                "operation_id": "op-1"
             })),
             end_reason: Some("normal".to_string()),
             content_nodes: None,

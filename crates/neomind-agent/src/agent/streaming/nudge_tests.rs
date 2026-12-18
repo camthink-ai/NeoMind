@@ -1461,7 +1461,6 @@ async fn prior_turn_unknown_op_does_not_halt_next_readonly_turn() {
 
     {
         let mut st = state.write().await;
-        st.task_state.goal = Some("Run prior turn mutation".into());
         let stale_op = st
             .task_state
             .begin_new_operation("shell", None, "create", None);
@@ -1700,7 +1699,6 @@ async fn continue_turn_preserves_prior_inquire_unknown_next_action() {
     {
         let mut st = state.write().await;
         st.task_state.turn_count = 1;
-        st.task_state.goal = Some("Create device cam-x".into());
         let op_id = st
             .task_state
             .begin_new_operation("shell", None, "create", None);

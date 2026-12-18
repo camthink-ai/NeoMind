@@ -3,32 +3,9 @@ use super::*;
 impl TaskState {
     pub fn apply_directive(&mut self, directive: TaskDirective) -> ApplyOutcome {
         match directive {
-            TaskDirective::SetGoal {
-                goal,
-                object,
-                content,
-            } => {
-                self.goal = Some(goal);
-                if let Some(o) = object {
-                    // Keep caller form; verdicts compare via goal_objects_equivalent.
-                    self.object = Some(o);
-                }
-                if content.is_some() {
-                    self.content = content;
-                }
-                // New charter — drop prior method.
-                self.method = None;
-                self.next_action = None;
-                // Target / goal change invalidates a pending Unknown re-run grant.
-                self.clear_user_authorized_new_op();
-                self.cancel_all_confirm_requests();
-                self.status = TaskStatus::Active;
-                ApplyOutcome::Applied
-            }
             TaskDirective::Cancel => {
                 self.status = TaskStatus::Cancelled;
                 self.next_action = None;
-                self.method = None;
                 self.confirmed_steps.clear();
                 self.cancel_prepared_operations();
                 self.clear_user_authorized_new_op();
@@ -41,13 +18,12 @@ impl TaskState {
                         reason: "cancelled",
                     };
                 }
-                if matches!(self.status, TaskStatus::Completed { .. }) {
-                    return ApplyOutcome::Ignored {
-                        reason: "already_completed",
-                    };
-                }
                 // Resume same operation: keep ledger + confirmed steps.
-                if self.goal.is_some() {
+                if matches!(self.status, TaskStatus::Idle | TaskStatus::Halted { .. })
+                    && (!self.operations.is_empty()
+                        || !self.write_ledger.is_empty()
+                        || self.next_action.is_some())
+                {
                     self.status = TaskStatus::Active;
                 }
                 ApplyOutcome::Applied
@@ -70,9 +46,7 @@ impl TaskState {
                 ) {
                     return ApplyOutcome::Ignored { reason };
                 }
-                if !matches!(self.status, TaskStatus::Completed { .. }) {
-                    self.status = TaskStatus::Active;
-                }
+                self.status = TaskStatus::Active;
                 ApplyOutcome::Applied
             }
         }
@@ -82,27 +56,21 @@ impl TaskState {
     /// sends a brand-new ordinary request (not `Continue` / `Cancel` /
     /// `AuthorizeNewOperation`).
     ///
-    /// Clears the cancelled charter (`goal` / `object` / `content` /
-    /// `next_action`) while preserving historical `operations` and
-    /// `write_ledger` anti-replay facts so subsequent unrelated writes in the
-    /// same session are not permanently blocked by `WriteDispatch::BlockedCancelled`.
+    /// Clears `next_action` and `confirmed_steps` while preserving historical
+    /// `operations` and `write_ledger` anti-replay facts so subsequent unrelated
+    /// writes in the same session are not permanently blocked by
+    /// `WriteDispatch::BlockedCancelled`.
     pub fn resume_from_cancelled_for_new_turn(&mut self) {
         match self.status {
-            TaskStatus::Cancelled | TaskStatus::Completed { .. } => {
+            TaskStatus::Cancelled => {
                 self.status = TaskStatus::Idle;
-                self.goal = None;
-                self.object = None;
-                self.content = None;
                 self.next_action = None;
-                self.method = None;
                 self.confirmed_steps.clear();
                 self.cancel_prepared_operations();
             }
             TaskStatus::Halted { .. } => {
-                let has_active_context = self.goal.is_some()
-                    || self.method.is_some()
-                    || !self.operations.is_empty()
-                    || !self.write_ledger.is_empty();
+                let has_active_context =
+                    !self.operations.is_empty() || !self.write_ledger.is_empty();
                 self.status = if has_active_context {
                     TaskStatus::Active
                 } else {
@@ -115,21 +83,17 @@ impl TaskState {
         }
     }
 
-    /// Prompt block for the production assemble path (goal / done / next).
+    /// Prompt block for the production assemble path (operations / done / next).
     /// Returns `None` when there is nothing useful to inject.
     pub fn to_prompt_section(&self) -> Option<String> {
-        if matches!(self.status, TaskStatus::Idle | TaskStatus::Cancelled) && self.goal.is_none() {
+        if matches!(self.status, TaskStatus::Idle | TaskStatus::Cancelled) {
             return None;
         }
-        if self.goal.is_none()
-            && self.confirmed_steps.is_empty()
+        if self.confirmed_steps.is_empty()
             && self.next_action.is_none()
             && self.write_ledger.is_empty()
             && self.operations.is_empty()
-            && !matches!(
-                self.status,
-                TaskStatus::Halted { .. } | TaskStatus::Completed { .. }
-            )
+            && !matches!(self.status, TaskStatus::Halted { .. })
         {
             return None;
         }
@@ -146,34 +110,6 @@ impl TaskState {
             "- Operation: {op_label} (turn {})\n",
             self.turn_count
         ));
-        if let Some(g) = &self.goal {
-            out.push_str(&format!("- Goal: {g}\n"));
-        }
-        if let Some(o) = &self.object {
-            out.push_str(&format!("- Object: {o}\n"));
-        }
-        if let Some(c) = &self.content {
-            out.push_str(&format!("- Content: {c}\n"));
-        }
-        if let Some(m) = &self.method {
-            out.push_str("- Constraints:\n");
-            let method_line = match m {
-                ExecutionMethod::DeviceNativeCommand => {
-                    "method=device_native_command (device type template command \
-                     via `neomind device control` — not notification/push/webhook)"
-                }
-            };
-            out.push_str(&format!("  - {method_line}\n"));
-            if let (Some(o), Some(c)) = (&self.object, &self.content) {
-                out.push_str(&format!(
-                    "  - relation: deliver content `{c}` to device `{o}` using the constrained method\n"
-                ));
-            } else if let Some(o) = &self.object {
-                out.push_str(&format!(
-                    "  - relation: act on device `{o}` using the constrained method\n"
-                ));
-            }
-        }
         if !self.confirmed_steps.is_empty() {
             out.push_str("- Confirmed steps (tool evidence):\n");
             for step in self.confirmed_steps.iter().rev().take(8) {
@@ -266,9 +202,7 @@ impl TaskState {
                 call_fingerprint: call_fingerprint.to_string(),
             },
         });
-        if !matches!(self.status, TaskStatus::Completed { .. }) {
-            self.status = TaskStatus::Active;
-        }
+        self.status = TaskStatus::Active;
     }
 
     /// Record a successful mutating write on the named operation.
@@ -313,23 +247,6 @@ impl TaskState {
         )
     }
 
-    /// Mark completed with an explicit evidence id (device ACK, metric, etc.).
-    ///
-    /// Returns `true` when Completed; `false` when cancelled/halted.
-    pub fn complete_with_evidence(&mut self, evidence_id: impl Into<String>) -> bool {
-        if matches!(
-            self.status,
-            TaskStatus::Cancelled | TaskStatus::Halted { .. }
-        ) {
-            return false;
-        }
-        self.status = TaskStatus::Completed {
-            evidence_id: evidence_id.into(),
-        };
-        self.next_action = None;
-        true
-    }
-
     /// Record a loop/budget halt — never counts as task success.
     pub fn halt(&mut self, reason: impl Into<String>) -> LoopHalt {
         let reason = reason.into();
@@ -347,7 +264,7 @@ impl TaskState {
     pub fn set_next_action(&mut self, description: impl Into<String>, source: impl Into<String>) {
         if matches!(
             self.status,
-            TaskStatus::Cancelled | TaskStatus::Completed { .. } | TaskStatus::Halted { .. }
+            TaskStatus::Cancelled | TaskStatus::Halted { .. }
         ) {
             return;
         }

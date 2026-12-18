@@ -21,11 +21,6 @@ fn extract_domain_action_skips_global_cli_flags() {
 #[test]
 fn cancel_stops_and_blocks_writes() {
     let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "render".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
     let fp = write_fingerprint("shell", "neomind ext invoke render");
     assert!(s.may_execute_write(&fp));
     s.apply_directive(TaskDirective::Cancel);
@@ -46,11 +41,6 @@ fn cancel_stops_and_blocks_writes() {
 #[test]
 fn continue_does_not_replay_successful_write() {
     let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "写天气".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
     let fp = write_fingerprint("shell", "render_text EK410");
     let op = s.begin_new_operation(
         "shell",
@@ -89,23 +79,6 @@ fn continue_does_not_replay_successful_write() {
 }
 
 #[test]
-fn complete_requires_evidence_id_not_narration() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "done?".into(),
-        object: None,
-        content: None,
-    });
-    // No complete_with_evidence → still Active even if model would claim done.
-    assert_eq!(s.status, TaskStatus::Active);
-    assert!(s.complete_with_evidence("device:EK410:ack"));
-    assert!(matches!(
-        s.status,
-        TaskStatus::Completed { evidence_id } if evidence_id == "device:EK410:ack"
-    ));
-}
-
-#[test]
 fn parse_continue_and_cancel_zh_en() {
     assert_eq!(parse_user_directive("继续"), Some(TaskDirective::Continue));
     assert_eq!(
@@ -133,15 +106,10 @@ fn parse_continue_and_cancel_zh_en() {
 #[test]
 fn continue_preserves_state_and_allows_device_command() {
     let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update the screen".into(),
-        object: Some("cam-1".into()),
-        content: Some("晴".into()),
-    });
+    s.confirm_step_from_tool("shell", "shell|device get cam-1", "ok", "read cam-1");
     s.note_user_turn();
     s.apply_directive(TaskDirective::Continue);
-    assert_eq!(s.object.as_deref(), Some("cam-1"));
-    assert_eq!(s.content.as_deref(), Some("晴"));
+    assert_eq!(s.status, TaskStatus::Active);
 
     let call_site = s.turn_count;
     let dc_args = serde_json::json!({
@@ -158,13 +126,8 @@ fn continue_preserves_state_and_allows_device_command() {
 }
 
 #[test]
-fn followup_set_goal_do_not_lift_anti_replay_reexecute_advances_operation() {
+fn followup_turn_do_not_lift_anti_replay_reexecute_advances_operation() {
     let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "写天气到 EK410".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
     let fp = write_fingerprint("shell", "neomind ext invoke render --device EK410");
     let op1 = s.begin_new_operation(
         "shell",
@@ -188,19 +151,9 @@ fn followup_set_goal_do_not_lift_anti_replay_reexecute_advances_operation() {
     assert_eq!(s.write_ledger.len(), 1);
     assert_eq!(s.current_operation_id, op1);
 
-    // Follow-up turn + Continue: still gated; ledger kept.
+    // Follow-up turn + Continue: still gated; ledger and steps kept.
     s.note_user_turn();
     s.apply_directive(TaskDirective::Continue);
-    assert!(!s.may_execute_write(&fp));
-    assert_eq!(s.write_ledger.len(), 1);
-
-    // SetGoal: goal updates; anti-replay stays; steps kept.
-    s.note_user_turn();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "写到 eink EK410 更大字号".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
     assert!(!s.may_execute_write(&fp));
     assert_eq!(s.confirmed_steps.len(), 1);
     assert_eq!(s.write_ledger.len(), 1);
@@ -238,11 +191,6 @@ fn followup_set_goal_do_not_lift_anti_replay_reexecute_advances_operation() {
 fn weather_to_screen_regression_continue_blocks_reexecute_allows() {
     // Shared weather→screen path: resume must not replay; new operation may.
     let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "把天气写到 EK410 屏幕".into(),
-        object: Some("EK410".into()),
-        content: Some("晴".into()),
-    });
     let fp = write_fingerprint(
         "shell",
         "neomind extension invoke weather-forecast-v2 render_text --device EK410",
@@ -357,13 +305,8 @@ fn cross_business_write_fingerprints_share_operation_scope() {
 }
 
 #[test]
-fn continue_uses_prompt_section_with_goal_and_gated_writes() {
+fn continue_uses_prompt_section_with_operations_and_gated_writes() {
     let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "写天气到 EK410".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
     let fp = write_fingerprint("shell", "render");
     let op = s.begin_new_operation(
         "shell",
@@ -385,7 +328,6 @@ fn continue_uses_prompt_section_with_goal_and_gated_writes() {
     s.confirm_step_from_tool("shell", "shell|render", "abc", "render queued");
     s.apply_directive(TaskDirective::Continue);
     let section = s.to_prompt_section().expect("active task section");
-    assert!(section.contains("写天气到 EK410"));
     assert!(section.contains("EK410"));
     assert!(section.contains("render queued"));
     assert!(section.contains("Write ledger"));
@@ -394,15 +336,12 @@ fn continue_uses_prompt_section_with_goal_and_gated_writes() {
 }
 
 #[test]
-fn ordinary_user_message_is_turn_not_set_goal() {
+fn ordinary_user_message_is_turn_not_operation() {
     use crate::agent::types::{AgentInternalState, AgentMessage};
     let mut state = AgentInternalState::new("s-turn".into());
     state.push_message(AgentMessage::user("把天气写到 EK410 屏幕"));
     assert_eq!(state.task_state.turn_count, 1);
-    assert!(
-        state.task_state.goal.is_none(),
-        "Round 1 must not invent SetGoal from utterance length"
-    );
+    assert!(state.task_state.operations.is_empty());
     state.push_message(AgentMessage::user("再发送一次"));
     assert_eq!(state.task_state.turn_count, 2);
     assert!(
@@ -415,27 +354,20 @@ fn ordinary_user_message_is_turn_not_set_goal() {
 #[test]
 fn g3_identical_rounds_halt_is_not_success() {
     let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "poll".into(),
-        object: None,
-        content: None,
-    });
+    s.confirm_step_from_tool("shell", "shell|poll", "ok", "polled");
     let h = s.halt("progress loop halt after 3 identical no-progress rounds");
     assert!(!h.counts_as_task_success);
     assert_eq!(h.reason, LoopHaltReason::NoProgressRepeat);
     assert!(matches!(s.status, TaskStatus::Halted { .. }));
-    assert!(!matches!(s.status, TaskStatus::Completed { .. }));
 }
 
 #[test]
 fn push_message_applies_continue_and_cancel() {
     use crate::agent::types::{AgentInternalState, AgentMessage};
     let mut state = AgentInternalState::new("s1".into());
-    state.task_state.apply_directive(TaskDirective::SetGoal {
-        goal: "render".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
+    state
+        .task_state
+        .confirm_step_from_tool("shell", "shell|render", "ok", "rendered");
     state.push_message(AgentMessage::user("继续"));
     assert_eq!(state.task_state.status, TaskStatus::Active);
     state.push_message(AgentMessage::user("取消"));
@@ -490,15 +422,10 @@ fn interleaved_accepts_do_not_steal_content_nodes() {
 }
 
 #[test]
-fn unknown_receipt_does_not_complete() {
+fn unknown_receipt_keeps_active_without_completing() {
     // Write succeeded at queue layer but physical receipt unknown —
-    // confirm the step, do NOT complete without device evidence.
+    // confirm the step and retain separate evidence.
     let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "render".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
     let fp = write_fingerprint("shell", "render");
     let op = s.begin_new_operation(
         "shell",
@@ -519,7 +446,6 @@ fn unknown_receipt_does_not_complete() {
     );
     s.confirm_step_from_tool("shell", &fp, "queued-only", "queued, no physical ACK");
     assert_eq!(s.status, TaskStatus::Active);
-    assert!(!matches!(s.status, TaskStatus::Completed { .. }));
     // Device delivery remains separate evidence — Succeeded ≠ physical ACK.
     assert_eq!(
         s.operation(&op).unwrap().evidence,
@@ -1263,11 +1189,6 @@ async fn continue_after_write_clears_skills_keeps_write_gate() {
 
     let llm = LlmInterface::new(ChatConfig::default());
     let mut state = AgentInternalState::new("s-continue-skill".into());
-    state.task_state.apply_directive(TaskDirective::SetGoal {
-        goal: "写天气到 EK410".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
     let fp = write_fingerprint("shell", "render_text EK410");
     let op = state.task_state.begin_new_operation(
         "shell",
@@ -1302,7 +1223,6 @@ async fn continue_after_write_clears_skills_keeps_write_gate() {
         "transient skills must not survive into the next user turn"
     );
     assert_eq!(state.task_state.status, TaskStatus::Active);
-    assert_eq!(state.task_state.goal.as_deref(), Some("写天气到 EK410"));
     assert_eq!(state.task_state.confirmed_steps.len(), 1);
     assert!(
         !state.task_state.may_execute_write(&fp),
@@ -1317,11 +1237,6 @@ async fn cancel_clears_skills_and_blocks_writes() {
 
     let llm = LlmInterface::new(ChatConfig::default());
     let mut state = AgentInternalState::new("s-cancel-skill".into());
-    state.task_state.apply_directive(TaskDirective::SetGoal {
-        goal: "render".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
     let fp = write_fingerprint("shell", "neomind ext invoke render");
     llm.set_skill_context("render-guide".into(), "RENDER SKILL".into())
         .await;
@@ -1347,11 +1262,6 @@ async fn successful_write_recovery_reload_skill_ok_write_still_gated() {
 
     let llm = LlmInterface::new(ChatConfig::default());
     let mut state = AgentInternalState::new("s-recover-skill".into());
-    state.task_state.apply_directive(TaskDirective::SetGoal {
-        goal: "写天气".into(),
-        object: Some("EK410".into()),
-        content: None,
-    });
     let fp = write_fingerprint("shell", "render_text EK410");
     let op = state.task_state.begin_new_operation(
         "shell",
@@ -2397,28 +2307,13 @@ fn gpt_unknown_auth_concurrent_consume_is_one_shot() {
 }
 
 #[test]
-fn gpt_unknown_auth_cancel_and_target_change_invalidate() {
+fn gpt_unknown_auth_cancel_invalidates() {
     let mut s = TaskState::default();
     s.note_user_turn();
     let call_site_turn = s.turn_count;
 
     let fp = write_fingerprint("run_now", r#"{"agent_id":"A"}"#);
     let op = unknown_op_with_fp(&mut s, "run_now", r#"{"agent_id":"A"}"#, &fp);
-
-    s.apply_directive(TaskDirective::AuthorizeNewOperation {
-        prior_operation_id: Some(op.clone()),
-        write_fingerprint: Some(fp.clone()),
-    });
-    assert!(s.user_authorized_new_op.is_some());
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "new goal".into(),
-        object: Some("X".into()),
-        content: None,
-    });
-    assert!(
-        s.user_authorized_new_op.is_none(),
-        "SetGoal must invalidate grant"
-    );
 
     s.apply_directive(TaskDirective::AuthorizeNewOperation {
         prior_operation_id: Some(op.clone()),
@@ -4169,22 +4064,24 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
     assert_eq!(expired.as_ref().map(|(_, r)| *r), Some("superseded"));
     assert!(ts.pending_bulk_delete.is_none());
 
-    // On Halted, resume_from_cancelled_for_new_turn transitions to Active and preserves
-    // binding method + goal/next_action; on Completed/Cancelled, it clears them.
+    // On Halted with active operations, resume_from_cancelled_for_new_turn transitions to Active;
+    // on Cancelled, it resets back to Idle.
+    let fp = write_fingerprint("shell", "neomind device list");
+    let _ = ts.begin_new_operation(
+        "shell",
+        None,
+        r#"{"command":"neomind device list"}"#,
+        Some(fp),
+    );
     ts.status = TaskStatus::Halted {
         reason: "prior halt".into(),
     };
-    ts.method = Some(ExecutionMethod::DeviceNativeCommand);
     ts.resume_from_cancelled_for_new_turn();
     assert_eq!(ts.status, TaskStatus::Active);
-    assert_eq!(ts.method, Some(ExecutionMethod::DeviceNativeCommand));
 
-    ts.status = TaskStatus::Completed {
-        evidence_id: "op_1".into(),
-    };
+    ts.status = TaskStatus::Cancelled;
     ts.resume_from_cancelled_for_new_turn();
     assert_eq!(ts.status, TaskStatus::Idle);
-    assert!(ts.method.is_none());
 }
 
 #[test]
@@ -4806,4 +4703,237 @@ fn shell_cmd_is_extension_invoke_and_attach_hygiene() {
     );
 
     neomind_core::extension::invalidate_instance_capability(ext_id);
+}
+
+#[test]
+fn system_goal_status_ignores_recovered_same_turn_and_prior_turn_failures_while_preserving_unresolved_states() {
+    let ok = StructuredResult::with_body(true, "succeeded", "{}", None);
+    let err = StructuredResult::with_body(false, "error", "{}", None);
+
+    // 1. Same-turn Rejected (`dashboard snapshot`) followed by Succeeded (`dashboard snapshot`) -> NotApplicable.
+    let mut ts = TaskState::default();
+    ts.note_user_turn();
+    let op_rej = ts.begin_new_operation(
+        "shell",
+        Some("dash-1".into()),
+        r#"{"command":"neomind dashboard snapshot dash-1 --fit minimal"}"#,
+        None,
+    );
+    ts.complete_operation_rejected(&op_rej, err.clone());
+    assert_eq!(
+        ts.system_goal_status(),
+        SystemGoalStatus::Incomplete {
+            reason: "operation_rejected".into(),
+            operation_id: Some(op_rej.clone()),
+        }
+    );
+    let op_snap_ok = ts.begin_new_operation(
+        "shell",
+        Some("dash-1".into()),
+        r#"{"command":"neomind dashboard snapshot dash-1 --fit auto"}"#,
+        None,
+    );
+    ts.complete_operation_succeeded(&op_snap_ok, ok.clone(), []);
+    assert_eq!(ts.system_goal_status(), SystemGoalStatus::NotApplicable);
+
+    // 2. Same-turn Failed (`dashboard add-components`) followed by Succeeded (`dashboard add-components`) -> NotApplicable.
+    let mut ts2 = TaskState::default();
+    ts2.note_user_turn();
+    let op_fail = ts2.begin_new_operation(
+        "shell",
+        Some("dash-1".into()),
+        r#"{"command":"neomind dashboard add-components dash-1 --params []"}"#,
+        None,
+    );
+    ts2.complete_operation_failed(&op_fail, err.clone());
+    let op_add_ok = ts2.begin_new_operation(
+        "shell",
+        Some("dash-1".into()),
+        r#"{"command":"neomind dashboard add-components dash-1 --params '[{}]'"}"#,
+        None,
+    );
+    ts2.complete_operation_succeeded(&op_add_ok, ok.clone(), []);
+    assert_eq!(ts2.system_goal_status(), SystemGoalStatus::NotApplicable);
+
+    // 3. Same-turn Failed (`rule create`) followed by Succeeded (`device control`) -> stays Incomplete.
+    let mut ts3 = TaskState::default();
+    ts3.note_user_turn();
+    let op_rule = ts3.begin_new_operation(
+        "shell",
+        Some("r1".into()),
+        r#"{"command":"neomind rule create r1"}"#,
+        None,
+    );
+    ts3.complete_operation_failed(&op_rule, err.clone());
+    let op_dev = ts3.begin_new_operation(
+        "shell",
+        Some("d1".into()),
+        r#"{"command":"neomind device control d1 on"}"#,
+        None,
+    );
+    ts3.complete_operation_succeeded(&op_dev, ok.clone(), []);
+    assert_eq!(
+        ts3.system_goal_status(),
+        SystemGoalStatus::Incomplete {
+            reason: "operation_failed".into(),
+            operation_id: Some(op_rule),
+        }
+    );
+
+    // 4. Same-turn Failed (`device control dev-a`) followed by Succeeded (`device control dev-b`) -> stays Incomplete.
+    let mut ts4 = TaskState::default();
+    ts4.note_user_turn();
+    let op_a = ts4.begin_new_operation(
+        "shell",
+        Some("dev-a".into()),
+        r#"{"command":"neomind device control dev-a on"}"#,
+        None,
+    );
+    ts4.complete_operation_failed(&op_a, err.clone());
+    let op_b = ts4.begin_new_operation(
+        "shell",
+        Some("dev-b".into()),
+        r#"{"command":"neomind device control dev-b on"}"#,
+        None,
+    );
+    ts4.complete_operation_succeeded(&op_b, ok.clone(), []);
+    assert_eq!(
+        ts4.system_goal_status(),
+        SystemGoalStatus::Incomplete {
+            reason: "operation_failed".into(),
+            operation_id: Some(op_a),
+        }
+    );
+
+    // 5. Same-turn Failed (`dashboard add-components`) followed by Succeeded (`dashboard snapshot`) -> stays Incomplete.
+    let mut ts5 = TaskState::default();
+    ts5.note_user_turn();
+    let op_add_fail = ts5.begin_new_operation(
+        "shell",
+        Some("dash-1".into()),
+        r#"{"command":"neomind dashboard add-components dash-1 --params '[]'"}"#,
+        None,
+    );
+    ts5.complete_operation_failed(&op_add_fail, err.clone());
+    let op_snap_after = ts5.begin_new_operation(
+        "shell",
+        Some("dash-1".into()),
+        r#"{"command":"neomind dashboard snapshot dash-1"}"#,
+        None,
+    );
+    ts5.complete_operation_succeeded(&op_snap_after, ok.clone(), []);
+    assert_eq!(
+        ts5.system_goal_status(),
+        SystemGoalStatus::Incomplete {
+            reason: "operation_failed".into(),
+            operation_id: Some(op_add_fail),
+        }
+    );
+
+    // 6. Same-turn Succeeded (`dashboard create`) followed by unrecovered Rejected (`dashboard snapshot`) -> stays Incomplete.
+    let mut ts6 = TaskState::default();
+    ts6.note_user_turn();
+    let op_create_ok = ts6.begin_new_operation(
+        "shell",
+        Some("dash-1".into()),
+        r#"{"command":"neomind dashboard create dash-1"}"#,
+        None,
+    );
+    ts6.complete_operation_succeeded(&op_create_ok, ok.clone(), []);
+    let op_snap_rej = ts6.begin_new_operation(
+        "shell",
+        Some("dash-1".into()),
+        r#"{"command":"neomind dashboard snapshot dash-1 --fit bad"}"#,
+        None,
+    );
+    ts6.complete_operation_rejected(&op_snap_rej, err.clone());
+    assert_eq!(
+        ts6.system_goal_status(),
+        SystemGoalStatus::Incomplete {
+            reason: "operation_rejected".into(),
+            operation_id: Some(op_snap_rej),
+        }
+    );
+
+    // 7. Cross-turn isolation: Turn 1 Failed -> Turn 2 (no ops & Turn 2 Succeeded) -> NotApplicable.
+    let mut ts7 = TaskState::default();
+    ts7.note_user_turn();
+    let op_t1_fail = ts7.begin_new_operation(
+        "shell",
+        Some("dash-1".into()),
+        r#"{"command":"neomind dashboard add-components dash-1 --params '[]'"}"#,
+        None,
+    );
+    ts7.complete_operation_failed(&op_t1_fail, err.clone());
+    ts7.note_user_turn();
+    assert_eq!(ts7.system_goal_status(), SystemGoalStatus::NotApplicable);
+    let op_t2_ok = ts7.begin_new_operation(
+        "ext_epaper:render_text",
+        Some("epaper-1".into()),
+        r#"{"text":"ok"}"#,
+        None,
+    );
+    ts7.complete_operation_succeeded(&op_t2_ok, ok.clone(), []);
+    assert_eq!(ts7.system_goal_status(), SystemGoalStatus::NotApplicable);
+
+    // 8. Cross-turn Unknown carries over across turns until explicitly reconciled.
+    let mut ts8 = TaskState::default();
+    ts8.note_user_turn();
+    let op_unk = ts8.begin_new_operation(
+        "shell",
+        Some("d1".into()),
+        r#"{"command":"neomind device control d1 on"}"#,
+        None,
+    );
+    ts8.complete_operation_unknown(&op_unk, err.clone());
+    ts8.note_user_turn();
+    assert_eq!(
+        ts8.system_goal_status(),
+        SystemGoalStatus::Incomplete {
+            reason: "operation_unknown".into(),
+            operation_id: Some(op_unk.clone()),
+        }
+    );
+    assert!(ts8.reconcile_operation_from_lookup(&op_unk, "succeeded", Some("ok"), None, vec![]));
+    assert_eq!(ts8.system_goal_status(), SystemGoalStatus::NotApplicable);
+
+    // 9. Same-turn Failed with `replay_invalidated = true` followed by same-tool Succeeded -> NotApplicable.
+    let mut ts9 = TaskState::default();
+    ts9.note_user_turn();
+    let op_inv = ts9.begin_new_operation(
+        "shell",
+        Some("ws".into()),
+        r#"{"command":"python3 a.py"}"#,
+        None,
+    );
+    ts9.complete_operation_failed(&op_inv, err);
+    ts9.operation_mut(&op_inv).unwrap().replay_invalidated = true;
+    let op_fixed = ts9.begin_new_operation(
+        "shell",
+        Some("ws".into()),
+        r#"{"command":"python3 b.py"}"#,
+        None,
+    );
+    ts9.complete_operation_succeeded(&op_fixed, ok, []);
+    assert_eq!(ts9.system_goal_status(), SystemGoalStatus::NotApplicable);
+
+    // 10. In-flight Prepared / Running -> Incomplete("operation_in_progress").
+    let mut ts10 = TaskState::default();
+    ts10.note_user_turn();
+    let op_prep = ts10.begin_new_operation("shell", None, r#"{"command":"neomind device list"}"#, None);
+    assert_eq!(
+        ts10.system_goal_status(),
+        SystemGoalStatus::Incomplete {
+            reason: "operation_in_progress".into(),
+            operation_id: Some(op_prep.clone()),
+        }
+    );
+    assert!(ts10.try_acquire_execution_lease(&op_prep));
+    assert_eq!(
+        ts10.system_goal_status(),
+        SystemGoalStatus::Incomplete {
+            reason: "operation_in_progress".into(),
+            operation_id: Some(op_prep),
+        }
+    );
 }

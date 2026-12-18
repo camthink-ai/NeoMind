@@ -115,14 +115,7 @@ pub(crate) fn should_auto_resume_after_compaction(
     ) {
         return false;
     }
-    if matches!(
-        goal_status,
-        Some(
-            SystemGoalStatus::Completed { .. }
-                | SystemGoalStatus::CompleteEligible { .. }
-                | SystemGoalStatus::Cancelled
-        )
-    ) {
+    if matches!(goal_status, Some(SystemGoalStatus::Cancelled)) {
         return false;
     }
     force_budget_recover
@@ -4872,28 +4865,11 @@ mod compact_clear_tests {
 
     #[test]
     fn should_auto_resume_after_compaction_gates_strictly_to_incomplete_budget_exhaustion() {
-        use neomind_agent::agent::task_continuity::{
-            GoalEvidenceLevel, StreamEndReason, SystemGoalStatus,
-        };
+        use neomind_agent::agent::task_continuity::{StreamEndReason, SystemGoalStatus};
 
         let incomplete = SystemGoalStatus::Incomplete {
             reason: "missing".into(),
-            level: GoalEvidenceLevel::None,
             operation_id: None,
-            task_complete_ok: false,
-            physical_ok: false,
-        };
-        let completed = SystemGoalStatus::Completed {
-            evidence_id: "ev-1".into(),
-        };
-        let complete_eligible = SystemGoalStatus::CompleteEligible {
-            level: GoalEvidenceLevel::CommandDispatched,
-            operation_id: None,
-            device_id: None,
-            command: None,
-            delivery: None,
-            task_complete_ok: true,
-            physical_ok: false,
         };
 
         // 1. Routine 60% completion (not forced, not truncated): NEVER auto-resume.
@@ -4987,18 +4963,16 @@ mod compact_clear_tests {
             ));
         }
 
-        // 7. Completed or CompleteEligible goals must NEVER auto-resume.
-        for gs in [&completed, &complete_eligible, &SystemGoalStatus::Cancelled] {
-            assert!(!super::should_auto_resume_after_compaction(
-                0,
-                true,
-                true,
-                true,
-                false,
-                Some(StreamEndReason::Normal),
-                Some(gs),
-            ));
-        }
+        // 7. Cancelled goals must NEVER auto-resume.
+        assert!(!super::should_auto_resume_after_compaction(
+            0,
+            true,
+            true,
+            true,
+            false,
+            Some(StreamEndReason::Normal),
+            Some(&SystemGoalStatus::Cancelled),
+        ));
     }
 
     #[test]

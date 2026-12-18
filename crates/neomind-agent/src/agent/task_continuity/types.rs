@@ -41,10 +41,6 @@ pub enum TaskStatus {
     Halted {
         reason: String,
     },
-    /// Completed only when evidence_id is present.
-    Completed {
-        evidence_id: String,
-    },
 }
 
 /// One successful mutating write kept as an execution fact (ledger).
@@ -444,35 +440,6 @@ pub const OP_LEDGER_UNTRUSTED_MESSAGE: &str = "Write blocked: op ledger restore 
 pub const WRITE_INTENT_COMMIT_FAILED_PREFIX: &str =
     "Write blocked: durable write-intent commit failed — side-effect tool not executed";
 
-/// How the user wants the goal delivered (structured; not product keywords).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionMethod {
-    /// Use a command the target device's type template supports
-    /// (`device_command` / `neomind device control`), not notify/push/webhook.
-    DeviceNativeCommand,
-}
-
-/// Provenance ladder for goal results (config ≠ dispatch ≠ ACK ≠ physical).
-///
-/// Ordered: higher means stronger proof. `queued` / adapter accept stop at
-/// [`CommandDispatched`]; they never imply physical effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum GoalEvidenceLevel {
-    #[default]
-    None = 0,
-    /// Webhook / push / channel config succeeded — not a device command.
-    ConfigSuccess = 1,
-    /// Target device command accepted by adapter/extension (broker publish /
-    /// extension Ok). Device ACK and physical effect still unverified.
-    CommandDispatched = 2,
-    /// Device explicitly acknowledged receipt.
-    DeviceAcknowledged = 3,
-    /// Physical effect verified via state feedback.
-    PhysicalEffectVerified = 4,
-}
-
 /// Why the stream ended (orthogonal to [`SystemGoalStatus`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -506,42 +473,19 @@ impl StreamEndReason {
 
 /// System-judged goal status for the final response (not model NL).
 ///
-/// Structured completion is decided from operation ledger state via
-/// [`TaskState::system_goal_status`] / [`TaskState::complete_with_evidence`].
-/// Assistant prose is display-only within this limit — never scanned for
-/// success keywords. [`Self::NotApplicable`] is **not** verified success.
+/// Structured status is derived from operation ledger state via
+/// [`TaskState::system_goal_status`]. [`Self::NotApplicable`] is **not**
+/// verified success.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SystemGoalStatus {
-    /// No device-native / constrained goal — system does not gate completion.
+    /// No constrained / unresolved operation — system does not gate completion.
     NotApplicable,
-    /// Constrained goal; evidence for the bound operation is insufficient.
+    /// An operation in the ledger failed, is unknown, or is still in progress.
     Incomplete {
         reason: String,
-        level: GoalEvidenceLevel,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation_id: Option<String>,
-        task_complete_ok: bool,
-        physical_ok: bool,
-    },
-    /// Bound operation has enough evidence for structured TaskComplete.
-    /// Physical claims still require [`GoalEvidenceLevel::PhysicalEffectVerified`].
-    CompleteEligible {
-        level: GoalEvidenceLevel,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        operation_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        device_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        command: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        delivery: Option<String>,
-        task_complete_ok: bool,
-        physical_ok: bool,
-    },
-    /// Already marked Completed via [`TaskState::complete_with_evidence`].
-    Completed {
-        evidence_id: String,
     },
     Halted {
         reason: String,
@@ -552,12 +496,6 @@ pub enum SystemGoalStatus {
 /// Lightweight cross-turn task state (G2) + Round 2 operation ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskState {
-    pub goal: Option<String>,
-    pub object: Option<String>,
-    pub content: Option<String>,
-    /// Preferred execution method when set by structured goal/evidence.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub method: Option<ExecutionMethod>,
     pub confirmed_steps: Vec<ConfirmedStep>,
     pub next_action: Option<NextAction>,
     pub status: TaskStatus,
@@ -593,10 +531,6 @@ pub struct TaskState {
 impl Default for TaskState {
     fn default() -> Self {
         Self {
-            goal: None,
-            object: None,
-            content: None,
-            method: None,
             confirmed_steps: Vec::new(),
             next_action: None,
             status: TaskStatus::Idle,
@@ -616,13 +550,6 @@ impl Default for TaskState {
 /// User / system directives that mutate [`TaskState`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskDirective {
-    /// Establish or replace the working goal fields (does **not** change
-    /// operation scope or wipe write facts). Clears prior method / evidence.
-    SetGoal {
-        goal: String,
-        object: Option<String>,
-        content: Option<String>,
-    },
     Cancel,
     /// Resume without replaying writes recorded on the current operation.
     Continue,

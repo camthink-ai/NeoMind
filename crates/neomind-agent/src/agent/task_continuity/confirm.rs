@@ -456,7 +456,7 @@ impl TaskState {
         }
     }
 
-    /// Cancel all pending confirms (Cancel / SetGoal).
+    /// Cancel all pending confirms (Cancel).
     pub fn cancel_all_confirm_requests(&mut self) {
         for c in self.pending_confirm_requests.drain(..) {
             self.confirm_lifecycle_notices

@@ -4681,16 +4681,10 @@ mod tests {
 
     #[test]
     fn final_end_event_carries_goal_status_and_reason() {
-        use super::super::task_continuity::{
-            StreamEndReason, SystemGoalStatus, TaskDirective, TaskState,
-        };
+        use super::super::task_continuity::{StreamEndReason, SystemGoalStatus, TaskState};
 
         let mut task = TaskState::default();
-        task.apply_directive(TaskDirective::SetGoal {
-            goal: "update cam-1".into(),
-            object: Some("cam-1".into()),
-            content: None,
-        });
+        let _ = task.begin_new_operation("shell", Some("cam-1".into()), "{}", None);
 
         let end = AgentEvent::final_end(&task, StreamEndReason::Interrupted, None);
         match &end {
@@ -4711,7 +4705,6 @@ mod tests {
             .with_end_reason(StreamEndReason::Error);
         let na_json = serde_json::to_value(&na).unwrap();
         assert_eq!(na_json["goal_status"]["status"], "not_applicable");
-        assert_ne!(na_json["goal_status"]["status"], "completed");
     }
 
     #[test]
@@ -4732,7 +4725,7 @@ mod tests {
 
     #[test]
     fn stamp_final_goal_on_current_turn_assistant_only() {
-        use super::super::task_continuity::{GoalEvidenceLevel, StreamEndReason, SystemGoalStatus};
+        use super::super::task_continuity::{StreamEndReason, SystemGoalStatus};
 
         let mut state = AgentInternalState::new("s-stamp".into());
         state.push_message(AgentMessage::user("prev"));
@@ -4767,10 +4760,7 @@ mod tests {
         state.push_message(AgentMessage::assistant("trying"));
         let incomplete = SystemGoalStatus::Incomplete {
             reason: "no delivery".into(),
-            level: GoalEvidenceLevel::None,
             operation_id: Some("op-1".into()),
-            task_complete_ok: false,
-            physical_ok: false,
         };
         state.stamp_final_goal_on_last_assistant(incomplete.clone(), StreamEndReason::Normal);
         assert_eq!(state.memory[4].goal_status.as_ref(), Some(&incomplete));

@@ -4123,17 +4123,14 @@ mod tests {
     /// empty TaskState that would otherwise claim not_applicable).
     #[tokio::test]
     async fn goal_status_end_reason_persist_across_reload_as_is() {
-        use crate::agent::task_continuity::{GoalEvidenceLevel, StreamEndReason, SystemGoalStatus};
+        use crate::agent::task_continuity::{StreamEndReason, SystemGoalStatus};
 
         let manager = create_temp_manager();
         let sid = manager.create_session().await.unwrap();
 
         let stored = SystemGoalStatus::Incomplete {
             reason: "missing delivery".into(),
-            level: GoalEvidenceLevel::None,
             operation_id: Some("op-42".into()),
-            task_complete_ok: false,
-            physical_ok: false,
         };
         let mut assistant = AgentMessage::assistant("done for now");
         assistant.goal_status = Some(stored.clone());
@@ -4157,7 +4154,7 @@ mod tests {
         let gs = last.goal_status.as_ref().expect("goalStatus stored");
         assert_eq!(gs["status"], "incomplete");
         assert_eq!(gs["reason"], "missing delivery");
-        assert_eq!(gs["level"], "none");
+        assert!(gs.get("level").is_none());
         assert_eq!(gs["operation_id"], "op-42");
 
         let wire = serde_json::to_value(last).unwrap();
