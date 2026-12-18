@@ -72,72 +72,143 @@ fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
     false
 }
 
-/// Pure structural detection of Round-0 "narration stub without tool call":
-/// short non-question prose (e.g. `"I'll search for..."` / `"我先查一下..."`)
-/// where thinking named an executable tool, the model drifted into short
-/// English on a Chinese turn, or it opened with a first-person intent stub.
-pub(crate) fn is_unexecuted_action_stub(
-    reply: &str,
-    thinking: &str,
-    user_message: &str,
-    registered_tools: &[String],
-) -> bool {
-    let trimmed = reply.trim();
-    if registered_tools.is_empty() || trimmed.is_empty() {
-        return false;
-    }
-    let char_len = trimmed.chars().count();
-    if char_len > 180
-        || trimmed.lines().filter(|l| !l.trim().is_empty()).count() > 2
-        || trimmed.ends_with('?')
-        || trimmed.ends_with('？')
-        || trimmed.contains("```")
-        || trimmed.contains("\n- ")
-        || trimmed.contains("\n1.")
-    {
-        return false;
-    }
+fn user_requests_plan_only_or_no_exec(user_message: &str) -> bool {
+    let lower = user_message.to_ascii_lowercase();
+    [
+        "不执行",
+        "不要执行",
+        "别执行",
+        "不用执行",
+        "只给方案",
+        "仅提供方案",
+        "不要调用",
+        "别调用",
+        "plan only",
+        "do not execute",
+        "don't execute",
+        "don't run",
+        "do not run",
+        "do not call",
+        "don't call",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
 
-    // Signal 1: Thinking explicitly planned a tool/CLI invocation that never reached `tool_calls`.
-    if thinking.contains("<tool_call>")
-        || thinking.contains("neomind ")
-        || registered_tools
-            .iter()
-            .any(|name| name.contains('_') && contains_ascii_word(thinking, name))
+fn user_asks_for_translation_or_english(user_message: &str) -> bool {
+    let lower = user_message.to_ascii_lowercase();
+    [
+        "翻译",
+        "译成",
+        "译为",
+        "英文",
+        "英语",
+        "全称",
+        "怎么说",
+        "用英语",
+        "translate",
+        "in english",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn user_asks_about_tool_concept(user_message: &str, registered_tools: &[String]) -> bool {
+    let lower = user_message.to_ascii_lowercase();
+    let asks_concept = [
+        "是什么",
+        "什么是",
+        "有什么用",
+        "干什么",
+        "怎么用",
+        "介绍一下",
+        "解释",
+        "what is",
+        "explain",
+        "how does",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw));
+    if !asks_concept {
+        return false;
+    }
+    lower.contains("neomind ")
+        || registered_tools.iter().any(|name| {
+            name.contains('_') && contains_ascii_word(&lower, &name.to_ascii_lowercase())
+        })
+}
+
+fn thinking_negates_tool_use(thinking: &str) -> bool {
+    let lower = thinking.to_ascii_lowercase();
+    [
+        "no need to call",
+        "don't call",
+        "do not call",
+        "not call",
+        "don't need to",
+        "no tool",
+        "without calling",
+        "不需要调用",
+        "不用调用",
+        "无需调用",
+        "不要调用",
+        "无需执行",
+        "不要执行",
+        "不需要工具",
+        "不用工具",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn reply_is_substantive_explanation(trimmed: &str, registered_tools: &[String]) -> bool {
+    if trimmed.contains('：')
+        || (trimmed.contains(": ") && !trimmed.contains("http://") && !trimmed.contains("https://"))
     {
         return true;
     }
-
-    // Signal 2: Cross-language short EN stub emitted for a Chinese user message.
-    if neomind_llm_loop::narration_guard::text_prefers_chinese(user_message)
-        && !neomind_llm_loop::narration_guard::text_prefers_chinese(trimmed)
-        && char_len >= 15
-        && trimmed.chars().any(|c| c.is_ascii_alphabetic())
-    {
-        return true;
-    }
-
-    // Signal 3: Minimal first-person intent-only opener (zero domain words).
     let lower = trimmed.to_ascii_lowercase();
+    let starts_with_tool_or_cmd = lower.starts_with("neomind ")
+        || registered_tools.iter().any(|name| {
+            let nl = name.to_ascii_lowercase();
+            lower.starts_with(&nl)
+                && lower[nl.len()..].starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        });
+    starts_with_tool_or_cmd
+        && ["是", "用于", "表示", "指", " is ", " means "]
+            .iter()
+            .any(|verb| lower.contains(verb))
+}
+
+fn is_action_intent_clause(clause: &str) -> bool {
+    let lower = clause.trim().to_ascii_lowercase();
     let mut rest = lower.as_str();
     for ack in [
         "sure, ",
         "ok, ",
         "okay, ",
         "alright, ",
+        "now, ",
+        "now ",
+        "next, ",
+        "next ",
+        "then ",
         "好的，",
         "好的,",
         "明白，",
         "明白,",
         "收到，",
         "收到,",
+        "接下来",
+        "现在",
     ] {
         if let Some(stripped) = rest.strip_prefix(ack) {
             rest = stripped.trim_start();
             break;
         }
     }
-    [
+
+    for prefix in [
         "i'll ",
         "i will ",
         "let me ",
@@ -152,9 +223,151 @@ pub(crate) fn is_unexecuted_action_stub(
         "正在为您",
         "正在帮你",
         "这就",
+    ] {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            let after = after.trim_start();
+            let non_action = [
+                "explain",
+                "clarify",
+                "summarize",
+                "describe",
+                "outline",
+                "be happy",
+                "be here",
+                "always ",
+                "keep ",
+                "know ",
+                "解释",
+                "说明",
+                "介绍",
+                "总结",
+                "回答",
+                "始终",
+                "一直",
+                "尽量",
+                "尽力",
+                "知道",
+                "告诉我",
+                "随时",
+            ]
+            .iter()
+            .any(|cont| after.starts_with(cont));
+            return !non_action;
+        }
+    }
+
+    [
+        "searching ",
+        "checking ",
+        "looking up ",
+        "fetching ",
+        "querying ",
+        "running ",
+        "executing ",
+        "sending ",
+        "resending ",
     ]
     .iter()
-    .any(|prefix| rest.starts_with(prefix))
+    .any(|gerund| rest.starts_with(gerund))
+}
+
+fn is_action_stub_opener(trimmed: &str, registered_tools: &[String]) -> bool {
+    if reply_is_substantive_explanation(trimmed, registered_tools) {
+        return false;
+    }
+    if is_action_intent_clause(trimmed) {
+        return true;
+    }
+    // Also catch two-sentence mid-turn stubs like "Created X. Now I'll enable it."
+    let mut last_clause = "";
+    for line in trimmed.lines() {
+        let mut rest = line.trim();
+        while !rest.is_empty() {
+            let next_sep = [". ", "。", "! ", "！", "; ", "；"]
+                .iter()
+                .filter_map(|sep| rest.find(sep).map(|idx| (idx, sep.len())))
+                .min_by_key(|&(idx, _)| idx);
+            match next_sep {
+                Some((idx, sep_len)) => {
+                    let part = rest[..idx].trim();
+                    if !part.is_empty() {
+                        last_clause = part;
+                    }
+                    rest = rest[idx + sep_len..].trim_start();
+                }
+                None => {
+                    if !rest.is_empty() {
+                        last_clause = rest;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    !last_clause.is_empty() && last_clause != trimmed && is_action_intent_clause(last_clause)
+}
+
+/// Pure structural detection of "narration stub without tool call":
+/// short non-question prose (e.g. `"I'll search for..."` / `"Now I'll enable it."` /
+/// `"我先查一下..."`) where thinking planned an unexecuted tool call, a Chinese turn
+/// drifted into an English action stub, or the reply ended with a first-person intent stub.
+pub(crate) fn is_unexecuted_action_stub(
+    reply: &str,
+    thinking: &str,
+    user_message: &str,
+    registered_tools: &[String],
+) -> bool {
+    let trimmed = reply.trim();
+    if registered_tools.is_empty()
+        || trimmed.is_empty()
+        || user_requests_plan_only_or_no_exec(user_message)
+    {
+        return false;
+    }
+    let char_len = trimmed.chars().count();
+    if char_len > 180
+        || trimmed.lines().filter(|l| !l.trim().is_empty()).count() > 2
+        || trimmed.ends_with('?')
+        || trimmed.ends_with('？')
+        || trimmed.contains("```")
+        || trimmed.contains("\n- ")
+        || trimmed.contains("\n1.")
+    {
+        return false;
+    }
+
+    let has_xml_tool_leak = thinking.contains("<tool_call>");
+    let thinking_plans_tool = !thinking_negates_tool_use(thinking)
+        && (thinking.contains("neomind ")
+            || registered_tools
+                .iter()
+                .any(|name| name.contains('_') && contains_ascii_word(thinking, name)));
+    let action_stub = is_action_stub_opener(trimmed, registered_tools);
+
+    // Signal 1: Thinking leaked XML tool call syntax or planned a tool/CLI invocation
+    // that never reached `tool_calls` (unless user asked a translation or concept question).
+    if has_xml_tool_leak
+        || (thinking_plans_tool
+            && !user_asks_for_translation_or_english(user_message)
+            && !user_asks_about_tool_concept(user_message, registered_tools)
+            && !reply_is_substantive_explanation(trimmed, registered_tools))
+    {
+        return true;
+    }
+
+    // Signal 2: Cross-language short EN action stub emitted for a Chinese user message.
+    if neomind_llm_loop::narration_guard::text_prefers_chinese(user_message)
+        && !neomind_llm_loop::narration_guard::text_prefers_chinese(trimmed)
+        && char_len >= 15
+        && trimmed.chars().any(|c| c.is_ascii_alphabetic())
+        && !user_asks_for_translation_or_english(user_message)
+        && (thinking_plans_tool || action_stub)
+    {
+        return true;
+    }
+
+    // Signal 3: Minimal first-person intent-only or gerund action opener.
+    action_stub
 }
 
 /// Round-end observation right after executing tool calls.
@@ -281,11 +494,10 @@ pub(crate) fn decide_no_tool(
         && !obs.round_is_nudge
         && !obs.is_degenerate_output
         && !task.has_successful_mutations;
-    let unexecuted_stub_recovery = budget.iteration == 0
-        && obs.is_unexecuted_action_stub
+    let unexecuted_stub_recovery = obs.is_unexecuted_action_stub
         && !obs.round_is_nudge
         && !obs.is_degenerate_output
-        && !task.has_successful_mutations;
+        && (budget.iteration == 0 || !obs.search_breaker_tripped);
     let unfinished_signal =
         (task.has_active_unfinished_op && !obs.round_is_nudge && !obs.is_degenerate_output)
             || loop_abort_recovery
@@ -568,8 +780,144 @@ mod tests {
             &tools,
         ));
 
-        // Policy gating: fires once on Round 0 with tool_choice: None, never on iteration > 0,
-        // never when foreshadow budget spent, and never on nudge round.
+        // Additional true-positive stubs: XML tool leak, thinking planning CLI + short ack, gerund progress.
+        assert!(is_unexecuted_action_stub(
+            "收到，正在查询中。",
+            "I should emit <tool_call>{\"name\":\"shell\"}</tool_call>",
+            "列出所有设备",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "收到，马上处理。",
+            "Let's run neomind device list to inspect devices.",
+            "看看有哪些设备",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "Checking the device status now.",
+            "",
+            "Check device status",
+            &tools,
+        ));
+
+        // False-positive regression guards: translation, naming, concept question, negated thinking,
+        // plan-only 1-line answers, and explanatory/conversational statements must NOT fire.
+        assert!(!is_unexecuted_action_stub(
+            "Welcome to the NeoMind edge platform.",
+            "",
+            "帮我把欢迎使用NeoMind边缘平台翻译成英文",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "Bad Gateway (HTTP 502 error).",
+            "",
+            "HTTP 502 的英文全称是什么？",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "Nebula Edge IoT Platform.",
+            "",
+            "帮我起一个英文项目名",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "web_search 用于联网搜索公开网页信息。",
+            "The user asks what web_search is; explain it directly without calling web_search.",
+            "什么是 web_search 工具？",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "这是一个通用系统设置，直接回答即可。",
+            "不需要调用 web_search，直接回答概念。",
+            "什么是 MQTT QoS 1？",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "你可以执行 `neomind device list` 查看。",
+            "Tell the user neomind device list without running it.",
+            "不执行命令，只告诉我用什么命令查看设备",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "我来解释一下：HTTP 502 表示上游网关错误。",
+            "",
+            "HTTP 502 是什么意思",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "我将始终保持客观中立，随时为您提供帮助。",
+            "",
+            "以后请保持简明回答",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "I will keep my answers concise from now on.",
+            "",
+            "Please keep your replies concise",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "I will be happy to help whenever you're ready.",
+            "",
+            "Thanks",
+            &tools,
+        ));
+
+        // Mid-turn 1.7B full138 stubs & live Turn 3 stub must also match.
+        assert!(is_unexecuted_action_stub(
+            "The connector was created successfully. Now I'll enable it as requested.",
+            "",
+            "创建一个名为 conn-1 的 MQTT connector,然后启用它。",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "I'll list the transform operations to get exact IDs before deleting.",
+            "",
+            "删除 c2f 转换",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "I'll verify c2f no longer exists by reading it back (read-only).",
+            "",
+            "删除 c2f 后确认不存在",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "The `push update` CLI doesn't accept `--url`; the correct configuration flag is `--config`. I'll re-issue it that way.",
+            "",
+            "Update push-2 URL",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "我将再做一次更具体的定向搜索，获取精神卫生机构名单和地址信息。",
+            "",
+            "文字调整大一些 重新查一下",
+            &tools,
+        ));
+
+        // Additional closing offers must NOT fire.
+        assert!(!is_unexecuted_action_stub(
+            "Done! Let me know if you need anything else.",
+            "",
+            "Check devices",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "All done. I'll be here if you need more help.",
+            "",
+            "Check devices",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "已完成。如有需要我将随时协助。",
+            "",
+            "查一下设备",
+            &tools,
+        ));
+
+        // Policy gating: fires once on Round 0 AND intermediate rounds (including after
+        // successful mutations) with tool_choice: None, never when foreshadow budget spent,
+        // and never on nudge round.
         let mut stub_obs = no_tool_obs();
         stub_obs.is_unexecuted_action_stub = true;
 
@@ -590,16 +938,19 @@ mod tests {
 
         let mut iter1 = default_budget();
         iter1.iteration = 1;
-        assert_eq!(
-            decide_no_tool(
-                &stub_obs,
-                &iter1,
-                &TaskStateView::default(),
-                &default_policy(),
-            )
-            .action,
-            NextAction::Complete
-        );
+        let mutated_task = TaskStateView {
+            has_successful_mutations: true,
+            ..Default::default()
+        };
+        let d_mid = decide_no_tool(&stub_obs, &iter1, &mutated_task, &default_policy());
+        assert!(matches!(
+            d_mid.action,
+            NextAction::ForceToolRound {
+                tool_choice: None,
+                reason: "unexecuted_action_stub",
+                ..
+            }
+        ));
 
         let mut spent = default_budget();
         spent.foreshadow_continues = 1;

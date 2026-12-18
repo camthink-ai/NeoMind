@@ -67,17 +67,21 @@ impl CapabilityIndex {
     }
 
     /// CLI command tree skeleton, auto-generated from clap. Filters to the
-    /// 14 domains that have subcommands; leaf commands (Serve/Prompt/Chat/
-    /// Health/Logs/ListModels/CheckUpdate/Login/Logout/Whoami) are
-    /// interactive/local or self-evident and are excluded.
+    /// 14 domains that have subcommands plus operational leaf `logs`;
+    /// interactive/local leaves (Serve/Prompt/Chat/Health/ListModels/
+    /// CheckUpdate/Login/Logout/Whoami) remain excluded.
     pub fn build_cli_tree() -> String {
         let mut s = String::from("\n### CLI Commands\n");
         let cmd = Args::command();
         for sub in cmd.get_subcommands() {
-            if !sub.has_subcommands() {
-                continue; // skip leaf commands
-            }
             let name = sub.get_name();
+            if !sub.has_subcommands() {
+                if name == "logs" {
+                    let about = sub.get_about().map(|x| x.to_string()).unwrap_or_default();
+                    s.push_str(&format!("- {} — {}\n", name, about));
+                }
+                continue; // skip interactive/local leaf commands
+            }
             let about = sub.get_about().map(|x| x.to_string()).unwrap_or_default();
             let sub_names: Vec<&str> = sub.get_subcommands().map(|c| c.get_name()).collect();
             s.push_str(&format!(
@@ -239,6 +243,10 @@ mod tests {
         assert!(
             tree.contains("history"),
             "device subcommands should include history"
+        );
+        assert!(
+            tree.contains("- logs —"),
+            "operational leaf command logs must be included in CLI tree: {tree}"
         );
         assert!(
             !tree.contains("- serve:"),
