@@ -594,21 +594,17 @@ pub fn compose_rule_update_body(
             );
     }
 
-    if let Some(notify) = patch.notify {
-        // --severity is validated up front; when patching an EXISTING notify
-        // without --severity the original severity is preserved (a
-        // message-only update must not silently downgrade critical to
-        // warning — review 2026-11-17 P2). The "warning" default applies
-        // only to a NEWLY added notify.
-        let requested_severity = match patch.severity {
-            Some(s) if SEVERITIES.contains(&s) => Some(s.to_string()),
-            Some(s) => anyhow::bail!(
-                "invalid --severity '{}': valid values are {}",
-                s,
-                SEVERITIES.join(" | ")
-            ),
-            None => None,
-        };
+    let requested_severity = match patch.severity {
+        Some(s) if SEVERITIES.contains(&s) => Some(s.to_string()),
+        Some(s) => anyhow::bail!(
+            "invalid --severity '{}': valid values are {}",
+            s,
+            SEVERITIES.join(" | ")
+        ),
+        None => None,
+    };
+
+    if patch.notify.is_some() || requested_severity.is_some() {
         let actions = body
             .as_object_mut()
             .and_then(|o| o.get_mut("actions"))
@@ -621,8 +617,8 @@ pub fn compose_rule_update_body(
                     .count()
             })
             .unwrap_or(0);
-        match notify_count {
-            0 => {
+        match (notify_count, patch.notify) {
+            (0, Some(notify)) => {
                 // No notify yet: APPEND one, preserving every existing action
                 // in order — replacing the array here used to silently delete
                 // execute/trigger_agent actions (review P1).
@@ -641,35 +637,32 @@ pub fn compose_rule_update_body(
                     }
                 }
             }
-            1 => {
-                // Exactly one notify: patch its message; keep the original
-                // severity unless --severity was passed.
+            (0, None) => anyhow::bail!(
+                "this rule has no notify action yet — pass --notify <TEMPLATE> together with --severity"
+            ),
+            (1, maybe_notify) => {
+                // Exactly one notify: patch message and/or severity while
+                // preserving untouched fields.
                 let arr = actions.expect("notify_count came from this array");
                 for action in arr.iter_mut() {
                     if action.get("type") == Some(&json!("notify")) {
-                        action
-                            .as_object_mut()
-                            .expect("notify action is an object")
-                            .insert("message".into(), json!(notify));
+                        let obj = action.as_object_mut().expect("notify action is an object");
+                        if let Some(notify) = maybe_notify {
+                            obj.insert("message".into(), json!(notify));
+                        }
                         if let Some(sev) = &requested_severity {
-                            action
-                                .as_object_mut()
-                                .expect("notify action is an object")
-                                .insert("severity".into(), json!(sev));
+                            obj.insert("severity".into(), json!(sev));
                         }
                         break;
                     }
                 }
             }
-            _ => anyhow::bail!(
+            (_, _) => anyhow::bail!(
                 "this rule has {} notify actions — the fast path cannot tell which one to change. \
                  Use --body with the full actions array",
                 notify_count
             ),
         }
-    } else if let Some(s) = patch.severity {
-        let _ = s;
-        anyhow::bail!("--severity requires --notify on the update fast path");
     }
 
     Ok(body)
@@ -1627,5 +1620,14 @@ mod tests {
             res_dev["condition"]["source"],
             "device:sensor-001:values.battery"
         );
+    }
+
+    #[test]
+    fn update_rule_severity_only_patches_existing_notify_without_notify_text() {
+        let mut sev_only = patch(None, None, None, None, None, None);
+        sev_only.severity = Some("critical");
+        let updated = compose_rule_update_body(&existing_rule(), &sev_only).unwrap();
+        assert_eq!(updated["actions"][0]["severity"], "critical");
+        assert_eq!(updated["actions"][0]["message"], "old msg");
     }
 }

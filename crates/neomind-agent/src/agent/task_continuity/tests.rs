@@ -4075,6 +4075,9 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
     assert!(PendingBulkDelete::is_confirm_message(
         "确认继续删除这两条临时规则（`tmp-test-rule-1` 和 `tmp-test-rule-2`）。删完后麻烦再用 `neomind rule list` 核对一下列表，确认正式规则都还在。"
     ));
+    assert!(PendingBulkDelete::is_confirm_message(
+        "yeah go ahead with option A, wipe both tmp-a and tmp-b for good and keep the two real ones"
+    ));
     assert!(!PendingBulkDelete::is_confirm_message("删完后还能恢复吗？"));
     assert!(!PendingBulkDelete::is_confirm_message(
         "确认删除，但先备份再删"
@@ -4127,6 +4130,58 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
     ts.status = TaskStatus::Cancelled;
     ts.resume_from_cancelled_for_new_turn();
     assert_eq!(ts.status, TaskStatus::Idle);
+}
+
+#[test]
+fn intervening_mutation_invalidates_prior_succeeded_op_on_same_target() {
+    let mut ts = TaskState::default();
+    let fp_a = write_fingerprint(
+        "memory",
+        r#"{"action":"rewrite","target":"knowledge","content":"A"}"#,
+    );
+    let fp_b = write_fingerprint(
+        "memory",
+        r#"{"action":"rewrite","target":"knowledge","content":"B"}"#,
+    );
+    let ok_res = StructuredResult {
+        success: true,
+        summary: "ok".into(),
+        body: "{}".into(),
+        details_ref: None,
+    };
+
+    let op_a1 = ts.begin_new_operation(
+        "memory",
+        Some("knowledge".into()),
+        r#"{"content":"A"}"#,
+        Some(fp_a.clone()),
+    );
+    assert!(ts.try_acquire_execution_lease(&op_a1));
+    ts.complete_operation_succeeded(&op_a1, ok_res.clone(), vec![]);
+
+    // Back-to-back duplicate A without intervening write must still block via PreferKnown.
+    assert!(matches!(
+        ts.dispatch_mutating_write(&fp_a),
+        WriteDispatch::PreferKnown { .. }
+    ));
+
+    // Write B overwrites target "knowledge", invalidating op_a1.
+    let op_b = ts.begin_new_operation(
+        "memory",
+        Some("knowledge".into()),
+        r#"{"content":"B"}"#,
+        Some(fp_b),
+    );
+    assert!(ts.try_acquire_execution_lease(&op_b));
+    ts.complete_operation_succeeded(&op_b, ok_res, vec![]);
+
+    assert!(
+        matches!(
+            ts.dispatch_mutating_write(&fp_a),
+            WriteDispatch::Execute { .. }
+        ),
+        "reverting to A after B must execute freshly rather than replaying stale _operation_resume"
+    );
 }
 
 #[test]

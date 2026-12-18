@@ -159,7 +159,13 @@ async fn main() -> Result<()> {
             follow,
             level,
             since,
-        } => run_logs(tail, follow, level, since).await,
+        } => {
+            let json_output = matches!(
+                dispatch_ctx.output_format(),
+                neomind_cli_ops::types::OutputFormat::Json
+            );
+            run_logs(tail, follow, level, since, json_output).await
+        }
         Command::Extension { extension_cmd } => {
             run_extension_cmd(extension_cmd, &dispatch_ctx).await
         }
@@ -877,6 +883,7 @@ async fn run_logs(
     follow: bool,
     level: Option<String>,
     since: Option<String>,
+    json_output: bool,
 ) -> Result<()> {
     use std::fs::File;
     use std::io::{BufRead, BufReader, Seek};
@@ -971,15 +978,28 @@ async fn run_logs(
         } else {
             0
         };
+        let out_lines: Vec<&str> = lines.iter().skip(start).map(String::as_str).collect();
 
-        println!(
-            "Log file: {} (showing last {} lines)\n",
-            log_path.display(),
-            lines.len() - start
-        );
+        if json_output {
+            let payload = serde_json::json!({
+                "success": true,
+                "data": {
+                    "log_file": log_path.display().to_string(),
+                    "returned": out_lines.len(),
+                    "lines": out_lines,
+                }
+            });
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+        } else {
+            println!(
+                "Log file: {} (showing last {} lines)\n",
+                log_path.display(),
+                out_lines.len()
+            );
 
-        for line in lines.iter().skip(start) {
-            println!("{}", line);
+            for line in out_lines {
+                println!("{}", line);
+            }
         }
     }
 
@@ -1015,12 +1035,51 @@ fn find_newest_log(log_dir: &Path) -> Result<std::path::PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("No log files found in data/logs/"))
 }
 
-/// Check if a log line matches the requested level filter.
-fn matches_level(line: &str, level: &Option<String>) -> bool {
-    match level {
-        Some(lvl) => line.contains(lvl) || line.to_uppercase().contains(&lvl.to_uppercase()),
-        None => true,
+fn normalize_log_level(tok: &str) -> &str {
+    let trimmed = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if trimmed.eq_ignore_ascii_case("WARNING") {
+        "WARN"
+    } else {
+        trimmed
     }
+}
+
+fn extract_tracing_log_level(line: &str) -> Option<&str> {
+    let mut parts = line.split_whitespace();
+    let first = parts.next()?;
+    if first.len() >= 10
+        && first.as_bytes().get(4) == Some(&b'-')
+        && first.as_bytes().get(7) == Some(&b'-')
+        && first.contains('T')
+    {
+        return parts.next();
+    }
+    None
+}
+
+/// Check if a log line matches the requested level filter (supports comma-separated levels, e.g. `ERROR,WARN`).
+fn matches_level(line: &str, level: &Option<String>) -> bool {
+    let Some(lvl) = level.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let wanted: Vec<String> = lvl
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| normalize_log_level(s).to_ascii_uppercase())
+        .collect();
+    if wanted.is_empty() {
+        return true;
+    }
+    if let Some(hdr_lvl) = extract_tracing_log_level(line) {
+        let norm_hdr = normalize_log_level(hdr_lvl).to_ascii_uppercase();
+        return wanted.iter().any(|w| w == &norm_hdr);
+    }
+    let head: String = line.chars().take(40).collect();
+    let head_upper = head.to_ascii_uppercase();
+    wanted.iter().any(|w| {
+        head_upper.contains(&format!("[{}]", w)) || head_upper.contains(&format!("{}:", w))
+    })
 }
 
 /// Parse `--since 1h` / `30m` into a UTC cutoff. None means no filter.
@@ -2088,5 +2147,26 @@ mod since_tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn matches_level_handles_comma_lists_and_ignores_command_echoes() {
+        let filter = Some("ERROR,WARN".to_string());
+        assert!(matches_level(
+            "2026-12-18T18:00:00Z  WARN neomind_api: disk low",
+            &filter
+        ));
+        assert!(matches_level(
+            "2026-12-18T18:00:00Z  ERROR neomind_api: boom",
+            &filter
+        ));
+        assert!(!matches_level(
+            "2026-12-18T18:00:00Z  INFO neomind_agent::toolkit::shell: command=neomind logs --level ERROR,WARN",
+            &filter
+        ));
+        assert!(matches_level(
+            "2026-12-18T18:00:00Z  WARN neomind_api: msg",
+            &Some("warning".to_string())
+        ));
     }
 }

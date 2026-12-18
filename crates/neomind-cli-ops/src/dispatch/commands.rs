@@ -1594,7 +1594,7 @@ pub enum RuleCommand {
         #[arg(long)]
         notify: Option<String>,
         /// New notify severity: info | warning | critical | emergency.
-        #[arg(long, requires = "notify")]
+        #[arg(long)]
         severity: Option<String>,
         /// New cooldown in ms between triggers.
         #[arg(long)]

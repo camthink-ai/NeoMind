@@ -593,7 +593,7 @@ impl TaskState {
         evidence: impl IntoIterator<Item = String>,
     ) {
         let now = Self::now_ms();
-        let fp = {
+        let meta = {
             let Some(op) = self.operation_mut(operation_id) else {
                 return;
             };
@@ -604,13 +604,51 @@ impl TaskState {
             op.result = Some(result);
             op.evidence.extend(evidence);
             op.updated_at_ms = now;
-            op.write_fingerprint.clone()
+            (
+                op.write_fingerprint.clone(),
+                op.tool_name.clone(),
+                op.domain.clone(),
+                op.target.clone(),
+                op.capability.as_ref().is_some_and(|c| c.read_only),
+            )
         };
-        if let Some(fp) = fp {
+        let (fp, new_tool, new_domain, new_target, new_is_read_only) = meta;
+        if let Some(fp) = fp.clone() {
             // Attribute the write fact to the COMPLETING operation, not the
             // shared current_operation_id pointer (concurrent sibling writes
             // in one batch would otherwise mis-file facts).
             self.record_successful_write(operation_id, fp);
+        }
+        // When a mutating operation succeeds, invalidate earlier *different*
+        // succeeded operations on the same stateful target/domain so reverting
+        // `A -> B -> A` or re-checking after a domain mutation executes freshly
+        // instead of replaying stale `_operation_resume` results.
+        let is_mutating_success = !new_is_read_only && fp.is_some();
+        if is_mutating_success {
+            let is_file_op = |t: &str| matches!(t, "file_write" | "file_edit");
+            for prev in &mut self.operations {
+                if prev.operation_id == operation_id
+                    || prev.status != OperationStatus::Succeeded
+                    || prev.write_fingerprint == fp
+                {
+                    continue;
+                }
+                let same_file = is_file_op(&prev.tool_name)
+                    && is_file_op(&new_tool)
+                    && prev.target.is_some()
+                    && prev.target == new_target;
+                let same_memory = prev.tool_name == "memory"
+                    && new_tool == "memory"
+                    && (prev.target == new_target || prev.target.is_none() || new_target.is_none());
+                let same_shell_domain = prev.tool_name == "shell"
+                    && new_tool == "shell"
+                    && prev.domain.as_deref().is_some_and(|d| {
+                        d != "shell" && !d.is_empty() && Some(d) == new_domain.as_deref()
+                    });
+                if same_file || same_memory || same_shell_domain {
+                    prev.replay_invalidated = true;
+                }
+            }
         }
         self.clear_progress_loop_next_action();
     }

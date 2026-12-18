@@ -441,11 +441,11 @@ pub async fn update_rule_handler(
 ) -> HandlerResult<serde_json::Value> {
     use crate::validator::{validate_required_string, validate_string_length};
 
-    // Fail-loud validation on create: reject unknown top-level keys (such as
+    // Fail-loud validation on update: reject unknown top-level keys (such as
     // CLI flat flags `trigger_device`, `metric`, `operator`, `threshold`,
     // `for_duration_ms`, `cooldown_ms`, `duration`) and misplaced timing keys
     // nested inside `condition` rather than letting serde silently drop them.
-    const CREATE_ALLOWED_FIELDS: &[&str] = &[
+    const UPDATE_ALLOWED_FIELDS: &[&str] = &[
         "id",
         "name",
         "description",
@@ -464,21 +464,21 @@ pub async fn update_rule_handler(
     ];
     let top_obj = req
         .as_object()
-        .ok_or_else(|| ErrorResponse::bad_request("Rule create body must be a JSON object"))?;
+        .ok_or_else(|| ErrorResponse::bad_request("Rule update body must be a JSON object"))?;
     let unknown_top: Vec<&str> = top_obj
         .keys()
         .map(|k| k.as_str())
-        .filter(|k| !CREATE_ALLOWED_FIELDS.contains(k))
+        .filter(|k| !UPDATE_ALLOWED_FIELDS.contains(k))
         .collect();
     if !unknown_top.is_empty() {
         return Err(ErrorResponse::bad_request(format!(
-            "Unknown rule create fields: {}. Supported fields: {}.",
+            "Unknown rule update fields: {}. Supported fields: {}.",
             unknown_top.join(", "),
-            CREATE_ALLOWED_FIELDS.join(", ")
+            UPDATE_ALLOWED_FIELDS.join(", ")
         ))
         .with_hint(
             "Top-level timing keys are 'for_duration' (ms) and 'cooldown' (ms), not 'for_duration_ms'/'cooldown_ms'/'duration'. \
-             For single-metric rules use CLI flags: neomind rule create --name <NAME> --trigger-device <ID> --metric <M> --operator <OP> --threshold <VAL> [--for-duration <MS>] [--cooldown <MS>]."
+             For single-metric updates use CLI flags: neomind rule update <ID> [--name <NAME>] [--threshold <VAL>] [--notify <TEXT>] [--severity <SEV>] [--cooldown <MS>] [--for-duration <MS>]."
                 .to_string(),
         ));
     }

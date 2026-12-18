@@ -177,9 +177,17 @@ fn is_scope_preservation_clause(clause: &str) -> bool {
     let starts_other = ["其他", "其余", "剩余", "剩下"]
         .iter()
         .any(|p| trimmed.starts_with(p))
-        || ["the other", "other ", "rest of "]
-            .iter()
-            .any(|p| lower.starts_with(p));
+        || [
+            "the other",
+            "other ",
+            "rest of ",
+            "keep ",
+            "and keep ",
+            "leave ",
+            "preserve ",
+        ]
+        .iter()
+        .any(|p| lower.starts_with(p));
     let keeps_intact = [
         "不要动",
         "别动",
@@ -312,6 +320,25 @@ fn clause_is_pure_ack(clause: &str) -> bool {
     ZH_ACK.contains(&cl) || EN_ACK.contains(&cl_low.as_str())
 }
 
+fn clause_is_en_ack_lead(clause: &str) -> bool {
+    let trimmed = clause.trim();
+    if trimmed.is_empty() || trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if PendingBulkDelete::is_cancel_message(trimmed) || has_confirmation_caveat(trimmed, &lower) {
+        return false;
+    }
+    ["yeah", "yep", "yes", "sure", "ok", "okay", "go ahead"]
+        .iter()
+        .any(|lead| {
+            lower == *lead
+                || lower
+                    .strip_prefix(lead)
+                    .is_some_and(|rest| rest.starts_with(|c: char| !c.is_ascii_alphanumeric()))
+        })
+}
+
 impl PendingBulkDelete {
     pub fn is_cancel_message(msg: &str) -> bool {
         let trimmed = msg.trim();
@@ -409,8 +436,9 @@ impl PendingBulkDelete {
         let raw_clauses = split_confirm_clauses(normalized);
         let confirm_start_idx = raw_clauses.iter().enumerate().find_map(|(idx, c)| {
             let cl = c.to_ascii_lowercase();
-            let is_confirm_clause =
-                clause_is_pure_ack(c) || starts_with_explicit_bulk_confirm_prefix(c, &cl);
+            let is_confirm_clause = clause_is_pure_ack(c)
+                || starts_with_explicit_bulk_confirm_prefix(c, &cl)
+                || (allow_bulk_phrases && idx == 0 && clause_is_en_ack_lead(c));
             if is_confirm_clause
                 && (idx == 0
                     || raw_clauses[..idx]
@@ -483,7 +511,10 @@ impl PendingBulkDelete {
             && (has_delete_phrase
                 || bare.contains('删')
                 || contains_ascii_word(&bare_lower, "delete")
-                || contains_ascii_word(&bare_lower, "remove"));
+                || contains_ascii_word(&bare_lower, "remove")
+                || contains_ascii_word(&bare_lower, "wipe")
+                || contains_ascii_word(&bare_lower, "clear")
+                || contains_ascii_word(&bare_lower, "purge"));
 
         ZH_ACK.contains(&bare)
             || EN_ACK.contains(&bare_lower.as_str())
