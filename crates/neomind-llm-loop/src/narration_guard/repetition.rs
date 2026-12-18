@@ -624,6 +624,137 @@ fn find_repetitive_section_loop_cut_line(text: &str) -> Option<usize> {
     None
 }
 
+/// Count contiguous ASCII digit runs in a line (used to guard numbered lists
+/// and multi-device telemetry lines from repetition false positives).
+fn count_ascii_numeric_runs(s: &str) -> usize {
+    let mut runs = 0usize;
+    let mut in_digits = false;
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            if !in_digits {
+                runs += 1;
+                in_digits = true;
+            }
+        } else {
+            in_digits = false;
+        }
+    }
+    runs
+}
+
+/// Normalize a short line into its compact lowercase alphanumeric+CJK key,
+/// returning `None` if it is outside `1..=48` chars or has `> 1` numeric token.
+fn compact_short_line_key(trimmed_line: &str) -> Option<String> {
+    if count_ascii_numeric_runs(trimmed_line) > 1 {
+        return None;
+    }
+    let key: String = trimmed_line
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    let len = key.chars().count();
+    (1..=48).contains(&len).then_some(key)
+}
+
+/// Detect contiguous trailing short-line/short-paragraph repetition loops outside
+/// code fences, tables, and headings — even without `---` dividers (e.g.,
+/// `现在执行。` / `执行。` / `好。` or `Let me execute.` repeated at the tail).
+///
+/// Scanning only contiguous trailing candidates (requiring `>= 75%` of tail
+/// lines to belong to repeating keys in that suffix) prevents false positives on
+/// interleaved multi-device key-value or bullet reports.
+fn find_short_line_repetition_loop_cut_line(text: &str) -> Option<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() < 5 {
+        return None;
+    }
+    let mut in_fence = false;
+    let mut last_boundary: Option<usize> = None;
+    let mut tail_entries: Vec<(usize, Option<String>)> = Vec::new();
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let single_line_fence =
+                trimmed.starts_with("```") && !is_multiline_fence_delimiter(trimmed);
+            if !single_line_fence {
+                in_fence = !in_fence;
+            }
+            last_boundary = Some(idx);
+            tail_entries.clear();
+            continue;
+        }
+        if in_fence {
+            last_boundary = Some(idx);
+            tail_entries.clear();
+            continue;
+        }
+        if trimmed.is_empty() || is_divider_line(trimmed) {
+            continue;
+        }
+        if trimmed.starts_with('|') || trimmed.starts_with('#') {
+            last_boundary = Some(idx);
+            tail_entries.clear();
+            continue;
+        }
+        let key = compact_short_line_key(trimmed);
+        tail_entries.push((idx, key));
+    }
+
+    let _ = last_boundary;
+    if tail_entries.len() < 5 {
+        return None;
+    }
+
+    // Try progressively narrower trailing suffixes (down to min 5 lines) so a
+    // clean report paragraph before the loop does not dilute loop density.
+    let max_start = tail_entries.len().saturating_sub(5);
+    for start in 0..=max_start {
+        let slice = &tail_entries[start..];
+        let total = slice.len();
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for (_, key_opt) in slice {
+            if let Some(k) = key_opt.as_deref() {
+                *counts.entry(k).or_insert(0) += 1;
+            }
+        }
+        let repeated_lines = slice
+            .iter()
+            .filter(|(_, key_opt)| {
+                key_opt
+                    .as_deref()
+                    .and_then(|k| counts.get(k))
+                    .copied()
+                    .unwrap_or(0)
+                    >= 2
+            })
+            .count();
+        // Require a contiguous repeating tail (>= 80% repeating lines, zero
+        // multi-numeric/oversize separator lines inside the slice) AND ensure
+        // the slice starts on a repeating line.
+        if slice.iter().any(|(_, key_opt)| key_opt.is_none()) || repeated_lines * 5 < total * 4 {
+            continue;
+        }
+        let Some(first_key) = slice[0].1.as_deref() else {
+            continue;
+        };
+        if counts.get(first_key).copied().unwrap_or(0) < 2 {
+            continue;
+        }
+        let single_5plus = counts.values().any(|&c| c >= 5);
+        let keys_3plus: Vec<usize> = counts.values().copied().filter(|&c| c >= 3).collect();
+        let multi_3plus = keys_3plus.len() >= 2 && keys_3plus.iter().sum::<usize>() >= 6;
+        if single_5plus || multi_3plus {
+            let cut_line = slice[0].0;
+            // If the entire text from the very first non-empty line was a loop,
+            // leave the 1st line intact so trimming never yields an empty string.
+            return Some(if cut_line == 0 { slice[1].0 } else { cut_line });
+        }
+    }
+    None
+}
+
 /// Detect degenerate prose outputs stuck repeating the same sentence/clause many
 /// times (observed on small edge models spilling repetitive monologues after
 /// thinking budget exhaustion or in-context imitation of prior loops).
@@ -708,6 +839,7 @@ pub fn is_repetitive_output_loop(text: &str) -> bool {
         }
     }
     find_repetitive_section_loop_cut_line(text).is_some()
+        || find_short_line_repetition_loop_cut_line(text).is_some()
 }
 
 /// Truncate detected repetition loops before feeding them back into retry
@@ -807,7 +939,13 @@ pub fn trim_repetitive_loop_tail_aborted(text: &str) -> String {
 fn trim_repetitive_loop_tail_impl(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
 
-    if let Some(mut cut) = find_repetitive_section_loop_cut_line(text) {
+    for mut cut in [
+        find_repetitive_section_loop_cut_line(text),
+        find_short_line_repetition_loop_cut_line(text),
+    ]
+    .into_iter()
+    .flatten()
+    {
         cut = cut.min(lines.len());
         while cut > 0
             && (lines[cut - 1].trim().is_empty() || is_divider_line(lines[cut - 1].trim()))

@@ -791,3 +791,76 @@ fn detects_and_trims_short_divider_closing_signoff_loop_zh() {
     );
     assert!(!is_repetitive_output_loop(&trimmed_rt04));
 }
+
+#[test]
+fn detects_and_trims_short_line_alternating_and_repeated_loops_without_dividers() {
+    // 1. Alternating Chinese action-loop lines without `---` dividers (rt-03 T3 pattern).
+    let alternating = "已完成策略阈值比对，准备追加组件：\n\n现在执行。\n\n执行。\n\n好。\n\n现在执行。\n\n执行。\n\n好。\n\n现在执行。\n\n执行。\n\n好。\n\n现在执行。\n\n执行。";
+    assert!(
+        is_repetitive_output_loop(alternating),
+        "alternating short execution loop must trigger detector"
+    );
+    let trimmed_alt = trim_repetitive_loop_tail(alternating);
+    assert!(
+        trimmed_alt.contains("已完成策略阈值比对") && !trimmed_alt.contains("好。"),
+        "trimmed alternating output must keep prefix and cut at 2nd occurrence: {trimmed_alt}"
+    );
+    assert!(!is_repetitive_output_loop(&trimmed_alt));
+
+    // 2. Repeated English `Let me execute.` lines (rt-03 T4 pattern).
+    let mut repeated_en = vec!["Policy verification complete."];
+    for _ in 0..17 {
+        repeated_en.push("Let me execute.");
+    }
+    let full_en = repeated_en.join("\n");
+    assert!(is_repetitive_output_loop(&full_en));
+    let trimmed_en = trim_repetitive_loop_tail(&full_en);
+    assert!(
+        trimmed_en.contains("Policy verification complete.")
+            && trimmed_en.matches("Let me execute.").count() <= 1,
+        "repeated Let me execute lines must trim cleanly: {trimmed_en}"
+    );
+    assert!(!is_repetitive_output_loop(&trimmed_en));
+
+    // 3. Repeated Chinese sign-off without `---` (rt-04 T4 pattern).
+    let full_zh = "冷库监控报告已写入并核验完成。\n\n以上为最终答复，无工具调用，任务已完成。\n\n以上为最终答复，无工具调用，任务已完成。\n\n以上为最终答复，无工具调用，任务已完成。\n\n以上为最终答复，无工具调用，任务已完成。\n\n以上为最终答复，无工具调用，任务已完成。";
+    assert!(is_repetitive_output_loop(full_zh));
+    let trimmed_zh = trim_repetitive_loop_tail(full_zh);
+    assert!(
+        trimmed_zh.contains("冷库监控报告已写入并核验完成")
+            && trimmed_zh.matches("以上为最终答复").count() <= 1,
+        "repeated closing sign-off without dividers must trim cleanly: {trimmed_zh}"
+    );
+    assert!(!is_repetitive_output_loop(&trimmed_zh));
+
+    // 4. Negative: legitimate tables, code fences, and multi-device lines must NOT trigger.
+    let legitimate = "\
+## 设备检查汇总
+
+| 设备 | 状态 | 读数 |
+|---|---|---|
+| coldroom-01 | 在线 | 2.3 |
+| coldroom-02 | 离线 | 7.1 |
+| coldroom-03 | 在线 | 3.1 |
+| coldroom-04 | 在线 | 2.8 |
+| coldroom-05 | 在线 | 3.0 |
+
+```bash
+echo ok
+echo ok
+echo ok
+echo ok
+echo ok
+```
+
+- coldroom-01 (2.3 C): 正常
+- coldroom-02 (7.1 C): 告警
+- coldroom-03 (3.1 C): 正常
+- coldroom-04 (2.8 C): 正常
+- coldroom-05 (3.0 C): 正常";
+    assert!(
+        !is_repetitive_output_loop(legitimate),
+        "tables, code fences, and multi-device rows must never false-trip"
+    );
+    assert_eq!(trim_repetitive_loop_tail(legitimate), legitimate);
+}
