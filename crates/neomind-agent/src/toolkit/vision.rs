@@ -2833,10 +2833,7 @@ mod candidate_tests {
 
     #[test]
     fn single_slot_vlm_candidate_checks_backend_id_not_just_instance_id() {
-        assert!(is_single_slot_vlm_candidate(
-            "builtin-lfm25-2.6b",
-            "llamacpp"
-        ));
+        assert!(is_single_slot_vlm_candidate("builtin-llm", "llamacpp"));
         assert!(is_single_slot_vlm_candidate("ollama_1234", "ollama"));
         assert!(is_single_slot_vlm_candidate("builtin-vlm-minicpm", "rknn3"));
         assert!(!is_single_slot_vlm_candidate("openai_1234", "openai"));

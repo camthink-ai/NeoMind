@@ -64,7 +64,9 @@ impl AgentApplicationService {
             name: draft.name,
             description: draft.description,
             user_prompt: draft.user_prompt,
-            llm_backend_id: draft.llm_backend_id,
+            llm_backend_id: neomind_core::builtin_llm::manifest::normalize_builtin_instance_id_opt(
+                draft.llm_backend_id,
+            ),
             preset: draft.preset,
             trigger: draft.trigger,
             pacing: draft.pacing,
@@ -135,7 +137,8 @@ impl AgentApplicationService {
             spec.user_prompt = v;
         }
         if let Some(v) = patch.llm_backend_id {
-            spec.llm_backend_id = v;
+            spec.llm_backend_id =
+                neomind_core::builtin_llm::manifest::normalize_builtin_instance_id_opt(v);
         }
         if let Some(v) = patch.preset {
             spec.preset = v;

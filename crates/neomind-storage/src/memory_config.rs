@@ -127,14 +127,26 @@ impl MemoryConfig {
         self.summary_interval_secs = self.summary_interval_secs.max(MIN_SUMMARY_INTERVAL_SECS);
     }
 
+    /// Normalize legacy pre-1.5.2 builtin instance IDs in-place.
+    pub fn normalize_legacy_ids(&mut self) -> bool {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+        if self.summary_backend_id.as_deref() == Some(LEGACY_BUILTIN_INSTANCE_ID) {
+            self.summary_backend_id = Some(BUILTIN_INSTANCE_ID.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
     /// Configuration file path
     pub fn config_file() -> std::path::PathBuf {
         neomind_core::paths::store_path("memory_config.json")
     }
 
-    /// Load configuration from file
-    pub fn load() -> Self {
-        let path = Self::config_file();
+    /// Load configuration from an explicit path, migrating any legacy IDs on read.
+    pub(crate) fn load_from_path(path: &std::path::Path) -> Self {
         if !path.exists() {
             return Self::default();
         }
@@ -143,13 +155,26 @@ impl MemoryConfig {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         cfg.clamp_bounds();
+        if cfg.normalize_legacy_ids() {
+            let _ = cfg.save_to_path(path);
+        }
         cfg
+    }
+
+    /// Save configuration to an explicit path.
+    pub(crate) fn save_to_path(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let content = serde_json::to_string_pretty(self)?;
+        crate::atomic_write::write(path, content)
+    }
+
+    /// Load configuration from file
+    pub fn load() -> Self {
+        Self::load_from_path(&Self::config_file())
     }
 
     /// Save configuration to file
     pub fn save(&self) -> std::io::Result<()> {
-        let content = serde_json::to_string_pretty(self)?;
-        crate::atomic_write::write(&Self::config_file(), content)
+        self.save_to_path(&Self::config_file())
     }
 }
 
@@ -204,5 +229,33 @@ mod tests {
         let config: MemoryConfig = serde_json::from_str(old_json).unwrap();
         assert!(config.enabled);
         assert_eq!(config.system_context_interval_secs, 600); // uses default
+    }
+
+    #[test]
+    fn load_from_path_migrates_legacy_builtin_summary_backend_id() {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory_config.json");
+        let legacy = MemoryConfig {
+            summary_backend_id: Some(LEGACY_BUILTIN_INSTANCE_ID.to_string()),
+            ..Default::default()
+        };
+        legacy.save_to_path(&path).unwrap();
+
+        let loaded = MemoryConfig::load_from_path(&path);
+        assert_eq!(
+            loaded.summary_backend_id.as_deref(),
+            Some(BUILTIN_INSTANCE_ID)
+        );
+
+        let disk: MemoryConfig =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            disk.summary_backend_id.as_deref(),
+            Some(BUILTIN_INSTANCE_ID)
+        );
     }
 }

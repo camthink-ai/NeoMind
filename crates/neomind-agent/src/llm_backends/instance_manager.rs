@@ -616,6 +616,7 @@ impl LlmBackendInstanceManager {
 
     /// Get runtime for a specific backend instance
     pub async fn get_runtime(&self, id: &str) -> Result<Arc<dyn LlmRuntime>, LlmError> {
+        let id = neomind_core::builtin_llm::manifest::normalize_builtin_instance_id(id);
         // Check cache first - DashMap read is lock-free
         if let Some(runtime) = self.runtime_cache.get(id) {
             return Ok(runtime.clone());
@@ -1068,6 +1069,7 @@ impl LlmBackendInstanceManager {
 
     /// Set the active backend
     pub async fn set_active(&self, id: &str) -> Result<(), LlmError> {
+        let id = neomind_core::builtin_llm::manifest::normalize_builtin_instance_id(id);
         // Atomically verify instance exists via DashMap reference guard.
         // Holding the guard prevents concurrent removal until we finish.
         let _guard = self
@@ -1209,6 +1211,7 @@ impl LlmBackendInstanceManager {
 
     /// Get a specific instance
     pub fn get_instance(&self, id: &str) -> Option<LlmBackendInstance> {
+        let id = neomind_core::builtin_llm::manifest::normalize_builtin_instance_id(id);
         self.instances
             .get(id)
             .map(|item| ensure_instance_capabilities(item.value().clone()))
@@ -1216,6 +1219,7 @@ impl LlmBackendInstanceManager {
 
     /// Test connection to a backend instance
     pub async fn test_connection(&self, id: &str) -> Result<ConnectionTestResult, LlmError> {
+        let id = neomind_core::builtin_llm::manifest::normalize_builtin_instance_id(id);
         let start = Instant::now();
 
         // Get instance
@@ -2904,5 +2908,36 @@ mod tests {
 
         h_fast.abort();
         h_slow.abort();
+    }
+
+    #[tokio::test]
+    async fn legacy_builtin_instance_id_resolves_to_builtin_llm() {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        let manager = LlmBackendInstanceManager::new(test_store("legacy-alias"));
+        let mut inst = LlmBackendInstance::new(
+            BUILTIN_INSTANCE_ID.into(),
+            "Bundled LLM".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        inst.is_builtin = true;
+        inst.endpoint = Some("http://127.0.0.1:29999".into());
+        manager.upsert_instance(inst).await.unwrap();
+
+        let fetched = manager
+            .get_instance(LEGACY_BUILTIN_INSTANCE_ID)
+            .expect("legacy builtin ID must resolve to canonical builtin-llm");
+        assert_eq!(fetched.id, BUILTIN_INSTANCE_ID);
+
+        manager
+            .set_active(LEGACY_BUILTIN_INSTANCE_ID)
+            .await
+            .expect("set_active accepts legacy alias");
+        assert_eq!(
+            manager.get_active_instance().map(|i| i.id).as_deref(),
+            Some(BUILTIN_INSTANCE_ID)
+        );
     }
 }

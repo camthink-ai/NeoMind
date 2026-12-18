@@ -1106,6 +1106,7 @@ impl AgentStore {
             .map_err(|e| Error::Storage(format!("schema version: {e}")))?;
         let db = Arc::new(db);
         crate::agent_store::ensure_agent_tables(&db)?;
+        crate::agent_store::migrate_legacy_builtin_backend_ids(&db)?;
 
         Ok(Arc::new(Self {
             db,

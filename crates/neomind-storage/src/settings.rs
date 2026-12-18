@@ -1564,15 +1564,30 @@ impl SettingsStore {
     }
 
     pub fn load_agent_defaults(&self) -> Result<Option<AgentDefaults>, Error> {
-        let read_txn = self.db.begin_read()?;
-        let table = read_txn.open_table(SETTINGS_TABLE)?;
-        match table.get(KEY_AGENT_DEFAULTS)? {
-            Some(data) => {
-                let config: AgentDefaults = serde_json::from_slice(data.value())
-                    .map_err(|e| Error::Serialization(e.to_string()))?;
-                Ok(Some(config))
+        let loaded = {
+            let read_txn = self.db.begin_read()?;
+            let table = read_txn.open_table(SETTINGS_TABLE)?;
+            match table.get(KEY_AGENT_DEFAULTS)? {
+                Some(data) => {
+                    let config: AgentDefaults = serde_json::from_slice(data.value())
+                        .map_err(|e| Error::Serialization(e.to_string()))?;
+                    Some(config)
+                }
+                _ => None,
             }
-            _ => Ok(None),
+        };
+
+        if let Some(mut config) = loaded {
+            if config.summary_instance_id.as_deref()
+                == Some(neomind_core::builtin_llm::manifest::LEGACY_BUILTIN_INSTANCE_ID)
+            {
+                config.summary_instance_id =
+                    Some(neomind_core::builtin_llm::manifest::BUILTIN_INSTANCE_ID.to_string());
+                let _ = self.save_agent_defaults(&config);
+            }
+            Ok(Some(config))
+        } else {
+            Ok(None)
         }
     }
 
@@ -2019,6 +2034,34 @@ mod broker_security_tests {
         assert_eq!(
             parsed.to_retention_policy().system_metrics_retention_hours,
             Some(336)
+        );
+    }
+
+    #[test]
+    fn load_agent_defaults_migrates_legacy_builtin_summary_instance_id() {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path().join("settings.redb")).unwrap();
+        let defaults = AgentDefaults {
+            summary_instance_id: Some(LEGACY_BUILTIN_INSTANCE_ID.to_string()),
+            ..Default::default()
+        };
+        store.save_agent_defaults(&defaults).unwrap();
+
+        let loaded = store.load_agent_defaults().unwrap().unwrap();
+        assert_eq!(
+            loaded.summary_instance_id.as_deref(),
+            Some(BUILTIN_INSTANCE_ID)
+        );
+
+        // Verify persisted migration in storage.
+        let reloaded = store.load_agent_defaults().unwrap().unwrap();
+        assert_eq!(
+            reloaded.summary_instance_id.as_deref(),
+            Some(BUILTIN_INSTANCE_ID)
         );
     }
 }

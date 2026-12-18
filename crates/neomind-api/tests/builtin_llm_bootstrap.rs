@@ -700,7 +700,7 @@ async fn bootstrap_spawns_vision_companion_alongside_main() {
 
     // Main first: active as usual.
     let active_id = fx.manager.get_active_instance().map(|i| i.id);
-    assert_eq!(active_id.as_deref(), Some("builtin-lfm25-2.6b"));
+    assert_eq!(active_id.as_deref(), Some(BUILTIN_INSTANCE_ID));
 
     // Companion: registered, vision-capable, describe-only, NEVER active.
     let comp = fx
@@ -794,4 +794,50 @@ async fn vlm_disabled_skips_companion_main_unaffected() {
     );
 
     neomind_api::builtin_llm::server::stop_all_llama_servers();
+}
+
+#[tokio::test]
+async fn legacy_builtin_lfm25_instance_migrates_to_builtin_llm_on_store_open() {
+    use neomind_core::builtin_llm::manifest::LEGACY_BUILTIN_INSTANCE_ID;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("legacy_backends.redb");
+
+    // Create a store first, then downgrade the stored instance back to the
+    // legacy ID so reopening exercises the startup migration.
+    {
+        let store = LlmBackendStore::open(&db_path).unwrap();
+        let mut legacy = neomind_storage::LlmBackendInstance::new(
+            LEGACY_BUILTIN_INSTANCE_ID.to_string(),
+            "Spark-X2.6-1.7B".to_string(),
+            neomind_storage::LlmBackendType::LlamaCpp,
+        );
+        legacy.is_builtin = true;
+        store.save_instance(&legacy).unwrap();
+        store
+            .set_active_backend(LEGACY_BUILTIN_INSTANCE_ID)
+            .unwrap();
+    }
+
+    // LlmBackendStore::open caches by path in a singleton; opening via a fresh
+    // path copy simulates a new process start cleanly.
+    let copy_path = dir.path().join("legacy_backends_reopened.redb");
+    std::fs::copy(&db_path, &copy_path).unwrap();
+    let reopened = LlmBackendStore::open(&copy_path).unwrap();
+    assert!(
+        reopened
+            .load_instance(LEGACY_BUILTIN_INSTANCE_ID)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reopened
+            .load_instance(BUILTIN_INSTANCE_ID)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        reopened.get_active_backend_id().unwrap().as_deref(),
+        Some(BUILTIN_INSTANCE_ID)
+    );
 }

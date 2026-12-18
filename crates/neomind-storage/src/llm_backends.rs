@@ -592,6 +592,7 @@ impl LlmBackendStore {
 
         // Ensure tables exist
         store.ensure_tables()?;
+        store.migrate_legacy_builtin_instance_id()?;
 
         // Update the singleton
         *LLM_BACKEND_STORE_SINGLETON.lock() = Some(store.clone());
@@ -607,6 +608,69 @@ impl LlmBackendStore {
             let _ = write_txn.open_table(ACTIVE_BACKEND_TABLE)?;
         }
         write_txn.commit()?;
+        Ok(())
+    }
+
+    /// Migrate pre-1.5.2 `"builtin-lfm25-2.6b"` backend IDs to `"builtin-llm"`.
+    ///
+    /// Rewrites serialized bytes directly without calling `save_instance()` so an
+    /// already-sealed `api_key` ciphertext is never double-sealed.
+    fn migrate_legacy_builtin_instance_id(&self) -> Result<(), Error> {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        let needs_migration = {
+            let read_txn = self.db.begin_read()?;
+            let backends_table = read_txn.open_table(LLM_BACKENDS_TABLE)?;
+            let active_table = read_txn.open_table(ACTIVE_BACKEND_TABLE)?;
+            let has_legacy_row = backends_table.get(LEGACY_BUILTIN_INSTANCE_ID)?.is_some();
+            let has_legacy_active = active_table
+                .get("active_backend")?
+                .is_some_and(|v| v.value() == LEGACY_BUILTIN_INSTANCE_ID);
+            has_legacy_row || has_legacy_active
+        };
+
+        if !needs_migration {
+            return Ok(());
+        }
+
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut backends_table = write_txn.open_table(LLM_BACKENDS_TABLE)?;
+            let legacy_bytes = backends_table
+                .get(LEGACY_BUILTIN_INSTANCE_ID)?
+                .map(|v| v.value().to_vec());
+            let has_canonical = backends_table.get(BUILTIN_INSTANCE_ID)?.is_some();
+            let has_any_builtin = legacy_bytes.is_some() || has_canonical;
+
+            if let Some(bytes) = legacy_bytes {
+                if !has_canonical {
+                    let mut inst: LlmBackendInstance = serde_json::from_slice(&bytes)
+                        .map_err(|e| Error::Serialization(e.to_string()))?;
+                    inst.id = BUILTIN_INSTANCE_ID.to_string();
+                    inst.is_builtin = true;
+                    let updated = serde_json::to_vec(&inst)
+                        .map_err(|e| Error::Serialization(e.to_string()))?;
+                    backends_table.insert(BUILTIN_INSTANCE_ID, updated.as_slice())?;
+                }
+                backends_table.remove(LEGACY_BUILTIN_INSTANCE_ID)?;
+            }
+
+            let mut active_table = write_txn.open_table(ACTIVE_BACKEND_TABLE)?;
+            let active_is_legacy = active_table
+                .get("active_backend")?
+                .is_some_and(|v| v.value() == LEGACY_BUILTIN_INSTANCE_ID);
+            if active_is_legacy {
+                if has_any_builtin {
+                    active_table.insert("active_backend", BUILTIN_INSTANCE_ID)?;
+                } else {
+                    active_table.remove("active_backend")?;
+                }
+            }
+        }
+        write_txn.commit()?;
+        tracing::info!("Migrated legacy builtin LLM instance ID to builtin-llm");
         Ok(())
     }
 
@@ -763,20 +827,29 @@ impl LlmBackendStore {
 
     /// Import backend instances
     pub fn import_instances(&self, data: serde_json::Value) -> Result<(), Error> {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID, normalize_builtin_instance_id,
+        };
+
         if let Some(instances) = data.get("instances").and_then(|v| v.as_array()) {
             for instance_value in instances {
-                if let Ok(instance) =
+                if let Ok(mut instance) =
                     serde_json::from_value::<LlmBackendInstance>(instance_value.clone())
                 {
+                    if instance.id == LEGACY_BUILTIN_INSTANCE_ID {
+                        instance.id = BUILTIN_INSTANCE_ID.to_string();
+                        instance.is_builtin = true;
+                    }
                     self.save_instance(&instance)?;
                 }
             }
         }
 
-        if let Some(active_id) = data.get("active_id").and_then(|v| v.as_str())
-            && self.load_instance(active_id)?.is_some()
-        {
-            self.set_active_backend(active_id)?;
+        if let Some(active_id) = data.get("active_id").and_then(|v| v.as_str()) {
+            let active_id = normalize_builtin_instance_id(active_id);
+            if self.load_instance(active_id)?.is_some() {
+                self.set_active_backend(active_id)?;
+            }
         }
 
         Ok(())
@@ -890,5 +963,186 @@ mod tests {
         assert!(id2.starts_with("ollama_"));
         assert_ne!(id1, id2);
         assert_eq!(id1.len(), "ollama_".len() + 8);
+    }
+
+    fn seed_raw_backend(
+        path: &std::path::Path,
+        instances: &[LlmBackendInstance],
+        active_id: Option<&str>,
+    ) {
+        let db = Database::create(path).unwrap();
+        let write_txn = db.begin_write().unwrap();
+        {
+            let mut backends = write_txn.open_table(LLM_BACKENDS_TABLE).unwrap();
+            for inst in instances {
+                let bytes = serde_json::to_vec(inst).unwrap();
+                backends.insert(inst.id.as_str(), bytes.as_slice()).unwrap();
+            }
+            let mut active = write_txn.open_table(ACTIVE_BACKEND_TABLE).unwrap();
+            if let Some(id) = active_id {
+                active.insert("active_backend", id).unwrap();
+            }
+        }
+        write_txn.commit().unwrap();
+    }
+
+    #[test]
+    fn migrates_legacy_builtin_instance_and_active_pointer() {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backends.redb");
+        let mut legacy = LlmBackendInstance::new(
+            LEGACY_BUILTIN_INSTANCE_ID.to_string(),
+            "Spark-X2.6-1.7B".to_string(),
+            LlmBackendType::LlamaCpp,
+        );
+        legacy.is_builtin = false;
+        seed_raw_backend(&path, &[legacy], Some(LEGACY_BUILTIN_INSTANCE_ID));
+
+        let store = LlmBackendStore::open(&path).unwrap();
+        assert!(
+            store
+                .load_instance(LEGACY_BUILTIN_INSTANCE_ID)
+                .unwrap()
+                .is_none()
+        );
+        let migrated = store
+            .load_instance(BUILTIN_INSTANCE_ID)
+            .unwrap()
+            .expect("canonical builtin-llm row must exist");
+        assert_eq!(migrated.id, BUILTIN_INSTANCE_ID);
+        assert!(migrated.is_builtin);
+        assert_eq!(
+            store.get_active_backend_id().unwrap().as_deref(),
+            Some(BUILTIN_INSTANCE_ID)
+        );
+
+        // Re-open via fresh path copy (avoids mutating process-global singleton) is idempotent.
+        drop(store);
+        let reopen_path = dir.path().join("backends_reopened.redb");
+        std::fs::copy(&path, &reopen_path).unwrap();
+        let reopened = LlmBackendStore::open(&reopen_path).unwrap();
+        assert_eq!(
+            reopened.get_active_backend_id().unwrap().as_deref(),
+            Some(BUILTIN_INSTANCE_ID)
+        );
+    }
+
+    #[test]
+    fn migrates_legacy_row_preserving_other_active_and_existing_canonical() {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        // Case 1: non-builtin active backend stays untouched.
+        let dir1 = tempfile::tempdir().unwrap();
+        let path1 = dir1.path().join("backends1.redb");
+        let legacy = LlmBackendInstance::new(
+            LEGACY_BUILTIN_INSTANCE_ID.to_string(),
+            "Old Builtin".to_string(),
+            LlmBackendType::LlamaCpp,
+        );
+        let custom = LlmBackendInstance::new(
+            "openai_custom".to_string(),
+            "Custom OpenAI".to_string(),
+            LlmBackendType::OpenAi,
+        );
+        seed_raw_backend(&path1, &[legacy, custom], Some("openai_custom"));
+
+        let store1 = LlmBackendStore::open(&path1).unwrap();
+        assert!(store1.load_instance(BUILTIN_INSTANCE_ID).unwrap().is_some());
+        assert!(
+            store1
+                .load_instance(LEGACY_BUILTIN_INSTANCE_ID)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store1.get_active_backend_id().unwrap().as_deref(),
+            Some("openai_custom")
+        );
+
+        // Case 2: both legacy and canonical exist -> duplicate legacy row dropped, canonical kept.
+        let dir2 = tempfile::tempdir().unwrap();
+        let path2 = dir2.path().join("backends2.redb");
+        let legacy2 = LlmBackendInstance::new(
+            LEGACY_BUILTIN_INSTANCE_ID.to_string(),
+            "Old Name".to_string(),
+            LlmBackendType::LlamaCpp,
+        );
+        let mut canonical = LlmBackendInstance::new(
+            BUILTIN_INSTANCE_ID.to_string(),
+            "Canonical Name".to_string(),
+            LlmBackendType::LlamaCpp,
+        );
+        canonical.is_builtin = true;
+        seed_raw_backend(&path2, &[legacy2, canonical], Some(BUILTIN_INSTANCE_ID));
+
+        let store2 = LlmBackendStore::open(&path2).unwrap();
+        assert!(
+            store2
+                .load_instance(LEGACY_BUILTIN_INSTANCE_ID)
+                .unwrap()
+                .is_none()
+        );
+        let kept = store2
+            .load_instance(BUILTIN_INSTANCE_ID)
+            .unwrap()
+            .expect("canonical row preserved");
+        assert_eq!(kept.name, "Canonical Name");
+    }
+
+    #[test]
+    fn dangling_legacy_active_pointer_without_rows_is_cleared() {
+        use neomind_core::builtin_llm::manifest::LEGACY_BUILTIN_INSTANCE_ID;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backends_dangling.redb");
+        seed_raw_backend(&path, &[], Some(LEGACY_BUILTIN_INSTANCE_ID));
+
+        let store = LlmBackendStore::open(&path).unwrap();
+        assert_eq!(store.get_active_backend_id().unwrap(), None);
+    }
+
+    #[test]
+    fn import_instances_normalizes_legacy_builtin_id_and_active() {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backends_import.redb");
+        let store = LlmBackendStore::open(&path).unwrap();
+
+        let mut legacy = LlmBackendInstance::new(
+            LEGACY_BUILTIN_INSTANCE_ID.to_string(),
+            "Bundled LLM".to_string(),
+            LlmBackendType::LlamaCpp,
+        );
+        legacy.is_builtin = false;
+        let payload = serde_json::json!({
+            "instances": [legacy],
+            "active_id": LEGACY_BUILTIN_INSTANCE_ID,
+        });
+        store.import_instances(payload).unwrap();
+
+        assert!(
+            store
+                .load_instance(LEGACY_BUILTIN_INSTANCE_ID)
+                .unwrap()
+                .is_none()
+        );
+        let imported = store
+            .load_instance(BUILTIN_INSTANCE_ID)
+            .unwrap()
+            .expect("imported builtin instance normalized");
+        assert!(imported.is_builtin);
+        assert_eq!(
+            store.get_active_backend_id().unwrap().as_deref(),
+            Some(BUILTIN_INSTANCE_ID)
+        );
     }
 }

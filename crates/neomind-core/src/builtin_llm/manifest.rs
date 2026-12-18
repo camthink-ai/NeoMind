@@ -10,6 +10,27 @@ use std::sync::LazyLock;
 /// real-world usage over the harness.
 pub const BUILTIN_MODEL_ID: &str = "sparkx2.6-1.7b";
 
+/// Canonical instance ID for the main bundled local LLM backend.
+pub const BUILTIN_INSTANCE_ID: &str = "builtin-llm";
+
+/// Pre-1.5.2 instance ID retained strictly for idempotent storage migration.
+pub const LEGACY_BUILTIN_INSTANCE_ID: &str = "builtin-lfm25-2.6b";
+
+/// Normalize legacy pre-1.5.2 builtin instance ID (`"builtin-lfm25-2.6b"`) to
+/// canonical `"builtin-llm"`, leaving all other IDs untouched.
+pub fn normalize_builtin_instance_id(id: &str) -> &str {
+    if id == LEGACY_BUILTIN_INSTANCE_ID {
+        BUILTIN_INSTANCE_ID
+    } else {
+        id
+    }
+}
+
+/// Normalize an optional backend ID, mapping `"builtin-lfm25-2.6b"` to `"builtin-llm"`.
+pub fn normalize_builtin_instance_id_opt(id: Option<String>) -> Option<String> {
+    id.map(|s| normalize_builtin_instance_id(&s).to_string())
+}
+
 /// On-disk record of an installed vision projector (mmproj). Lives inside
 /// `ModelManifest` so presence checks (`mmproj_path().exists()`) double as
 /// "vision is installed for this model".

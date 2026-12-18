@@ -480,12 +480,19 @@ pub fn map_legacy_agent_record(
     let updated_at_ms = to_millis(agent.updated_at);
     let last_exec_ms = agent.last_execution_at.map(to_millis);
 
+    let llm_backend_id = match agent.llm_backend_id.as_deref() {
+        Some(neomind_core::builtin_llm::manifest::LEGACY_BUILTIN_INSTANCE_ID) => {
+            Some(neomind_core::builtin_llm::manifest::BUILTIN_INSTANCE_ID.to_string())
+        }
+        _ => agent.llm_backend_id.clone(),
+    };
+
     let spec = AgentSpecRecord {
         id: agent.id.clone(),
         name: agent.name.clone(),
         description: agent.description.clone(),
         user_prompt: agent.user_prompt.clone(),
-        llm_backend_id: agent.llm_backend_id.clone(),
+        llm_backend_id,
         preset: None,
         trigger: map_trigger(&agent.schedule, &agent.resources),
         pacing: map_pacing(agent),

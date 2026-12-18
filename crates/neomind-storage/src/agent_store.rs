@@ -433,6 +433,7 @@ impl AgentRecordStore {
         crate::schema::check_or_stamp_version(&db, crate::schema::AGENTS_SCHEMA_VERSION)
             .map_err(|e| Error::Storage(format!("schema version: {e}")))?;
         ensure_agent_tables(&db)?;
+        migrate_legacy_builtin_backend_ids(&db)?;
         Ok(Arc::new(Self { db: Arc::new(db) }))
     }
 
@@ -1147,6 +1148,52 @@ pub fn has_legacy_agents_table(db: &Database) -> std::result::Result<bool, Strin
     table_exists(db, LEGACY_AGENTS_TABLE)
 }
 
+/// Rewrite persisted `AgentSpecRecord.llm_backend_id` values pointing at the
+/// pre-1.5.2 `"builtin-lfm25-2.6b"` ID to `"builtin-llm"`.
+pub(crate) fn migrate_legacy_builtin_backend_ids(db: &Database) -> Result<()> {
+    use neomind_core::builtin_llm::manifest::{BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID};
+
+    let to_migrate: Vec<(String, Vec<u8>)> = {
+        let read = db.begin_read()?;
+        let table = match read.open_table(AGENT_SPECS_TABLE) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut updates = Vec::new();
+        for entry in table.iter()? {
+            let (key, bytes) = entry?;
+            if let Ok(mut spec) = serde_json::from_slice::<AgentSpecRecord>(bytes.value())
+                && spec.llm_backend_id.as_deref() == Some(LEGACY_BUILTIN_INSTANCE_ID)
+            {
+                spec.llm_backend_id = Some(BUILTIN_INSTANCE_ID.to_string());
+                let encoded =
+                    serde_json::to_vec(&spec).map_err(|e| Error::Serialization(e.to_string()))?;
+                updates.push((key.value().to_string(), encoded));
+            }
+        }
+        updates
+    };
+
+    if to_migrate.is_empty() {
+        return Ok(());
+    }
+
+    let write = db.begin_write()?;
+    {
+        let mut table = write.open_table(AGENT_SPECS_TABLE)?;
+        for (id, bytes) in &to_migrate {
+            table.insert(id.as_str(), bytes.as_slice())?;
+        }
+    }
+    write.commit()?;
+    tracing::info!(
+        count = to_migrate.len(),
+        "Migrated agent specs from legacy builtin-lfm25-2.6b backend ID to builtin-llm"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1787,5 +1834,26 @@ mod tests {
         assert!(has_legacy_agents_table(&db).unwrap());
         let read = db.begin_read().unwrap();
         assert!(read.open_table(AGENT_SPECS_TABLE).is_err());
+    }
+
+    #[test]
+    fn migrates_legacy_builtin_llm_backend_id_on_reopen() {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("agents_migrate_llm.redb");
+
+        {
+            let store = AgentRecordStore::open(&path).unwrap();
+            let mut spec = sample_spec("a-legacy-llm");
+            spec.llm_backend_id = Some(LEGACY_BUILTIN_INSTANCE_ID.to_string());
+            store.save_spec(&spec).unwrap();
+        }
+
+        let reopened = AgentRecordStore::open(&path).unwrap();
+        let loaded = reopened.get_spec("a-legacy-llm").unwrap().unwrap();
+        assert_eq!(loaded.llm_backend_id.as_deref(), Some(BUILTIN_INSTANCE_ID));
     }
 }

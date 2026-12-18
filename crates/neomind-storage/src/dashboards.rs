@@ -677,6 +677,7 @@ impl DashboardStore {
             db: Arc::new(db),
             path: path_str.clone(),
         });
+        store.migrate_legacy_builtin_model_ids()?;
 
         {
             let mut singleton = DASHBOARD_STORE_SINGLETON.lock();
@@ -1075,6 +1076,72 @@ impl DashboardStore {
         };
         Ok(table.iter()?.count())
     }
+
+    /// Rewrite pre-1.5.2 `"builtin-lfm25-2.6b"` model/backend references inside
+    /// persisted dashboard components (e.g., AI Analyst widgets) to `"builtin-llm"`.
+    fn migrate_legacy_builtin_model_ids(&self) -> Result<(), Error> {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        let updates: Vec<(String, Vec<u8>)> = {
+            let read_txn = self.db.begin_read()?;
+            let table = match read_txn.open_table(DASHBOARDS_TABLE) {
+                Ok(t) => t,
+                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            };
+            let mut to_update = Vec::new();
+            for entry in table.iter()? {
+                let (key, value) = entry?;
+                let Ok(mut dashboard) =
+                    serde_json::from_slice::<Dashboard>(value.value().as_slice())
+                else {
+                    continue;
+                };
+                let mut changed = false;
+                for comp in &mut dashboard.components {
+                    let Some(serde_json::Value::Object(map)) = comp.config.as_mut() else {
+                        continue;
+                    };
+                    for field in ["modelId", "llm_backend_id"] {
+                        if map.get(field).and_then(|v| v.as_str())
+                            == Some(LEGACY_BUILTIN_INSTANCE_ID)
+                        {
+                            map.insert(
+                                field.to_string(),
+                                serde_json::Value::String(BUILTIN_INSTANCE_ID.to_string()),
+                            );
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let bytes = serde_json::to_vec(&dashboard)?;
+                    to_update.push((key.value().to_string(), bytes));
+                }
+            }
+            to_update
+        };
+
+        if updates.is_empty() {
+            return Ok(());
+        }
+
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(DASHBOARDS_TABLE)?;
+            for (id, bytes) in &updates {
+                table.insert(id.as_str(), bytes.clone())?;
+            }
+        }
+        write_txn.commit()?;
+        tracing::info!(
+            count = updates.len(),
+            "Migrated legacy builtin-lfm25-2.6b component references in dashboards to builtin-llm"
+        );
+        Ok(())
+    }
 }
 
 // ============================================================================
@@ -1416,5 +1483,59 @@ mod tests {
         }
 
         assert!(templates[1].components.is_empty());
+    }
+
+    #[test]
+    fn migrates_legacy_builtin_model_id_in_dashboard_components() {
+        use neomind_core::builtin_llm::manifest::{
+            BUILTIN_INSTANCE_ID, LEGACY_BUILTIN_INSTANCE_ID,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dashboards_legacy.redb");
+
+        {
+            let db = Database::create(&db_path).unwrap();
+            let mut dashboard =
+                Dashboard::new("AI Ops".to_string(), DashboardLayout::default_layout());
+            dashboard.id = "dash-legacy".to_string();
+            dashboard.components.push(DashboardComponent {
+                id: "comp-1".to_string(),
+                component_type: "ai-analyst".to_string(),
+                position: ComponentPosition {
+                    x: 0,
+                    y: 0,
+                    w: 6,
+                    h: 4,
+                    min_w: None,
+                    min_h: None,
+                    max_w: None,
+                    max_h: None,
+                },
+                title: Some("Analyst".to_string()),
+                data_source: None,
+                display: None,
+                config: Some(serde_json::json!({
+                    "modelId": LEGACY_BUILTIN_INSTANCE_ID,
+                    "llm_backend_id": LEGACY_BUILTIN_INSTANCE_ID,
+                    "other": "keep-me"
+                })),
+                actions: None,
+            });
+            let bytes = serde_json::to_vec(&dashboard).unwrap();
+            let write_txn = db.begin_write().unwrap();
+            {
+                let mut table = write_txn.open_table(DASHBOARDS_TABLE).unwrap();
+                table.insert("dash-legacy", bytes).unwrap();
+            }
+            write_txn.commit().unwrap();
+        }
+
+        let store = DashboardStore::open(&db_path).unwrap();
+        let migrated = store.load("dash-legacy").unwrap().unwrap();
+        let cfg = migrated.components[0].config.as_ref().unwrap();
+        assert_eq!(cfg["modelId"], BUILTIN_INSTANCE_ID);
+        assert_eq!(cfg["llm_backend_id"], BUILTIN_INSTANCE_ID);
+        assert_eq!(cfg["other"], "keep-me");
     }
 }

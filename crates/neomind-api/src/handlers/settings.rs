@@ -517,9 +517,10 @@ fn apply_agent_defaults_patch(
             .chat_turn_timeout_secs
             .map(|s| s.clamp(60, 7200))
             .unwrap_or(existing.chat_turn_timeout_secs),
-        summary_instance_id: req
-            .summary_instance_id
-            .unwrap_or_else(|| existing.summary_instance_id.clone()),
+        summary_instance_id: neomind_core::builtin_llm::manifest::normalize_builtin_instance_id_opt(
+            req.summary_instance_id
+                .unwrap_or_else(|| existing.summary_instance_id.clone()),
+        ),
     }
 }
 

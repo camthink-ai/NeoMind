@@ -1440,7 +1440,9 @@ fn transient_spec_from_draft(draft: AgentSpecDraft) -> AgentSpec {
         name: draft.name,
         description: draft.description,
         user_prompt: draft.user_prompt,
-        llm_backend_id: draft.llm_backend_id,
+        llm_backend_id: neomind_core::builtin_llm::manifest::normalize_builtin_instance_id_opt(
+            draft.llm_backend_id,
+        ),
         preset: draft.preset,
         trigger: draft.trigger,
         pacing: draft.pacing,
@@ -2401,7 +2403,9 @@ pub async fn test_agent_preview(
             name: "Preview".into(),
             description: None,
             user_prompt: request.user_prompt,
-            llm_backend_id: request.llm_backend_id,
+            llm_backend_id: neomind_core::builtin_llm::manifest::normalize_builtin_instance_id_opt(
+                request.llm_backend_id,
+            ),
             preset: None,
             trigger: TriggerSpec::Manual,
             pacing: PacingPolicy::default(),
@@ -2424,7 +2428,9 @@ pub async fn test_agent_preview(
         name: draft.name,
         description: draft.description,
         user_prompt: draft.user_prompt,
-        llm_backend_id: draft.llm_backend_id,
+        llm_backend_id: neomind_core::builtin_llm::manifest::normalize_builtin_instance_id_opt(
+            draft.llm_backend_id,
+        ),
         preset: draft.preset,
         trigger: TriggerSpec::Manual,
         pacing: draft.pacing,
