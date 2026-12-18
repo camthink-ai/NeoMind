@@ -941,7 +941,9 @@ pub enum DeviceCommand {
         #[command(subcommand)]
         type_cmd: DeviceTypeCommand,
     },
-    /// Write one metric data point or a batch JSON telemetry payload to a device.
+    /// Write or inject metric data into NeoMind's server-side device store: build virtual/AI-derived metrics
+    /// (`--source ai|virtual`), simulate/backfill telemetry, or force-write metric values onto a device record.
+    /// Does NOT transmit downlink commands or display content to physical hardware — use `device control <ID> <command>` for downlink actions.
     ///
     /// Use `--data '<JSON>'` to ingest a multi-field JSON telemetry payload in one call
     /// (brings virtual/simulated devices online immediately without needing curl), or

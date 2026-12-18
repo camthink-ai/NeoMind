@@ -1725,8 +1725,15 @@ pub async fn control_device(
         .or_else(|| data.pointer("/data/sent"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let msg = if dispatched {
-        "Command dispatched to device transport (do not retry or send clear unless the user asks)"
+    let delivery = data
+        .get("delivery")
+        .or_else(|| data.pointer("/data/delivery"));
+    let msg = if delivery.and_then(|v| v.as_str()) == Some("physical_effect_verified") {
+        "Command verified via device state feedback"
+    } else if delivery.and_then(|v| v.as_str()) == Some("device_acknowledged") {
+        "Command acknowledged by device (physical effect unverified — do not retry unless asked)"
+    } else if dispatched {
+        "Command dispatched to device transport (adapter accepted, device has NOT confirmed physical execution — report as dispatched, do not claim device confirmed, and do not retry or send clear unless the user asks)"
     } else {
         "Command sent"
     };
@@ -2337,7 +2344,14 @@ pub async fn write_metric_with_options(
     let data = client
         .post(&format!("/devices/{}/metrics", id), &body)
         .await?;
-    Ok(CliResponse::success(data, "Metric written"))
+    Ok(CliResponse::success(
+        data,
+        format!(
+            "Wrote metric '{metric}' to NeoMind's server-side store for device '{id}' \
+             (virtual/simulated/direct metric write — NOT transmitted downstream to physical hardware; \
+             use 'neomind device control {id} <command>' to send a downlink command)"
+        ),
+    ))
 }
 
 /// Normalize plausible 10-digit Unix seconds (`1e9..1e10`) to milliseconds.
@@ -2576,10 +2590,10 @@ pub async fn write_metrics_batch(
         return Ok(CliResponse::success(
             resp_data,
             format!(
-                "Wrote {} point(s) ({} metric value(s)) to device '{}' ({})",
-                point_count,
-                total_values,
-                id,
+                "Wrote {point_count} point(s) ({total_values} metric value(s)) \
+                 to NeoMind's server-side store for device '{id}' ({}) \
+                 (virtual/simulated/direct metric write — NOT transmitted downstream to physical hardware; \
+                 use 'neomind device control {id} <command>' to send a downlink command)",
                 metrics_joined.join(", ")
             ),
         ));
@@ -2625,9 +2639,9 @@ pub async fn write_metrics_batch(
     Ok(CliResponse::success(
         resp_data,
         format!(
-            "Wrote {} metric(s) to device '{}' ({})",
-            count,
-            id,
+            "Wrote {count} metric(s) to NeoMind's server-side store for device '{id}' ({}) \
+             (virtual/simulated/direct metric write — NOT transmitted downstream to physical hardware; \
+             use 'neomind device control {id} <command>' to send a downlink command)",
             metric_names.join(", ")
         ),
     ))
@@ -4305,6 +4319,135 @@ mod tests {
         assert!(
             !param_err.contains("write-metric"),
             "param validation error on known command must NOT attach irrelevant write-metric hint: {param_err}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn write_metric_and_batch_messages_clarify_inbound_db_only_and_control_hint() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let body = json!({
+                    "success": true,
+                    "data": { "device_id": "ek-1", "written": true }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
+        let single_resp = write_metric(&client, "ek-1", "temp", json!(23.5), None)
+            .await
+            .expect("single write_metric succeeds");
+        let single_msg = single_resp.message.as_deref().unwrap_or("");
+        assert!(
+            single_msg.contains("server-side store"),
+            "unexpected single write_metric message: {single_msg}"
+        );
+        assert!(
+            single_msg.contains("NOT transmitted downstream to physical hardware"),
+            "unexpected single write_metric message: {single_msg}"
+        );
+        assert!(
+            single_msg.contains("neomind device control ek-1 <command>"),
+            "missing control hint in single write_metric: {single_msg}"
+        );
+
+        let batch_resp = write_metrics_batch(
+            &client,
+            "ek-1",
+            json!({"treatment_plan": "ok"}),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("batch write_metrics_batch succeeds");
+        let batch_msg = batch_resp.message.as_deref().unwrap_or("");
+        assert!(
+            batch_msg.contains("server-side store"),
+            "unexpected batch message: {batch_msg}"
+        );
+        assert!(
+            batch_msg.contains("NOT transmitted downstream to physical hardware"),
+            "unexpected batch message: {batch_msg}"
+        );
+        assert!(
+            batch_msg.contains("neomind device control ek-1 <command>"),
+            "missing control hint in batch message: {batch_msg}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn control_device_receipt_distinguishes_adapter_accepted_from_device_acknowledged() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let payloads = [
+                json!({
+                    "success": true,
+                    "data": { "sent": true, "delivery": { "adapter_accepted": { "adapters": 1 } } }
+                }),
+                json!({
+                    "success": true,
+                    "data": { "sent": true, "delivery": "device_acknowledged" }
+                }),
+            ];
+            for payload in payloads {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let body = payload.to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
+        let adapter_resp = control_device(&client, "ek-1", "render_text", json!({"text": "hi"}))
+            .await
+            .expect("adapter_accepted control succeeds");
+        let adapter_msg = adapter_resp.message.as_deref().unwrap_or("");
+        assert!(
+            adapter_msg.contains("device has NOT confirmed"),
+            "expected unconfirmed warning: {adapter_msg}"
+        );
+        assert!(
+            adapter_msg.contains("do not claim device confirmed"),
+            "expected no-claim guidance: {adapter_msg}"
+        );
+
+        let ack_resp = control_device(&client, "ek-1", "render_text", json!({"text": "hi"}))
+            .await
+            .expect("device_acknowledged control succeeds");
+        let ack_msg = ack_resp.message.as_deref().unwrap_or("");
+        assert!(
+            ack_msg.contains("acknowledged by device"),
+            "expected acknowledged receipt: {ack_msg}"
+        );
+        assert!(
+            !ack_msg.contains("device has NOT confirmed"),
+            "device_acknowledged must not report unconfirmed: {ack_msg}"
         );
         server.await.unwrap();
     }
