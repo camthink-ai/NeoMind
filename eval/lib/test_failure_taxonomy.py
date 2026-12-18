@@ -216,6 +216,11 @@ def test_tier_of_includes_new_multi_step_prefixes():
     assert hs.tier_of("ctx-multi-skill-chain") == "multi"
     assert hs.tier_of("e2e-coldchain-alert-to-dashboard") == "multi"
     assert hs.tier_of("telemetry-cross-device-outlier") == "multi"
+    assert hs.tier_of("agriculture-irrigation-solution-deploy") == "multi"
+    assert hs.tier_of("building-bms-solution-deploy") == "multi"
+    assert hs.tier_of("industrial-pdm-solution-deploy") == "multi"
+    assert hs.tier_of("haccp-compliance-deploy") == "multi"
+    assert hs.tier_of("device-list") == "simple"
 
 
 def _run_all():

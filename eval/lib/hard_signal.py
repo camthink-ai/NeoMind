@@ -1336,6 +1336,7 @@ MULTI_STEP_PREFIXES = (
     "net-wifi-lorawan", "proto-device-onboarding", "sol-smart-building", "gen-strict-format",
     "cp-",
 )
+MULTI_STEP_SUFFIXES = ("-solution-deploy",)
 
 # Fixed display order for failure_mode (most runtime-severe → most specific).
 FAILURE_MODES = (
@@ -1347,7 +1348,10 @@ FAILURE_MODES = (
 
 def tier_of(case_id: str) -> str:
     """"multi" | "simple" — the planning tier of a gate case id."""
-    return "multi" if (case_id or "").lower().startswith(MULTI_STEP_PREFIXES) else "simple"
+    low = (case_id or "").lower()
+    if low.startswith(MULTI_STEP_PREFIXES) or low.endswith(MULTI_STEP_SUFFIXES):
+        return "multi"
+    return "simple"
 
 
 def classify_failure(case: dict, record: dict, hard: dict | None = None) -> str | None:

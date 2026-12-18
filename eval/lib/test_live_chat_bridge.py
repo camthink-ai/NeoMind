@@ -266,6 +266,134 @@ class LiveChatBridgeTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_bridge_hardening_image_files_cmdline_and_sink_validation(self):
+        import http.client
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "bridge"
+            work_dir = Path(tmp) / "work"
+            state_dir.mkdir()
+            work_dir.mkdir()
+            (state_dir / "sessions").mkdir()
+            log_path = state_dir / "server.log"
+            log_path.write_text("", encoding="utf-8")
+            (state_dir / "state.json").write_text(
+                json.dumps(
+                    {
+                        "port": 19999,
+                        "api_base": "http://127.0.0.1:19999/api",
+                        "api_key": "nm_dummy",
+                        "work_dir": str(work_dir),
+                        "log_path": str(log_path),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (state_dir / "sessions" / "sess-img.json").write_text(
+                json.dumps({"session_id": "sess-img", "turn_records": []}),
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch.object(
+                    live_chat_bridge,
+                    "_resolve_cli_image",
+                    return_value="data:image/jpeg;base64,/9j/4AAQ",
+                ),
+                mock.patch.object(
+                    live_chat_bridge.server_mod,
+                    "_ws_chat",
+                    return_value={
+                        "response": "Done.",
+                        "tool_calls_stream": [],
+                        "thinking_stream": "",
+                        "processing_time_ms": 50,
+                        "error": None,
+                        "generation_complete": True,
+                    },
+                ),
+                mock.patch.object(live_chat_bridge.requests, "post", return_value=_FakeHttpResp({})),
+                mock.patch.object(live_chat_bridge.requests, "get", return_value=_FakeHttpResp({"data": {"messages": []}})),
+            ):
+                rc = live_chat_bridge.main(
+                    [
+                        "say",
+                        "--state-dir",
+                        str(state_dir),
+                        "--session",
+                        "sess-img",
+                        "--message",
+                        "check image",
+                        "--image",
+                        "fixtures/eval-vision-camera/cat.jpg",
+                    ]
+                )
+                self.assertEqual(rc, 0)
+            srec = json.loads((state_dir / "sessions" / "sess-img.json").read_text(encoding="utf-8"))
+            self.assertEqual(srec["turn_records"][0].get("image_files"), ["fixtures/eval-vision-camera/cat.jpg"])
+
+            # `_pid_matches_cmdline` must require ALL needles, not just any one needle.
+            with mock.patch.object(live_chat_bridge, "_is_pid_alive", return_value=True):
+                proc_res = mock.Mock(returncode=0, stdout="/usr/bin/python3 other serve\n")
+                with (
+                    mock.patch.object(live_chat_bridge.Path, "is_file", return_value=False),
+                    mock.patch.object(live_chat_bridge.subprocess, "run", return_value=proc_res),
+                ):
+                    self.assertFalse(live_chat_bridge._pid_matches_cmdline(12345, ("neomind", "serve")))
+
+            # `set-sink-rule` normalizes missing leading slash and rejects negative delay.
+            self.assertEqual(
+                live_chat_bridge.main(
+                    [
+                        "env",
+                        "set-sink-rule",
+                        "--state-dir",
+                        str(state_dir),
+                        "--path",
+                        "webhook/norm",
+                        "--status",
+                        "202",
+                    ]
+                ),
+                0,
+            )
+            rules = json.loads((state_dir / "sink_rules.json").read_text(encoding="utf-8"))
+            self.assertIn("/webhook/norm", rules)
+            with self.assertRaises(ValueError):
+                live_chat_bridge.main(
+                    [
+                        "env",
+                        "set-sink-rule",
+                        "--state-dir",
+                        str(state_dir),
+                        "--path",
+                        "/webhook/neg",
+                        "--status",
+                        "200",
+                        "--delay",
+                        "-1",
+                    ]
+                )
+
+            # `mock_external_sink` rejects invalid Content-Length and chunked Transfer-Encoding.
+            port = server_mod._find_free_port()
+            srv = mock_external_sink.start_sink_server(port, state_dir)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("POST", "/webhook/ops", body=b"", headers={"Content-Length": "not-a-number"})
+                self.assertEqual(conn.getresponse().status, 400)
+                conn.close()
+
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("POST", "/webhook/ops", body=b"", headers={"Transfer-Encoding": "chunked"})
+                self.assertEqual(conn.getresponse().status, 411)
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -167,6 +167,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     )
     log_fh.close()
 
+    sink_proc: subprocess.Popen[bytes] | None = None
     try:
         deadline = time.monotonic() + float(args.startup_timeout)
         last_err: Exception | None = None
@@ -248,14 +249,10 @@ def cmd_start(args: argparse.Namespace) -> int:
                         {
                             "name": ch_name,
                             "channel_type": "webhook",
-                            "config": {"url": f"{sink_base}{ch_path}", "method": "POST"},
+                            "url": f"{sink_base}{ch_path}",
+                            "method": "POST",
                         },
                     )
-                    if not cr.ok:
-                        cr = client.post(
-                            "/channels",
-                            {"name": ch_name, "channel_type": "webhook", "url": f"{sink_base}{ch_path}"},
-                        )
                     if cr.ok:
                         seeded_channels.append(ch_name)
                     else:
@@ -269,9 +266,9 @@ def cmd_start(args: argparse.Namespace) -> int:
             state["seed_info"] = {"seeded": False}
 
         _state_file(state_dir).write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    except Exception:
+    except BaseException:
         # Ensure neither spawned server nor mock_external_sink leaks on startup failure.
-        for sp_obj in (locals().get("sink_proc"), proc):
+        for sp_obj in (sink_proc, proc):
             if sp_obj is not None and sp_obj.poll() is None:
                 try:
                     pgid = os.getpgid(sp_obj.pid)
@@ -419,7 +416,7 @@ def cmd_say(args: argparse.Namespace) -> int:
         "cancelled": bool(resp.get("cancelled")),
     }
     if args.image:
-        tr["images_attached"] = list(args.image)
+        tr["image_files"] = list(args.image)
     if args.cancel_after is not None:
         tr["cancel_after_secs"] = args.cancel_after
         tr["cancel_ack_received"] = bool(resp.get("cancel_ack_received"))
@@ -558,9 +555,17 @@ def cmd_harvest(args: argparse.Namespace) -> int:
 def _pid_matches_cmdline(pid: int, needles: tuple[str, ...]) -> bool:
     if pid <= 0 or not _is_pid_alive(pid):
         return False
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    if proc_cmdline.is_file():
+        try:
+            raw = proc_cmdline.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="replace").strip().lower()
+            if raw:
+                return all(n.lower() in raw for n in needles)
+        except Exception:
+            pass
     try:
         out = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="],
+            ["ps", "-ww", "-p", str(pid), "-o", "args="],
             capture_output=True,
             text=True,
             timeout=2.0,
@@ -568,7 +573,7 @@ def _pid_matches_cmdline(pid: int, needles: tuple[str, ...]) -> bool:
         if out.returncode != 0:
             return False
         cmdline = out.stdout.strip().lower()
-        return any(n.lower() in cmdline for n in needles)
+        return all(n.lower() in cmdline for n in needles)
     except FileNotFoundError:
         return True
     except Exception:
@@ -718,7 +723,17 @@ def cmd_env_sink_log(args: argparse.Namespace) -> int:
     return 0
 
 
+def _atomic_write_json(path: Path, obj: Any) -> None:
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def cmd_env_set_sink_rule(args: argparse.Namespace) -> int:
+    delay = float(args.delay)
+    if delay < 0:
+        raise ValueError("delay must be >= 0")
+    rule_path = "/" + args.path.lstrip("/")
     state_dir = Path(args.state_dir).resolve()
     mock_external_sink.ensure_state_files(state_dir)
     rules_path = state_dir / "sink_rules.json"
@@ -728,13 +743,13 @@ def cmd_env_set_sink_rule(args: argparse.Namespace) -> int:
     rule: dict[str, Any] = {
         "status": int(args.status),
         "html": bool(args.html),
-        "delay": float(args.delay),
+        "delay": delay,
     }
     if args.body is not None:
         rule["body"] = args.body
-    rules[args.path] = rule
-    rules_path.write_text(json.dumps(rules, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"SINK_RULE_SET path={args.path} status={args.status} html={args.html} delay={args.delay}")
+    rules[rule_path] = rule
+    _atomic_write_json(rules_path, rules)
+    print(f"SINK_RULE_SET path={rule_path} status={args.status} html={args.html} delay={delay}")
     return 0
 
 
@@ -746,7 +761,7 @@ def cmd_env_set_external_source(args: argparse.Namespace) -> int:
     if not isinstance(sources, dict):
         sources = {}
     sources[args.name] = json.loads(args.json_payload)
-    src_path.write_text(json.dumps(sources, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_json(src_path, sources)
     print(f"EXTERNAL_SOURCE_SET name={args.name}")
     return 0
 

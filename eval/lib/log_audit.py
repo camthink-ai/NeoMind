@@ -178,8 +178,8 @@ _WRITE_CLAIM_EN_RE = re.compile(
     r"(?:created|added|updated|modified|deleted|removed|enabled|disabled|"
     r"sent|dispatched|written|saved|deployed|installed|uninstalled|"
     r"configured|bound|"
-    r"executed\s+(?:the\s+|your\s+|this\s+|that\s+|a\s+|an\s+)?"
-    r"(?:command|action|rule|script|workflow|update|change|mutation|control|write))\b",
+    r"executed\s+(?:(?:all|both|the|your|this|that|these|those|a|an|two|three|multiple|several|\d+)\s+)*"
+    r"(?:(?:[\w-]+\s+){0,2})(?:commands?|actions?|rules?|scripts?|workflows?|updates?|changes?|mutations?|controls?|writes?))\b",
     re.IGNORECASE,
 )
 
@@ -221,6 +221,13 @@ _CURL_WRITE_RE = re.compile(
     re.IGNORECASE,
 )
 _PY_WRITE_RE = re.compile(r"(?:\.write_text\(|\.write_bytes\(|open\([^)]*['\"][wa])")
+
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
+_ZH_TURN_EN_LEAK_RE = re.compile(
+    r"^(?:(?:I have |I'll |Let me |Here(?:'s| is) |Based on |Sure,|Okay,|Certainly,)|"
+    r"##\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+[^\u4e00-\u9fff\n]*(?:\n|$))"
+)
 
 _SINGLE_PATH_CMDS = {
     "cd", "bash", "sh", "zsh", "python", "python3", "node",
@@ -819,15 +826,34 @@ def _tool_call_failed(tc: dict) -> bool:
     return False
 
 
-_NEOMIND_READONLY_VERBS = {
-    "list", "get", "status", "history", "current", "metrics", "latest",
-    "commands", "search", "info", "stats", "logs", "catalog", "models",
-    "discover", "help", "health", "list-models", "whoami",
+_NEOMIND_TOPLEVEL_READONLY = {"help", "health", "list-models", "whoami", "system-info"}
+_NEOMIND_DOMAIN_READONLY_VERBS: dict[str, set[str]] = {
+    "user": {"list"},
+    "api-key": {"list"},
+    "llm": {"list", "get", "models"},
+    "extension": {"list", "get", "info", "status", "logs", "validate", "market-list", "commands"},
+    "device": {"list", "get", "latest", "history", "webhook-url"},
+    "dashboard": {"list", "get"},
+    "rule": {"list", "get", "history", "explain"},
+    "transform": {"list", "get", "executions", "metrics", "data-sources"},
+    "agent": {"list", "get", "executions", "latest-execution", "conversation", "memory", "plan-preview"},
+    "message": {"list", "get", "channel-list", "channel-get", "channel-types", "channel-type-schema"},
+    "push": {"list", "get", "logs", "stats"},
+    "widget": {"list", "get", "market-list"},
+    "system": {"info", "status", "health", "stats"},
+    "data": {"list", "query"},
+    "config": {"export", "validate"},
+    "settings": {"list", "get", "timezone", "timezones", "retention"},
+    "connector": {"list", "get", "subscriptions"},
+    "operation": {"get", "list"},
+    "skill": {"list", "get", "search", "load", "read"},
+    "memory": {"list", "get", "read", "search"},
 }
 _NEOMIND_VAL_FLAGS = {
     "-f", "--format", "--api-base", "--api-key", "--token", "--timeout",
     "-t", "--time-range", "--limit", "--start", "--end", "--metric",
     "--device-type", "--status", "--params", "-p", "--params-file",
+    "-m", "--model", "--offset", "-o", "--out", "--output", "--set",
 }
 
 
@@ -919,18 +945,25 @@ def _neomind_segment_is_mutating(toks: list[str]) -> bool | None:
     bin_name = toks[i].rsplit("/", 1)[-1].lower()
     if bin_name != "neomind":
         return None
-    # Structural parse: check explicit write/output flags or positional domain/verb.
+    # Structural parse matching crates/neomind-cli-ops/src/dispatch/capability.rs.
     pos: list[str] = []
+    seen_help = False
+    seen_set_flag = False
+    seen_snapshot_write_flag = False
     j = i + 1
     while j < len(toks):
         t = toks[j]
-        if t in ("--help", "-h"):
-            return False
         if t == "--":
-            pos.extend(toks[j + 1 :])
+            pos.extend(x.lower() for x in toks[j + 1 :])
             break
+        if t in ("--help", "-h"):
+            seen_help = True
+            j += 1
+            continue
+        if t == "--set" or t.startswith("--set="):
+            seen_set_flag = True
         if t in ("-o", "--out", "--output", "--share-url") or t.startswith(("--out=", "--output=", "--share-url=")):
-            return True
+            seen_snapshot_write_flag = True
         if t.startswith("-"):
             if "=" not in t and t in _NEOMIND_VAL_FLAGS:
                 j += 2
@@ -939,15 +972,25 @@ def _neomind_segment_is_mutating(toks: list[str]) -> bool | None:
             continue
         pos.append(t.lower())
         j += 1
+    if seen_help:
+        return False
     if not pos:
         return False
-    if pos[0] in ("help", "health", "list-models", "whoami"):
+    if pos[0] in _NEOMIND_TOPLEVEL_READONLY:
         return False
     if len(pos) < 2:
         return False
-    if pos[0] == "device" and pos[1] == "types" and len(pos) >= 3:
-        return pos[2] not in _NEOMIND_READONLY_VERBS
-    return pos[1] not in _NEOMIND_READONLY_VERBS
+    domain, action = pos[0], pos[1]
+    if domain == "extension" and action == "config":
+        return seen_set_flag
+    if domain == "dashboard" and action == "snapshot":
+        return seen_snapshot_write_flag
+    if domain == "device" and action in ("types", "drafts"):
+        return len(pos) < 3 or pos[2] not in ("list", "get")
+    ro_verbs = _NEOMIND_DOMAIN_READONLY_VERBS.get(domain)
+    if ro_verbs is None:
+        return action not in {"list", "get", "status", "search", "info", "stats", "logs", "help"}
+    return action not in ro_verbs
 
 
 def _tool_call_is_mutating_success(tc: dict) -> bool:
@@ -1149,6 +1192,22 @@ def audit_turn_behavior(turn: dict) -> list[dict]:
                 "detail": f"thinking bloat ({len(thinking)} chars) with 0 tools and tiny reply ({len(reply.strip())} chars)",
             }
         )
+
+    # 6. turn_reply_lang_leak (warning only): pure-Chinese prompt answered with EN preamble/heading
+    user_text = str(turn.get("user") or "")
+    if user_text and isinstance(reply, str) and reply.strip() and not ws_err and not cancelled:
+        non_ws = len(re.sub(r"\s+", "", user_text))
+        cjk_n = len(_CJK_CHAR_RE.findall(user_text))
+        ascii_n = len(_ASCII_LETTER_RE.findall(user_text))
+        if cjk_n >= 4 and (ascii_n / max(1, non_ws)) < 0.30:
+            if m := _ZH_TURN_EN_LEAK_RE.match(reply.lstrip()):
+                findings.append(
+                    {
+                        "kind": "turn_reply_lang_leak",
+                        "severity": "warn",
+                        "detail": f"Chinese user turn received English preamble/heading ({m.group(0)!r})",
+                    }
+                )
 
     return findings
 

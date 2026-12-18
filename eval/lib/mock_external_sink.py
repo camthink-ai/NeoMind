@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -48,14 +49,20 @@ DEFAULT_RULES: dict[str, dict[str, Any]] = {
 }
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def ensure_state_files(state_dir: Path) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     rules_p = state_dir / "sink_rules.json"
     if not rules_p.is_file():
-        rules_p.write_text(json.dumps(DEFAULT_RULES, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(rules_p, json.dumps(DEFAULT_RULES, ensure_ascii=False, indent=2) + "\n")
     src_p = state_dir / "external_sources.json"
     if not src_p.is_file():
-        src_p.write_text(json.dumps(DEFAULT_SOURCES, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(src_p, json.dumps(DEFAULT_SOURCES, ensure_ascii=False, indent=2) + "\n")
 
 
 def _load_json_dict(path: Path, fallback: dict[str, Any]) -> dict[str, Any]:
@@ -144,7 +151,21 @@ def make_handler(sink_state: SinkServerState):
 
         def _handle_write(self, method: str) -> None:
             path = urlparse(self.path).path
-            length = int(self.headers.get("Content-Length") or "0")
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                self._send_bytes(411, "application/json", b'{"error": "chunked transfer encoding not supported"}\n')
+                return
+            raw_cl = (self.headers.get("Content-Length") or "0").strip()
+            try:
+                length = int(raw_cl)
+            except ValueError:
+                self._send_bytes(400, "application/json", b'{"error": "invalid Content-Length"}\n')
+                return
+            if length < 0:
+                self._send_bytes(400, "application/json", b'{"error": "negative Content-Length"}\n')
+                return
+            if length > 4 * 1024 * 1024:
+                self._send_bytes(413, "application/json", b'{"error": "payload too large"}\n')
+                return
             raw_body = self.rfile.read(length) if length > 0 else b""
             body_text = raw_body.decode("utf-8", errors="replace")
             try:
@@ -155,7 +176,7 @@ def make_handler(sink_state: SinkServerState):
             rules = sink_state.get_rules()
             rule = rules.get(path) if isinstance(rules.get(path), dict) else None
 
-            delay = float((rule or {}).get("delay") or 0.0)
+            delay = max(0.0, float((rule or {}).get("delay") or 0.0))
             if delay > 0:
                 time.sleep(delay)
 

@@ -523,6 +523,108 @@ class LogAuditTests(unittest.TestCase):
         f_which = log_audit.audit_reply_text("I'll check which sensor is offline.")
         self.assertIn("reply_dangling_promise", {f["kind"] for f in f_which})
 
+    def test_cli_capability_table_and_plural_executed_write_claims(self):
+        # Plural & modifier-bearing executed write claims are flagged as unverified writes.
+        f_plural = log_audit.audit_turn_behavior(
+            {
+                "assistant_message": "I have executed the device control commands.",
+                "tool_calls": [
+                    {
+                        "name": "shell",
+                        "arguments": {"command": "neomind device list"},
+                        "result": '{"exit_code": 0}',
+                        "success": True,
+                    }
+                ],
+            }
+        )
+        self.assertIn("turn_unverified_write_claim", {f["kind"] for f in f_plural})
+
+        # Read-only vs mutating CLI parity against capability.rs:
+        readonly_cmds = [
+            "neomind extension config ext1",
+            "neomind dashboard snapshot d1",
+            "neomind device drafts list",
+            "neomind system stats",
+            "neomind rule explain r1",
+            "neomind extension get ext1 -- -o /tmp/ok",
+            "neomind llm models -m test",
+            "neomind --output /tmp/out.json device list",
+            "neomind -o /tmp/s.png device list",
+            "neomind --set k=v device list",
+            "neomind device -- LIST",
+            "neomind extension info ext1",
+            "neomind system status",
+            "neomind settings get",
+        ]
+        for cmd in readonly_cmds:
+            f_ro = log_audit.audit_turn_behavior(
+                {
+                    "assistant_message": "I have updated the configuration.",
+                    "tool_calls": [
+                        {
+                            "name": "shell",
+                            "arguments": {"command": cmd},
+                            "result": '{"exit_code": 0}',
+                            "success": True,
+                        }
+                    ],
+                }
+            )
+            self.assertIn(
+                "turn_unverified_write_claim",
+                {f["kind"] for f in f_ro},
+                f"expected read-only CLI `{cmd}` not to satisfy write claim",
+            )
+
+        mutating_cmds = [
+            "neomind extension config ext1 --set key=val",
+            "neomind dashboard snapshot d1 -o /tmp/s.png",
+            "neomind dashboard snapshot d1 --share-url",
+            "neomind device drafts delete dr1",
+        ]
+        for cmd in mutating_cmds:
+            f_mut = log_audit.audit_turn_behavior(
+                {
+                    "assistant_message": "I have updated the configuration.",
+                    "tool_calls": [
+                        {
+                            "name": "shell",
+                            "arguments": {"command": cmd},
+                            "result": '{"exit_code": 0}',
+                            "success": True,
+                        }
+                    ],
+                }
+            )
+            self.assertNotIn(
+                "turn_unverified_write_claim",
+                {f["kind"] for f in f_mut},
+                f"expected mutating CLI `{cmd}` to count as write execution",
+            )
+
+    def test_reply_lang_leak_oracle(self):
+        # Pure Chinese user turn + English preamble or Title-Case English heading -> warn
+        for bad_reply in (
+            "I have all the data needed. Here's the summary:\n## 1. 结论",
+            "## Device Management Results\n- 设备总数：40",
+        ):
+            findings = log_audit.audit_turn_behavior({
+                "user": "厂区现在总共有多少台设备、几台在线？",
+                "assistant_message": bad_reply,
+                "tool_calls": [],
+            })
+            self.assertEqual([f["kind"] for f in findings], ["turn_reply_lang_leak"])
+            self.assertEqual(findings[0]["severity"], "warn")
+
+        # Negative guards: EN prompt OR clean ZH reply mentioning device IDs -> clean
+        for ok_turn in (
+            {"user": "Check coldroom status now", "assistant_message": "I have checked all devices.", "tool_calls": []},
+            {"user": "看下 coldroom-01 状态", "assistant_message": "## coldroom-01 状态\n- 在线，temp_cal=2.3°C", "tool_calls": []},
+            {"user": "看下 Factory Ops Board", "assistant_message": "## Factory Ops Board 当前组件\n- 共 2 个组件", "tool_calls": []},
+        ):
+            self.assertEqual(log_audit.audit_turn_behavior(ok_turn), [], ok_turn)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -879,19 +879,38 @@ async def _ws_chat_async(
                     await ws.send(json.dumps({"message": "__CANCEL__", "sessionId": session_id}))
                     cancel_sent = True
                     deadline = min(deadline, time.monotonic() + 8.0)
+
+            # Deadline-exit observability & timeout cancel hygiene:
+            # send __CANCEL__ before closing the WS so the timed-out turn releases
+            # its session lock cleanly instead of wedging the next turn.
+            if error_msg is None and not got_end and not cancel_sent and time.monotonic() >= deadline:
+                error_msg = (
+                    f"chat deadline exceeded ({timeout:.0f}s) — the agent turn did not "
+                    f"complete within the outer bound (its own max_stream_duration is 1200s)"
+                )
+            if not got_end and not cancel_sent and error_msg is not None and (
+                error_msg.startswith("WS recv gap timeout")
+                or error_msg.startswith("chat deadline exceeded")
+            ):
+                try:
+                    await ws.send(json.dumps({"message": "__CANCEL__", "sessionId": session_id}))
+                    drain_end = time.monotonic() + 3.0
+                    while time.monotonic() < drain_end:
+                        rem = max(0.05, drain_end - time.monotonic())
+                        raw_tail = await asyncio.wait_for(ws.recv(), timeout=rem)
+                        try:
+                            tail_evt = json.loads(
+                                raw_tail if isinstance(raw_tail, str)
+                                else raw_tail.decode("utf-8", errors="replace")
+                            )
+                        except Exception:
+                            continue
+                        if tail_evt.get("type") in ("cancelled", "end", "Error"):
+                            break
+                except Exception:
+                    pass
     except Exception as e:
         error_msg = f"WS chat failed: {e}"
-
-    # Deadline-exit observability: the drain loop can exit because the outer
-    # deadline passed (while-condition false) WITHOUT any error path setting
-    # error_msg — that left a None/empty error that surfaced upstream as
-    # "turn failed (): " with no diagnosis (2026-08-14: 3 extension cases).
-    # Distinguish it explicitly so the failure is diagnosable.
-    if error_msg is None and not got_end and not cancel_sent and time.monotonic() >= deadline:
-        error_msg = (
-            f"chat deadline exceeded ({timeout:.0f}s) — the agent turn did not "
-            f"complete within the outer bound (its own max_stream_duration is 1200s)"
-        )
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
 

@@ -143,6 +143,9 @@ def _build_turn_record(user_msg: str, resp: dict, pt_ms: int) -> dict:
             "transport": "websocket",
             "ws_error": resp.get("error"),
             "generation_complete": resp.get("generation_complete"),
+            "cancelled": bool(resp.get("cancelled")),
+            "cancel_ack_received": resp.get("cancel_ack_received"),
+            "cancel_auto_wake_suppressed": resp.get("cancel_auto_wake_suppressed"),
             "transient_stall_retry_count": resp.get("transient_stall_retry_count", 0),
             # Measured context meter (ContextUsage WS events; last = final ask).
             "context_usage": resp.get("context_usage") or [],
@@ -223,6 +226,9 @@ def _build_turn_record(user_msg: str, resp: dict, pt_ms: int) -> dict:
         "transport": "websocket" if resp.get("tool_calls_stream") is not None else "http",
         "ws_error": resp.get("error") if resp.get("tool_calls_stream") is not None else None,
         "generation_complete": resp.get("generation_complete"),
+        "cancelled": bool(resp.get("cancelled")),
+        "cancel_ack_received": resp.get("cancel_ack_received"),
+        "cancel_auto_wake_suppressed": resp.get("cancel_auto_wake_suppressed"),
         "transient_stall_retry_count": resp.get("transient_stall_retry_count", 0),
     }
 

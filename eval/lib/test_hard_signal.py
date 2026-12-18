@@ -464,6 +464,11 @@ def test_per_turn_expect_enforced_against_regression():
     assert h_good["turn_checks_ok"] is True, h_good
     assert hs.pass_for_case(h_good) is True
     assert hs.tier_of("cp-c01-01-test") == "multi"
+    assert hs.tier_of("agriculture-irrigation-solution-deploy") == "multi"
+    assert hs.tier_of("building-bms-solution-deploy") == "multi"
+    assert hs.tier_of("industrial-pdm-solution-deploy") == "multi"
+    assert hs.tier_of("haccp-compliance-deploy") == "multi"
+    assert hs.tier_of("device-list") == "simple"
 
     h_bad = hs.compute(case, bad_rec)
     assert h_bad["turn_checks_ok"] is False, h_bad

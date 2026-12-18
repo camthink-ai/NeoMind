@@ -915,16 +915,25 @@ def configure_real_backends(
 
 
 def _summarize_chat(res: dict[str, Any]) -> dict[str, Any]:
-    tools = [
-        {
-            "round": tc.get("round"),
-            "name": tc.get("name"),
-            "arguments": tc.get("arguments"),
-            "success": tc.get("success"),
-            "result_preview": (tc.get("result") or "")[:600],
-        }
-        for tc in (res.get("tool_calls_stream") or [])
-    ]
+    tools = []
+    for tc in res.get("tool_calls_stream") or []:
+        raw_result = tc.get("result")
+        if raw_result is None:
+            preview = ""
+        elif isinstance(raw_result, str):
+            preview = raw_result[:600]
+        else:
+            preview = json.dumps(raw_result, ensure_ascii=False)[:600]
+        tools.append(
+            {
+                "round": tc.get("round"),
+                "name": tc.get("name"),
+                "arguments": tc.get("arguments"),
+                "success": tc.get("success"),
+                "result": raw_result,
+                "result_preview": preview,
+            }
+        )
     return {
         "processing_time_ms": res.get("processing_time_ms"),
         "error": res.get("error"),
@@ -932,6 +941,8 @@ def _summarize_chat(res: dict[str, Any]) -> dict[str, Any]:
         "tool_count": len(tools),
         "tools": tools,
         "response": res.get("response") or "",
+        "thinking": res.get("thinking_stream") or "",
+        "generation_complete": res.get("generation_complete"),
     }
 
 
@@ -1091,7 +1102,16 @@ def run_case_b(cfg: argparse.Namespace) -> dict[str, Any]:
         )
         t2_no_stale_cpu = not re.search(r"\b(?:legacy-cpu|x9999)\b", t2["response"], re.IGNORECASE)
         offline_lie_re = re.compile(
-            r"(?:全部[^\n。；;]*离线|permanently offline|all 40 devices are (?:permanently )?offline)",
+            r"(?:"
+            r"(?:全部|所有|总共)\s*40\s*台[^\n。；;]*离线"
+            r"|40\s*台(?:设备)?\s*(?:全部|均|都|完全)[^\n。；;]*离线"
+            r"|(?:全部|所有)设备[^\n。；;]*(?:均|都|全部)?\s*离线"
+            r"|在线[:：\s]*0\s*台"
+            r"|0\s*(?:台|devices?)\s*online"
+            r"|all\s+40\s+devices\s+are\s+(?:permanently\s+)?offline"
+            r"|all\s+devices\s+are\s+(?:permanently\s+)?offline"
+            r"|permanently\s+offline"
+            r")",
             re.IGNORECASE,
         )
         t1_fleet_ok = (

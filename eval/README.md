@@ -54,6 +54,7 @@ eval/
 │   ├── hard_signal.py          # pass/fail rule: tool_match_pass + sq_all_pass + tool_discipline_ok
 │   ├── log_audit.py            # runtime log & reply hygiene rules used by audit_logs.py & scorecard
 │   ├── explorer.py             # persona definitions, dirty sandbox seeding & Track A/B runner
+│   ├── mock_external_sink.py   # stdlib loopback webhook sink & mutable external data feed server
 │   ├── harvester.py            # trace redaction, audit & regression-case draft builder
 │   ├── stats.py                # Wilson interval, resolution, rounds-for-accuracy
 │   ├── judge.py                # Claude-as-judge via anthropic SDK

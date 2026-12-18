@@ -5,8 +5,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).parent))
+import requests
 
+EVAL_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(EVAL_DIR))
+sys.path.insert(0, str(EVAL_DIR / "lib"))
+
+import explore_chat  # noqa: E402
 import explorer  # noqa: E402
 import validate  # noqa: E402
 
@@ -294,6 +299,162 @@ class ExplorerTests(unittest.TestCase):
             md = Path(summary["bug_report_path"]).read_text(encoding="utf-8")
             self.assertIn("BUG / FLAGGED", md)
             self.assertIn("PASS", md)
+            self.assertIn("Root-Cause Failure Clusters", md)
+            self.assertGreaterEqual(len(summary["clusters"]), 1)
+
+    def test_generate_scenario_matrix_and_dynamic_sandbox_context(self):
+        matrix = explorer.generate_scenario_matrix(count=60, lang="both", seed=42)
+        self.assertEqual(len(matrix), 60)
+        ids = {s["id"] for s in matrix}
+        self.assertEqual(len(ids), 60)
+        self.assertEqual(sum(1 for s in matrix if s["lang"] == "zh"), 30)
+        self.assertEqual(sum(1 for s in matrix if s["lang"] == "en"), 30)
+        self.assertTrue(any(s.get("interrupt_on_turn") == 0 for s in matrix))
+        self.assertTrue(any(s.get("mid_turn_events") for s in matrix))
+
+        eval_root = Path(__file__).resolve().parent.parent
+        for s in matrix:
+            for _tidx, rels in (s.get("turn_attachments") or {}).items():
+                for rel in rels:
+                    self.assertTrue((eval_root / rel).is_file(), f"missing asset {rel}")
+
+        # Exercise DynamicSandboxContext real loopback sink + mid-turn events
+        posts: list[tuple[str, dict]] = []
+
+        class _StubSrv(_FakeServer):
+            def post(self, path: str, body: dict):
+                posts.append((path, body))
+                return _FakeResp({"ok": True})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "work"
+            state_dir = Path(tmp) / "sink_state"
+            work_dir.mkdir()
+            stub_srv = _StubSrv("clean")
+            ctx = explorer.DynamicSandboxContext(stub_srv, work_dir, state_dir=state_dir, seed_sandbox=False)
+            try:
+                scenario = {
+                    "id": "sc-dyn-test",
+                    "lang": "zh",
+                    "title": "Dynamic Mid-Turn Event Test",
+                    "goal": "Check webhook & workspace mutation",
+                    "opening": "Check {sink_base}/external/erp-policy",
+                    "behavior": "Verify output",
+                    "turn_attachments": {},
+                    "mid_turn_events": {
+                        1: [
+                            {"kind": "push_metric", "device": "coldroom-02", "metric": "temp_cal", "value": 9.8, "via_webhook": True},
+                            {"kind": "write_file", "rel": "ops_policy.yaml", "content": "coldroom_max_temp_c: 3.0\n"},
+                        ]
+                    },
+                }
+
+                # Simulate an outbound webhook delivery during Turn 2
+                orig_chat = stub_srv.chat
+
+                def _chat_and_webhook(sid, msg, **kw):
+                    if "ops_policy.yaml" not in msg and stub_srv._turns_in_session >= 1:
+                        requests.post(f"{ctx.sink_base}/webhook/ops", json={"temp_cal": 9.8}, timeout=2)
+                    return orig_chat(sid, msg, **kw)
+
+                stub_srv.chat = _chat_and_webhook  # type: ignore[method-assign]
+                sim = explorer.SimLLMClient(provider="mock")
+                res = explorer.run_persona_session(stub_srv, scenario, sim, max_turns=3, judge_client=None, sandbox_ctx=ctx)
+                self.assertIn(ctx.sink_base, res["turn_records"][0]["user"])
+                self.assertEqual(len(res["turn_records"][1]["external_events_before"]), 2)
+                self.assertEqual((work_dir / "ops_policy.yaml").read_text(encoding="utf-8"), "coldroom_max_temp_c: 3.0\n")
+                self.assertGreaterEqual(len(res["sink_events"]), 1)
+                self.assertEqual(posts[0][0], "/devices/coldroom-02/webhook")
+            finally:
+                ctx.close()
+
+    def test_parallel_count_plumbing_and_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "scale_out"
+            rc1 = explore_chat.main([
+                "--plumbing-only",
+                "--count", "12",
+                "--workers", "3",
+                "--lang", "both",
+                "--max-turns", "3",
+                "--out-dir", str(out_dir),
+            ])
+            self.assertEqual(rc1, 0)
+            summary1 = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary1["total_sessions"], 12)
+            jsonl_lines_1 = (out_dir / "sessions.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(jsonl_lines_1), 12)
+
+            # Re-run with --resume -> skips all 12 and keeps exact count
+            rc2 = explore_chat.main([
+                "--plumbing-only",
+                "--count", "12",
+                "--workers", "3",
+                "--lang", "both",
+                "--max-turns", "3",
+                "--resume",
+                "--out-dir", str(out_dir),
+            ])
+            self.assertEqual(rc2, 0)
+            jsonl_lines_2 = (out_dir / "sessions.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(jsonl_lines_2), 12)
+
+            # Resuming with a narrower scenario subset ignores stale unrelated keys.
+            sub = explorer.get_personas("vague_novice", "zh")
+            prior, rem = explore_chat._partition_resume(sub, out_dir, True)
+            self.assertEqual(prior, {})
+            self.assertEqual(len(rem), 1)
+
+            # Non-resume run truncates stale sessions.jsonl instead of duplicating lines.
+            rc3 = explore_chat.main([
+                "--plumbing-only",
+                "--personas", "vague_novice",
+                "--lang", "zh",
+                "--max-turns", "2",
+                "--out-dir", str(out_dir),
+            ])
+            self.assertEqual(rc3, 0)
+            jsonl_lines_3 = (out_dir / "sessions.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(jsonl_lines_3), 1)
+
+    def test_sink_rule_normalization_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "work"
+            state_dir = Path(tmp) / "state"
+            work_dir.mkdir()
+            ctx = explorer.DynamicSandboxContext(_FakeServer("clean"), work_dir, state_dir=state_dir, seed_sandbox=False)
+            try:
+                ctx.seed_info = {"setup_files": {"ops_policy.yaml": "coldroom_max_temp_c: 4.0\n"}}
+                (work_dir / "ops_policy.yaml").write_text("coldroom_max_temp_c: 9.0\n", encoding="utf-8")
+                applied = ctx.apply_external_event({"kind": "set_sink_rule", "path": "webhook/ops", "status": 502, "delay": -2.0})
+                self.assertEqual(applied["path"], "/webhook/ops")
+                rules = json.loads((state_dir / "sink_rules.json").read_text(encoding="utf-8"))
+                self.assertEqual(rules["/webhook/ops"]["delay"], 0.0)
+                ctx.reset_sink_rules()
+                ctx.reset_workspace_files()
+                rules_reset = json.loads((state_dir / "sink_rules.json").read_text(encoding="utf-8"))
+                self.assertNotIn("/webhook/ops", rules_reset)
+                self.assertEqual((work_dir / "ops_policy.yaml").read_text(encoding="utf-8"), "coldroom_max_temp_c: 4.0\n")
+            finally:
+                ctx.close()
+
+    def test_partition_resume_retries_error_stubs_and_repairs_newline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            p_ok = {"id": "vague_novice", "lang": "zh"}
+            p_err = {"id": "skeptic_verifier", "lang": "en"}
+            ok_rec = {"persona_id": "vague_novice", "lang": "zh", "stop_reason": "done"}
+            err_rec = {"persona_id": "skeptic_verifier", "lang": "en", "stop_reason": "error: TimeoutError: boom"}
+            # Simulate crash mid-write leaving no trailing newline.
+            (out_dir / "sessions.jsonl").write_text(
+                json.dumps(ok_rec) + "\n" + json.dumps(err_rec),
+                encoding="utf-8",
+            )
+            prior, rem = explore_chat._partition_resume([p_ok, p_err], out_dir, True)
+            self.assertIn(("vague_novice", "zh"), prior)
+            self.assertNotIn(("skeptic_verifier", "en"), prior)
+            self.assertEqual(rem, [p_err])
+            self.assertTrue((out_dir / "sessions.jsonl").read_bytes().endswith(b"\n"))
 
 
 if __name__ == "__main__":
