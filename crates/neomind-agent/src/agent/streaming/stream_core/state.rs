@@ -13,8 +13,8 @@ pub(super) const THINKING_STALL_ABORT_CHARS: usize = 28_000;
 pub(super) const MAX_TOOL_ITERATIONS: usize = 30;
 pub(super) const CHAT_IDENTICAL_ROUNDS_LIMIT: usize = 3;
 pub(super) const REUSABLE_TOOLS: &[&str] = &["image_edit", "vision"];
-pub(super) const FORESHADOW_CONTINUE_MAX: usize = 2;
-pub(super) const FORCED_CONTINUE_MAX: usize = 4;
+pub(super) const FORESHADOW_CONTINUE_MAX: usize = 4;
+pub(super) const FORCED_CONTINUE_MAX: usize = 5;
 
 pub(super) struct ReactTurnState {
     pub(super) llm_interface: Arc<LlmInterface>,

@@ -1848,7 +1848,7 @@ async fn semantic_stop_gate_recovers_two_distinct_stalls_and_requires_tool_on_mi
     use neomind_core::llm::backend::ToolChoice;
 
     // Part 1: Two distinct mid-turn narration stalls separated by real tool calls
-    // must BOTH recover (FORESHADOW_CONTINUE_MAX == 2) with ToolChoice::Required.
+    // must BOTH recover cleanly with ToolChoice::Required.
     let rt = MockLlmRuntime::new(vec![
         MockResponse::tool_call("echo", serde_json::json!({"msg": "step1"})),
         MockResponse::text("I'll run step 2 now."),
@@ -1933,6 +1933,51 @@ async fn semantic_stop_gate_recovers_two_distinct_stalls_and_requires_tool_on_mi
         joined_content(&events2).contains("已重新发送。"),
         "continuation turn must complete after tool execution: {events2:?}"
     );
+}
+
+#[tokio::test]
+async fn semantic_stop_gate_recovers_three_distinct_stalls_when_tools_make_progress() {
+    use neomind_core::llm::backend::ToolChoice;
+
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "step1"})),
+        MockResponse::text("我将继续写入报告文件，先确认目标路径。"),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "step2"})),
+        MockResponse::text("先读取文件确保精确匹配，然后写入更新版本。"),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "step3"})),
+        MockResponse::text("我重新执行 echo 来核实真实状态。"),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "step4"})),
+        MockResponse::text("全部核实完成。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "STUB", "STUB", "DONE"]);
+    let (iface, state, registry) = harness(&rt);
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            registry,
+            "Run four multi-step echo actions.",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    assert!(
+        joined_content(&events).contains("全部核实完成。"),
+        "must recover across 3 distinct productive stalls: {events:?}"
+    );
+    assert_eq!(rt.call_count(), 8);
+    let choices = rt.captured_tool_choices();
+    assert_eq!(choices[2], Some(ToolChoice::Required));
+    assert_eq!(choices[4], Some(ToolChoice::Required));
+    assert_eq!(choices[6], Some(ToolChoice::Required));
 }
 
 #[tokio::test]
