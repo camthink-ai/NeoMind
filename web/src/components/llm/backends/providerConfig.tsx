@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react'
 import { Cloud, Server } from 'lucide-react'
 import type { PluginInstance, UnifiedPluginType } from '@/components/plugins/UniversalPluginConfigDialog'
 import type { BackendTypeDefinition, LlmBackendInstance, PluginConfigSchema } from '@/types'
@@ -14,62 +13,17 @@ interface RawBackendConfigSchema {
   ui_hints?: PluginConfigSchema['ui_hints']
 }
 
-const LLM_PROVIDER_CONFIG: Record<string, { icon: ReactNode; iconBg: string }> = {
-  ollama: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  openai: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  anthropic: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  google: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  xai: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  qwen: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  deepseek: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  glm: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  minimax: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  llamacpp: {
-    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-  cloudai: {
-    icon: <Cloud className="h-4 w-4" strokeWidth={1.75} />,
-    iconBg: NEUTRAL_PROVIDER_ICON_BG,
-  },
-}
+const SERVER_PROVIDER_ICON = <Server className="h-4 w-4" strokeWidth={1.75} />
+const CLOUD_PROVIDER_ICON = <Cloud className="h-4 w-4" strokeWidth={1.75} />
 
 /**
  * Get LLM provider info with internationalized name.
  */
 export function getLlmProviderInfo(providerType: string, t: (key: string) => string) {
-  const config = LLM_PROVIDER_CONFIG[providerType] || LLM_PROVIDER_CONFIG.ollama
   return {
     name: t(`common:llm.providers.${providerType}`),
-    icon: config.icon,
-    iconBg: config.iconBg,
+    icon: providerType === 'cloudai' ? CLOUD_PROVIDER_ICON : SERVER_PROVIDER_ICON,
+    iconBg: NEUTRAL_PROVIDER_ICON_BG,
   }
 }
 

@@ -13,19 +13,10 @@ import { ComponentMeta, ComponentCategory } from './types'
 import type { DashboardComponentDto } from '@/types'
 import type { ComponentSizeConstraints } from '@/types/dashboard'
 import { isTauriEnv, getServerOrigin } from '@/lib/api'
-
-
-/**
- * The registry installs loaded community components + the React runtime on
- * window so that bundled component code (evaluated in-page) can reach them.
- * Modeled once here; every access goes through this view.
- */
-type RegistryWindow = Window & typeof globalThis & Record<string, unknown>
+import { loadComponentViaScriptTag, registryWindow } from './scriptLoader'
 
 /** Structural check for a React component-ish value (forwardRef/memo markers). */
 type MaybeComponent = { $$typeof?: unknown; render?: unknown; propTypes?: unknown }
-
-const registryWindow = () => window as RegistryWindow
 
 // Make React and ReactDOM available globally for extension components
 // Extension bundles are built with React as an external dependency
@@ -299,7 +290,7 @@ export class DynamicComponentRegistry {
    * This is a fallback for extensions that don't define global_name in their manifest
    * @deprecated Extensions should define global_name in their manifest.json
    */
-  private getGlobalNameForType(type: string, extensionId?: string): string | undefined {
+  private getGlobalNameForType(type: string, _extensionId?: string): string | undefined {
     // Map component types to their global variable names (from vite.config.ts name field)
     // NOTE: This is a fallback for legacy extensions. New extensions should define global_name in manifest.json
     const globalNames: Record<string, string> = {
@@ -314,23 +305,7 @@ export class DynamicComponentRegistry {
       return globalNames[type]
     }
 
-    if (extensionId) {
-      // Try to derive from extension ID
-      if (extensionId.includes('weather') || extensionId.includes('forecast')) {
-        console.warn(`[DynamicRegistry] Using derived global_name for ${type}. Please update manifest.json to include global_name field.`)
-        return 'WeatherForecastV2Components'
-      }
-      if (extensionId.includes('image') || extensionId.includes('analyzer')) {
-        console.warn(`[DynamicRegistry] Using derived global_name for ${type}. Please update manifest.json to include global_name field.`)
-        return 'ImageAnalyzerV2Components'
-      }
-      if (extensionId.includes('yolo') || extensionId.includes('video')) {
-        console.warn(`[DynamicRegistry] Using derived global_name for ${type}. Please update manifest.json to include global_name field.`)
-        return 'YoloVideoV2Components'
-      }
-    }
-
-    // Return undefined instead of a generic name to force proper configuration
+    // Return undefined instead of deriving by extensionId substring so extensions must configure manifest.json global_name
     return undefined
   }
 
@@ -338,113 +313,12 @@ export class DynamicComponentRegistry {
    * Load an IIFE bundle via script tag injection
    * Returns the component export from the global variable
    */
-  private async loadViaScriptTag(bundleUrl: string, globalName: string, exportName?: string): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      // Check if the global variable already exists (bundle already loaded)
-      const existingGlobal = registryWindow()[globalName] as
-        | (Record<string, unknown> & { default?: unknown })
-        | ((...args: unknown[]) => unknown)
-        | undefined
-      if (existingGlobal) {
-        // Get the export from the global
-        const exportKey = exportName || 'default'
-        let Component = typeof existingGlobal === 'function' ? undefined : existingGlobal[exportKey]
-
-        // If exportName is specified, look for it as a named export
-        if (!Component && exportName) {
-          // IIFE with exports: 'named' puts named exports directly on global
-          if (typeof existingGlobal === 'function') {
-            Component = existingGlobal
-          } else if (typeof existingGlobal !== 'function' && typeof existingGlobal.default === 'function') {
-            Component = existingGlobal.default as unknown
-          }
-        }
-
-        if (Component) {
-          resolve(Component)
-          return
-        }
-      }
-
-      // Create a script element to load the bundle
-      const script = document.createElement('script')
-      script.src = bundleUrl
-      script.async = true
-
-      // Set up load handler
-      script.onload = () => {
-        // Access the global variable
-        const global = registryWindow()[globalName]
-
-        // Clean up
-        document.head.removeChild(script)
-
-        // Get the component from the global
-        let Component: unknown = null
-
-        if (global) {
-          // First try: named export (IIFE with exports: 'named')
-          const globalRecord = global as Record<string, unknown> | undefined
-          if (exportName && globalRecord?.[exportName]) {
-            Component = globalRecord[exportName]
-          }
-          // Second try: default export
-          else if (typeof globalRecord?.default === 'function') {
-            Component = globalRecord.default
-          }
-          // Third try: global itself is the component
-          else if (typeof global === 'function') {
-            Component = global
-          }
-          // Fourth try: find any function or React component export
-          else if (globalRecord) {
-            for (const key of Object.keys(globalRecord)) {
-              const val = globalRecord[key]
-              if (typeof val === 'function' ||
-                  (typeof val === 'object' && val !== null && Boolean((val as MaybeComponent)?.$$typeof))) {
-                Component = val
-                break
-              }
-            }
-          }
-        }
-
-        if (Component) {
-          // Check if it's a valid React component
-          // - function: regular component
-          // - object with $$typeof: forwardRef, memo, etc.
-          const typeofComponent = typeof Component
-          const hasTypeof = (Component as MaybeComponent | null)?.$$typeof
-          const hasRender = typeof (Component as MaybeComponent | null)?.render === 'function'
-          const isValidComponent = typeofComponent === 'function' ||
-            (typeofComponent === 'object' && Component !== null &&
-             (hasTypeof || hasRender))
-
-          if (isValidComponent) {
-            resolve(Component)
-          } else {
-            console.error(`[DynamicRegistry] Component is not a valid React component: ${globalName}`, Component)
-            reject(new Error(`Component is not a valid React component: ${globalName}`))
-          }
-        } else {
-          console.error(`[DynamicRegistry] No component export found in global ${globalName}`)
-          reject(new Error(`No component export found in global ${globalName}`))
-        }
-      }
-
-      // Set up error handler
-      script.onerror = (error) => {
-        console.error(`[DynamicRegistry] Failed to load script for ${globalName}:`, error)
-        try {
-          document.head.removeChild(script)
-        } catch {
-          // Script already removed
-        }
-        reject(new Error(`Failed to load script: ${error}`))
-      }
-
-      // Inject the script
-      document.head.appendChild(script)
+  private loadViaScriptTag(bundleUrl: string, globalName: string, exportName?: string): Promise<unknown> {
+    return loadComponentViaScriptTag({
+      bundleUrl,
+      globalName,
+      exportName,
+      registryLabel: 'DynamicRegistry',
     })
   }
 

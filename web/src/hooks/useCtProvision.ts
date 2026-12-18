@@ -191,21 +191,51 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
   }, [])
 
   const openWithTransport = useCallback(
-    async (transport: ProvTransport): Promise<boolean> => {
-      await disposeSession()
-      transportRef.current = transport
-      if (transport instanceof BleGattCtTransport) {
-        await transport.start()
+    async (transport: ProvTransport, gen?: number): Promise<boolean> => {
+      const stale = () => gen !== undefined && gen !== opGenRef.current
+      let localClient: CtSessionClient | null = null
+      const cleanupLocal = async (): Promise<void> => {
+        if (localClient) {
+          if (clientRef.current === localClient) clientRef.current = null
+          if (transportRef.current === transport) transportRef.current = null
+          await localClient.dispose().catch(() => {})
+        } else {
+          if (transportRef.current === transport) transportRef.current = null
+          await transport.close().catch(() => {})
+        }
       }
-      const client = new CtSessionClient(transport)
-      await client.open()
-      clientRef.current = client
+      const abortStale = async (): Promise<boolean> => {
+        if (!stale()) return false
+        await cleanupLocal()
+        return true
+      }
+      await disposeSession()
+      if (await abortStale()) return false
+      transportRef.current = transport
+      try {
+        if (transport instanceof BleGattCtTransport) {
+          await transport.start()
+          if (await abortStale()) return false
+        }
+        localClient = new CtSessionClient(transport)
+        await localClient.open()
+        if (await abortStale()) return false
+        clientRef.current = localClient
 
-      const info = await withTimeout(client.fetchDeviceInfo(), 15_000, 'device.info.get')
-      setDeviceInfo(info)
-      const caps = await withTimeout(client.fetchCapabilities(), 15_000, 'capabilities.get')
-      setCapabilities(caps)
-      setConnected(true)
+        const info = await withTimeout(localClient.fetchDeviceInfo(), 15_000, 'device.info.get')
+        if (await abortStale()) return false
+        setDeviceInfo(info)
+        const caps = await withTimeout(localClient.fetchCapabilities(), 15_000, 'capabilities.get')
+        if (await abortStale()) return false
+        setCapabilities(caps)
+        setConnected(true)
+      } catch (err) {
+        if (stale()) {
+          await cleanupLocal()
+          return false
+        }
+        throw err
+      }
 
       // BLE only: advertise this GATT session so route / dialog guards can drop it.
       if (channel === 'ble' && transport instanceof BleGattCtTransport) {
@@ -238,13 +268,23 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
         }
         // Stop any running BLE scan before attempting GATT connect.
         await stopBleScan()
+        if (gen !== opGenRef.current) return false
+        let connectTimedOut = false
         const channelGatt = await withTimeout(
           openCtGattChannel(device.id, () => {
-            setConnected(false)
+            if (gen === opGenRef.current) setConnected(false)
+          }).then(async (ch) => {
+            if (connectTimedOut || gen !== opGenRef.current) {
+              await Promise.resolve(ch.disconnect()).catch(() => {})
+            }
+            return ch
           }),
           30_000,
           'BLE connect',
-        )
+        ).catch((err) => {
+          connectTimedOut = true
+          throw err
+        })
         if (gen !== opGenRef.current) {
           await channelGatt.disconnect()
           return false
@@ -259,7 +299,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
           throw new Error('Device META reports BUSY')
         }
         const transport = new BleGattCtTransport(channelGatt)
-        return await openWithTransport(transport)
+        return await openWithTransport(transport, gen)
       } catch (err: unknown) {
         if (gen !== opGenRef.current) return false
         setError(err instanceof Error ? err.message : String(err))
@@ -281,6 +321,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
     }): Promise<
       { ok: true } | { ok: false; error: string; kind: ReturnType<typeof softapFailureKind> }
     > => {
+      const gen = ++opGenRef.current
       setConnecting(true)
       setError(null)
       setDeviceInfo(null)
@@ -315,7 +356,10 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
           host: host || undefined,
           model: model ?? undefined,
         })
-        const opened = await openWithTransport(transport)
+        const opened = await openWithTransport(transport, gen)
+        if (gen !== opGenRef.current) {
+          return { ok: false, error: 'Cancelled', kind: 'other' }
+        }
         if (!opened) {
           const msg = 'Failed to open SoftAP session'
           setError(msg)
@@ -327,12 +371,15 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
           err instanceof SoftapTransportError || err instanceof Error
             ? err.message
             : String(err)
+        if (gen !== opGenRef.current) {
+          return { ok: false, error: msg, kind: softapFailureKind(err) }
+        }
         setError(msg)
         setConnected(false)
         await disposeSession()
         return { ok: false, error: msg, kind: softapFailureKind(err) }
       } finally {
-        setConnecting(false)
+        if (gen === opGenRef.current) setConnecting(false)
       }
     },
     [apHost, apModelHint, apSsidInput, disposeSession, openWithTransport],
@@ -365,6 +412,7 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
       cellular?: Record<string, unknown>
       webhook?: Record<string, unknown>
     }): Promise<SetConfigResult> => {
+      const gen = opGenRef.current
       const client = clientRef.current
       if (!client) {
         const err = new Error('Not connected')
@@ -413,27 +461,36 @@ export function useCtProvision(channel: CtProvisionChannel): UseCtProvisionRetur
           CONFIG_SET_TIMEOUT_MS + 5_000,
           'config.set',
         )
+        if (gen !== opGenRef.current) {
+          return result
+        }
         setProvisioningStep('closing')
         try {
           await client.closeSession()
         } catch {
           // Device may drop link after close — acceptable
         }
-        setProvisioningStep('done')
-        setConnected(false)
-        // Free GATT so the device is not left BUSY after a successful apply.
-        clearBleRetain()
-        await disposeSession()
+        if (gen === opGenRef.current) {
+          setProvisioningStep('done')
+          setConnected(false)
+          // Free GATT so the device is not left BUSY after a successful apply.
+          clearBleRetain()
+          await disposeSession()
+        }
         return result
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err)
-        setError(msg)
+        if (gen === opGenRef.current) {
+          setError(msg)
+        }
         // Rethrow so the wizard can map ProvSessionError (e.g. wifi_init) to
         // operator copy instead of only reading a possibly-stale ct.error.
         throw err instanceof Error ? err : new Error(msg)
       } finally {
-        setProvisioning(false)
-        setProvisioningStep(null)
+        if (gen === opGenRef.current) {
+          setProvisioning(false)
+          setProvisioningStep(null)
+        }
       }
     },
     [capabilities, clearBleRetain, disposeSession],

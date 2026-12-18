@@ -674,7 +674,7 @@ fn dismiss_lan_notice(app_handle: AppHandle) {
 
 fn validate_external_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
-    let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    let parsed = tauri::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err("Only http and https URLs are allowed".to_string());
     }

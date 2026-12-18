@@ -58,16 +58,10 @@ export class BleGattCtTransport implements ProvTransport {
   ): Promise<ProvResponse> {
     if (this.closed) throw new Error('BleGattCtTransport is closed')
     if (!this.started) await this.start()
+    if (this.closed) throw new Error('BleGattCtTransport is closed')
     if (this.pending.has(request.id)) {
       throw new Error(`request id ${request.id} already in flight`)
     }
-
-    const timeoutMs = opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
-    const responsePromise = new Promise<ProvResponse>((resolve, reject) => {
-      this.pending.set(request.id, { resolve, reject })
-    })
-    // Prevent an unhandled rejection if `close()` rejects `pending` while `writeC2d` is still awaited.
-    responsePromise.catch(() => {})
 
     const jsonText = encodeRequest({
       id: request.id,
@@ -81,10 +75,17 @@ export class BleGattCtTransport implements ProvTransport {
       jsonText,
     })
 
+    const timeoutMs = opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    const responsePromise = new Promise<ProvResponse>((resolve, reject) => {
+      this.pending.set(request.id, { resolve, reject })
+    })
+    // Prevent an unhandled rejection if `close()` rejects `pending` while `writeC2d` is still awaited.
+    responsePromise.catch(() => {})
+
     let timeoutId: ReturnType<typeof setTimeout> | undefined
     try {
       for (const frame of frames) {
-        if (this.closed) break
+        if (this.closed) throw new Error('BleGattCtTransport is closed')
         await this.channel.writeC2d(frame)
       }
       return await Promise.race([

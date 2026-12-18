@@ -6,7 +6,6 @@
  */
 
 import { useEffect, useState, useCallback, useRef, useMemo, memo } from 'react'
-import '@/lib/debug-scroll' // Auto-inits if DEBUG_SCROLL=true in localStorage
 import { createPortal } from 'react-dom'
 import { getPortalRoot } from '@/lib/portalRoot'
 import { PageSidebarColumn } from '@/components/layout/PageSidebarSlot'

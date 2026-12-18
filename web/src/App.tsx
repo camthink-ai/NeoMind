@@ -57,15 +57,6 @@ const MessagesPage = lazy(() => import('@/pages/messages').then(m => ({ default:
 const SystemPage = lazy(() => import('@/pages/SystemPage'))
 const SharedDashboardPage = lazy(() => import('@/pages/share/SharedDashboard'))
 const NotFound = lazy(() => import('@/pages/NotFound'))
-// Dev-only prototype — gated so production dist never registers the route
-// or pulls the prototype chunk (Vite DCE on import.meta.env.DEV).
-const InlineAtPrototypePage = import.meta.env.DEV
-  ? lazy(() =>
-      import('@/prototypes/inline-at/InlineAtPrototypePage').then((m) => ({
-        default: m.InlineAtPrototypePage,
-      })),
-    )
-  : null
 // Suppress only the specific Radix UI Portal cleanup error during fast page transitions
 // Known issue: React 18 + Radix UI race condition where removeChild fails on unmounted portals
 const originalError = console.error
@@ -698,10 +689,6 @@ function App() {
                       <Route path="/plugins" element={<Navigate to="/extensions" replace />} />
                       {/* System container page (mobile primary nav target) */}
                       <Route path="/system" element={<SystemPage />} />
-                      {/* Dev prototype: inline @ editor — DEV builds only */}
-                      {import.meta.env.DEV && InlineAtPrototypePage ? (
-                        <Route path="/dev/inline-at" element={<InlineAtPrototypePage />} />
-                      ) : null}
                       {/* Extension-contributed pages (manifest frontend.pages) */}
                       {extensionPages.map((page: ExtensionPage) => (
                         <Route

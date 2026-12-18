@@ -19,19 +19,6 @@ interface MarkdownMessageProps {
   variant?: 'user' | 'assistant'
   isStreaming?: boolean
 }
-/**
- * Remove duplicated content when the same text appears twice in one message
- * (e.g. model repetition or backend sending same chunk twice).
- */
-function dedupeRepeatedContent(content: string): string {
-  const s = (content || '').trim()
-  if (s.length < 2) return content
-  const half = Math.floor(s.length / 2)
-  const first = s.slice(0, half)
-  const second = s.slice(half)
-  if (first === second) return first
-  return content
-}
 
 /**
  * Code block with a language label, wrap toggle, copy button, and an
@@ -229,7 +216,7 @@ const MARKDOWN_COMPONENTS: Components = {
  */
 export const MarkdownMessage = React.memo<MarkdownMessageProps>(
   ({ content, className, variant = 'assistant', isStreaming = false }) => {
-  const displayContent = dedupeRepeatedContent(content)
+  const displayContent = content
 
   return (
     <div className={cn("relative", className)}>

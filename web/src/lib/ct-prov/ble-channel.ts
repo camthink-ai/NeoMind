@@ -138,6 +138,19 @@ export async function stopBleScan(): Promise<void> {
   await current.stop(true)
 }
 
+function encodeCompleteLocalNameAd(rawName: string | undefined): number[] | null {
+  const trimmed = rawName?.trim()
+  if (!trimmed) return null
+  const encoder = new TextEncoder()
+  const bytes: number[] = []
+  for (const ch of trimmed) {
+    const encoded = encoder.encode(ch)
+    if (bytes.length + encoded.length > 253) break
+    bytes.push(...encoded)
+  }
+  return bytes.length > 0 ? [1 + bytes.length, 0x09, ...bytes] : null
+}
+
 export async function scanCtDevices(opts?: {
   durationMs?: number
   /** Fired whenever the discovered list grows (Tauri progressive UI). */
@@ -210,13 +223,6 @@ async function scanTauri(
     onDevices?.(sorted)
   }
 
-function encodeCompleteLocalNameAd(rawName: string | undefined): number[] | null {
-  const trimmed = rawName?.trim()
-  if (!trimmed) return null
-  const utf8 = new TextEncoder().encode(trimmed).slice(0, 253)
-  return [1 + utf8.length, 0x09, ...utf8]
-}
-
   startPromise = startScan((found) => {
     if (stopped) return
     let added = false
@@ -235,12 +241,9 @@ function encodeCompleteLocalNameAd(rawName: string | undefined): number[] | null
           if (!next.discovered && d.serviceData) {
             const lateParsed = tryParseAdvFromServiceData(d.serviceData)
             if (lateParsed) {
-              next = {
-                ...next,
-                discovered: lateParsed,
-                name: next.name || lateParsed.displayName,
-                hasCtService: true,
-              }
+              const nameAd = encodeCompleteLocalNameAd(next.name || trimmedName)
+              const withName = nameAd ? applyScanResponse(lateParsed, nameAd) : lateParsed
+              next = { ...next, discovered: withName, name: next.name || withName.displayName, hasCtService: true }
               changed = true
             }
           }
@@ -250,13 +253,8 @@ function encodeCompleteLocalNameAd(rawName: string | undefined): number[] | null
               (next.name === next.discovered?.displayName && !next.discovered?.advertisedName))
           ) {
             const nameAd = encodeCompleteLocalNameAd(trimmedName)
-            const updatedDiscovered =
-              next.discovered && nameAd ? applyScanResponse(next.discovered, nameAd) : next.discovered
-            next = {
-              ...next,
-              name: trimmedName,
-              discovered: updatedDiscovered,
-            }
+            const updatedDiscovered = next.discovered && nameAd ? applyScanResponse(next.discovered, nameAd) : next.discovered
+            next = { ...next, name: trimmedName, discovered: updatedDiscovered }
             changed = true
           }
           if (changed) {
@@ -323,16 +321,8 @@ async function scanWebBluetooth(): Promise<CtScanDevice[]> {
   if (!navigator.bluetooth) {
     throw new Error('Web Bluetooth is not supported')
   }
-  const selected = await navigator.bluetooth.requestDevice(
-    ctProvWebBluetoothRequestOptions(),
-  )
-  return [
-    {
-      id: selected.id,
-      name: selected.name,
-      hasCtService: true,
-    },
-  ]
+  const selected = await navigator.bluetooth.requestDevice(ctProvWebBluetoothRequestOptions())
+  return [{ id: selected.id, name: selected.name, hasCtService: true }]
 }
 
 // ---------------------------------------------------------------------------
@@ -483,12 +473,20 @@ class WebBluetoothCtGattChannel implements CtGattChannel {
   }
 
   async subscribeD2c(handler: (frame: Uint8Array) => void): Promise<void> {
-    if (!this.d2c) throw new Error('Not connected')
+    const d2c = this.d2c
+    if (!d2c) throw new Error('Not connected')
     this.d2cHandler = handler
     if (this.characteristicListener) {
-      this.d2c.removeEventListener('characteristicvaluechanged', this.characteristicListener)
+      d2c.removeEventListener('characteristicvaluechanged', this.characteristicListener)
+      this.characteristicListener = null
     }
-    await this.d2c.startNotifications()
+    await d2c.startNotifications()
+    if (this.d2c !== d2c) {
+      try {
+        void d2c.stopNotifications().catch(() => {})
+      } catch { /* ignore */ }
+      throw new Error('Disconnected while subscribing to notifications')
+    }
     const listener: EventListener = (ev: Event) => {
       const target = ev.target as BluetoothRemoteGATTCharacteristic
       const view = target.value
@@ -496,7 +494,7 @@ class WebBluetoothCtGattChannel implements CtGattChannel {
       this.d2cHandler?.(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
     }
     this.characteristicListener = listener
-    this.d2c.addEventListener('characteristicvaluechanged', listener)
+    d2c.addEventListener('characteristicvaluechanged', listener)
   }
 
   async readMeta(): Promise<CtMetaInfo | null> {
@@ -544,35 +542,22 @@ class WebBluetoothCtGattChannel implements CtGattChannel {
 /** Hold the last WebBluetooth device from scan so connect can reuse it. */
 let lastWebDevice: BluetoothDevice | null = null
 
-export async function scanCtDevicesWithWebStash(
-  opts?: {
-    durationMs?: number
-    onDevices?: (devices: CtScanDevice[]) => void
-  },
-): Promise<CtScanDevice[]> {
+export async function scanCtDevicesWithWebStash(opts?: {
+  durationMs?: number
+  onDevices?: (devices: CtScanDevice[]) => void
+}): Promise<CtScanDevice[]> {
   if (!isTauriEnv() && navigator.bluetooth) {
     // Browser Web Bluetooth: system picker returns a single chosen device.
-    const selected = await navigator.bluetooth.requestDevice(
-      ctProvWebBluetoothRequestOptions(),
-    )
+    const selected = await navigator.bluetooth.requestDevice(ctProvWebBluetoothRequestOptions())
     lastWebDevice = selected
-    const one: CtScanDevice[] = [
-      {
-        id: selected.id,
-        name: selected.name,
-        hasCtService: true,
-      },
-    ]
+    const one: CtScanDevice[] = [{ id: selected.id, name: selected.name, hasCtService: true }]
     opts?.onDevices?.(one)
     return one
   }
   return scanCtDevices(opts)
 }
 
-export async function openCtGattChannel(
-  deviceId: string,
-  onDisconnect?: () => void,
-): Promise<CtGattChannel> {
+export async function openCtGattChannel(deviceId: string, onDisconnect?: () => void): Promise<CtGattChannel> {
   if (isTauriEnv()) {
     const ch = new TauriCtGattChannel()
     await ch.connect(deviceId, onDisconnect)

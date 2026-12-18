@@ -1,8 +1,8 @@
 /**
  * Ordered text/reference document for chat inline @ (content-nodes protocol).
  *
- * Shared by production ChatComposer / contentProtocol and the /dev/inline-at
- * prototype. Caps are explicit (never silent drop); same entity may repeat.
+ * Shared by production ChatComposer and contentProtocol. Caps are explicit
+ * (never silent drop); same entity may repeat.
  */
 
 export type EntityType = "device" | "rule" | "transform" | "agent" | "dashboard"
