@@ -828,4 +828,109 @@ mod history_budget_tests {
         let effective = super::resolve_effective_user_message(true, synthetic_prompt, &memory);
         assert_eq!(effective, "帮我编写 timer.py 并运行后总结");
     }
+
+    #[cfg(feature = "test-utils")]
+    #[tokio::test]
+    async fn image_edit_convergence_hint_attaches_from_second_edit_on_same_source() {
+        use crate::agent::types::AgentInternalState;
+        use crate::testing_helpers::mock_llm::{MockLlmRuntime, MockResponse};
+        use crate::toolkit::error::ToolError;
+        use crate::toolkit::registry::ToolRegistry;
+        use crate::toolkit::tool::{Tool, ToolOutput};
+        use async_trait::async_trait;
+        use futures::StreamExt;
+        use neomind_core::llm::backend::LlmRuntime;
+        use std::sync::Arc;
+
+        struct StubImageEditTool;
+
+        #[async_trait]
+        impl Tool for StubImageEditTool {
+            fn name(&self) -> &str {
+                "image_edit"
+            }
+            fn description(&self) -> &str {
+                "stub image_edit"
+            }
+            fn parameters(&self) -> serde_json::Value {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": { "image": { "type": "string" }, "tag": { "type": "string" } },
+                    "required": ["image"]
+                })
+            }
+            async fn execute(
+                &self,
+                args: serde_json::Value,
+            ) -> std::result::Result<ToolOutput, ToolError> {
+                let tag = args.get("tag").and_then(|v| v.as_str()).unwrap_or("1");
+                Ok(ToolOutput::success(serde_json::json!({
+                    "source_image": "/api/images/9999/src.jpg",
+                    "url": format!("/api/images/edited_{tag}.jpg"),
+                    "operations_applied": 1,
+                })))
+            }
+        }
+
+        let rt = MockLlmRuntime::new(vec![
+            MockResponse::tool_call(
+                "image_edit",
+                serde_json::json!({"image": "/api/images/9999/src.jpg", "tag": "v1"}),
+            ),
+            MockResponse::tool_call(
+                "image_edit",
+                serde_json::json!({"image": "/api/images/9999/src.jpg", "tag": "v2"}),
+            ),
+            MockResponse::text("Done"),
+        ])
+        .with_function_calling();
+
+        let iface = Arc::new(crate::llm::LlmInterface::default());
+        let dyn_rt: Arc<dyn LlmRuntime> = Arc::new(rt);
+        iface.set_llm(dyn_rt).await;
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubImageEditTool));
+        let registry = Arc::new(registry);
+        let state = Arc::new(tokio::sync::RwLock::new(AgentInternalState::new(
+            "img-edit-conv".to_string(),
+        )));
+
+        let mut stream = crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state.clone(),
+            registry,
+            "annotate image",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream");
+        while stream.next().await.is_some() {}
+
+        let st = state.read().await;
+        let tool_msgs: Vec<String> = st
+            .memory
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| m.content.to_string())
+            .collect();
+        assert_eq!(
+            tool_msgs.len(),
+            2,
+            "expected 2 tool messages: {tool_msgs:?}"
+        );
+        assert!(
+            !tool_msgs[0].contains("_convergence_hint"),
+            "1st image_edit must NOT carry _convergence_hint: {}",
+            tool_msgs[0]
+        );
+        assert!(
+            tool_msgs[1].contains("_convergence_hint"),
+            "2nd image_edit on same source must carry _convergence_hint: {}",
+            tool_msgs[1]
+        );
+    }
 }

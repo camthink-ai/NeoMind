@@ -89,6 +89,7 @@ pub(super) struct ReactTurnState {
     pub(super) long_thinking_warned: bool,
     pub(super) round_new_calls: usize,
     pub(super) round_number_offset: usize,
+    pub(super) image_edit_success_counts: std::collections::HashMap<String, usize>,
 }
 
 impl ReactTurnState {
@@ -381,6 +382,7 @@ pub(super) async fn init_turn_state(
         long_thinking_warned: false,
         round_new_calls: 0,
         round_number_offset,
+        image_edit_success_counts: std::collections::HashMap::new(),
     };
     (rt, initial_events)
 }

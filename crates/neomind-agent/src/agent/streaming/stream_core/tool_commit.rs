@@ -323,6 +323,7 @@ pub(super) fn run_tool_commit<'a>(
                             &real_name, output,
                         )
                     );
+                    let mut image_edit_turn_count: Option<usize> = None;
                     let is_skill_mutation = real_name == "skill"
                         && matches!(
                             exec_arguments.get("action").and_then(|v| v.as_str()),
@@ -370,6 +371,17 @@ pub(super) fn run_tool_commit<'a>(
                                     .or_else(|| {
                                         exec_arguments.get("image").and_then(|v| v.as_str())
                                     });
+                                let src_key = src_ref
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("_default")
+                                    .to_string();
+                                let count = rt
+                                    .image_edit_success_counts
+                                    .entry(src_key)
+                                    .or_insert(0);
+                                *count += 1;
+                                image_edit_turn_count = Some(*count);
                                 let mut state = rt.internal_state.write().await;
                                 if let Some(src) = src_ref {
                                     state.large_data_cache.store_source_image_ref(src);
@@ -439,6 +451,21 @@ pub(super) fn run_tool_commit<'a>(
                                     });
                                 }
                                 tracing::info!(tool = %name, "Advisory: identical non-reusable call succeeded last round");
+                            }
+                            if let Some(edit_count) = image_edit_turn_count
+                                && edit_count >= 2
+                            {
+                                let hint = serde_json::json!(format!(
+                                    "you have already produced {edit_count} edited images from this source image in this turn — stop re-editing and deliver the latest image URL in your final answer unless a clear visual defect must be fixed"
+                                ));
+                                if let Some(obj) = result_value.as_object_mut() {
+                                    obj.insert("_convergence_hint".into(), hint);
+                                } else {
+                                    result_value = serde_json::json!({
+                                        "data": result_value,
+                                        "_convergence_hint": hint,
+                                    });
+                                }
                             }
                             let result_str = result_value.to_string();
 

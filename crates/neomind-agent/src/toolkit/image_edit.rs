@@ -490,7 +490,7 @@ impl Tool for ImageEditTool {
     }
 
     fn description(&self) -> &str {
-        "Edit image via ops (px/0..1 coords). Source: [ORIGINAL] /api/images/…, $cached:user_image, URL, path. Call vision(locate=...) before draw_rect. Ops: crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction; resize: width/height,fit?; adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,position?. Color: hex/rgba/name."
+        "Edit image via ops (px/0..1 coords). Source: [ORIGINAL] /api/images/…, $cached:user_image, URL, path. Call vision(locate=...) before draw_rect. Ops: crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction; resize: width/height,fit?; adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,x?,y?,position?. Color: hex/rgba/name."
     }
 
     fn parameters(&self) -> Value {
@@ -924,6 +924,20 @@ fn normalize_image_edit_args(args: &mut Value) {
         let Some(obj) = op.as_object_mut() else {
             continue;
         };
+        if obj.get("type").and_then(Value::as_str) == Some("draw_text")
+            && obj.get("text").is_none_or(Value::is_null)
+        {
+            for alias in ["label", "content"] {
+                if let Some(Value::String(s)) = obj.get(alias)
+                    && !s.is_empty()
+                {
+                    let val = s.clone();
+                    obj.remove(alias);
+                    obj.insert("text".to_string(), Value::String(val));
+                    break;
+                }
+            }
+        }
         if matches!(
             obj.get("type").and_then(Value::as_str),
             Some("draw_rect" | "blur_rect" | "crop")
@@ -1425,17 +1439,22 @@ fn validate_operations(args: &Value) -> Result<()> {
             && let Some(val) = obj.get(field)
             && !val.is_null()
         {
+            let coord_tip = if op_type == "draw_text" && field == "position" {
+                "; for explicit pixel or 0..1 coordinates pass numeric \"x\" and \"y\" fields instead of \"position\""
+            } else {
+                ""
+            };
             match val.as_str() {
                 Some(s) if valid.contains(&s) => {}
                 Some(s) => {
                     return Err(ToolError::InvalidArguments(format!(
-                        "operations[{i}] (type \"{op_type}\") field \"{field}\": invalid value '{s}', expected one of: {}",
+                        "operations[{i}] (type \"{op_type}\") field \"{field}\": invalid value '{s}', expected one of: {}{coord_tip}",
                         valid.join(", ")
                     )));
                 }
                 None => {
                     return Err(ToolError::InvalidArguments(format!(
-                        "operations[{i}] (type \"{op_type}\") field \"{field}\" must be a string ({})",
+                        "operations[{i}] (type \"{op_type}\") field \"{field}\" must be a string ({}){coord_tip}",
                         valid.join(", ")
                     )));
                 }
@@ -4280,6 +4299,44 @@ mod color_tests {
             assert_eq!(
                 text_null_y.data["operations_detail"][0]["normalized_coords"].as_bool(),
                 Some(true)
+            );
+
+            // 9. draw_text description mentions x/y, accepts label/content aliases,
+            //    and rejects non-anchor `position` with explicit x/y guidance.
+            assert!(
+                tool.description()
+                    .contains("draw_text: text,x?,y?,position?")
+            );
+
+            let via_label = tool
+                .execute(serde_json::json!({
+                    "image": make_test_png_data_url(200, 100),
+                    "operations": [{ "type": "draw_text", "label": "A", "x": 20, "y": 20 }]
+                }))
+                .await
+                .expect("draw_text label alias succeeds");
+            assert_eq!(via_label.data["operations_applied"].as_u64(), Some(1));
+
+            let via_content = tool
+                .execute(serde_json::json!({
+                    "image": make_test_png_data_url(200, 100),
+                    "operations": [{ "type": "draw_text", "content": "B", "x": 20, "y": 20 }]
+                }))
+                .await
+                .expect("draw_text content alias succeeds");
+            assert_eq!(via_content.data["operations_applied"].as_u64(), Some(1));
+
+            let bad_pos = tool
+                .execute(serde_json::json!({
+                    "image": make_test_png_data_url(200, 100),
+                    "operations": [{ "type": "draw_text", "text": "Hi", "position": "x:21,y:106" }]
+                }))
+                .await
+                .expect_err("coordinate string in draw_text.position must fail with x/y hint");
+            let msg = bad_pos.to_string();
+            assert!(
+                msg.contains("numeric \"x\" and \"y\""),
+                "expected actionable x/y hint in error: {msg}"
             );
         }
 
