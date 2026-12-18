@@ -274,7 +274,8 @@ fn window_has_short_loop(window: &[(String, String)]) -> bool {
 
 struct SectionFingerprint {
     start_line: usize,
-    shingles: std::collections::HashSet<[char; 3]>,
+    compact_text: String,
+    shingles: std::collections::HashSet<[char; 2]>,
     numeric_tokens: std::collections::HashSet<String>,
 }
 
@@ -369,10 +370,11 @@ fn normalize_section_line(raw_line: &str) -> String {
         .to_string()
 }
 
-fn build_section_fingerprint(
+fn build_section_fingerprint_with_min(
     lines: &[&str],
     start_line: usize,
     end_line: usize,
+    min_compact_chars: usize,
 ) -> Option<SectionFingerprint> {
     let mut compact_chars: Vec<char> = Vec::new();
     let mut numeric_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -430,30 +432,39 @@ fn build_section_fingerprint(
         }
     }
 
-    if compact_chars.len() < 50 {
+    if compact_chars.len() < min_compact_chars {
         return None;
     }
 
     let mut shingles = std::collections::HashSet::with_capacity(compact_chars.len());
-    for w in compact_chars.windows(3) {
-        shingles.insert([w[0], w[1], w[2]]);
+    for w in compact_chars.windows(2) {
+        shingles.insert([w[0], w[1]]);
     }
 
     Some(SectionFingerprint {
         start_line,
+        compact_text: compact_chars.into_iter().collect(),
         shingles,
         numeric_tokens,
     })
 }
 
+fn build_section_fingerprint(
+    lines: &[&str],
+    start_line: usize,
+    end_line: usize,
+) -> Option<SectionFingerprint> {
+    build_section_fingerprint_with_min(lines, start_line, end_line, 24)
+}
+
 fn sections_are_near_duplicates(a: &SectionFingerprint, b: &SectionFingerprint) -> bool {
     let min_sh = a.shingles.len().min(b.shingles.len());
     let max_sh = a.shingles.len().max(b.shingles.len());
-    if min_sh < 20 || (min_sh as f64 / max_sh as f64) < 0.30 {
+    if min_sh < 15 || (min_sh as f64 / max_sh as f64) < 0.25 {
         return false;
     }
     let overlap_sh = a.shingles.intersection(&b.shingles).count();
-    if (overlap_sh as f64 / min_sh as f64) < 0.65 {
+    if (overlap_sh as f64 / min_sh as f64) < 0.62 {
         return false;
     }
     if a.numeric_tokens.len() >= 2 && b.numeric_tokens.len() >= 2 {
@@ -464,6 +475,56 @@ fn sections_are_near_duplicates(a: &SectionFingerprint, b: &SectionFingerprint) 
         }
     }
     true
+}
+
+fn short_divider_sections_similar(a: &SectionFingerprint, b: &SectionFingerprint) -> bool {
+    if a.numeric_tokens.len() >= 2 && b.numeric_tokens.len() >= 2 {
+        let overlap_num = a.numeric_tokens.intersection(&b.numeric_tokens).count();
+        let max_num = a.numeric_tokens.len().max(b.numeric_tokens.len());
+        if (overlap_num as f64 / max_num as f64) < 0.60 {
+            return false;
+        }
+    }
+    if a.compact_text == b.compact_text {
+        return true;
+    }
+    let min_sh = a.shingles.len().min(b.shingles.len());
+    if min_sh < 3 {
+        return false;
+    }
+    let overlap_sh = a.shingles.intersection(&b.shingles).count();
+    (overlap_sh as f64 / min_sh as f64) >= 0.35
+}
+
+fn find_short_divider_closing_loop_cut_line(
+    lines: &[&str],
+    divider_ranges: &[(usize, usize)],
+) -> Option<usize> {
+    if divider_ranges.len() < 5 {
+        return None;
+    }
+    let short_secs: Vec<SectionFingerprint> = divider_ranges[1..]
+        .iter()
+        .filter_map(|&(s, e)| {
+            let fp = build_section_fingerprint_with_min(lines, s, e, 2)?;
+            (fp.compact_text.chars().count() <= 110 && fp.numeric_tokens.len() <= 1).then_some(fp)
+        })
+        .collect();
+    if short_secs.len() < 3 {
+        return None;
+    }
+    for i in 0..short_secs.len() {
+        let mut matches = Vec::new();
+        for j in (i + 1)..short_secs.len() {
+            if short_divider_sections_similar(&short_secs[i], &short_secs[j]) {
+                matches.push(short_secs[j].start_line);
+            }
+        }
+        if matches.len() >= 2 {
+            return Some(short_secs[i].start_line);
+        }
+    }
+    None
 }
 
 fn first_loop_cut_in_sections(sections: &[SectionFingerprint]) -> Option<usize> {
@@ -517,6 +578,9 @@ fn find_repetitive_section_loop_cut_line(text: &str) -> Option<usize> {
         .filter_map(|&(s, e)| build_section_fingerprint(&lines, s, e))
         .collect();
     if let Some(cut) = first_loop_cut_in_sections(&divider_sections) {
+        return Some(cut);
+    }
+    if let Some(cut) = find_short_divider_closing_loop_cut_line(&lines, &divider_ranges) {
         return Some(cut);
     }
 

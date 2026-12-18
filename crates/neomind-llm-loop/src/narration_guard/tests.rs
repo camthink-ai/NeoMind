@@ -745,3 +745,49 @@ fn does_not_flag_multi_device_templated_sections_with_dividers() {
     );
     assert_eq!(trim_repetitive_loop_tail(&report), report);
 }
+
+#[test]
+fn detects_and_trims_short_divider_closing_signoff_loop_zh() {
+    let report_core = "\
+## 设备与阈值核对结论
+
+| 设备 | 实时指标 | 策略标准 | 判定 |
+|---|---|---|---|
+| coldroom-02 | temp_cal = 7.1 °C | 4.0 °C | 超标，需整改 |
+| chiller-01 | coolant_temp_c = 11.4 °C | 10.0 °C | 超标，需整改 |
+
+文件 `reports/rt11_summary.md`（92 行）已写入并核对完成。";
+
+    let rt11_t4_loop = format!(
+        "{report_core}\n\n---\n\n\
+        最终确认：任务已完成，文件已写入并核对。请指示下一步动作或无需继续。\n\n---\n\n\
+        请执行下一步：生成告警/工单，或深化核查，或确认当前结果。\n\n---\n\n\
+        以上为最终答复，无工具调用，任务已完成。\n\n---\n\n\
+        最终答复：任务已完成。请指示下一步执行动作或确认。\n\n---\n\n\
+        以上为最终答复，无工具调用，任务已完成，等待用户指示下一步。"
+    );
+    assert!(
+        is_repetitive_output_loop(&rt11_t4_loop),
+        "short divider-separated closing sign-off loop (rt-11 T4) must be detected"
+    );
+    let trimmed_rt11 = trim_repetitive_loop_tail(&rt11_t4_loop);
+    assert_eq!(
+        trimmed_rt11, report_core,
+        "trimmed output must preserve main report verbatim and drop all repetitive sign-offs"
+    );
+    assert!(!is_repetitive_output_loop(&trimmed_rt11));
+
+    let rt04_t2_loop = format!(
+        "{report_core}\n\n---\n\n**（结束）**\n\n---\n\n**最终结束。**\n\n---\n\n**（结束）**\n\n---\n\n**最终结束。**\n\n---\n\n**（结束）**"
+    );
+    assert!(
+        is_repetitive_output_loop(&rt04_t2_loop),
+        "ultra-short divider closing markers (rt-04 T2) must be detected"
+    );
+    let trimmed_rt04 = trim_repetitive_loop_tail(&rt04_t2_loop);
+    assert!(
+        trimmed_rt04.contains("coldroom-02") && !trimmed_rt04.contains("**最终结束。**"),
+        "trimmed output must strip ultra-short closing markers: {trimmed_rt04}"
+    );
+    assert!(!is_repetitive_output_loop(&trimmed_rt04));
+}
