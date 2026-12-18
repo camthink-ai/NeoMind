@@ -28,7 +28,7 @@ mod tests {
     #[tokio::test]
     async fn test_create_session_handler() {
         let state = create_test_server_state().await;
-        let result = create_session_handler(State(state), None).await;
+        let result = create_session_handler(State(state), None, None).await;
         assert!(result.is_ok());
         let response = result.unwrap();
         let value = response.0.data.unwrap();
@@ -41,7 +41,7 @@ mod tests {
         // Isolated per-test session store starts empty; create a session so
         // the list has something to return. (Previously relied on sessions
         // leaked from other tests via the global SessionStore singleton.)
-        let _ = create_session_handler(State(state.clone()), None)
+        let _ = create_session_handler(State(state.clone()), None, None)
             .await
             .unwrap();
         let query = ListSessionsQuery {
@@ -174,7 +174,7 @@ mod tests {
         let state = create_test_server_state().await;
 
         // First create a session
-        let create_result = create_session_handler(State(state.clone()), None)
+        let create_result = create_session_handler(State(state.clone()), None, None)
             .await
             .unwrap();
         let session_id = create_result

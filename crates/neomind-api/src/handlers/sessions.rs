@@ -1531,6 +1531,7 @@ pub struct SessionListItem {
 )]
 pub async fn create_session_handler(
     State(state): State<ServerState>,
+    user: Option<Extension<crate::auth_users::SessionInfo>>,
     body: Option<Json<Option<CreateSessionRequest>>>,
 ) -> Result<Json<ApiResponse<serde_json::Value>>, ErrorResponse> {
     // Unwrap the doubly-optional body: outer Option = "was there a body at
@@ -1581,6 +1582,11 @@ pub async fn create_session_handler(
                 .map_err(|e| ErrorResponse::with_message(e.to_string()))?,
         },
     };
+
+    state
+        .agents
+        .session_manager
+        .set_session_owner(&session_id, &rest_principal(user.as_deref()));
 
     Ok(Json(ApiResponse::success(json!({
         "sessionId": session_id,
@@ -3100,17 +3106,15 @@ fn session_read_forbidden(
 }
 
 /// Read-only ownership visibility check for list endpoints (`GET /api/sessions`
-/// and `GET /api/sessions/pending`). Admins see every session; other callers
-/// see sessions owned by their principal (plus unclaimed sessions, matching
-/// `session_read_forbidden` without mutating ownership on a list read).
+/// and `GET /api/sessions/pending`). Every caller (including Admin) sees only
+/// sessions owned by their principal (plus unclaimed sessions, matching
+/// `session_read_forbidden` and `session_attach_allowed` without mutating
+/// ownership on a list read).
 fn session_visible_to_caller(
     manager: &neomind_agent::SessionManager,
     sid: &str,
     user: Option<&crate::auth_users::SessionInfo>,
 ) -> bool {
-    if user.is_some_and(|u| u.role == crate::auth_users::UserRole::Admin) {
-        return true;
-    }
     let principal = rest_principal(user);
     match manager.session_owner(sid) {
         Some(owner) => owner == principal,
@@ -3995,12 +3999,11 @@ async fn handle_ws_socket(
             push_res = session_push_rx.recv() => {
                 match push_res {
                     Ok(ev) => {
-                        let visible = is_admin
-                            || state
-                                .agents
-                                .session_manager
-                                .session_owner(&ev.session_id)
-                                .is_none_or(|owner| owner == principal);
+                        let visible = state
+                            .agents
+                            .session_manager
+                            .session_owner(&ev.session_id)
+                            .is_none_or(|owner| owner == principal);
                         if visible
                             && socket.send(AxumMessage::Text(ev.json)).await.is_err()
                         {
@@ -4327,7 +4330,38 @@ mod history_pagination_tests {
         let viewer = mk_user("view", crate::auth_users::UserRole::Viewer);
         let admin = mk_user("admin", crate::auth_users::UserRole::Admin);
 
-        // List filtering: Bob sees only Bob's session; Admin sees both.
+        let admin_sid =
+            create_session_handler(State(state.clone()), Some(Extension(admin.clone())), None)
+                .await
+                .unwrap()
+                .0
+                .data
+                .unwrap()["sessionId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+        assert_eq!(
+            manager.session_owner(&admin_sid).as_deref(),
+            Some("user:admin")
+        );
+
+        let apikey_sid = create_session_handler(State(state.clone()), None, None)
+            .await
+            .unwrap()
+            .0
+            .data
+            .unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            manager.session_owner(&apikey_sid).as_deref(),
+            Some("apikey")
+        );
+
+        let unclaimed_sid = manager.create_session().await.unwrap();
+
+        // List filtering: strict per-principal isolation (including Admin).
         let bob_list = list_sessions_handler(
             State(state.clone()),
             Query(ListSessionsQuery {
@@ -4346,7 +4380,10 @@ mod history_pagination_tests {
             .filter_map(|v| v.get("sessionId").and_then(|s| s.as_str()))
             .collect();
         assert!(bob_ids.contains(&bob_sid.as_str()));
+        assert!(bob_ids.contains(&unclaimed_sid.as_str()));
         assert!(!bob_ids.contains(&alice_sid.as_str()));
+        assert!(!bob_ids.contains(&admin_sid.as_str()));
+        assert!(!bob_ids.contains(&apikey_sid.as_str()));
 
         let admin_list = list_sessions_handler(
             State(state.clone()),
@@ -4365,8 +4402,11 @@ mod history_pagination_tests {
             .iter()
             .filter_map(|v| v.get("sessionId").and_then(|s| s.as_str()))
             .collect();
-        assert!(admin_ids.contains(&alice_sid.as_str()));
-        assert!(admin_ids.contains(&bob_sid.as_str()));
+        assert!(admin_ids.contains(&admin_sid.as_str()));
+        assert!(admin_ids.contains(&unclaimed_sid.as_str()));
+        assert!(!admin_ids.contains(&alice_sid.as_str()));
+        assert!(!admin_ids.contains(&bob_sid.as_str()));
+        assert!(!admin_ids.contains(&apikey_sid.as_str()));
 
         // IDOR checks on get / update / toggle_memory / compact / chat: Bob -> Alice's session = 403.
         assert_eq!(
