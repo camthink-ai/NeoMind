@@ -75,13 +75,6 @@ pub trait ImBridge: Send + Sync {
     }
 }
 
-/// Factory（沿用 MessageChannel factory 模式）。
-pub trait ImBridgeFactory: Send + Sync {
-    fn platform(&self) -> ImPlatform;
-    fn create(&self, config: &serde_json::Value) -> anyhow::Result<Arc<dyn ImBridge>>;
-    fn config_schema(&self) -> serde_json::Value;
-}
-
 /// 按平台查找 bridge（参考 ChannelRegistry::get, mod.rs:365）。
 #[derive(Default)]
 pub struct ImBridgeRegistry {

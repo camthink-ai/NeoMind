@@ -209,11 +209,12 @@ const IMG_B64_PREFIXES: &[&str] = &[
 pub fn looks_like_base64_image(s: &str) -> bool {
     let trimmed = s.trim_start();
     if trimmed.starts_with("data:image/") {
-        let header = &trimmed[..trimmed.len().min(64)];
-        return header
-            .split(',')
-            .next()
-            .is_some_and(|meta| meta.ends_with(";base64"));
+        let bytes = trimmed.as_bytes();
+        let prefix = &bytes[..bytes.len().min(64)];
+        return prefix
+            .iter()
+            .position(|&b| b == b',')
+            .is_some_and(|comma| prefix[..comma].ends_with(b";base64"));
     }
     if trimmed.len() < 100
         || trimmed.starts_with("/api/images/")
@@ -233,10 +234,15 @@ pub fn looks_like_base64_image(s: &str) -> bool {
 /// Returns decoded bytes if it looks like an image, `None` otherwise.
 pub fn try_decode_base64_image(s: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
-    let raw_b64 = if s.starts_with("data:image/") {
-        s.split(";base64,").nth(1)?
-    } else if looks_like_base64_image(s) {
-        s
+    let trimmed = s.trim_start();
+    let raw_b64 = if trimmed.starts_with("data:image/") {
+        let (meta, data) = trimmed.split_once(',')?;
+        if meta.len() >= 64 || !meta.ends_with(";base64") {
+            return None;
+        }
+        data
+    } else if looks_like_base64_image(trimmed) {
+        trimmed
     } else {
         return None;
     };
@@ -1668,6 +1674,15 @@ mod tests {
             "data:image/svg+xml,<svg>;base64,</svg>"
         ));
         assert!(looks_like_base64_image(" data:image/png;base64,AAAA"));
+        assert!(!looks_like_base64_image("data:image/png;base64"));
+        assert!(!looks_like_base64_image(&format!(
+            "data:image/svg+xml;charset=utf-8,{}",
+            "中".repeat(15)
+        )));
+        assert!(
+            try_decode_base64_image("  data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==").is_some()
+        );
+        assert!(try_decode_base64_image("data:image/svg+xml,<svg>;base64,AAAA").is_none());
         assert!(looks_like_base64_image(&format!("_9j_{}", "A".repeat(100))));
     }
 }

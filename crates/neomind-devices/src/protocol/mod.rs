@@ -14,11 +14,9 @@
 //! ```
 
 pub mod mapping;
-pub mod mqtt_mapping;
 
 // Re-exports
 pub use mapping::{
     Address, Capability, CapabilityType, MappingConfig, MappingError, MetricParser,
     PayloadSerializer, ProtocolMapping, SharedMapping,
 };
-pub use mqtt_mapping::{BinaryFormat, MqttMapping, MqttMappingBuilder, MqttValueParser};

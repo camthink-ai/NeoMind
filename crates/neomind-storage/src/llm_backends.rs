@@ -384,18 +384,7 @@ impl LlmBackendInstance {
 
     /// Get the backend name as a string
     pub fn backend_name(&self) -> &'static str {
-        match self.backend_type {
-            LlmBackendType::LlamaCpp => "llamacpp",
-            LlmBackendType::Ollama => "ollama",
-            LlmBackendType::OpenAi => "openai",
-            LlmBackendType::Anthropic => "anthropic",
-            LlmBackendType::Google => "google",
-            LlmBackendType::XAi => "xai",
-            LlmBackendType::Qwen => "qwen",
-            LlmBackendType::DeepSeek => "deepseek",
-            LlmBackendType::GLM => "glm",
-            LlmBackendType::MiniMax => "minimax",
-        }
+        self.backend_type.as_str()
     }
 
     /// Ensure capabilities are populated (for backends loaded from old data)
@@ -423,7 +412,7 @@ impl LlmBackendInstance {
     }
 
     /// Get default capabilities for a backend type
-    fn default_capabilities(backend_type: &LlmBackendType) -> BackendCapabilities {
+    pub fn default_capabilities(backend_type: &LlmBackendType) -> BackendCapabilities {
         match backend_type {
             LlmBackendType::LlamaCpp => BackendCapabilities {
                 supports_streaming: true,
@@ -484,7 +473,7 @@ impl LlmBackendInstance {
             LlmBackendType::DeepSeek => BackendCapabilities {
                 supports_streaming: true,
                 supports_multimodal: false,
-                supports_thinking: true,
+                supports_thinking: false,
                 supports_tools: true,
                 max_context: 128000,
                 ..Default::default()
@@ -499,9 +488,9 @@ impl LlmBackendInstance {
             },
             LlmBackendType::MiniMax => BackendCapabilities {
                 supports_streaming: true,
-                supports_multimodal: false,
+                supports_multimodal: true,
                 supports_thinking: false,
-                supports_tools: false,
+                supports_tools: true,
                 max_context: 512000,
                 ..Default::default()
             },

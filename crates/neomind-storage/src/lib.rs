@@ -42,7 +42,6 @@ pub mod agent_store;
 pub mod agents;
 pub mod atomic_write;
 pub mod backup;
-pub mod business;
 pub mod dashboards;
 pub mod device_registry;
 pub mod error;

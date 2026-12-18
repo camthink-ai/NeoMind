@@ -6,5 +6,5 @@
 pub mod isolated;
 pub mod native;
 
-pub use isolated::{IsolatedExtensionLoader, IsolatedLoaderConfig, LoadedExtension};
+pub use isolated::{IsolatedExtensionLoader, IsolatedLoaderConfig};
 pub use native::NativeExtensionMetadataLoader;

@@ -5,7 +5,6 @@
 //! cannot crash the main NeoMind process.
 
 mod in_flight;
-mod ipc_local; // Local IPC implementation (uses SDK types)
 mod manager;
 mod process;
 

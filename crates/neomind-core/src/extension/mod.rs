@@ -17,7 +17,6 @@ pub mod command_contract;
 pub mod context;
 pub mod event_dispatcher;
 pub mod event_subscription;
-pub mod executor;
 pub mod extension_event_subscription;
 pub mod isolated;
 pub mod loader;
@@ -28,7 +27,6 @@ pub mod runtime;
 pub mod safety;
 pub mod stream;
 pub mod system;
-pub mod tracing;
 pub mod types;
 
 pub use capability_services::{CapabilityServices, keys};
@@ -54,15 +52,12 @@ pub use context::{
 };
 pub use event_dispatcher::EventDispatcher;
 pub use event_subscription::{EventFilter, EventSubscription};
-pub use executor::{CommandExecutor, CommandResult, UnifiedStorage};
 pub use extension_event_subscription::ExtensionEventSubscriptionService;
 pub use isolated::{
     IsolatedExtension, IsolatedExtensionConfig, IsolatedExtensionError, IsolatedExtensionInfo,
     IsolatedExtensionManager, IsolatedManagerConfig, IsolatedResult,
 };
-pub use loader::{
-    IsolatedExtensionLoader, IsolatedLoaderConfig, LoadedExtension, NativeExtensionMetadataLoader,
-};
+pub use loader::{IsolatedExtensionLoader, IsolatedLoaderConfig, NativeExtensionMetadataLoader};
 pub use package::{
     CURRENT_ABI_VERSION, ExtensionPackage, InstallResult, MIN_ABI_VERSION, PACKAGE_FORMAT,
     detect_platform,
@@ -79,11 +74,6 @@ pub use system::{
     ExtensionState, ExtensionStats, MetricDataType, MetricDefinition, MetricDescriptor,
     ParamMetricValue, ParameterDefinition, ParameterGroup, PushOutputMessage, ToolDescriptor,
     ValidationRule,
-};
-pub use tracing::{
-    current_span_id, current_trace_id, extension_command_span, extension_load_span,
-    extension_unload_span, extract_trace_context, inject_trace_context, instrumented_command,
-    instrumented_ipc, instrumented_load, ipc_communication_span,
 };
 pub use types::{DynExtension, ExtensionError, Result};
 

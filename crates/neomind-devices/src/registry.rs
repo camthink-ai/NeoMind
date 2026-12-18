@@ -501,8 +501,8 @@ impl DeviceRegistry {
         // (called after ServerState::new()) writes templates to disk but
         // never refreshes the cache — so API device registration against
         // built-in templates fails with "template not found" until the
-        // server is restarted. Seeding supports versioned/incremental sync
-        // (idempotent on unchanged boots; preserves user customizations).
+        // server is restarted. Seeding synchronizes authoritative built-in
+        // definitions (idempotent on unchanged boots; other custom types untouched).
         match store.seed_builtin_templates() {
             Ok(n) if n > 0 => tracing::info!(
                 category = "storage",

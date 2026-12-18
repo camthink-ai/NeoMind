@@ -518,8 +518,11 @@ impl IsolatedExtensionManager {
                                 })
                             };
 
-                            let (policy_allows_restart, cooldown_wait_secs) =
-                                restart_decision.unwrap_or((false, 0));
+                            let Some((policy_allows_restart, cooldown_wait_secs)) =
+                                restart_decision
+                            else {
+                                continue;
+                            };
 
                             if !policy_allows_restart {
                                 tracing::warn!(
@@ -1046,15 +1049,33 @@ impl IsolatedExtensionManager {
             runtime.last_crash_reason = crash_reason;
         }
 
-        // Store info
-        self.info_cache.write().insert(
-            id.clone(),
-            IsolatedExtensionInfo {
-                descriptor,
-                path: path.to_path_buf(),
-                runtime,
-            },
-        );
+        // Re-check shutting_down under info_cache write lock so stop_all() cannot observe
+        // an empty cache and later have load_internal insert a stale entry.
+        let aborted_for_shutdown = {
+            let mut cache = self.info_cache.write();
+            if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                true
+            } else {
+                cache.insert(
+                    id.clone(),
+                    IsolatedExtensionInfo {
+                        descriptor,
+                        path: path.to_path_buf(),
+                        runtime,
+                    },
+                );
+                false
+            }
+        };
+        if aborted_for_shutdown {
+            self.extensions.write().await.remove(&id);
+            self.event_dispatcher.unregister_extension(&id);
+            loaded.mark_stopping();
+            let _ = loaded.stop().await;
+            return Err(IsolatedExtensionError::IpcError(
+                "Extension manager is shutting down".to_string(),
+            ));
+        }
 
         tracing::debug!(
             extension_id = %id,

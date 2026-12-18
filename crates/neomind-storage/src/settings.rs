@@ -119,6 +119,49 @@ pub enum LlmBackendType {
     MiniMax,
 }
 
+impl LlmBackendType {
+    /// Canonical lowercase backend identifier.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LlmBackendType::Ollama => "ollama",
+            LlmBackendType::LlamaCpp => "llamacpp",
+            LlmBackendType::OpenAi => "openai",
+            LlmBackendType::Anthropic => "anthropic",
+            LlmBackendType::Google => "google",
+            LlmBackendType::XAi => "xai",
+            LlmBackendType::Qwen => "qwen",
+            LlmBackendType::DeepSeek => "deepseek",
+            LlmBackendType::GLM => "glm",
+            LlmBackendType::MiniMax => "minimax",
+        }
+    }
+
+    /// Parse a backend name string (case-insensitive).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "ollama" => Some(LlmBackendType::Ollama),
+            "llamacpp" => Some(LlmBackendType::LlamaCpp),
+            "openai" => Some(LlmBackendType::OpenAi),
+            "anthropic" => Some(LlmBackendType::Anthropic),
+            "google" => Some(LlmBackendType::Google),
+            "xai" => Some(LlmBackendType::XAi),
+            "qwen" => Some(LlmBackendType::Qwen),
+            "deepseek" => Some(LlmBackendType::DeepSeek),
+            "glm" => Some(LlmBackendType::GLM),
+            "minimax" => Some(LlmBackendType::MiniMax),
+            _ => None,
+        }
+    }
+}
+
+impl std::str::FromStr for LlmBackendType {
+    type Err = ();
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        Self::from_name(s).ok_or(())
+    }
+}
+
 /// LLM settings persisted to database.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmSettings {
@@ -214,35 +257,12 @@ impl LlmSettings {
 
     /// Get the backend name as a string.
     pub fn backend_name(&self) -> &'static str {
-        match self.backend {
-            LlmBackendType::Ollama => "ollama",
-            LlmBackendType::LlamaCpp => "llamacpp",
-            LlmBackendType::OpenAi => "openai",
-            LlmBackendType::Anthropic => "anthropic",
-            LlmBackendType::Google => "google",
-            LlmBackendType::XAi => "xai",
-            LlmBackendType::Qwen => "qwen",
-            LlmBackendType::DeepSeek => "deepseek",
-            LlmBackendType::GLM => "glm",
-            LlmBackendType::MiniMax => "minimax",
-        }
+        self.backend.as_str()
     }
 
     /// Create from backend name string.
     pub fn from_backend_name(name: &str) -> Option<Self> {
-        let backend = match name.to_lowercase().as_str() {
-            "ollama" => LlmBackendType::Ollama,
-            "llamacpp" => LlmBackendType::LlamaCpp,
-            "openai" => LlmBackendType::OpenAi,
-            "anthropic" => LlmBackendType::Anthropic,
-            "google" => LlmBackendType::Google,
-            "xai" => LlmBackendType::XAi,
-            "qwen" => LlmBackendType::Qwen,
-            "deepseek" => LlmBackendType::DeepSeek,
-            "glm" => LlmBackendType::GLM,
-            "minimax" => LlmBackendType::MiniMax,
-            _ => return None,
-        };
+        let backend = LlmBackendType::from_name(name)?;
 
         Some(Self {
             backend,

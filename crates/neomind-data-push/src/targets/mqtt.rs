@@ -437,12 +437,12 @@ fn is_blocked_metadata_ip(ip: std::net::IpAddr) -> bool {
                 return is_blocked_metadata_ip(std::net::IpAddr::V4(v4));
             }
             let segs = v6.segments();
-            // NAT64 well-known prefix 64:ff9b::/96 and local-use 64:ff9b:1::/48 (RFC 8215)
+            // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215)
             let is_nat64_wk = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0];
             let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
             // RFC 2765 IPv4-translated ::ffff:0:a.b.c.d
             let is_v4_translated = segs[0..4] == [0, 0, 0, 0] && segs[4] == 0xffff && segs[5] == 0;
-            if is_nat64_wk || is_nat64_local || is_v4_translated {
+            if is_nat64_wk || is_v4_translated {
                 let v4 = std::net::Ipv4Addr::new(
                     (segs[6] >> 8) as u8,
                     segs[6] as u8,
@@ -450,6 +450,63 @@ fn is_blocked_metadata_ip(ip: std::net::IpAddr) -> bool {
                     segs[7] as u8,
                 );
                 return is_blocked_metadata_ip(std::net::IpAddr::V4(v4));
+            }
+            if is_nat64_local {
+                let v4_96 = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    segs[6] as u8,
+                    (segs[7] >> 8) as u8,
+                    segs[7] as u8,
+                );
+                let is_64_zero_padded_suffix =
+                    (segs[4] >> 8) == 0 && (segs[6] & 0xff) == 0 && segs[7] == 0;
+                if segs[3..6] == [0, 0, 0] {
+                    // RFC 6052 /96 embedding
+                    return is_blocked_metadata_ip(std::net::IpAddr::V4(v4_96));
+                }
+                if segs[6..8] != [0, 0]
+                    && !is_64_zero_padded_suffix
+                    && is_blocked_metadata_ip(std::net::IpAddr::V4(v4_96))
+                {
+                    return true;
+                }
+                // RFC 6052 /48, /56, /64 embeddings (u-octet at segs[4] high byte == 0)
+                if (segs[4] >> 8) == 0 {
+                    let candidates = [
+                        // /48: segs[3] (16) + segs[4] low (8) + segs[5] high (8)
+                        std::net::Ipv4Addr::new(
+                            (segs[3] >> 8) as u8,
+                            segs[3] as u8,
+                            segs[4] as u8,
+                            (segs[5] >> 8) as u8,
+                        ),
+                        // /56: segs[3] low (8) + segs[4] low (8) + segs[5] (16)
+                        std::net::Ipv4Addr::new(
+                            segs[3] as u8,
+                            segs[4] as u8,
+                            (segs[5] >> 8) as u8,
+                            segs[5] as u8,
+                        ),
+                        // /64: segs[4] low (8) + segs[5] (16) + segs[6] high (8)
+                        std::net::Ipv4Addr::new(
+                            segs[4] as u8,
+                            (segs[5] >> 8) as u8,
+                            segs[5] as u8,
+                            (segs[6] >> 8) as u8,
+                        ),
+                    ];
+                    for v4 in candidates {
+                        // Overlapping prefix slices can yield synthetic `0.x.x.x` candidates
+                        // when non-empty middle octets or zero subnet bytes are zero.
+                        if v4.octets()[0] == 0 {
+                            continue;
+                        }
+                        if is_blocked_metadata_ip(std::net::IpAddr::V4(v4)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
             }
             // Deprecated IPv4-compatible ::a.b.c.d (excluding :: and ::1)
             if segs[0..6] == [0; 6] && (segs[6] != 0 || segs[7] > 1) {
@@ -563,5 +620,31 @@ mod tests {
     fn format_connect_ip_brackets_ipv6() {
         assert_eq!(format_connect_ip("127.0.0.1".parse().unwrap()), "127.0.0.1");
         assert_eq!(format_connect_ip("::1".parse().unwrap()), "[::1]");
+    }
+
+    #[test]
+    fn rfc8215_nat64_local_prefix_handles_48_56_64_and_96_embeddings() {
+        assert!(is_blocked_metadata_ip(
+            "64:ff9b:1:a9fe:00a9:fe00:0101:0101".parse().unwrap()
+        ));
+        assert!(is_blocked_metadata_ip(
+            "64:ff9b:1::169.254.169.254".parse().unwrap()
+        ));
+        assert!(!is_blocked_metadata_ip(
+            "64:ff9b:1:c0a8:0001:0a00::".parse().unwrap()
+        ));
+        assert!(!is_blocked_metadata_ip(
+            "64:ff9b:1::10.0.0.5".parse().unwrap()
+        ));
+        assert!(!is_blocked_metadata_ip(
+            "64:ff9b:1:0001::10.0.0.5".parse().unwrap()
+        ));
+        assert!(!is_blocked_metadata_ip(
+            "64:ff9b:1:c0a8:0000:0a00::".parse().unwrap()
+        ));
+        assert!(!is_blocked_metadata_ip(
+            "64:ff9b:1:1:00c0:a801:e000::".parse().unwrap()
+        ));
+        assert!(is_blocked_metadata_ip("64:ff9b:1::".parse().unwrap()));
     }
 }

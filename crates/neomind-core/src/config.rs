@@ -3,55 +3,6 @@
 //! 这个模块提供了项目中所有配置的默认值和辅助函数，
 //! 避免在多个 crate 中重复定义相同的常量和逻辑。
 
-/// LLM 提供商类型
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LlmProvider {
-    Ollama,
-    OpenAi,
-    Anthropic,
-    Google,
-    XAi,
-    Qwen,
-    DeepSeek,
-    GLM,
-    MiniMax,
-    LlamaCpp,
-}
-
-impl LlmProvider {
-    /// 获取提供商的默认端点
-    pub fn default_endpoint(&self) -> &str {
-        match self {
-            LlmProvider::Ollama => endpoints::OLLAMA,
-            LlmProvider::OpenAi => endpoints::OPENAI,
-            LlmProvider::Anthropic => endpoints::ANTHROPIC,
-            LlmProvider::Google => endpoints::GOOGLE,
-            LlmProvider::XAi => endpoints::XAI,
-            LlmProvider::Qwen => endpoints::QWEN,
-            LlmProvider::DeepSeek => endpoints::DEEPSEEK,
-            LlmProvider::GLM => endpoints::GLM,
-            LlmProvider::MiniMax => endpoints::MINIMAX,
-            LlmProvider::LlamaCpp => endpoints::LLAMACPP,
-        }
-    }
-
-    /// 获取提供商的默认模型
-    pub fn default_model(&self) -> &str {
-        match self {
-            LlmProvider::Ollama => models::OLLAMA_DEFAULT,
-            LlmProvider::OpenAi => models::OPENAI_DEFAULT,
-            LlmProvider::Anthropic => models::ANTHROPIC_DEFAULT,
-            LlmProvider::Google => models::GOOGLE_DEFAULT,
-            LlmProvider::XAi => models::XAI_DEFAULT,
-            LlmProvider::Qwen => models::QWEN_DEFAULT,
-            LlmProvider::DeepSeek => models::DEEPSEEK_DEFAULT,
-            LlmProvider::GLM => models::GLM_DEFAULT,
-            LlmProvider::MiniMax => models::MINIMAX_DEFAULT,
-            LlmProvider::LlamaCpp => models::LLAMACPP_DEFAULT,
-        }
-    }
-}
-
 /// 默认端点常量
 pub mod endpoints {
     pub const OLLAMA: &str = "http://localhost:11434";
@@ -257,13 +208,5 @@ mod tests {
             normalize_openai_endpoint("https://api.openai.com/v1".to_string()),
             "https://api.openai.com/v1"
         );
-    }
-
-    #[test]
-    fn test_llm_provider_defaults() {
-        assert_eq!(LlmProvider::Ollama.default_endpoint(), endpoints::OLLAMA);
-        assert_eq!(LlmProvider::Ollama.default_model(), models::OLLAMA_DEFAULT);
-        assert_eq!(LlmProvider::OpenAi.default_endpoint(), endpoints::OPENAI);
-        assert_eq!(LlmProvider::OpenAi.default_model(), models::OPENAI_DEFAULT);
     }
 }

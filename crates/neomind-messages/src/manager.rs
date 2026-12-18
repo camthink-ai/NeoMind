@@ -1057,69 +1057,6 @@ pub struct MessageStats {
     pub by_status: HashMap<String, usize>,
 }
 
-/// Message rule for automatic message generation.
-pub trait MessageRule: Send + Sync {
-    /// Evaluate if the rule should trigger a message.
-    fn evaluate(&self) -> bool;
-    /// Generate the message if the rule triggers.
-    fn generate_message(&self) -> Message;
-}
-
-/// Always-true rule for testing.
-pub struct AlwaysTrueRule {
-    pub message: Message,
-}
-
-impl MessageRule for AlwaysTrueRule {
-    fn evaluate(&self) -> bool {
-        true
-    }
-
-    fn generate_message(&self) -> Message {
-        self.message.clone()
-    }
-}
-
-/// Always-false rule for testing.
-pub struct AlwaysFalseRule;
-
-impl MessageRule for AlwaysFalseRule {
-    fn evaluate(&self) -> bool {
-        false
-    }
-
-    fn generate_message(&self) -> Message {
-        Message::system(
-            "Should not appear".to_string(),
-            "This message should never be generated".to_string(),
-        )
-    }
-}
-
-/// Custom rule with predicate and message generator.
-pub struct CustomRule<F, G>
-where
-    F: Fn() -> bool + Send + Sync,
-    G: Fn() -> Message + Send + Sync,
-{
-    pub predicate: F,
-    pub generator: G,
-}
-
-impl<F, G> MessageRule for CustomRule<F, G>
-where
-    F: Fn() -> bool + Send + Sync,
-    G: Fn() -> Message + Send + Sync,
-{
-    fn evaluate(&self) -> bool {
-        (self.predicate)()
-    }
-
-    fn generate_message(&self) -> Message {
-        (self.generator)()
-    }
-}
-
 /// The identity of the *event* behind a message, when its producer supplies
 /// one. Rule alerts are the case that needs it: they all share the title
 /// "Rule Triggered" and the source "rule_engine", so a title+source dedup key
@@ -1868,34 +1805,6 @@ mod tests {
         assert_eq!(stats.active, 2);
         assert_eq!(*stats.by_category.get("alert").unwrap_or(&0), 1);
         assert_eq!(*stats.by_category.get("system").unwrap_or(&0), 1);
-    }
-
-    #[test]
-    fn test_always_true_rule() {
-        let msg = Message::system("Test".to_string(), "Test".to_string());
-        let rule = AlwaysTrueRule { message: msg };
-
-        assert!(rule.evaluate());
-        let generated = rule.generate_message();
-        assert_eq!(generated.title, "Test");
-    }
-
-    #[test]
-    fn test_always_false_rule() {
-        let rule = AlwaysFalseRule;
-        assert!(!rule.evaluate());
-    }
-
-    #[test]
-    fn test_custom_rule() {
-        let rule = CustomRule {
-            predicate: || true,
-            generator: || Message::system("Generated".to_string(), "Generated message".to_string()),
-        };
-
-        assert!(rule.evaluate());
-        let msg = rule.generate_message();
-        assert_eq!(msg.title, "Generated");
     }
 
     #[tokio::test]

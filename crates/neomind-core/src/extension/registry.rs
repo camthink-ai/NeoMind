@@ -11,7 +11,7 @@
 
 use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::event::NeoMindEvent;
@@ -345,31 +345,6 @@ impl ExtensionRegistry {
     /// List all extensions.
     pub async fn list(&self) -> Vec<ExtensionInfo> {
         self.info_cache.read().values().cloned().collect()
-    }
-
-    /// Load an extension from a file path and register it.
-    ///
-    /// Note: WASM extensions should be loaded via the extension-runner process,
-    /// not directly through this registry.
-    pub async fn load_from_path(&self, path: &Path) -> Result<ExtensionMetadata> {
-        let extension = path.extension().and_then(|e| e.to_str());
-
-        match extension {
-            Some("so") | Some("dylib") | Some("dll") => {
-                Err(ExtensionError::InvalidFormat(
-                    "Direct native loading has been removed; use ExtensionRuntime for isolated execution"
-                        .to_string(),
-                ))
-            }
-            Some("wasm") => Err(ExtensionError::InvalidFormat(
-                "WASM extension support was removed (NeoMind 1.2.0) — build a native cdylib extension"
-                    .to_string(),
-            )),
-            _ => Err(ExtensionError::InvalidFormat(format!(
-                "Unsupported extension format: {:?}",
-                path
-            ))),
-        }
     }
 
     /// Discover extensions in configured directories.

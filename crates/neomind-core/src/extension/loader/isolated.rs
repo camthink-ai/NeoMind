@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::NativeExtensionMetadataLoader;
 use crate::extension::isolated::{IsolatedExtension, IsolatedExtensionConfig};
-use crate::extension::system::{ExtensionMetadata, ExtensionMetricValue};
+use crate::extension::system::ExtensionMetadata;
 use crate::extension::types::{ExtensionError, Result};
 use serde::Deserialize;
 
@@ -274,37 +274,6 @@ impl IsolatedExtensionLoader {
         Ok(Arc::new(isolated))
     }
 
-    /// Load an extension (decides mode based on configuration)
-    pub async fn load(&self, path: &Path) -> Result<LoadedExtension> {
-        // Extract metadata using safe JSON-based methods first, then fallback to native loader
-        let metadata = if let Some(manifest_meta) = Self::load_metadata_from_manifest(path) {
-            manifest_meta
-        } else if let Some(sidecar_meta) = Self::load_metadata_from_sidecar(path) {
-            sidecar_meta
-        } else if let Some(ext_json_meta) = Self::load_metadata_from_extension_json(path) {
-            ext_json_meta
-        } else {
-            // Fallback: use native loader for legacy/test extensions
-            self.native_loader.load_metadata(path).await.map_err(|e| {
-                ExtensionError::LoadFailed(format!(
-                    "No metadata file found for extension at {} and native loader failed: {}",
-                    path.display(),
-                    e
-                ))
-            })?
-        };
-
-        if self.should_use_isolated(&metadata.id) {
-            let isolated = self.load_isolated(path).await?;
-            Ok(LoadedExtension::Isolated(isolated))
-        } else {
-            Err(ExtensionError::InvalidFormat(
-                "In-process native loading has been removed; extensions must run isolated"
-                    .to_string(),
-            ))
-        }
-    }
-
     /// Discover extensions in a directory
     pub async fn discover(&self, dir: &Path) -> Vec<(PathBuf, ExtensionMetadata)> {
         // Use native loader for discovery
@@ -314,87 +283,6 @@ impl IsolatedExtensionLoader {
     /// Get the configuration
     pub fn config(&self) -> &IsolatedLoaderConfig {
         &self.config
-    }
-}
-
-/// Result of loading an extension
-#[derive(Clone)]
-pub enum LoadedExtension {
-    /// Extension loaded in isolated process
-    Isolated(Arc<IsolatedExtension>),
-}
-
-impl LoadedExtension {
-    /// Get the extension ID
-    pub async fn extension_id(&self) -> String {
-        match self {
-            Self::Isolated(isolated) => isolated.extension_id(),
-        }
-    }
-
-    /// Check if this is an isolated extension
-    pub fn is_isolated(&self) -> bool {
-        true
-    }
-
-    /// Get metadata
-    pub async fn metadata(&self) -> Option<ExtensionMetadata> {
-        match self {
-            Self::Isolated(isolated) => isolated.metadata().await,
-        }
-    }
-
-    /// Execute a command
-    pub async fn execute_command(
-        &self,
-        command: &str,
-        args: &serde_json::Value,
-    ) -> std::result::Result<serde_json::Value, ExtensionError> {
-        match self {
-            Self::Isolated(isolated) => isolated
-                .execute_command(command, args)
-                .await
-                .map_err(|e| ExtensionError::ExecutionFailed(e.to_string())),
-        }
-    }
-
-    /// Produce metrics
-    pub async fn produce_metrics(
-        &self,
-    ) -> std::result::Result<Vec<ExtensionMetricValue>, ExtensionError> {
-        match self {
-            Self::Isolated(isolated) => isolated
-                .produce_metrics()
-                .await
-                .map_err(|e| ExtensionError::ExecutionFailed(e.to_string())),
-        }
-    }
-
-    /// Health check
-    pub async fn health_check(&self) -> std::result::Result<bool, ExtensionError> {
-        match self {
-            Self::Isolated(isolated) => isolated
-                .health_check()
-                .await
-                .map_err(|e| ExtensionError::ExecutionFailed(e.to_string())),
-        }
-    }
-
-    /// Stop the extension (only meaningful for isolated extensions)
-    pub async fn stop(&self) -> std::result::Result<(), ExtensionError> {
-        match self {
-            Self::Isolated(isolated) => isolated
-                .stop()
-                .await
-                .map_err(|e| ExtensionError::ExecutionFailed(e.to_string())),
-        }
-    }
-
-    /// Check if the extension is alive
-    pub fn is_alive(&self) -> bool {
-        match self {
-            Self::Isolated(isolated) => isolated.is_alive(),
-        }
     }
 }
 

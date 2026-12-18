@@ -37,8 +37,6 @@ use resource_limits::{ResourceLimitsConfig, setup_resource_limits};
 // Dylib validation module
 mod dylib_validation;
 
-#[allow(dead_code)]
-mod host;
 pub(crate) use capabilities::*;
 use ipc_routing::SyncIpcClient;
 pub(crate) use native::*;
@@ -47,7 +45,6 @@ pub(crate) use runner::*;
 
 // IPC routing module
 mod ipc_routing;
-pub(crate) use ipc_routing::STDOUT_WRITE_MUTEX;
 
 // ============================================================================
 // Message routing for capability invocation

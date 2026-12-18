@@ -433,7 +433,9 @@ fn check_command_params(spec: &CommandSpec, params: &HashMap<String, Value>) -> 
         {
             return Err(format!(
                 "param '{}' value {} is not in allowed_values {:?}",
-                p.name, raw, allowed
+                p.name,
+                preview_json_value(raw, 160),
+                allowed
             ));
         }
         if p.data_type == "integer" || p.data_type == "float" {
@@ -505,6 +507,70 @@ fn check_command_params(spec: &CommandSpec, params: &HashMap<String, Value>) -> 
     Ok(())
 }
 
+fn compact_str_head_tail(s: &str, head: usize, tail: usize) -> String {
+    let total = s.chars().count();
+    if total <= head + tail + 16 {
+        return s.to_string();
+    }
+    let prefix: String = s.chars().take(head).collect();
+    let suffix: String = s.chars().skip(total - tail).collect();
+    format!("{prefix}…[{total} chars]…{suffix}")
+}
+
+fn format_compact_json(v: &Value, depth: usize) -> String {
+    match v {
+        Value::String(s) => serde_json::to_string(&compact_str_head_tail(s, 36, 14))
+            .unwrap_or_else(|_| "\"\"".into()),
+        Value::Array(arr) => {
+            if depth >= 3 {
+                return format!("[… ({} items)]", arr.len());
+            }
+            let mut parts: Vec<String> = arr
+                .iter()
+                .take(2)
+                .map(|item| format_compact_json(item, depth + 1))
+                .collect();
+            if arr.len() > 2 {
+                parts.push(format!("… ({} items total)", arr.len()));
+            }
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Object(map) => {
+            if depth >= 3 {
+                return format!("{{… ({} keys)}}", map.len());
+            }
+            let mut parts: Vec<String> = map
+                .iter()
+                .take(8)
+                .map(|(k, val)| {
+                    let key = serde_json::to_string(k).unwrap_or_else(|_| "\"\"".into());
+                    format!("{key}: {}", format_compact_json(val, depth + 1))
+                })
+                .collect();
+            if map.len() > 8 {
+                parts.push(format!("… (+{} keys)", map.len() - 8));
+            }
+            format!("{{{}}}", parts.join(", "))
+        }
+        _ => v.to_string(),
+    }
+}
+
+fn preview_json_value(v: &Value, max_chars: usize) -> String {
+    let compact = format_compact_json(v, 0);
+    let cap = max_chars.max(220);
+    let compact_chars = compact.chars().count();
+    if compact_chars <= cap {
+        return compact;
+    }
+    let head = cap * 2 / 3;
+    let tail = cap / 4;
+    let omitted = compact_chars.saturating_sub(head + tail);
+    let prefix: String = compact.chars().take(head).collect();
+    let suffix: String = compact.chars().skip(compact_chars - tail).collect();
+    format!("{prefix}…[omitted {omitted} chars]…{suffix}")
+}
+
 fn type_mismatch_message(p: &ParamSpec, raw: &Value) -> Option<String> {
     let ok = match p.data_type.as_str() {
         "integer" => {
@@ -534,7 +600,9 @@ fn type_mismatch_message(p: &ParamSpec, raw: &Value) -> Option<String> {
     } else {
         Some(format!(
             "param '{}' expects type '{}', got {}.",
-            p.name, p.data_type, raw
+            p.name,
+            p.data_type,
+            preview_json_value(raw, 160)
         ))
     }
 }
@@ -1168,5 +1236,73 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn type_and_allowed_value_mismatch_errors_bound_large_cjk_payload_previews() {
+        let big_items: Vec<Value> = (0..120)
+            .map(|i| json!({"text": format!("步骤{i}：固定起床时间与情绪记录")}))
+            .collect();
+        let err_type = preflight(
+            &spec_catalog(),
+            "set_brightness",
+            &params(json!({"level": big_items})),
+        )
+        .unwrap_err();
+        assert!(err_type.message.contains("expects type 'integer'"));
+        assert!(
+            err_type.message.contains("120 items total"),
+            "array structure/count must survive compaction: {}",
+            err_type.message
+        );
+        assert!(
+            err_type.message.chars().count() < 450,
+            "error preview should stay bounded, got {} chars ({} bytes)",
+            err_type.message.chars().count(),
+            err_type.message.len()
+        );
+
+        let big_obj = json!({
+            "text": "治疗计划步骤详情".repeat(60),
+            "color": "black",
+            "scale": 3
+        });
+        let err_obj = preflight(
+            &spec_catalog(),
+            "set_brightness",
+            &params(json!({"level": big_obj})),
+        )
+        .unwrap_err();
+        assert!(err_obj.message.contains("\"text\""));
+        assert!(err_obj.message.contains("\"color\": \"black\""));
+        assert!(err_obj.message.contains("\"scale\": 3"));
+        assert!(err_obj.message.contains("chars"));
+        assert!(err_obj.message.chars().count() < 450);
+
+        let arr_four = json!([
+            {"text": "第一段内容".repeat(40)},
+            {"text": "第二段内容".repeat(40)},
+            {"text": "第三段内容".repeat(40)},
+            {"text": "第四段内容".repeat(40)}
+        ]);
+        let err_arr4 = preflight(
+            &spec_catalog(),
+            "set_brightness",
+            &params(json!({"level": arr_four})),
+        )
+        .unwrap_err();
+        assert!(err_arr4.message.contains("4 items total"));
+        assert!(err_arr4.message.chars().count() < 450);
+
+        let huge_enum = "黑色".repeat(300);
+        let err_enum = preflight(
+            &spec_catalog(),
+            "set_mode",
+            &params(json!({"mode": huge_enum})),
+        )
+        .unwrap_err();
+        assert!(err_enum.message.contains("not in allowed_values"));
+        assert!(err_enum.message.contains("600 chars"));
+        assert!(err_enum.message.chars().count() < 450);
     }
 }
