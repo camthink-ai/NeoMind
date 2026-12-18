@@ -1981,7 +1981,7 @@ fn apply_grayscale(img: &mut image::DynamicImage) {
 /// STHeiti 53.2MB x2).
 struct FontCandidate {
     font: ab_glyph::FontArc,
-    source: &'static str,
+    source: std::borrow::Cow<'static, str>,
 }
 
 /// What [`select_font_for`] hands the caller: an Arc HANDLE to the winning
@@ -1989,13 +1989,13 @@ struct FontCandidate {
 /// diagnostics.
 struct FontSelection {
     font: ab_glyph::FontArc,
-    source: &'static str,
+    source: std::borrow::Cow<'static, str>,
 }
 
 /// A face ADDRESS — path + TTC index, no font data held. The scan reads only
 /// file headers, so listing every candidate face is effectively free.
 struct FaceAddr {
-    path: &'static str,
+    path: std::borrow::Cow<'static, str>,
     index: u32,
 }
 
@@ -2066,6 +2066,12 @@ fn system_font_paths() -> &'static [&'static str] {
             // Latin-only last resort (no CJK glyphs — coverage check will
             // surface a warning instead of silently drawing tofu).
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            // Additional common Linux/Debian/Ubuntu headless font locations.
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         ]
     }
 }
@@ -2076,7 +2082,7 @@ fn system_font_paths() -> &'static [&'static str] {
 /// legible for Chinese, but the other faces are kept as candidates too).
 /// ab_glyph exposes no name table, so faces are distinguished only by glyph
 /// coverage downstream.
-fn parse_face_addrs(bytes: &[u8], path: &'static str, out: &mut Vec<FaceAddr>) {
+fn parse_face_addrs(bytes: &[u8], path: std::borrow::Cow<'static, str>, out: &mut Vec<FaceAddr>) {
     const MAX_CACHED_FACES: usize = 8;
     if out.len() >= MAX_CACHED_FACES {
         return;
@@ -2085,7 +2091,10 @@ fn parse_face_addrs(bytes: &[u8], path: &'static str, out: &mut Vec<FaceAddr>) {
         // TTC header: tag(4) version(4) numFonts(4 BE) offsets[...]
         let num_faces = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
         for index in 0..num_faces.min(8) {
-            out.push(FaceAddr { path, index });
+            out.push(FaceAddr {
+                path: path.clone(),
+                index,
+            });
             if out.len() >= MAX_CACHED_FACES {
                 break;
             }
@@ -2095,30 +2104,118 @@ fn parse_face_addrs(bytes: &[u8], path: &'static str, out: &mut Vec<FaceAddr>) {
     }
 }
 
+fn probe_font_file_header(
+    fs_path: &std::path::Path,
+    source_path: std::borrow::Cow<'static, str>,
+    out: &mut Vec<FaceAddr>,
+) {
+    let mut header = [0u8; 12];
+    let Ok(mut f) = std::fs::File::open(fs_path) else {
+        return;
+    };
+    if std::io::Read::read_exact(&mut f, &mut header).is_ok() {
+        let before = out.len();
+        parse_face_addrs(&header, source_path.clone(), out);
+        if out.len() > before {
+            tracing::debug!(
+                font_path = %source_path,
+                faces = out.len() - before,
+                "image_edit: font discovered"
+            );
+        }
+    }
+}
+
+/// Bounded fallback walk of Linux font directories when none of the fixed
+/// [`system_font_paths`] exist on minimal/container distributions.
+#[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
+fn probe_fonts_in_dirs(
+    roots: &[&std::path::Path],
+    max_depth: usize,
+    max_files: usize,
+    out: &mut Vec<FaceAddr>,
+) {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    let mut queue: std::collections::VecDeque<(std::path::PathBuf, usize)> = roots
+        .iter()
+        .filter(|p| p.exists())
+        .map(|p| ((*p).to_path_buf(), 0usize))
+        .collect();
+    let mut inspected = 0usize;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if inspected >= max_files {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if inspected >= max_files {
+                break;
+            }
+            inspected += 1;
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < max_depth {
+                    queue.push_back((path, depth + 1));
+                }
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "ttc" | "otf") {
+                candidates.push(path);
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        let rank = |p: &std::path::Path| {
+            let s = p.to_string_lossy().to_ascii_lowercase();
+            (
+                !(s.contains("cjk") || s.contains("noto")),
+                !(s.contains("sans") || s.contains("dejavu") || s.contains("liberation")),
+                !s.contains("regular"),
+                s,
+            )
+        };
+        rank(a).cmp(&rank(b))
+    });
+
+    for path in candidates {
+        if out.len() >= 8 {
+            break;
+        }
+        let cow = std::borrow::Cow::Owned(path.to_string_lossy().into_owned());
+        probe_font_file_header(&path, cow, out);
+    }
+}
+
 /// Scan system font paths and enumerate faces. Reads only the first 12
 /// bytes of each existing file — cheap, and nothing is retained.
 fn probe_faces() -> &'static [FaceAddr] {
     FACE_ADDRS.get_or_init(|| {
         let mut out = Vec::new();
         for path in system_font_paths() {
-            // Header-only read: face enumeration must not load font tables.
-            let mut header = [0u8; 12];
-            match std::fs::File::open(path)
-                .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut header))
-            {
-                Ok(()) => {
-                    let before = out.len();
-                    parse_face_addrs(&header, path, &mut out);
-                    if out.len() > before {
-                        tracing::debug!(
-                            font_path = %path,
-                            faces = out.len() - before,
-                            "image_edit: font discovered"
-                        );
-                    }
-                }
-                Err(_) => continue,
-            }
+            probe_font_file_header(
+                std::path::Path::new(path),
+                std::borrow::Cow::Borrowed(path),
+                &mut out,
+            );
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        if out.is_empty() {
+            probe_fonts_in_dirs(
+                &[
+                    std::path::Path::new("/usr/share/fonts"),
+                    std::path::Path::new("/usr/local/share/fonts"),
+                ],
+                4,
+                64,
+                &mut out,
+            );
         }
         if out.is_empty() {
             tracing::debug!("image_edit: no system font found");
@@ -2139,7 +2236,7 @@ fn load_face(addr: &FaceAddr, bytes: Vec<u8>) -> Option<FontCandidate> {
     }
     .map(|font| FontCandidate {
         font,
-        source: addr.path,
+        source: addr.path.clone(),
     })
 }
 
@@ -2189,7 +2286,7 @@ fn coverage(font: &ab_glyph::FontArc, text: &str) -> (usize, usize) {
 /// cards); with it, repeat probes are CPU-only. FIFO eviction, budget well
 /// under the two owned winner copies the module already holds.
 struct FontBytesCache {
-    entries: Vec<(&'static str, Arc<Vec<u8>>)>,
+    entries: Vec<(std::borrow::Cow<'static, str>, Arc<Vec<u8>>)>,
     bytes: usize,
 }
 
@@ -2199,17 +2296,17 @@ impl FontBytesCache {
     fn get(&self, path: &str) -> Option<Arc<Vec<u8>>> {
         self.entries
             .iter()
-            .find(|(p, _)| *p == path)
+            .find(|(p, _)| p.as_ref() == path)
             .map(|(_, b)| Arc::clone(b))
     }
 
-    fn put(&mut self, path: &'static str, bytes: Arc<Vec<u8>>) {
+    fn put(&mut self, path: std::borrow::Cow<'static, str>, bytes: Arc<Vec<u8>>) {
         // A single file over budget would evict everything else for one
         // entry — skip caching it (it still gets read this call).
         if bytes.len() > Self::BUDGET {
             return;
         }
-        if self.get(path).is_some() {
+        if self.get(path.as_ref()).is_some() {
             return;
         }
         self.bytes += bytes.len();
@@ -2231,13 +2328,13 @@ static FONT_BYTES_CACHE: std::sync::Mutex<FontBytesCache> = std::sync::Mutex::ne
 
 /// Read a font file through [`FONT_BYTES_CACHE`] — hit: Arc clone, miss:
 /// disk read + insert. Lock failures degrade to an uncached read.
-fn read_font_bytes(path: &'static str) -> Option<Arc<Vec<u8>>> {
+fn read_font_bytes(path: std::borrow::Cow<'static, str>) -> Option<Arc<Vec<u8>>> {
     if let Ok(cache) = FONT_BYTES_CACHE.lock()
-        && let Some(hit) = cache.get(path)
+        && let Some(hit) = cache.get(path.as_ref())
     {
         return Some(hit);
     }
-    let bytes = Arc::new(std::fs::read(path).ok()?);
+    let bytes = Arc::new(std::fs::read(path.as_ref()).ok()?);
     if let Ok(mut cache) = FONT_BYTES_CACHE.lock() {
         cache.put(path, Arc::clone(&bytes));
     }
@@ -2257,7 +2354,7 @@ fn select_font_for(text: &str) -> Option<(FontSelection, usize, usize)> {
             return Some((
                 FontSelection {
                     font: ab_glyph::FontArc::clone(&cand.font),
-                    source: cand.source,
+                    source: cand.source.clone(),
                 },
                 covered,
                 total,
@@ -2269,7 +2366,7 @@ fn select_font_for(text: &str) -> Option<(FontSelection, usize, usize)> {
     // materialize ONLY the winner (one owned copy) into the class slot.
     let mut best: Option<(FaceAddr, usize, usize)> = None;
     for addr in probe_faces() {
-        let Some(bytes) = read_font_bytes(addr.path) else {
+        let Some(bytes) = read_font_bytes(addr.path.clone()) else {
             continue;
         };
         let face = if addr.index == 0 && !(bytes.len() >= 12 && &bytes[0..4] == b"ttcf") {
@@ -2286,7 +2383,7 @@ fn select_font_for(text: &str) -> Option<(FontSelection, usize, usize)> {
         if take {
             best = Some((
                 FaceAddr {
-                    path: addr.path,
+                    path: addr.path.clone(),
                     index: addr.index,
                 },
                 covered,
@@ -2305,7 +2402,7 @@ fn select_font_for(text: &str) -> Option<(FontSelection, usize, usize)> {
             return Some((
                 FontSelection {
                     font: ab_glyph::FontArc::clone(&existing.font),
-                    source: existing.source,
+                    source: existing.source.clone(),
                 },
                 ecov,
                 etot,
@@ -2313,11 +2410,11 @@ fn select_font_for(text: &str) -> Option<(FontSelection, usize, usize)> {
         }
     }
 
-    let bytes = read_font_bytes(addr.path)?;
+    let bytes = read_font_bytes(addr.path.clone())?;
     let cand = load_face(&addr, (*bytes).clone())?;
     let selection = FontSelection {
         font: ab_glyph::FontArc::clone(&cand.font),
-        source: cand.source,
+        source: cand.source.clone(),
     };
     if let Ok(mut winners) = FONT_WINNERS.lock() {
         winners[class] = Some(cand);
@@ -3552,7 +3649,7 @@ mod op_tests {
         };
         // Transient zero-copy scan: does ANY candidate face cover CJK?
         let any_cjk = probe_faces().iter().any(|addr| {
-            let Ok(b) = std::fs::read(addr.path) else {
+            let Ok(b) = std::fs::read(addr.path.as_ref()) else {
                 return false;
             };
             let face = if addr.index == 0 && !(b.len() >= 12 && &b[0..4] == b"ttcf") {
@@ -3580,7 +3677,7 @@ mod op_tests {
             return;
         }
         let any_cjk = probe_faces().iter().any(|addr| {
-            let Ok(b) = std::fs::read(addr.path) else {
+            let Ok(b) = std::fs::read(addr.path.as_ref()) else {
                 return false;
             };
             let face = if addr.index == 0 && !(b.len() >= 12 && &b[0..4] == b"ttcf") {
@@ -3623,7 +3720,7 @@ mod op_tests {
         };
         let bytes = std::fs::read(&path).expect("read NEOMIND_TEST_CJK_TTC");
         let mut addrs = Vec::new();
-        parse_face_addrs(&bytes, "env", &mut addrs);
+        parse_face_addrs(&bytes, std::borrow::Cow::Borrowed("env"), &mut addrs);
         assert!(
             addrs.len() >= 2,
             "ttc must expose multiple faces, got {}",
@@ -3651,6 +3748,43 @@ mod op_tests {
         assert_eq!(img.get_pixel(40, 40), image::Rgba([200, 100, 50, 255]));
         // Dimensions MUST be unchanged.
         assert_eq!(img.dimensions(), (80, 80));
+    }
+
+    #[test]
+    fn probe_fonts_in_dirs_discovers_prioritized_fonts_and_respects_bounds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let nested = dir.path().join("truetype/liberation");
+        let deep = dir.path().join("a/b/c/d/too_deep");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&deep).unwrap();
+
+        let fake_ttf = b"\x00\x01\x00\x00rest_of_header_bytes";
+        let sym_font = dir.path().join("SymbolFont.ttf");
+        let lib_font = nested.join("LiberationSans-Regular.ttf");
+        let ignored_txt = nested.join("README.txt");
+        let deep_font = deep.join("Hidden.ttf");
+        std::fs::write(&sym_font, fake_ttf).unwrap();
+        std::fs::write(&lib_font, fake_ttf).unwrap();
+        std::fs::write(&ignored_txt, b"not a font file header").unwrap();
+        std::fs::write(&deep_font, fake_ttf).unwrap();
+
+        let mut addrs = Vec::new();
+        probe_fonts_in_dirs(&[dir.path()], 3, 32, &mut addrs);
+        assert_eq!(
+            addrs.len(),
+            2,
+            "must find only bounded font files: {:#?}",
+            addrs.iter().map(|a| &a.path).collect::<Vec<_>>()
+        );
+        assert!(
+            addrs[0].path.contains("LiberationSans-Regular.ttf"),
+            "sans/liberation/regular font must rank first, got {}",
+            addrs[0].path
+        );
+        assert!(
+            addrs.iter().all(|a| !a.path.contains("Hidden.ttf")),
+            "depth bound must skip files deeper than max_depth"
+        );
     }
 
     #[test]
