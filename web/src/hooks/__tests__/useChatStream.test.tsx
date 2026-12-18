@@ -1362,9 +1362,27 @@ describe('useChatStream', () => {
     expect(latest.isStreaming).toBe(false)
     expect(latest.streamingContent).toBe('')
 
-    // Cancelled ack re-arms for future turns.
+    // Trailing chunks emitted AFTER cancelled arrives must NOT resurrect streaming;
+    // a subsequent beginTurn() re-arms the stream for the next turn.
     act(() => {
       emit({ type: 'cancelled', sessionId: 's1', autoWakeSuppressed: true })
+      emit({ type: 'Content', sessionId: 's1', content: 'post-cancel trailing chunk' })
+      emit({ type: 'Thinking', sessionId: 's1', content: 'post-cancel trailing thinking' })
+      emit({
+        type: 'ToolCallStart',
+        sessionId: 's1',
+        tool: 'shell',
+        arguments: { command: 'ls' },
+        callId: 'tc-late',
+        round: 1,
+      })
+    })
+    expect(latest.isStreaming).toBe(false)
+    expect(latest.streamingContent).toBe('')
+    expect(latest.streamingThinking).toBe('')
+    expect(latest.streamingToolCalls).toHaveLength(0)
+
+    act(() => {
       latest.beginTurn()
       emit({ type: 'Content', sessionId: 's1', content: 'fresh turn' })
     })

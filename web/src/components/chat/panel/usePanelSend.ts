@@ -275,6 +275,7 @@ export function usePanelSend({
       overrides?.authorizeNewOperation ??
       resolveAuthorizeNewOperationForSend(text, pendingAuthorizeConfirms) ??
       undefined
+    if (sessionId) ws.setSessionId(sessionId)
     const { wireOk, requestId } = ws.sendMessage(
       outboundText,
       sentImages,

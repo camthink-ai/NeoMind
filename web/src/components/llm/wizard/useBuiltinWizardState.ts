@@ -15,6 +15,23 @@ import {
   type WizardPhase,
 } from './types'
 
+/** Pick the initial main-model selection for the wizard, never choosing a VLM companion. */
+export function selectPreferredMainModel(
+  models: BuiltinModelDef[],
+  defaultModelId?: string | null,
+): BuiltinModelDef | undefined {
+  const mainModels = models.filter((m) => m.role !== 'vlm')
+  const eligibleModels = mainModels.filter((m) => m.eligible !== false)
+  return (
+    mainModels.find((m) => m.installed) ??
+    eligibleModels.find((m) => m.recommended) ??
+    eligibleModels.find((m) => m.id === defaultModelId) ??
+    eligibleModels[0] ??
+    mainModels[0] ??
+    models[0]
+  )
+}
+
 interface UseBuiltinWizardStateParams {
   open: boolean
   hasActiveBackend: boolean
@@ -163,13 +180,7 @@ export function useBuiltinWizardState({
         setModelsLoaded(true)
         setModels(r.models)
         setCatalogFallback(r.catalog_fallback === true)
-        const eligibleModels = r.models.filter((m) => m.eligible !== false)
-        const preferred =
-          r.models.find((m) => m.installed) ??
-          eligibleModels.find((m) => m.recommended) ??
-          eligibleModels.find((m) => m.id === r.default_model_id) ??
-          eligibleModels[0] ??
-          r.models[0]
+        const preferred = selectPreferredMainModel(r.models, r.default_model_id)
         if (preferred) setSelectedModelId(preferred.id)
       })
       .catch(() => {

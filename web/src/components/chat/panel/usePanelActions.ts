@@ -191,6 +191,8 @@ export function usePanelActions({
   const handleCancelRequest = useCallback(() => {
     if (!isStreaming) return
     markCancelRequested?.()
+    const sid = panelSessionIdRef.current
+    if (sid) ws.setSessionId(sid)
     ws.sendMessage("__CANCEL__", undefined)
     dismissBulkDeleteConfirm()
     hardReset()
@@ -202,7 +204,7 @@ export function usePanelActions({
       endReason: "cancelled",
       timestamp: Math.floor(Date.now() / 1000),
     })
-  }, [isStreaming, addPanelMessage, dismissBulkDeleteConfirm, hardReset, markCancelRequested, setResumedPendingPanel, t])
+  }, [isStreaming, addPanelMessage, dismissBulkDeleteConfirm, hardReset, markCancelRequested, panelSessionIdRef, setResumedPendingPanel, t])
 
   return {
     handleNewConversation,

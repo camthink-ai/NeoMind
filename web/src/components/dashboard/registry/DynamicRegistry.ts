@@ -18,6 +18,21 @@ import { loadComponentViaScriptTag, registryWindow } from './scriptLoader'
 /** Structural check for a React component-ish value (forwardRef/memo markers). */
 type MaybeComponent = { $$typeof?: unknown; render?: unknown; propTypes?: unknown }
 
+/** Derive a deterministic UMD/IIFE global variable name from extensionId or component type. */
+export function deriveDefaultGlobalName(
+  extensionId?: string | null,
+  componentType?: string | null,
+): string | undefined {
+  const source = (extensionId?.trim() || componentType?.trim() || '').trim()
+  if (!source) return undefined
+  const pascal = source
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean)
+    .map((seg) => seg[0].toUpperCase() + seg.slice(1))
+    .join('')
+  return pascal ? `${pascal}Components` : undefined
+}
+
 // Make React and ReactDOM available globally for extension components
 // Extension bundles are built with React as an external dependency
 if (typeof window !== 'undefined') {
@@ -215,11 +230,17 @@ export class DynamicComponentRegistry {
 
         // For IIFE bundles, use script tag injection instead of dynamic import
         // IIFE assigns to a global variable, which we can access after script loads
-        const globalName = def.global_name
+        const derivedGlobalName = deriveDefaultGlobalName(def.extension_id, type)
+        const globalName = def.global_name?.trim() || derivedGlobalName
 
         if (!globalName) {
           console.error(`[DynamicRegistry] No global_name defined for component: ${type}`)
           return null
+        }
+        if (!def.global_name?.trim() && derivedGlobalName) {
+          console.warn(
+            `[DynamicRegistry] Missing global_name for component "${type}"; falling back to "${derivedGlobalName}". Please specify global_name in manifest.json.`
+          )
         }
 
         // Acquire a concurrency slot before loading the script

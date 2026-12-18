@@ -86,6 +86,7 @@ export function useChatActions({
   const handleCancelRequest = useCallback(() => {
     if (!isStreaming) return
     markCancelRequested?.()
+    if (sessionId) ws.setSessionId(sessionId)
     ws.sendMessage("__CANCEL__", undefined)
     dismissBulkDeleteConfirm()
     hardReset()
@@ -97,7 +98,7 @@ export function useChatActions({
       endReason: "cancelled",
       timestamp: Date.now(),
     })
-  }, [addMessage, dismissBulkDeleteConfirm, hardReset, isStreaming, markCancelRequested, setResumedPendingStream, t])
+  }, [addMessage, dismissBulkDeleteConfirm, hardReset, isStreaming, markCancelRequested, sessionId, setResumedPendingStream, t])
 
   const handleCompact = useCallback(async () => {
     if (!sessionId || isCompacting || isStreaming) return

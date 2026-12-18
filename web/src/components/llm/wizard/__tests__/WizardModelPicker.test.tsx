@@ -2,6 +2,7 @@ import { createRef } from 'react'
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { WizardModelPicker } from '../WizardModelPicker'
+import { selectPreferredMainModel } from '../useBuiltinWizardState'
 import type { BuiltinModelDef } from '@/types'
 
 function makeModels({
@@ -153,5 +154,12 @@ describe('WizardModelPicker companion gating', () => {
     expect(props.onStartDownload).toHaveBeenCalledWith('qwen3.5-4b', {
       queueCompanionId: null,
     })
+  })
+
+  it('never auto-selects an installed VLM companion as the preferred main model', () => {
+    const models = makeModels({ mainInstalled: false, vlm1Installed: true })
+    const preferred = selectPreferredMainModel(models, 'minicpm-v-4.7-1b')
+    expect(preferred?.id).toBe('lfm3-1.7b')
+    expect(preferred?.role).not.toBe('vlm')
   })
 })

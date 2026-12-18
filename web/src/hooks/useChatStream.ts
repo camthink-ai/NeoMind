@@ -530,10 +530,12 @@ export function useChatStream(options: UseChatStreamOptions) {
 
       case "cancelled":
         // No trailing 'end' is guaranteed on this path — reset here or the
-        // composer stays locked and the bubble spins forever. Also discard any
-        // deferred bulk-delete confirmation queued during the aborted turn.
+        // composer stays locked and the bubble spins forever. Keep
+        // cancelRequestedRef armed so trailing buffered Content/Thinking/Tool
+        // frames from the aborted turn cannot resurrect a streaming bubble
+        // (re-armed on next beginTurn, restore, auto_continue_start, or switch).
         stopWatchdog()
-        cancelRequestedRef.current = false
+        cancelRequestedRef.current = true
         clearBulkDeleteConfirm()
         hardReset()
         setBgAutoWakeSuppressed(data.autoWakeSuppressed ?? true)
