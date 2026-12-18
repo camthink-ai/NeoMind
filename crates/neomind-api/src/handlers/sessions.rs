@@ -925,6 +925,9 @@ async fn process_stream_to_channel(
                         if let Some(reason) = end_reason_override.or(*end_reason) {
                             end_json["endReason"] = json!(reason.as_str());
                         }
+                        if is_auto_continue {
+                            end_json["isAutoContinue"] = json!(true);
+                        }
                         // Finalize verified reply attachments (media / cards / chips),
                         // persist on the last assistant message, and attach to End frame.
                         // Dedupe images only against final markdown `pending_state.content`:
@@ -1132,11 +1135,14 @@ async fn process_stream_to_channel(
                 let _ = session_store.delete_pending_stream_if_turn(&session_id, &stream_turn_id);
                 // Send End event if not already sent
                 if !end_event_sent {
-                    let end_json = json!({
+                    let mut end_json = json!({
                         "type": "end",
                         "sessionId": session_id,
-                    })
-                    .to_string();
+                    });
+                    if is_auto_continue {
+                        end_json["isAutoContinue"] = json!(true);
+                    }
+                    let end_json = end_json.to_string();
                     if !client_detached
                         && tx
                             .send(StreamEvent {
@@ -1198,11 +1204,14 @@ async fn process_stream_to_channel(
                 }
                 // Send end event after timeout
                 if !end_event_sent {
-                    let end_json = json!({
+                    let mut end_json = json!({
                         "type": "end",
                         "sessionId": session_id,
-                    })
-                    .to_string();
+                    });
+                    if is_auto_continue {
+                        end_json["isAutoContinue"] = json!(true);
+                    }
+                    let end_json = end_json.to_string();
                     if !client_detached
                         && tx
                             .send(StreamEvent {
@@ -1258,6 +1267,11 @@ async fn process_stream_to_channel(
     }
 }
 
+#[inline]
+fn should_forward_auto_continue_event(preempted: &std::sync::atomic::AtomicBool) -> bool {
+    !preempted.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Coalesce per-session idle auto-wake triggers over a short settle window
 /// (250ms normally, or up to 1500ms in 250ms slices while sibling background
 /// tasks remain running) and headlessly resume the session when it is idle.
@@ -1310,8 +1324,11 @@ fn schedule_idle_auto_wake(state: super::ServerState, session_id: String) {
             return;
         }
 
-        match manager.continue_after_background_tasks(&session_id).await {
-            Ok(Some((task_ids, stream))) => {
+        match manager
+            .continue_after_background_tasks_tracked(&session_id)
+            .await
+        {
+            Ok(Some((task_ids, stream, preempted))) => {
                 let start_frame = json!({
                     "type": "auto_continue_start",
                     "sessionId": session_id,
@@ -1329,8 +1346,12 @@ fn schedule_idle_auto_wake(state: super::ServerState, session_id: String) {
                 let (fwd_tx, mut fwd_rx) = mpsc::channel::<StreamEvent>(100);
                 let push_tx = state.agents.session_push_tx.clone();
                 let push_sid = session_id.clone();
+                let fwd_preempted = preempted.clone();
                 tokio::spawn(async move {
                     while let Some(ev) = fwd_rx.recv().await {
+                        if !should_forward_auto_continue_event(&fwd_preempted) {
+                            continue;
+                        }
                         let _ = push_tx.send(crate::server::state::SessionPushEvent {
                             session_id: push_sid.clone(),
                             json: ev.json,
@@ -5100,5 +5121,59 @@ mod compact_clear_tests {
         assert!(store.get_pending_stream(&sid).unwrap().is_some());
         store.delete_pending_stream_if_turn(&sid, &prov).unwrap();
         assert!(store.get_pending_stream(&sid).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn preempted_auto_continue_drops_forwarded_push_events() {
+        let state = ServerState::new_for_testing().await;
+        let mut push_rx = state.agents.session_push_tx.subscribe();
+        let preempted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (fwd_tx, mut fwd_rx) = tokio::sync::mpsc::channel::<super::StreamEvent>(8);
+        let push_tx = state.agents.session_push_tx.clone();
+        let fwd_preempted = preempted.clone();
+        let fwd_task = tokio::spawn(async move {
+            while let Some(ev) = fwd_rx.recv().await {
+                if !super::should_forward_auto_continue_event(&fwd_preempted) {
+                    continue;
+                }
+                let _ = push_tx.send(crate::server::state::SessionPushEvent {
+                    session_id: "s-preempt".to_string(),
+                    json: ev.json,
+                });
+            }
+        });
+
+        fwd_tx
+            .send(super::StreamEvent {
+                json: r#"{"type":"Content","content":"before"}"#.to_string(),
+            })
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(1), push_rx.recv())
+            .await
+            .expect("first push")
+            .expect("open");
+        assert!(first.json.contains("before"));
+
+        preempted.store(true, std::sync::atomic::Ordering::Release);
+        fwd_tx
+            .send(super::StreamEvent {
+                json: r#"{"type":"Content","content":"\n\n[Interrupted]"}"#.to_string(),
+            })
+            .await
+            .unwrap();
+        fwd_tx
+            .send(super::StreamEvent {
+                json: r#"{"type":"end","sessionId":"s-preempt","isAutoContinue":true}"#.to_string(),
+            })
+            .await
+            .unwrap();
+        drop(fwd_tx);
+        fwd_task.await.unwrap();
+
+        assert!(
+            push_rx.try_recv().is_err(),
+            "preempted auto_continue must not forward [Interrupted] or end frames onto session_push_tx"
+        );
     }
 }

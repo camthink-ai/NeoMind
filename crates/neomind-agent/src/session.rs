@@ -397,6 +397,7 @@ struct ActiveStreamEntry {
     token: u64,
     sender: tokio::sync::watch::Sender<bool>,
     is_auto_continue: bool,
+    preempted: Arc<std::sync::atomic::AtomicBool>,
 }
 
 type CancelSenderMap = Arc<RwLock<HashMap<String, ActiveStreamEntry>>>;
@@ -1533,6 +1534,7 @@ impl SessionManager {
                 token,
                 sender,
                 is_auto_continue,
+                preempted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         );
         Some(token)
@@ -1566,6 +1568,7 @@ impl SessionManager {
                                 token,
                                 sender,
                                 is_auto_continue: false,
+                                preempted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                             },
                         );
                         return Some(token);
@@ -1574,6 +1577,9 @@ impl SessionManager {
                         return None;
                     }
                     Some(entry) => {
+                        entry
+                            .preempted
+                            .store(true, std::sync::atomic::Ordering::Release);
                         let _ = entry.sender.send(true);
                         if !logged_preempt {
                             logged_preempt = true;
@@ -3065,6 +3071,26 @@ Assistant: {ar}\n"
         &self,
         session_id: &str,
     ) -> Result<Option<(Vec<String>, Pin<Box<dyn Stream<Item = AgentEvent> + Send>>)>> {
+        Ok(self
+            .continue_after_background_tasks_tracked(session_id)
+            .await?
+            .map(|(task_ids, stream, _)| (task_ids, stream)))
+    }
+
+    /// Variant of [`Self::continue_after_background_tasks`] that also returns
+    /// the shared `preempted` atomic flag so event forwarders can suppress
+    /// trailing `[Interrupted]` / `end` frames if a real user message preempts
+    /// this background continuation.
+    pub async fn continue_after_background_tasks_tracked(
+        &self,
+        session_id: &str,
+    ) -> Result<
+        Option<(
+            Vec<String>,
+            Pin<Box<dyn Stream<Item = AgentEvent> + Send>>,
+            Arc<std::sync::atomic::AtomicBool>,
+        )>,
+    > {
         self.wait_for_compaction_if_active(session_id, Self::CHAT_COMPACTION_WAIT_TIMEOUT)
             .await;
         self.refuse_if_clearing(session_id).await?;
@@ -3078,6 +3104,13 @@ Assistant: {ar}\n"
                         "A response is already being generated for this session — wait for it to finish or cancel it first",
                     )
                 })?;
+        let preempted = self
+            .cancel_senders
+            .read()
+            .await
+            .get(session_id)
+            .map(|entry| Arc::clone(&entry.preempted))
+            .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
 
         if !self.task_manager.has_unconsumed_completions(session_id) {
             return Ok(None);
@@ -3182,7 +3215,7 @@ Assistant: {ar}\n"
             cancel_guard.mark_cleaned_up();
         });
 
-        Ok(Some((task_ids, cleanup_stream)))
+        Ok(Some((task_ids, cleanup_stream, preempted)))
     }
 
     /// Process a message in a session with event streaming and optional LLM backend override.
@@ -6862,6 +6895,17 @@ mod on_demand_memory_tests {
             .arm_stream_cancel_with_kind(&sid, true)
             .await
             .expect("arm auto_continue cancel");
+        let preempted = manager
+            .cancel_senders
+            .read()
+            .await
+            .get(&sid)
+            .map(|entry| std::sync::Arc::clone(&entry.preempted))
+            .expect("active auto_continue entry must exist");
+        assert!(
+            !preempted.load(std::sync::atomic::Ordering::Acquire),
+            "preempted must start false"
+        );
         let releaser = tokio::spawn(async move {
             let _guard = guard;
             tokio::time::timeout(std::time::Duration::from_secs(2), auto_rx.changed())
@@ -6883,10 +6927,33 @@ mod on_demand_memory_tests {
 
         releaser.await.expect("releaser join");
         assert!(
+            preempted.load(std::sync::atomic::Ordering::Acquire),
+            "preempted flag must become true when user stream preempts auto_continue"
+        );
+        assert!(
             !manager.task_manager().is_auto_wake_suppressed(&sid),
             "preempting auto_continue for a new user turn must NOT suppress future auto-wake"
         );
         manager.remove_cancel_sender(&sid, user_token).await;
+
+        // Explicit cancel via cancel_session_stream must NOT mark preempted=true.
+        let (guard2, _rx2) = manager
+            .arm_stream_cancel_with_kind(&sid, true)
+            .await
+            .expect("re-arm auto_continue cancel");
+        let preempted2 = manager
+            .cancel_senders
+            .read()
+            .await
+            .get(&sid)
+            .map(|entry| std::sync::Arc::clone(&entry.preempted))
+            .expect("second auto_continue entry");
+        assert!(manager.cancel_session(&sid).await);
+        assert!(
+            !preempted2.load(std::sync::atomic::Ordering::Acquire),
+            "explicit cancel_session must leave preempted=false"
+        );
+        drop(guard2);
     }
 
     #[tokio::test]
