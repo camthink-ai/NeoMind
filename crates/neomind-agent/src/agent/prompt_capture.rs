@@ -317,7 +317,6 @@ pub fn reason_name(r: HistorySelectReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::history_select::select_messages_legacy_preserve_first_user;
     use neomind_core::Message;
 
     fn t4_shaped_history() -> Vec<Message> {
@@ -405,15 +404,12 @@ mod tests {
     }
 
     #[test]
-    fn g0_zero_budget_archive_differs_from_legacy_message_count() {
+    fn g0_zero_budget_archive_keeps_empty_history() {
         let history = t4_shaped_history();
         let available_tokens = 0usize;
         let selected = select_messages_for_history_budget(&history, available_tokens);
         assert_eq!(selected.reason, HistorySelectReason::ZeroBudget);
         assert!(selected.messages.is_empty());
-
-        let legacy = select_messages_legacy_preserve_first_user(&history, 0, true);
-        assert_eq!(legacy.len(), 1);
 
         // Assembled tip prompt: system + kept(0) + current user.
         let assembled = vec![
@@ -429,11 +425,7 @@ mod tests {
             tool_names: vec!["shell".into(), "skill".into()],
             tools_attached: true,
             history_truncated_flag: true,
-            notes: vec![
-                "T4-shaped reconstruction; production wire body was not retained".into(),
-                "legacy would keep early user only → message_count≈3 with system+current".into(),
-                "tip ZeroBudget keeps empty history → message_count=2 (system+current)".into(),
-            ],
+            notes: vec!["ZeroBudget keeps empty history → message_count=2 (system+current)".into()],
         });
 
         assert_eq!(archive.message_count, 2);
@@ -458,11 +450,6 @@ mod tests {
             archive.tool_feedback.latest_feedback_label.as_deref(),
             Some("shell")
         );
-
-        // Legacy contrast (not in archive messages, but asserted for root cause).
-        let legacy_assembled_count = 1 + legacy.len() + 1; // system + early user + current
-        assert_eq!(legacy_assembled_count, 3);
-        assert_eq!(archive.message_count, 2);
     }
 
     #[test]

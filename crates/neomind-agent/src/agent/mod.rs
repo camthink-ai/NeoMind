@@ -30,8 +30,6 @@ pub use neomind_llm_loop::tool_parser;
 pub mod tool_profile;
 pub mod types;
 
-#[cfg(test)]
-use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -62,109 +60,6 @@ pub use types::{
     AgentMessageImage, AgentResponse, LlmBackend, SessionState, ToolCall,
 };
 
-#[cfg(test)]
-struct ToolResultCache {
-    entries: HashMap<(String, String), (String, std::time::Instant)>,
-    default_ttl_seconds: u64,
-}
-
-#[cfg(test)]
-impl ToolResultCache {
-    fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-            default_ttl_seconds: 30,
-        }
-    }
-
-    fn get_ttl_for_tool(&self, tool_name: &str) -> std::time::Duration {
-        match tool_name {
-            // Device data changes frequently - shorter TTL
-            t if t.contains("device_discover") => std::time::Duration::from_secs(60),
-            t if t.contains("device_query") => std::time::Duration::from_secs(30),
-            t if t.contains("query_data") => std::time::Duration::from_secs(30),
-            // Static data - longer TTL
-            t if t.contains("list_rules") => std::time::Duration::from_secs(300),
-            t if t.contains("list_agents") => std::time::Duration::from_secs(300),
-            t if t.contains("get_agent") => std::time::Duration::from_secs(120),
-            // Default TTL
-            _ => std::time::Duration::from_secs(self.default_ttl_seconds),
-        }
-    }
-
-    fn get(&self, tool_name: &str, args: &str) -> Option<String> {
-        let key = (tool_name.to_string(), args.to_string());
-        if let Some((result, timestamp)) = self.entries.get(&key) {
-            let ttl = self.get_ttl_for_tool(tool_name);
-            if timestamp.elapsed() < ttl {
-                tracing::debug!(tool = %tool_name, "Cache hit");
-                return Some(result.clone());
-            } else {
-                tracing::debug!(tool = %tool_name, "Cache entry expired");
-            }
-        }
-        None
-    }
-
-    fn put(&mut self, tool_name: &str, args: String, result: String) {
-        let key = (tool_name.to_string(), args);
-        self.entries
-            .insert(key, (result, std::time::Instant::now()));
-
-        // Clean up expired entries periodically
-        self.cleanup();
-    }
-
-    fn cleanup(&mut self) {
-        let now = std::time::Instant::now();
-        // Remove entries older than 5 minutes (max TTL)
-        self.entries.retain(|_, (_, timestamp)| {
-            now.duration_since(*timestamp) < std::time::Duration::from_secs(300)
-        });
-    }
-
-    /// Invalidate all cache entries for a specific tool or prefix.
-    fn invalidate(&mut self, tool_prefix: &str) {
-        let keys_to_remove: Vec<_> = self
-            .entries
-            .keys()
-            .filter(|(name, _)| name.starts_with(tool_prefix))
-            .cloned()
-            .collect();
-        let count = keys_to_remove.len();
-        for key in keys_to_remove {
-            self.entries.remove(&key);
-        }
-        tracing::debug!(prefix = %tool_prefix, count = count, "Invalidated cache entries");
-    }
-}
-
-/// Check if a tool action modifies state and should trigger cache invalidation.
-///
-/// Write actions (create, update, delete, control, send, acknowledge, etc.)
-/// modify persisted state. After these operations, any cached read results
-/// for the same tool are stale and must be evicted so subsequent reads
-/// reflect the updated state.
-#[cfg(test)]
-fn is_write_action(arguments: &serde_json::Value) -> bool {
-    let action = match arguments.get("action").and_then(|v| v.as_str()) {
-        Some(a) => a,
-        None => return false,
-    };
-
-    matches!(
-        action,
-        // CRUD write operations
-        "create" | "update" | "delete"
-        // Device state changes
-        | "control" | "write_metric"
-        // Messaging
-        | "send" | "send_message" | "read"
-        // Alert acknowledgment
-        | "acknowledge"
-    )
-}
-
 /// AI Agent that orchestrates components.
 pub struct Agent {
     /// Configuration
@@ -182,9 +77,6 @@ pub struct Agent {
     process_lock: Arc<tokio::sync::Mutex<()>>,
     /// Resident system capability index (CLI tree + data conventions + device-type snapshot).
     capability_index: Arc<crate::prompts::CapabilityIndex>,
-    /// Tool result cache - caches recent tool executions to avoid redundant calls (test-only execute_tool)
-    #[cfg(test)]
-    tool_result_cache: Arc<tokio::sync::RwLock<ToolResultCache>>,
 }
 
 impl Agent {
@@ -226,8 +118,6 @@ impl Agent {
             ))),
             process_lock: Arc::new(tokio::sync::Mutex::new(())),
             capability_index,
-            #[cfg(test)]
-            tool_result_cache: Arc::new(tokio::sync::RwLock::new(ToolResultCache::new())),
         }
     }
 }
@@ -1062,6 +952,33 @@ impl Agent {
             .await
             .accept_user_message(message, authorization, None)
     }
+
+    /// Test helper: execute a tool directly against the agent's session-scoped registry.
+    pub(crate) async fn execute_tool(
+        &self,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<String> {
+        if self.tools.is_disabled(name) {
+            return Err(NeoMindError::Tool(format!(
+                "Tool '{}' is disabled in this session",
+                name
+            )));
+        }
+        let output = self
+            .tools
+            .execute(name, arguments.clone())
+            .await
+            .map_err(|e| NeoMindError::Tool(e.to_string()))?;
+        if !output.success {
+            return Err(NeoMindError::Tool(
+                output
+                    .error
+                    .unwrap_or_else(|| format!("Tool '{}' failed", name)),
+            ));
+        }
+        Ok(output.data.to_string())
+    }
 }
 /// Apply storage-derived `BackendCapabilities` to a freshly-constructed
 /// `CloudRuntime`, so that cloud backends in the chat / configure_llm flow
@@ -1121,8 +1038,6 @@ impl Drop for Agent {
 // Domain submodules — impl Agent blocks live across these files.
 mod context;
 pub(crate) mod process;
-#[cfg(test)]
-mod tools;
 pub use context::*;
 
 #[cfg(test)]

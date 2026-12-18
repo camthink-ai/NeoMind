@@ -1,179 +1,3 @@
-/// Structured delivery status returned by `device control` API / CLI responses.
-///
-/// Mirrors `neomind_devices::service::CommandDelivery` JSON encoding:
-/// - `{"adapter_accepted": {"adapters": N}}` (object)
-/// - `"extension_accepted"` (string)
-/// - `"device_acknowledged"` (string)
-/// - `"physical_effect_verified"` (string, reserved)
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CommandDeliveryState {
-    AdapterAccepted { adapters: u32 },
-    ExtensionAccepted,
-    DeviceAcknowledged,
-    PhysicalEffectVerified,
-}
-
-/// Parsed structured delivery receipt extracted from a tool result payload.
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CommandDeliveryReceipt {
-    pub device_id: Option<String>,
-    pub command: Option<String>,
-    pub delivery: CommandDeliveryState,
-    pub delivery_note: Option<String>,
-}
-
-#[cfg(test)]
-fn parse_delivery_value(val: &serde_json::Value) -> Option<CommandDeliveryState> {
-    match val {
-        serde_json::Value::String(s) => match s.as_str() {
-            "extension_accepted" => Some(CommandDeliveryState::ExtensionAccepted),
-            "device_acknowledged" => Some(CommandDeliveryState::DeviceAcknowledged),
-            "physical_effect_verified" => Some(CommandDeliveryState::PhysicalEffectVerified),
-            "adapter_accepted" => Some(CommandDeliveryState::AdapterAccepted { adapters: 1 }),
-            _ => None,
-        },
-        serde_json::Value::Object(map) => {
-            if let Some(inner) = map.get("adapter_accepted") {
-                let adapters = inner
-                    .get("adapters")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as u32)
-                    .unwrap_or(1);
-                return Some(CommandDeliveryState::AdapterAccepted { adapters });
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-fn extract_delivery_receipt_from_json(v: &serde_json::Value) -> Option<CommandDeliveryReceipt> {
-    let payload = v
-        .get("data")
-        .filter(|d| d.get("delivery").is_some())
-        .or_else(|| v.get("delivery").map(|_| v))?;
-    let delivery = parse_delivery_value(payload.get("delivery")?)?;
-    let device_id = payload
-        .get("device_id")
-        .or_else(|| payload.get("id"))
-        .and_then(|x| x.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let command = payload
-        .get("command")
-        .and_then(|x| x.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let delivery_note = payload
-        .get("delivery_note")
-        .and_then(|x| x.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    Some(CommandDeliveryReceipt {
-        device_id,
-        command,
-        delivery,
-        delivery_note,
-    })
-}
-
-/// Parse a `CommandDeliveryReceipt` from a raw tool result string (handling
-/// shell wrapper `{"exit_code":0,"stdout":"{...}"}`, API wrapper `{"data":{...}}`,
-/// and direct JSON payloads).
-#[cfg(test)]
-pub(crate) fn parse_command_delivery_from_tool_result(raw: &str) -> Option<CommandDeliveryReceipt> {
-    let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
-    if let Some(stdout) = v.get("stdout").and_then(|s| s.as_str())
-        && let Ok(inner) = serde_json::from_str::<serde_json::Value>(stdout.trim())
-        && let Some(receipt) = extract_delivery_receipt_from_json(&inner)
-    {
-        return Some(receipt);
-    }
-    extract_delivery_receipt_from_json(&v)
-}
-
-/// Mutation command patterns (shared): a shell command containing any of
-/// these mutates platform state. Used by the read-only detector AND the
-/// turn-end "did any mutation SUCCEED" tracker. Audited against the full
-/// live CLI surface: every state-changing subcommand must appear here or
-/// its successes go untracked (market-install, push start/stop, llm
-/// activate, draft approve/reject, …) — and read-only ones must NOT
-/// (`push list` used to match the bare " push" shell pattern, killing
-/// dead-end detection for the whole push domain).
-#[cfg(test)]
-pub(crate) const MUTATION_COMMAND_PATTERNS: &[&str] = &[
-    " create",
-    " delete",
-    " update",
-    " control",
-    " enable",
-    " disable",
-    " write-metric",
-    " send-message",
-    " share",
-    " install ",
-    " uninstall ",
-    " control ",
-    " send ",
-    " channel-create",
-    " channel-update",
-    " channel-delete",
-    " add-component",
-    " remove-component",
-    " update-component",
-    // Market installs register a component — bare " install " misses them
-    // (hyphen prefix). Bounded: market-install takes a required id.
-    " market-install ",
-    // Lifecycle switches; bounded with a trailing space so filter values
-    // ("--status starting", "--filter activated") don't match.
-    " start ",
-    " stop ",
-    " activate ",
-    // State changes with no action class of their own (generic): broker
-    // subscriptions, agent runs, memory wipes, onboarding draft decisions,
-    // extension lifecycle, config setters, retention.
-    " subscribe ",
-    " unsubscribe ",
-    " invoke ",
-    " clear-memory ",
-    " approve ",
-    " reject ",
-    " reload ",
-    " build ",
-    " --set",
-    " set-retention",
-    // Generic shell-side mutations. NOTE "git push", not " push": the bare
-    // form matched the read-only `neomind push list` domain commands.
-    " publish",
-    "git push",
-    " register",
-    " import",
-];
-
-#[cfg(test)]
-fn matched_mutation_patterns(lower: &str) -> Vec<&'static str> {
-    let is_neomind_cli = lower.contains("neomind ");
-    MUTATION_COMMAND_PATTERNS
-        .iter()
-        .copied()
-        .filter(|&p| (p != " import" || is_neomind_cli) && lower.contains(p))
-        .collect()
-}
-
-/// Does this shell command look like a mutation?
-///
-/// Detection is case-insensitive; callers that need a write fingerprint must
-/// pass the **original** command (arg values keep their case) to
-/// [`mutating_write_fingerprint`], not a lowercased copy.
-#[cfg(test)]
-pub(crate) fn is_mutation_command(cmd: &str) -> bool {
-    let lower = cmd.to_lowercase();
-    !matched_mutation_patterns(&lower).is_empty()
-}
-
 /// Canonical business fingerprint for ANY tool call (both read-only and mutating).
 ///
 /// **Single source of truth** across the read-only layer (turn reuse,
@@ -305,14 +129,6 @@ fn strip_churn_flags_for_failure_circuit(cmd: &str) -> Option<(String, bool)> {
     // Stable token serialization (preserve multi-word arg boundaries).
     let serialized = serde_json::to_string(&out).unwrap_or_else(|_| out.join(" "));
     Some((serialized, flags.contains(&"--params")))
-}
-
-/// Back-compat alias used by unit tests.
-#[cfg(test)]
-fn strip_transform_code_flag_for_failure_circuit(cmd: &str) -> Option<String> {
-    strip_churn_flags_for_failure_circuit(cmd)
-        .filter(|_| cmd.contains("transform create") || cmd.contains("transform update"))
-        .map(|(s, _)| s)
 }
 
 fn canonical_tool_call_fingerprint_from_canonical(
@@ -593,8 +409,8 @@ mod tests {
 
     #[test]
     fn strip_transform_code_flag_only_for_create_update() {
-        assert!(strip_transform_code_flag_for_failure_circuit("neomind transform list").is_none());
-        let stripped = strip_transform_code_flag_for_failure_circuit(
+        assert!(strip_churn_flags_for_failure_circuit("neomind transform list").is_none());
+        let (stripped, _) = strip_churn_flags_for_failure_circuit(
             "neomind transform create --name x --scope global --code \"return 1\"",
         )
         .expect("create");
@@ -604,7 +420,7 @@ mod tests {
             stripped.contains("--scope") && stripped.contains("global"),
             "{stripped}"
         );
-        let stripped_eq = strip_transform_code_flag_for_failure_circuit(
+        let (stripped_eq, _) = strip_churn_flags_for_failure_circuit(
             "neomind transform create --name x --scope global -c=\"return 1\"",
         )
         .expect("-c= form");
@@ -1091,52 +907,6 @@ mod tests {
         assert!(mutating_write_fingerprint("shell", &upper).is_some());
     }
 
-    #[test]
-    fn mutation_patterns_cover_the_live_surface() {
-        // Mutations the old table missed.
-        for cmd in [
-            "neomind widget market-install gauge-chart",
-            "neomind extension market-install laya-decision",
-            "neomind push start webhook-1",
-            "neomind push stop webhook-1",
-            "neomind llm activate ollama-local",
-            "neomind connector subscribe device/+/status",
-            "neomind connector unsubscribe device/+/status",
-            "neomind agent invoke inspect-agent",
-            "neomind agent clear-memory demo-agent",
-            "neomind device drafts approve ne101-001",
-            "neomind device drafts reject ne101-001",
-            "neomind extension reload laya-decision",
-            "neomind extension build ./my-ext/",
-            "neomind extension config laya-decision --set '{\"k\":1}'",
-            "neomind settings set-retention --enabled true --days 30",
-        ] {
-            assert!(is_mutation_command(cmd), "must be a mutation: {cmd}");
-        }
-        // Keyword detector must not false-positive on bounded/substring traps.
-        assert!(
-            !is_mutation_command("neomind agent list --status starting"),
-            "`starting` must not match bounded ` start ` pattern"
-        );
-        // Proven CLI queries (parseable) stay read-only for the write gate.
-        for cmd in [
-            "neomind push list",
-            "neomind push get webhook-1",
-            "neomind push stats",
-            "neomind connector subscriptions",
-            "neomind agent list",
-            "neomind llm list",
-            "neomind device drafts list",
-        ] {
-            assert!(!is_mutation_command(cmd), "false mutation: {cmd}");
-        }
-        assert!(!is_mutation_command(
-            "python3 -c \"import sys; print(sys.version)\""
-        ));
-        assert!(!is_mutation_command("echo \"simple import test\""));
-        assert!(is_mutation_command("neomind rule import f.csv"));
-    }
-
     /// P1-2: canonical fingerprint is the single source of truth shared across
     /// `ToolResultCache::make_key`, read-only reuse / loop detection, and
     /// `mutating_write_fingerprint` (write ledger).
@@ -1236,29 +1006,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn section6_1_parses_mixed_command_delivery_json_shapes() {
-        // Object form: {"adapter_accepted": {"adapters": 1}} inside shell stdout wrapper.
-        let adapter_raw = r#"{"exit_code":0,"stdout":"{\"success\":true,\"data\":{\"device_id\":\"20545d67\",\"command\":\"display_url\",\"sent\":true,\"delivery\":{\"adapter_accepted\":{\"adapters\":2}},\"delivery_note\":\"queued\"}}","stderr":""}"#;
-        let r1 = parse_command_delivery_from_tool_result(adapter_raw).expect("adapter_accepted");
-        assert_eq!(r1.device_id.as_deref(), Some("20545d67"));
-        assert_eq!(r1.command.as_deref(), Some("display_url"));
-        assert_eq!(
-            r1.delivery,
-            CommandDeliveryState::AdapterAccepted { adapters: 2 }
-        );
-
-        // String form: "extension_accepted"
-        let ext_raw = r#"{"success":true,"data":{"device_id":"screen-01","command":"render_text","delivery":"extension_accepted"}}"#;
-        let r2 = parse_command_delivery_from_tool_result(ext_raw).expect("extension_accepted");
-        assert_eq!(r2.delivery, CommandDeliveryState::ExtensionAccepted);
-
-        // String form: "device_acknowledged"
-        let ack_raw =
-            r#"{"device_id":"screen-01","command":"display_url","delivery":"device_acknowledged"}"#;
-        let r3 = parse_command_delivery_from_tool_result(ack_raw).expect("device_acknowledged");
-        assert_eq!(r3.delivery, CommandDeliveryState::DeviceAcknowledged);
     }
 }

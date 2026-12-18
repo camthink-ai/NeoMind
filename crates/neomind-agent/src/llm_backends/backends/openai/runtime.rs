@@ -14,7 +14,7 @@ use reqwest::Client;
 
 use neomind_core::llm::backend::{
     BackendMetrics, EventStreamChunk, FinishReason, LlmError, LlmInput, LlmOutput, LlmRuntime,
-    StreamChunk, StreamEvent, ThinkingEffort, TokenUsage, adapt_event_stream_to_chunks,
+    StreamEvent, ThinkingEffort, TokenUsage,
 };
 
 use neomind_core::message::{Content, ContentPart, ImageDetail, Message, MessageRole};
@@ -1832,27 +1832,5 @@ impl CloudRuntime {
         });
 
         Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
-    }
-
-    /// OpenAI-compatible legacy `StreamChunk` adapter.
-    #[allow(dead_code)]
-    pub(crate) fn generate_stream_openai(
-        &self,
-        input: neomind_core::llm::backend::LlmInput,
-    ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
-        Ok(adapt_event_stream_to_chunks(
-            self.generate_stream_openai_events(input)?,
-        ))
-    }
-
-    /// Anthropic-native legacy `StreamChunk` adapter.
-    #[allow(dead_code)]
-    pub(crate) fn generate_stream_anthropic(
-        &self,
-        input: neomind_core::llm::backend::LlmInput,
-    ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
-        Ok(adapt_event_stream_to_chunks(
-            self.generate_stream_anthropic_events(input)?,
-        ))
     }
 }

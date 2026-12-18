@@ -78,11 +78,6 @@ pub fn resolve_domain_name(input: &str) -> String {
     }
 }
 
-/// Pass-through parameter mapping (all active tools accept native JSON arguments directly).
-pub fn map_tool_parameters(_tool_name: &str, arguments: &Value) -> Value {
-    arguments.clone()
-}
-
 /// Convert a CLI domain tool call (e.g. `device`, `rule`, `alert`) into a `neomind` CLI command for `shell`.
 pub fn build_cli_command(original_tool_name: &str, arguments: &Value) -> Option<Value> {
     let domain = resolve_domain_name(original_tool_name);

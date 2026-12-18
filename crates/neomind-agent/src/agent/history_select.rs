@@ -383,56 +383,6 @@ fn select_newest_first_compress_newest(
     }
 }
 
-/// Legacy behavior retained for before/after replay evidence in tests only.
-///
-/// Walks reverse one message at a time and, when `preserve_original_user` is
-/// set, force-inserts the first user even if the remaining budget is 0.
-#[cfg(test)]
-pub fn select_messages_legacy_preserve_first_user(
-    history: &[Message],
-    available_tokens: usize,
-    preserve_original_user: bool,
-) -> Vec<Message> {
-    if history.is_empty() {
-        return Vec::new();
-    }
-    let total: usize = history.iter().map(message_tokens).sum();
-    if total <= available_tokens {
-        return history.to_vec();
-    }
-
-    let original_user_idx = if preserve_original_user {
-        history
-            .iter()
-            .position(|m| m.role == MessageRole::User && !is_tool_result_message(m))
-    } else {
-        None
-    };
-    let user_msg_tokens = original_user_idx
-        .map(|idx| message_tokens(&history[idx]))
-        .unwrap_or(0);
-    let budget_for_others = available_tokens.saturating_sub(user_msg_tokens);
-
-    let mut used = 0usize;
-    let mut kept = Vec::new();
-    for (i, msg) in history.iter().enumerate().rev() {
-        if original_user_idx == Some(i) {
-            continue;
-        }
-        let tokens = message_tokens(msg);
-        if used + tokens > budget_for_others {
-            break;
-        }
-        used += tokens;
-        kept.push(msg.clone());
-    }
-    kept.reverse();
-    if let Some(idx) = original_user_idx {
-        kept.insert(0, history[idx].clone());
-    }
-    kept
-}
-
 pub(crate) fn message_tokens_with_replay(msg: &Message, replay_reasoning: bool) -> usize {
     let mut tokens = estimate_tokens(&msg.content.as_text());
     if replay_reasoning
@@ -1445,9 +1395,6 @@ mod tests {
             assistant("In a previous turn I called the shell tool with list devices."),
             tool_as_user("shell", &"y".repeat(400)),
         ];
-        let legacy = select_messages_legacy_preserve_first_user(&history, 0, true);
-        assert_eq!(legacy.len(), 1, "legacy forced early user at budget 0");
-        assert!(legacy[0].content.as_text().contains("EK410"));
 
         let got = select_messages_for_history_budget(&history, 0);
         assert!(got.messages.is_empty());
