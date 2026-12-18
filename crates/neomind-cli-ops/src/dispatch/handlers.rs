@@ -358,7 +358,7 @@ pub async fn run_device_cmd_with_context(
             param,
         } => {
             let mut params_json = if let Some(params_str) = params {
-                crate::json_arg::parse_json_arg(&params_str)?
+                crate::json_arg::parse_object_json_or_kv(&params_str)?
             } else {
                 serde_json::json!({})
             };

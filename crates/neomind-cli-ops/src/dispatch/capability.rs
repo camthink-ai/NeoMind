@@ -242,13 +242,7 @@ fn load_classify_params(
     }
     match params_json {
         None => Ok(json!({})),
-        Some(s) => {
-            let v = crate::json_arg::parse_json_arg_str(s)?;
-            if !v.is_object() && !v.is_null() {
-                return Err("params must be a JSON object".into());
-            }
-            Ok(if v.is_null() { json!({}) } else { v })
-        }
+        Some(s) => crate::json_arg::parse_object_json_or_kv_str(s),
     }
 }
 

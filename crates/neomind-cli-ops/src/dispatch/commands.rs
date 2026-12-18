@@ -912,12 +912,13 @@ pub enum DeviceCommand {
     /// Send control command.
     ///
     /// Sends a command to a device (e.g., toggle switch, set speed, reboot).
-    /// Check available commands first: `neomind device get <ID>` shows supported commands.
+    /// Check available commands and parameter specs first: `neomind device get <ID> --commands`
+    /// returns the exact command names, allowed parameters, and `params_example`.
     ///
     /// Workflow:
-    ///   1. `device get <ID>` — check available commands
-    ///   2. `device control <ID> <command> --param key=value` (repeatable)
-    ///      or `device control <ID> <command> --params '<json>'`
+    ///   1. `neomind device get <ID> --commands` — check available commands and params_example
+    ///   2. `neomind device control <ID> <command> --param key=value` (repeatable)
+    ///      or `neomind device control <ID> <command> --params '<json>'`
     ///
     /// Example: `neomind device control <ID> toggle --param state=true`
     #[command(alias = "command")]

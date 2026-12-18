@@ -252,6 +252,84 @@ pub fn parse_json_arg_str(raw: &str) -> std::result::Result<Value, String> {
     parse_json_arg(raw).map_err(|e| e.to_string())
 }
 
+fn is_valid_kv_key(k: &str) -> bool {
+    !k.is_empty()
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// Parse a CLI `--params` object argument, accepting a JSON object (`{...}` or
+/// `null` → `{}`) as well as shorthand `key=value` pairs (e.g. `city=Shanghai`,
+/// `city=Shanghai units=metric`, `city=Shanghai,units=metric`).
+///
+/// Malformed JSON starting with `{` / `[` never falls back to KV parsing so
+/// rich JSON diagnostics remain intact.
+pub fn parse_object_json_or_kv(raw: &str) -> Result<Value> {
+    match parse_json_arg(raw) {
+        Ok(Value::Object(m)) => Ok(Value::Object(m)),
+        Ok(Value::Null) => Ok(serde_json::json!({})),
+        Ok(_) => Err(anyhow!(
+            "expected a JSON object (e.g. '{{\"key\":\"value\"}}') or key=value pairs"
+        )),
+        Err(json_err) => {
+            let mut candidate = raw.trim().to_string();
+            for _ in 0..2 {
+                let next = strip_matching_outer_quotes(&candidate);
+                if next == candidate {
+                    break;
+                }
+                candidate = next.trim().to_string();
+            }
+            if candidate.is_empty()
+                || candidate.starts_with('{')
+                || candidate.starts_with('[')
+                || !candidate.contains('=')
+            {
+                return Err(json_err);
+            }
+
+            let has_ws = candidate.chars().any(char::is_whitespace);
+            let multi_parts: Vec<&str> = if has_ws {
+                candidate.split_whitespace().collect()
+            } else if candidate.contains(',') {
+                candidate
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if multi_parts.len() >= 2
+                && multi_parts
+                    .iter()
+                    .all(|p| p.split_once('=').is_some_and(|(k, _)| is_valid_kv_key(k)))
+            {
+                let owned: Vec<String> = multi_parts.into_iter().map(str::to_string).collect();
+                if let Ok(map) = crate::kv::parse_kv_params(&owned) {
+                    return Ok(Value::Object(map));
+                }
+            }
+
+            if candidate
+                .split_once('=')
+                .is_some_and(|(k, _)| is_valid_kv_key(k))
+                && let Ok(map) = crate::kv::parse_kv_params(&[candidate])
+            {
+                return Ok(Value::Object(map));
+            }
+
+            Err(json_err)
+        }
+    }
+}
+
+/// Same as [`parse_object_json_or_kv`] but returns `String` errors.
+pub fn parse_object_json_or_kv_str(raw: &str) -> std::result::Result<Value, String> {
+    parse_object_json_or_kv(raw).map_err(|e| e.to_string())
+}
+
 fn normalize_json_arg(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     // Smart / typographic quotes → ASCII.
@@ -658,6 +736,41 @@ mod tests {
         let err = parse_json_arg("{\"msg\":\"unclosed\nline2}")
             .expect_err("unclosed string must still fail");
         assert!(err.to_string().contains("invalid JSON"));
+    }
+
+    #[test]
+    fn parse_object_json_or_kv_accepts_shorthand_and_preserves_json_errors() {
+        assert_eq!(
+            parse_object_json_or_kv("city=Shanghai").unwrap(),
+            json!({"city": "Shanghai"})
+        );
+        assert_eq!(
+            parse_object_json_or_kv("city=Shanghai units=metric").unwrap(),
+            json!({"city": "Shanghai", "units": "metric"})
+        );
+        assert_eq!(
+            parse_object_json_or_kv("city=Shanghai,units=metric").unwrap(),
+            json!({"city": "Shanghai", "units": "metric"})
+        );
+        assert_eq!(
+            parse_object_json_or_kv("url=https://example.com?a=1&b=2").unwrap(),
+            json!({"url": "https://example.com?a=1&b=2"})
+        );
+        assert_eq!(
+            parse_object_json_or_kv("text=hello world").unwrap(),
+            json!({"text": "hello world"})
+        );
+        assert_eq!(
+            parse_object_json_or_kv(r#"{"city":"Beijing","scale":3}"#).unwrap(),
+            json!({"city": "Beijing", "scale": 3})
+        );
+        assert_eq!(parse_object_json_or_kv("null").unwrap(), json!({}));
+        assert!(parse_object_json_or_kv("[1, 2]").is_err());
+        let bad_json = parse_object_json_or_kv("{city: Shanghai}").unwrap_err();
+        assert!(
+            bad_json.to_string().contains("invalid JSON"),
+            "malformed JSON must keep JSON error details: {bad_json}"
+        );
     }
 
     #[test]

@@ -628,14 +628,8 @@ fn load_invoke_params(
     }
     match params_json {
         None => Ok(json!({})),
-        Some(s) => {
-            let v = crate::json_arg::parse_json_arg(s.trim())
-                .map_err(|e| anyhow::anyhow!("--params must be a JSON object: {e}"))?;
-            if !v.is_object() && !v.is_null() {
-                anyhow::bail!("--params must be a JSON object");
-            }
-            Ok(if v.is_null() { json!({}) } else { v })
-        }
+        Some(s) => crate::json_arg::parse_object_json_or_kv(s.trim())
+            .map_err(|e| anyhow::anyhow!("--params must be a JSON object or key=value: {e}")),
     }
 }
 

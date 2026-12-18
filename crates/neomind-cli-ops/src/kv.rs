@@ -13,7 +13,8 @@
 
 use serde_json::{Map, Value};
 
-/// Parse repeated `--param key=value` entries into a JSON object.
+/// Parse repeated `--param key=value` entries (or JSON object blobs passed via
+/// `--param '{"k":1}'`) into a JSON object.
 ///
 /// The first `=` separates key from value, so values may themselves contain
 /// `=` (URLs, base64, comparison expressions). Entries are applied in order;
@@ -21,6 +22,27 @@ use serde_json::{Map, Value};
 pub fn parse_kv_params(entries: &[String]) -> std::result::Result<Map<String, Value>, String> {
     let mut map = Map::new();
     for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.starts_with('{') {
+            match crate::json_arg::parse_json_arg(trimmed) {
+                Ok(Value::Object(obj)) => {
+                    map.extend(obj);
+                    continue;
+                }
+                Ok(_) => {
+                    return Err(format!(
+                        "invalid --param '{}': expected key=value or a JSON object",
+                        entry
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "invalid --param '{}': failed to parse JSON object ({}); pass --param key=value or --params '<json-object>'",
+                        entry, e
+                    ));
+                }
+            }
+        }
         let (key, value) = entry.split_once('=').ok_or_else(|| {
             format!(
                 "invalid --param '{}': expected key=value (first '=' separates key from value)",
@@ -159,5 +181,15 @@ mod tests {
         assert_eq!(coerce_value("-"), Value::String("-".to_string()));
         assert_eq!(coerce_value("."), Value::String(".".to_string()));
         assert_eq!(coerce_value("1e9"), Value::String("1e9".to_string()));
+    }
+
+    #[test]
+    fn parses_json_object_entry_and_allows_kv_override() {
+        let map = parse(&[r#"{"text":"hello","scale":3}"#, "scale=12"]).unwrap();
+        assert_eq!(map["text"], Value::String("hello".to_string()));
+        assert_eq!(map["scale"], Value::from(12));
+
+        let err = parse(&["{not json}"]).unwrap_err();
+        assert!(err.contains("failed to parse JSON object"), "err={err}");
     }
 }

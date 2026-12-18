@@ -37,7 +37,7 @@ pub(crate) fn bind_extension_invoke_prepared_token(
             } => {
                 let tip = extension_invoke_params_retry_tip();
                 let params_unparseable = match params.as_deref() {
-                    Some(s) => neomind_cli_ops::json_arg::parse_json_arg(s).is_err(),
+                    Some(s) => neomind_cli_ops::json_arg::parse_object_json_or_kv(s).is_err(),
                     None => false,
                 };
                 if params_unparseable {
@@ -110,7 +110,7 @@ pub(crate) fn bind_extension_invoke_prepared_token(
         } else {
             match params.as_deref() {
                 None => serde_json::json!({}),
-                Some(s) => neomind_cli_ops::json_arg::parse_json_arg(s).ok()?,
+                Some(s) => neomind_cli_ops::json_arg::parse_object_json_or_kv(s).ok()?,
             }
         };
         Some((extension_id, command, raw))
