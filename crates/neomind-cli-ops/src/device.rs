@@ -1865,12 +1865,22 @@ pub fn parse_metric_shorthand(spec: &str) -> Result<serde_json::Value> {
     if name.is_empty() {
         anyhow::bail!("empty metric name in --metric '{}'", spec);
     }
+    let unit = parts.get(2).copied().unwrap_or("");
+    if name.contains(',')
+        || parts.get(1).is_some_and(|s| s.contains(','))
+        || unit.contains(',')
+        || unit.contains(':')
+    {
+        anyhow::bail!(
+            "invalid --metric '{}': each --metric defines ONE metric (<name>[:<type>[:<unit>]]). Repeat --metric for multiple metrics, e.g. --metric kw:float:kW --metric amp:float:A",
+            spec
+        );
+    }
     let data_type = parts
         .get(1)
         .filter(|s| !s.is_empty())
         .map(|s| normalize_metric_data_type(s))
         .unwrap_or("Float");
-    let unit = parts.get(2).copied().unwrap_or("");
     Ok(json!({
         "name": name,
         "display_name": name,
@@ -3832,6 +3842,9 @@ mod tests {
         assert_eq!(c["parameters"].as_array().unwrap().len(), 2);
         assert_eq!(c["parameters"][0]["data_type"], "Float");
         assert_eq!(c["parameters"][1]["data_type"], "String");
+
+        assert!(parse_metric_shorthand("kw:float:kW,amp:float:A").is_err());
+        assert!(parse_metric_shorthand("kw:string,amp:string").is_err());
     }
 
     #[test]

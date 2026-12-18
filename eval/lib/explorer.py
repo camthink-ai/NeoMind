@@ -951,6 +951,36 @@ def seed_dirty_sandbox(srv: Any, work_dir: Path) -> dict[str, Any]:
             "metrics": [{"name": "status", "display_name": "Status", "data_type": "Float", "unit": ""}],
             "commands": [],
         },
+        {
+            "device_type": "ek410_Eink",
+            "name": "EK410 E-Ink Display",
+            "categories": ["display", "eink"],
+            "metrics": [
+                {"name": "ip", "display_name": "Device IP", "data_type": "String", "unit": ""},
+                {"name": "battery_pct", "display_name": "Battery", "data_type": "Float", "unit": "%"},
+            ],
+            "commands": [
+                {
+                    "name": "render_text",
+                    "display_name": "Render Text",
+                    "parameters": [
+                        {"name": "text", "display_name": "Text", "data_type": "String", "required": True},
+                        {"name": "color", "display_name": "Color", "data_type": "String", "required": False},
+                        {"name": "bg", "display_name": "Background", "data_type": "String", "required": False},
+                        {"name": "scale", "display_name": "Scale (1-13)", "data_type": "Integer", "required": False},
+                    ],
+                },
+                {
+                    "name": "display_url",
+                    "display_name": "Display Image URL",
+                    "parameters": [
+                        {"name": "url", "display_name": "URL", "data_type": "String", "required": True},
+                    ],
+                },
+                {"name": "clear", "display_name": "Clear Display"},
+                {"name": "ping", "display_name": "Ping"},
+            ],
+        },
     ]
 
     devices: list[dict[str, Any]] = [
@@ -959,13 +989,14 @@ def seed_dirty_sandbox(srv: Any, work_dir: Path) -> dict[str, Any]:
         {"device_id": "chiller-01", "name": "Chiller Unit 01", "device_type": "chiller_unit", "adapter_type": "mqtt", "connection_config": {}},
         {"device_id": "chiller-02", "name": "Chiller Unit 02", "device_type": "chiller_unit", "adapter_type": "mqtt", "connection_config": {}},
         {"device_id": "cnc-bay-01", "name": "CNC Bay 01", "device_type": "cnc_machine", "adapter_type": "mqtt", "connection_config": {}},
+        {"device_id": "dc7ec7d9", "name": "EK410-dc7ec7d9", "device_type": "ek410_Eink", "adapter_type": "mqtt", "connection_config": {}},
         {"device_id": "cam-coldroom-01", "name": "Coldroom Camera 01", "device_type": "cctv_camera", "adapter_type": "mqtt", "connection_config": {}},
         {"device_id": "cam-chiller-01", "name": "Chiller Camera 01", "device_type": "cctv_camera", "adapter_type": "mqtt", "connection_config": {}},
         {"device_id": "cam-cnc-01", "name": "CNC Bay Camera 01", "device_type": "cctv_camera", "adapter_type": "mqtt", "connection_config": {}},
         {"device_id": "cam-warehouse-01", "name": "Warehouse Camera 01", "device_type": "cctv_camera", "adapter_type": "mqtt", "connection_config": {}},
         {"device_id": "virt-gateway-01", "name": "Gateway Heartbeat 01", "device_type": "virtual_sensor", "adapter_type": "mqtt", "connection_config": {}},
     ]
-    for i in range(11, 41):
+    for i in range(11, 40):
         devices.append(
             {
                 "device_id": f"node-{i:02d}",
@@ -989,6 +1020,8 @@ def seed_dirty_sandbox(srv: Any, work_dir: Path) -> dict[str, Any]:
         {"device_id": "chiller-02", "metric": "coolant_temp_c", "value": 6.8},
         {"device_id": "cnc-bay-01", "metric": "spindle_temp_c", "value": 74.5},
         {"device_id": "virt-gateway-01", "metric": "status", "value": 1.0},
+        {"device_id": "dc7ec7d9", "metric": "ip", "value": "192.168.31.236"},
+        {"device_id": "dc7ec7d9", "metric": "battery_pct", "value": 94.0},
         {"device_id": "cam-coldroom-01", "metric": "image", "value_file": "fixtures/assets/cam_coldroom_open_frost.jpg"},
         *[
             {"device_id": "cam-coldroom-01", "metric": f"cam_stat_{k:02d}", "value": float(k) * 1.5}

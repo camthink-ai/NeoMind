@@ -428,7 +428,7 @@ pub(crate) fn is_clear_prospective_action_stub(reply: &str) -> bool {
     }
     let char_count = trimmed.chars().count();
     let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
-    if char_count > 140 || non_empty_lines > 2 {
+    if char_count > 260 || non_empty_lines > 3 {
         return false;
     }
     let has_markdown_structure = trimmed.contains("```")
@@ -530,7 +530,25 @@ pub(crate) fn is_clear_prospective_action_stub(reply: &str) -> bool {
         "sending ",
         "retrying ",
     ];
-    zh_leads.iter().any(|p| trimmed.starts_with(p)) || en_leads.iter().any(|p| lower.starts_with(p))
+    let matches_lead = |seg: &str| {
+        let s = seg.trim();
+        if s.is_empty() {
+            return false;
+        }
+        let s_low = s.to_ascii_lowercase();
+        zh_leads.iter().any(|p| s.starts_with(p)) || en_leads.iter().any(|p| s_low.starts_with(p))
+    };
+    if matches_lead(trimmed) {
+        return true;
+    }
+    let body = trimmed.trim_end_matches(['.', '。', '!', '！', ' ']);
+    let mut last_start = 0usize;
+    for sep in ["\n", "。", "！", ". ", "! "] {
+        if let Some(pos) = body.rfind(sep) {
+            last_start = last_start.max(pos + sep.len());
+        }
+    }
+    last_start > 0 && matches_lead(&body[last_start..])
 }
 
 pub(crate) const SEMANTIC_STOP_GATE_SYSTEM_PROMPT: &str = "\
@@ -1414,6 +1432,8 @@ mod tests {
             "I'll send the updated URL now.",
             "Let me check the device metrics first.",
             "好的，我现在重新查询。",
+            "I have enough context to proceed. Let me inspect the dashboard and its data sources.",
+            "I'll run a comprehensive test of the hardened logic across all cases (normal, missing, null, and invalid inputs) right now to verify there are no coercions.",
         ] {
             assert!(
                 is_clear_prospective_action_stub(s),
