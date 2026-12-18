@@ -1899,6 +1899,69 @@ mod nm247_structured_params_tests {
     }
 
     #[tokio::test]
+    async fn host_ticket_binds_and_verifies_raw_newline_cli_params() {
+        let id = "weather-nm247-raw-newline";
+        publish(id);
+        let expected_params = json!({"city": "Xiamen\nLine2"});
+
+        // 1. Mismatched raw-newline CLI `--params` must fail ownership check
+        // (proving `parse_json_arg` runs ownership verification instead of
+        // silently falling back to `claim_prepared_by_id`).
+        let bind_mismatch = classify_and_bind_chat_invoke(id, "get_weather", &expected_params);
+        let op_mismatch = bind_mismatch.prepared_operation_id.expect("ticket");
+        let argv_mismatch = vec![
+            "neomind".into(),
+            "extension".into(),
+            "invoke".into(),
+            id.into(),
+            "get_weather".into(),
+            "--params".into(),
+            "{\"city\":\"Beijing\nLine2\"}".into(),
+        ];
+        neomind_cli_ops::dispatch::with_extension_invoke_host_context(
+            neomind_cli_ops::dispatch::ExtensionInvokeHostContext {
+                prepared_operation_id: Some(op_mismatch),
+                structured_params: None,
+                ..Default::default()
+            },
+            async {
+                assert!(
+                    bind_extension_invoke_prepared_token(argv_mismatch).is_err(),
+                    "mismatched raw-newline CLI --params must fail ownership claim"
+                );
+            },
+        )
+        .await;
+
+        // 2. Matching raw-newline CLI `--params` must parse and claim cleanly.
+        let bind_ok = classify_and_bind_chat_invoke(id, "get_weather", &expected_params);
+        let op_ok = bind_ok.prepared_operation_id.expect("ticket");
+        let argv_ok = vec![
+            "neomind".into(),
+            "extension".into(),
+            "invoke".into(),
+            id.into(),
+            "get_weather".into(),
+            "--params".into(),
+            "{\"city\":\"Xiamen\nLine2\"}".into(),
+        ];
+        neomind_cli_ops::dispatch::with_extension_invoke_host_context(
+            neomind_cli_ops::dispatch::ExtensionInvokeHostContext {
+                prepared_operation_id: Some(op_ok),
+                structured_params: None,
+                ..Default::default()
+            },
+            async {
+                bind_extension_invoke_prepared_token(argv_ok)
+                    .expect("matching raw-newline CLI --params must bind and claim");
+            },
+        )
+        .await;
+
+        invalidate_instance_capability(id);
+    }
+
+    #[tokio::test]
     async fn invented_argv_token_ignored_when_host_ticket_present() {
         let id = "weather-nm247-host-wins";
         publish(id);

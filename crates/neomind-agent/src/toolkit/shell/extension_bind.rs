@@ -37,7 +37,7 @@ pub(crate) fn bind_extension_invoke_prepared_token(
             } => {
                 let tip = extension_invoke_params_retry_tip();
                 let params_unparseable = match params.as_deref() {
-                    Some(s) => serde_json::from_str::<serde_json::Value>(s).is_err(),
+                    Some(s) => neomind_cli_ops::json_arg::parse_json_arg(s).is_err(),
                     None => false,
                 };
                 if params_unparseable {
@@ -106,11 +106,11 @@ pub(crate) fn bind_extension_invoke_prepared_token(
             }
         } else if let Some(path) = params_file.as_ref() {
             let text = std::fs::read_to_string(path).ok()?;
-            serde_json::from_str(text.trim()).ok()?
+            neomind_cli_ops::json_arg::parse_json_arg(text.trim()).ok()?
         } else {
             match params.as_deref() {
                 None => serde_json::json!({}),
-                Some(s) => serde_json::from_str(s).ok()?,
+                Some(s) => neomind_cli_ops::json_arg::parse_json_arg(s).ok()?,
             }
         };
         Some((extension_id, command, raw))

@@ -40,15 +40,38 @@ pub fn parse_json_arg(raw: &str) -> Result<Value> {
     {
         return Ok(v);
     }
+    // Escape unescaped newlines/tabs/control chars inside JSON string literals BEFORE
+    // normalize_json_arg so valid UTF-8 typographic quotes (`“...”`) stay intact.
+    let ctrl_escaped = escape_raw_control_chars_in_json_strings(&edge_stripped);
+    if ctrl_escaped != edge_stripped
+        && let Ok(v) = serde_json::from_str(&ctrl_escaped)
+    {
+        return Ok(v);
+    }
 
     let normalized = normalize_json_arg(raw);
     match serde_json::from_str(&normalized) {
         Ok(v) => Ok(v),
         Err(e) => {
+            let norm_ctrl = escape_raw_control_chars_in_json_strings(&normalized);
+            if norm_ctrl != normalized
+                && let Ok(v) = serde_json::from_str(&norm_ctrl)
+            {
+                return Ok(v);
+            }
             let msg = e.to_string();
-            if msg.contains("trailing characters") || msg.contains("expected") {
+            if msg.contains("trailing characters")
+                || msg.contains("expected")
+                || msg.contains("control character")
+            {
                 let retried = strip_unpaired_edge_quotes(&normalized);
                 if retried != normalized {
+                    let retried_ctrl = escape_raw_control_chars_in_json_strings(&retried);
+                    if retried_ctrl != retried
+                        && let Ok(v) = serde_json::from_str(&retried_ctrl)
+                    {
+                        return Ok(v);
+                    }
                     return serde_json::from_str(&retried).map_err(|e2| {
                         anyhow!(
                             "{}",
@@ -65,6 +88,45 @@ pub fn parse_json_arg(raw: &str) -> Result<Value> {
             Err(anyhow!("{}", format_json_parse_error(&normalized, &msg)))
         }
     }
+}
+
+/// Escape literal control characters (`\n`, `\r`, `\t`, `< 0x20`) that appear
+/// inside JSON string literals while leaving structural JSON whitespace untouched.
+fn escape_raw_control_chars_in_json_strings(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for c in s.chars() {
+        if !in_string {
+            if c == '"' {
+                in_string = true;
+            }
+            out.push(c);
+        } else if escaped {
+            out.push(c);
+            escaped = false;
+        } else {
+            match c {
+                '\\' => {
+                    out.push('\\');
+                    escaped = true;
+                }
+                '"' => {
+                    out.push('"');
+                    in_string = false;
+                }
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
+                _ => out.push(c),
+            }
+        }
+    }
+    out
 }
 
 /// Enrich serde JSON errors with a short snippet and actionable hints.
@@ -95,6 +157,10 @@ pub fn format_json_parse_error(raw: &str, serde_msg: &str) -> String {
     } else if lower.contains("trailing characters") || lower.contains("expected") {
         out.push_str(
             "\nHint: check for an extra `}`/`]` or a leftover quote after the JSON value.",
+        );
+    } else if lower.contains("control character") {
+        out.push_str(
+            "\nHint: escape raw newlines/tabs inside JSON strings as \\n / \\t (or pass structured shell params).",
         );
     }
 
@@ -556,6 +622,42 @@ mod tests {
         let typo_wrapped = format!("\u{201C}{raw}\u{201D}");
         let v4 = parse_json_arg(&typo_wrapped).unwrap();
         assert_eq!(v4, v);
+    }
+
+    #[test]
+    fn literal_control_chars_inside_json_strings_escaped_cleanly() {
+        // Reproduces live 13:41:53 failure: multi-line `render_text` params with raw \n
+        // and Chinese typographic quotes inside string value.
+        let raw = "{\n  \"text\": \"抑郁症日常康复\u{201C}治疗计划\u{201D}\n目标：缓解情绪低落\n执行要点：每日散步\",\n  \"scale\": 3\n}";
+        let v = parse_json_arg(raw).unwrap();
+        assert_eq!(
+            v["text"].as_str(),
+            Some("抑郁症日常康复\u{201C}治疗计划\u{201D}\n目标：缓解情绪低落\n执行要点：每日散步")
+        );
+        assert_eq!(v["scale"], 3);
+
+        // Raw tab, CRLF, already-escaped \n / \", and escaped backslash before raw newline.
+        let complex = "{\"a\":\"row1\\nrow2\\t\\\"q\\\"\\\\\nrow3\tcol2\r\nrow4\"}";
+        let v2 = parse_json_arg(complex).unwrap();
+        assert_eq!(
+            v2["a"].as_str(),
+            Some("row1\nrow2\t\"q\"\\\nrow3\tcol2\r\nrow4")
+        );
+
+        // Pretty-printed JSON with newlines outside strings still parses cleanly.
+        let pretty = "{\n  \"ok\": true,\n  \"items\": [\n    1,\n    2\n  ]\n}";
+        let v3 = parse_json_arg(pretty).unwrap();
+        assert_eq!(v3, json!({"ok": true, "items": [1, 2]}));
+
+        // Combined smart quotes + trailing quote + raw newline parses cleanly.
+        let smart_multiline = "\u{201C}{\"msg\":\"line1\nline2\"}\u{201D}'";
+        let v4 = parse_json_arg(smart_multiline).unwrap();
+        assert_eq!(v4["msg"].as_str(), Some("line1\nline2"));
+
+        // Truly malformed (unclosed quote with raw newline) must still fail.
+        let err = parse_json_arg("{\"msg\":\"unclosed\nline2}")
+            .expect_err("unclosed string must still fail");
+        assert!(err.to_string().contains("invalid JSON"));
     }
 
     #[test]
