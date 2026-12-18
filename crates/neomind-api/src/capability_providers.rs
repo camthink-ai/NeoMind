@@ -1551,6 +1551,7 @@ impl ChatStreamCapabilityProvider {
                 (id, true)
             }
         };
+        let _ = session_manager.claim_session_owner(&session_id, "system:extension");
 
         // Optional per-call backend/model override. When present, the session's
         // agent is reconfigured to that backend before the turn runs (the same
@@ -1835,6 +1836,7 @@ impl ChatSessionCapabilityProvider {
         let session_id = mgr
             .get_or_create_session_with_options(existing.map(|s| s.to_string()), opts)
             .await;
+        let _ = mgr.claim_session_owner(&session_id, "system:extension");
         let created = existing.is_none();
         tracing::info!(
             session_id = %session_id,

@@ -4299,6 +4299,23 @@ mod history_pagination_tests {
             !session_read_forbidden(&manager, &sid2, "user:bob"),
             "an unclaimed session is claimable by first touch"
         );
+
+        // Internal IM/extension-created sessions are stamped with a non-user
+        // owner so they remain invisible to REST callers and cannot be
+        // hijacked via claim_session_owner, while claiming with an internal
+        // owner never overwrites an existing user owner.
+        let im_sid = manager.create_session().await.unwrap();
+        manager.set_session_owner(&im_sid, "system:im");
+        assert!(session_read_forbidden(&manager, &im_sid, "user:alice"));
+        assert!(session_read_forbidden(&manager, &im_sid, "apikey"));
+        assert!(!session_attach_allowed(&manager, &im_sid, "user:alice"));
+
+        let ext_sid = manager.create_session().await.unwrap();
+        assert!(manager.claim_session_owner(&ext_sid, "system:extension"));
+        assert!(session_read_forbidden(&manager, &ext_sid, "user:alice"));
+        assert!(session_read_forbidden(&manager, &ext_sid, "apikey"));
+        assert!(!manager.claim_session_owner(&sid, "system:extension"));
+        assert_eq!(manager.session_owner(&sid).as_deref(), Some("user:alice"));
     }
 
     #[tokio::test]

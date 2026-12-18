@@ -4365,10 +4365,12 @@ pub async fn stop_handler(
     // servers still loading (port not yet bound), port kills catch foreign /
     // legacy listeners. Main + companion both — the companion is part of
     // the builtin engine service.
-    crate::builtin_llm::server::stop_all_llama_servers();
+    // Wait up to 5s for every in-process spawned server (main + companion) to
+    // exit and release its listening socket cleanly; also reclaim any legacy
+    // NeoMind PID files while preserving unrelated foreign listeners.
+    crate::builtin_llm::server::stop_all_llama_servers_and_wait(Duration::from_secs(5)).await;
     super::state::reclaim_legacy_llama_port(cfg.port, &state.data_dir).await;
     super::state::reclaim_legacy_llama_port(cfg.vlm_port, &state.data_dir).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
 
     // Do not acknowledge a successful stop while either configured listener remains.
     // Foreign listeners are preserved; report the conflict instead of killing them.

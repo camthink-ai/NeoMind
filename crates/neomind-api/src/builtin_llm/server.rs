@@ -797,20 +797,18 @@ fn spawn_llama_child_with_pdeathsig(
     // the server process while preserving Tokio's `kill_on_drop(true)`.
     unsafe {
         cmd.pre_exec(move || {
-            if unsafe {
-                libc::prctl(
-                    libc::PR_SET_PDEATHSIG,
-                    libc::SIGTERM as libc::c_ulong,
-                    0 as libc::c_ulong,
-                    0 as libc::c_ulong,
-                    0 as libc::c_ulong,
-                )
-            } != 0
+            if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGTERM as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            ) != 0
             {
                 return Err(std::io::Error::last_os_error());
             }
-            if unsafe { libc::getppid() } != parent_pid {
-                unsafe { libc::_exit(1) };
+            if libc::getppid() != parent_pid {
+                libc::_exit(1);
             }
             Ok(())
         });

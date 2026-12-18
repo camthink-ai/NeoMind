@@ -4074,7 +4074,9 @@ impl neomind_messages::im_bridge::AgentRunner for SessionManagerAgentRunner {
         // prompt / tools). The configured "default IM agent" binding happens
         // in Task 9's start_im_router, not here.
         let opts = neomind_agent::CreateSessionOptions::default();
-        Ok(self.sm.create_session_with_options(opts).await?)
+        let session_id = self.sm.create_session_with_options(opts).await?;
+        self.sm.set_session_owner(&session_id, "system:im");
+        Ok(session_id)
     }
 
     async fn persist(&self, session_id: &str) -> anyhow::Result<()> {
