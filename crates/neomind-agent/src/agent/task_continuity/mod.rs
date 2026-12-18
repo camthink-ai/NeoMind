@@ -77,4 +77,4 @@ pub use protocol::*;
 pub use receipts::*;
 pub use types::*;
 
-pub(crate) use directives::is_continuation_phrase;
+pub(crate) use directives::{has_continuation_lead_in, is_continuation_phrase};

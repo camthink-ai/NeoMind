@@ -82,6 +82,7 @@ pub(super) fn run_tool_batch<'a>(
                         "tool_call_in_nudge_round",
                     );
                 }
+                rt.last_nudge_was_soft_stub = false;
                 tracing::debug!("Starting tool execution round {}", rt.tool_iteration_count + 1);
 
                 // Send progress event to inform user about tool iteration

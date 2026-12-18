@@ -1014,7 +1014,8 @@ async fn matrix_12_round0_narration_stub_retries_once_without_polluting_history(
             ),
             MockResponse::text("已完成核查并整理如下建议。"),
         ])
-        .with_function_calling(),
+        .with_function_calling()
+        .with_stop_gate_verdicts(["STUB", "DONE"]),
     );
     let (iface, state, registry, calls) = setup_harness(rt.clone(), true);
     let events = run_turn(

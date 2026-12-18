@@ -104,6 +104,24 @@ fn parse_continue_and_cancel_zh_en() {
 }
 
 #[test]
+fn continuation_lead_in_matches_prefixed_followups_without_widening_directive() {
+    let lead_zh = "继续吧，请用中文给我最终核实结果。确认一下你刚重写完的 reports/rt10_hooks.md。";
+    assert!(has_continuation_lead_in(lead_zh));
+    assert!(parse_user_directive(lead_zh).is_none());
+
+    assert!(has_continuation_lead_in("continue, verify the report"));
+    assert!(has_continuation_lead_in("resume: check logs"));
+    assert!(has_continuation_lead_in("继续"));
+
+    assert!(!has_continuation_lead_in(
+        "continuously monitor temperature"
+    ));
+    assert!(!has_continuation_lead_in("resumed device sync"));
+    assert!(!has_continuation_lead_in("你好"));
+    assert!(!has_continuation_lead_in("帮我查设备"));
+}
+
+#[test]
 fn continue_preserves_state_and_allows_device_command() {
     let mut s = TaskState::default();
     s.confirm_step_from_tool("shell", "shell|device get cam-1", "ok", "read cam-1");

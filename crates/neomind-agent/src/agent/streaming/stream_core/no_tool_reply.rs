@@ -115,9 +115,11 @@ pub(super) fn run_no_tool_reply<'a>(
                                     .as_ref()
                                     .is_some_and(|calls| !calls.is_empty())
                         });
-                    let is_cont =
-                        crate::agent::task_continuity::is_continuation_phrase(&rt.user_message)
-                            && has_prior_tool_activity;
+                    let is_cont = (crate::agent::task_continuity::is_continuation_phrase(
+                        &rt.user_message,
+                    ) || crate::agent::task_continuity::has_continuation_lead_in(
+                        &rt.user_message,
+                    )) && has_prior_tool_activity;
                     (active, stale, is_cont)
                 };
                 if clear_stale_progress_loop {
@@ -180,15 +182,22 @@ pub(super) fn run_no_tool_reply<'a>(
                     || neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response);
                 let search_breaker_tripped = rt.web_search_tracker.lock().unwrap().tripped;
 
+                let soft_nudge_escalatable = rt.round_is_nudge
+                    && rt.last_nudge_was_soft_stub
+                    && policy_cfg.native_tools
+                    && turn_budget.shared_continue_budget_left()
+                    && turn_budget.iteration_budget_left()
+                    && !turn_budget.wall_clock_exhausted;
                 let can_trigger_stub_gate = !policy_cfg.guards_disabled
-                    && !rt.round_is_nudge
+                    && (!rt.round_is_nudge || soft_nudge_escalatable)
                     && !rt.incomplete_tool_json
                     && !is_degenerate
                     && !is_repetitive
                     && !task_view.has_running_bg_tasks
                     && !task_view.has_active_unfinished_op
                     && unread_requested_files.is_empty()
-                    && ((turn_budget.foreshadow_continues < turn_budget.max_foreshadow_continues
+                    && (((turn_budget.foreshadow_continues < turn_budget.max_foreshadow_continues
+                        || soft_nudge_escalatable)
                         && turn_budget.shared_continue_budget_left()
                         && turn_budget.iteration_budget_left()
                         && !turn_budget.wall_clock_exhausted)
@@ -255,11 +264,28 @@ pub(super) fn run_no_tool_reply<'a>(
                     false
                 };
 
+                let unread_requested_files = if unread_requested_files.is_empty()
+                    && rt.tool_iteration_count == 0
+                    && is_unexecuted_action_stub
+                {
+                    let shell_cmds: Vec<String> =
+                        rt.recently_executed_commands.iter().cloned().collect();
+                    super::super::turn_policy::extract_unread_requested_files(
+                        &rt.user_message,
+                        data_dir.as_deref(),
+                        &rt.touched_file_paths,
+                        &shell_cmds,
+                    )
+                } else {
+                    unread_requested_files
+                };
+
                 let no_tool_obs = super::super::turn_policy::NoToolObservation {
                     is_degenerate_output: is_degenerate,
                     is_repetitive_loop: is_repetitive,
                     is_unexecuted_action_stub,
                     round_is_nudge: rt.round_is_nudge,
+                    soft_nudge_escalatable,
                     search_breaker_tripped,
                     unread_requested_files,
                 };
@@ -281,6 +307,8 @@ pub(super) fn run_no_tool_reply<'a>(
                 } = decision.action
                 {
                     rt.foreshadow_continues += 1;
+                    rt.last_nudge_was_soft_stub =
+                        reason == "unexecuted_action_stub" && tool_choice.is_none();
                     rt.narration_nudge_pending = Some(directive);
                     tracing::info!(
                         round = rt.tool_iteration_count + 1,
@@ -302,6 +330,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     yield PhaseItem::Done(NoToolOutcome::ContinueLoop);
                     return;
                 }
+                rt.last_nudge_was_soft_stub = false;
                 let finalize_via_summary = matches!(
                     decision.action,
                     super::super::turn_policy::NextAction::FinalizeWithSummary { .. }

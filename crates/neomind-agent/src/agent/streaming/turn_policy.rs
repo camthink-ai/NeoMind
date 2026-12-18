@@ -50,6 +50,7 @@ pub(crate) struct NoToolObservation {
     pub is_repetitive_loop: bool,
     pub is_unexecuted_action_stub: bool,
     pub round_is_nudge: bool,
+    pub soft_nudge_escalatable: bool,
     pub search_breaker_tripped: bool,
     pub unread_requested_files: Vec<String>,
 }
@@ -189,9 +190,11 @@ pub(crate) fn extract_unread_requested_files(
         return Vec::new();
     }
     let msg_lower = user_message.to_ascii_lowercase();
-    let has_read_verb = ["读", "读取", "查看", "检查", "核对", "对照", "打开", "参考"]
-        .iter()
-        .any(|kw| user_message.contains(kw))
+    let has_read_verb = [
+        "读", "读取", "查看", "检查", "核对", "核实", "确认", "对照", "打开", "参考",
+    ]
+    .iter()
+    .any(|kw| user_message.contains(kw))
         || [
             "read", "check", "inspect", "verify", "compare", "open", "cat", "view",
         ]
@@ -528,6 +531,12 @@ pub(crate) fn decide_no_tool(
         && !obs.round_is_nudge
         && !obs.is_degenerate_output
         && (budget.iteration == 0 || !obs.search_breaker_tripped);
+    let escalated_soft_stub_recovery = obs.is_unexecuted_action_stub
+        && obs.round_is_nudge
+        && obs.soft_nudge_escalatable
+        && !obs.is_degenerate_output
+        && !obs.search_breaker_tripped
+        && policy.native_tools;
     let unread_file_recovery = !obs.unread_requested_files.is_empty()
         && budget.iteration > 0
         && !obs.round_is_nudge
@@ -537,14 +546,17 @@ pub(crate) fn decide_no_tool(
         (task.has_active_unfinished_op && !obs.round_is_nudge && !obs.is_degenerate_output)
             || loop_abort_recovery
             || unexecuted_stub_recovery
+            || escalated_soft_stub_recovery
             || unread_file_recovery;
 
+    let foreshadow_slot_available = budget.foreshadow_continues < budget.max_foreshadow_continues
+        || escalated_soft_stub_recovery;
     let foreshadow_continue_allowed = !policy.guards_disabled
         && !obs.search_breaker_tripped
         && shared_continue_budget_left
         && should_foreshadow_continue(
             unfinished_signal,
-            budget.foreshadow_continues < budget.max_foreshadow_continues,
+            foreshadow_slot_available,
             iteration_budget_left,
             wall_clock_left,
         );
@@ -588,11 +600,20 @@ pub(crate) fn decide_no_tool(
                 ),
                 policy.native_tools,
             )
+        } else if escalated_soft_stub_recovery {
+            (
+                "unexecuted_action_stub_escalated",
+                crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
+                true,
+            )
         } else {
             (
                 "unexecuted_action_stub",
                 crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
-                policy.native_tools && (budget.iteration > 0 || task.is_continuation),
+                policy.native_tools
+                    && (budget.iteration > 0
+                        || task.is_continuation
+                        || !obs.unread_requested_files.is_empty()),
             )
         };
         ledger_events.push((GuardKind::ForeshadowContinue, GuardOutcome::Fired, reason));
@@ -667,6 +688,7 @@ mod tests {
             is_repetitive_loop: false,
             is_unexecuted_action_stub: false,
             round_is_nudge: false,
+            soft_nudge_escalatable: false,
             search_breaker_tripped: false,
             unread_requested_files: Vec::new(),
         }
@@ -1042,5 +1064,80 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn round0_unread_stub_and_soft_nudge_escalation_require_tool() {
+        let mut round0_unread_stub = no_tool_obs();
+        round0_unread_stub.is_unexecuted_action_stub = true;
+        round0_unread_stub.unread_requested_files = vec!["reports/rt10_hooks.md".to_string()];
+
+        let d0 = decide_no_tool(
+            &round0_unread_stub,
+            &default_budget(),
+            &TaskStateView::default(),
+            &default_policy(),
+        );
+        assert!(matches!(
+            d0.action,
+            NextAction::ForceToolRound {
+                tool_choice: Some(ToolChoice::Required),
+                reason: "unexecuted_action_stub",
+                ..
+            }
+        ));
+
+        let mut spent_soft = default_budget();
+        spent_soft.foreshadow_continues = 1;
+        spent_soft.max_foreshadow_continues = 1;
+        spent_soft.forced_continue_max = 2;
+
+        let mut escalated_obs = no_tool_obs();
+        escalated_obs.round_is_nudge = true;
+        escalated_obs.soft_nudge_escalatable = true;
+        escalated_obs.is_unexecuted_action_stub = true;
+
+        let d_esc = decide_no_tool(
+            &escalated_obs,
+            &spent_soft,
+            &TaskStateView::default(),
+            &default_policy(),
+        );
+        assert!(matches!(
+            d_esc.action,
+            NextAction::ForceToolRound {
+                tool_choice: Some(ToolChoice::Required),
+                reason: "unexecuted_action_stub_escalated",
+                ..
+            }
+        ));
+
+        let mut answered_nudge_obs = no_tool_obs();
+        answered_nudge_obs.round_is_nudge = true;
+        answered_nudge_obs.soft_nudge_escalatable = true;
+        answered_nudge_obs.is_unexecuted_action_stub = false;
+        assert_eq!(
+            decide_no_tool(
+                &answered_nudge_obs,
+                &spent_soft,
+                &TaskStateView::default(),
+                &default_policy(),
+            )
+            .action,
+            NextAction::Complete
+        );
+
+        let mut exhausted = spent_soft;
+        exhausted.foreshadow_continues = 2;
+        assert_eq!(
+            decide_no_tool(
+                &escalated_obs,
+                &exhausted,
+                &TaskStateView::default(),
+                &default_policy(),
+            )
+            .action,
+            NextAction::Complete
+        );
     }
 }

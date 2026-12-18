@@ -2093,3 +2093,55 @@ async fn no_tool_reply_interrupt_skips_sorry_fallback_and_persistence() {
         "interrupted recovery must not persist fallback error in session history"
     );
 }
+
+#[tokio::test]
+async fn repeated_stub_after_soft_nudge_escalates_to_required_tool_call() {
+    use neomind_core::llm::backend::ToolChoice;
+
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::text("I'll inspect the current device state."),
+        MockResponse::text("I'll read the report file to verify its current content."),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "verified"})),
+        MockResponse::text("已核实完成。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "STUB", "DONE"]);
+    let (iface, state, registry) = harness(&rt);
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            registry,
+            "请核实刚才的状态并告诉我结果。",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 4);
+    let choices = rt.captured_tool_choices();
+    assert_eq!(choices.len(), 4);
+    assert_eq!(
+        choices[1], None,
+        "first Round-0 stub retry stays soft (tool_choice=None)"
+    );
+    assert_eq!(
+        choices[2],
+        Some(ToolChoice::Required),
+        "second stub emitted inside a soft nudge round must escalate to ToolChoice::Required"
+    );
+    assert!(
+        has_tool_call_start(&events, "echo"),
+        "escalated round must execute tool call: {events:?}"
+    );
+    assert!(
+        joined_content(&events).contains("已核实完成。"),
+        "must complete with final reply after escalated tool execution: {events:?}"
+    );
+}

@@ -38,6 +38,53 @@ pub(crate) fn is_continuation_phrase(text: &str) -> bool {
     matches!(parse_user_directive(text), Some(TaskDirective::Continue))
 }
 
+/// True when the user's message starts with an explicit continuation cue
+/// (either a bare continuation phrase or followed immediately by punctuation /
+/// whitespace, such as `"继续吧，请用中文给我最终核实结果..."` or
+/// `"continue, verify the report"`).
+///
+/// Requires a word/punctuation boundary immediately after the cue so ordinary
+/// words like `"continuously"` or `"resumed"` never match.
+pub(crate) fn has_continuation_lead_in(text: &str) -> bool {
+    if is_continuation_phrase(text) {
+        return true;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    const CUES: &[&str] = &[
+        "继续吧",
+        "继续做",
+        "请继续",
+        "继续",
+        "接着做",
+        "接着",
+        "please continue",
+        "keep going",
+        "go on",
+        "continue",
+        "resume",
+    ];
+    for cue in CUES {
+        if let Some(rest) = lower.strip_prefix(cue) {
+            let Some(next) = rest.chars().next() else {
+                return true;
+            };
+            if next.is_whitespace()
+                || matches!(
+                    next,
+                    '，' | ',' | '。' | '.' | '！' | '!' | '：' | ':' | '、' | '；' | ';'
+                )
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Parse a user utterance into an **explicit** control directive (`Cancel` / `Continue`) only.
 pub fn parse_user_directive(text: &str) -> Option<TaskDirective> {
     let t = text.trim();
