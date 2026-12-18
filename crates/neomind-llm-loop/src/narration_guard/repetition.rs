@@ -272,6 +272,294 @@ fn window_has_short_loop(window: &[(String, String)]) -> bool {
             && tail12_short_unique_ratio <= 0.75)
 }
 
+struct SectionFingerprint {
+    start_line: usize,
+    shingles: std::collections::HashSet<[char; 3]>,
+    numeric_tokens: std::collections::HashSet<String>,
+}
+
+fn normalize_heading_candidate(trimmed: &str) -> Option<String> {
+    let raw = if trimmed.starts_with('#') {
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=4).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+            trimmed[hashes + 1..].trim()
+        } else {
+            return None;
+        }
+    } else if trimmed.len() > 4 && trimmed.starts_with("**") && trimmed.ends_with("**") {
+        let inner = trimmed[2..trimmed.len() - 2].trim();
+        if inner.contains("**") || inner.chars().count() > 40 {
+            return None;
+        }
+        inner
+    } else {
+        return None;
+    };
+    let norm = normalize_section_line(raw);
+    if norm.chars().filter(|c| !c.is_whitespace()).count() < 2 {
+        None
+    } else {
+        Some(norm)
+    }
+}
+
+fn strip_list_or_heading_prefix(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_start();
+        if trimmed.starts_with('#') {
+            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+                s = &trimmed[hashes + 1..];
+                continue;
+            }
+        }
+        let mut stripped_bullet = None;
+        for prefix in ["- ", "* ", "• "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                stripped_bullet = Some(rest);
+                break;
+            }
+        }
+        if let Some(rest) = stripped_bullet {
+            s = rest;
+            continue;
+        }
+        let digit_bytes = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=2).contains(&digit_bytes) {
+            let after_digits = &trimmed[digit_bytes..];
+            if let Some(rest) = after_digits
+                .strip_prefix(". ")
+                .or_else(|| after_digits.strip_prefix('.'))
+                .or_else(|| after_digits.strip_prefix('、'))
+                .or_else(|| after_digits.strip_prefix(") "))
+            {
+                s = rest;
+                continue;
+            }
+        }
+        return trimmed;
+    }
+}
+
+fn normalize_section_line(raw_line: &str) -> String {
+    let stripped = strip_list_or_heading_prefix(raw_line.trim());
+    let mut out = String::with_capacity(stripped.len());
+    let mut prev_ws = false;
+    for ch in stripped.chars() {
+        if matches!(ch, '*' | '_' | '`') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_ws = false;
+        }
+    }
+    out.trim()
+        .trim_end_matches([
+            '.', '!', '?', '。', '！', '？', ':', '：', '；', ';', '，', ',',
+        ])
+        .trim()
+        .to_string()
+}
+
+fn build_section_fingerprint(
+    lines: &[&str],
+    start_line: usize,
+    end_line: usize,
+) -> Option<SectionFingerprint> {
+    let mut compact_chars: Vec<char> = Vec::new();
+    let mut numeric_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut in_fence = false;
+
+    for raw_line in &lines[start_line..end_line] {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            if is_multiline_fence_delimiter(trimmed) {
+                in_fence = !in_fence;
+            }
+            continue;
+        }
+        if in_fence || trimmed.is_empty() || trimmed.starts_with('|') || is_divider_line(trimmed) {
+            continue;
+        }
+        let norm = normalize_section_line(trimmed);
+        if norm.is_empty() {
+            continue;
+        }
+        for tok in norm.split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | ')'
+                        | '（'
+                        | '）'
+                        | '['
+                        | ']'
+                        | '【'
+                        | '】'
+                        | ','
+                        | '，'
+                        | '；'
+                        | ';'
+                        | '：'
+                        | ':'
+                        | '。'
+                        | '！'
+                        | '？'
+                        | '"'
+                        | '\''
+                        | '/'
+                        | '='
+                )
+        }) {
+            if !tok.is_empty() && tok.chars().any(|c| c.is_ascii_digit()) {
+                numeric_tokens.insert(tok.to_string());
+            }
+        }
+        for ch in norm.chars() {
+            if !ch.is_whitespace() {
+                compact_chars.push(ch);
+            }
+        }
+    }
+
+    if compact_chars.len() < 50 {
+        return None;
+    }
+
+    let mut shingles = std::collections::HashSet::with_capacity(compact_chars.len());
+    for w in compact_chars.windows(3) {
+        shingles.insert([w[0], w[1], w[2]]);
+    }
+
+    Some(SectionFingerprint {
+        start_line,
+        shingles,
+        numeric_tokens,
+    })
+}
+
+fn sections_are_near_duplicates(a: &SectionFingerprint, b: &SectionFingerprint) -> bool {
+    let min_sh = a.shingles.len().min(b.shingles.len());
+    let max_sh = a.shingles.len().max(b.shingles.len());
+    if min_sh < 20 || (min_sh as f64 / max_sh as f64) < 0.30 {
+        return false;
+    }
+    let overlap_sh = a.shingles.intersection(&b.shingles).count();
+    if (overlap_sh as f64 / min_sh as f64) < 0.65 {
+        return false;
+    }
+    if a.numeric_tokens.len() >= 2 && b.numeric_tokens.len() >= 2 {
+        let overlap_num = a.numeric_tokens.intersection(&b.numeric_tokens).count();
+        let max_num = a.numeric_tokens.len().max(b.numeric_tokens.len());
+        if (overlap_num as f64 / max_num as f64) < 0.60 {
+            return false;
+        }
+    }
+    true
+}
+
+fn first_loop_cut_in_sections(sections: &[SectionFingerprint]) -> Option<usize> {
+    if sections.len() < 3 {
+        return None;
+    }
+    for i in 0..sections.len() {
+        let mut matches = Vec::new();
+        for j in (i + 1)..sections.len() {
+            if sections_are_near_duplicates(&sections[i], &sections[j]) {
+                matches.push(sections[j].start_line);
+            }
+        }
+        if matches.len() >= 2 {
+            return Some(matches[0]);
+        }
+    }
+    None
+}
+
+fn find_repetitive_section_loop_cut_line(text: &str) -> Option<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() < 6 {
+        return None;
+    }
+
+    // Primary segmentation: horizontal dividers (`---`, `***`, `___`, `===`) outside code fences.
+    let mut divider_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut sec_start = 0usize;
+    let mut in_fence = false;
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            if is_multiline_fence_delimiter(trimmed) {
+                in_fence = !in_fence;
+            }
+            continue;
+        }
+        if !in_fence && is_divider_line(trimmed) {
+            if idx > sec_start {
+                divider_ranges.push((sec_start, idx));
+            }
+            sec_start = idx + 1;
+        }
+    }
+    if sec_start < lines.len() {
+        divider_ranges.push((sec_start, lines.len()));
+    }
+    let divider_sections: Vec<SectionFingerprint> = divider_ranges
+        .iter()
+        .filter_map(|&(s, e)| build_section_fingerprint(&lines, s, e))
+        .collect();
+    if let Some(cut) = first_loop_cut_in_sections(&divider_sections) {
+        return Some(cut);
+    }
+
+    // Fallback segmentation: repeated headings occurring >= 3 times outside code fences.
+    let mut heading_positions: Vec<(usize, String)> = Vec::new();
+    let mut heading_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    in_fence = false;
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            if is_multiline_fence_delimiter(trimmed) {
+                in_fence = !in_fence;
+            }
+            continue;
+        }
+        if !in_fence && let Some(norm_heading) = normalize_heading_candidate(trimmed) {
+            *heading_counts.entry(norm_heading.clone()).or_insert(0) += 1;
+            heading_positions.push((idx, norm_heading));
+        }
+    }
+    let split_starts: Vec<usize> = heading_positions
+        .into_iter()
+        .filter_map(|(idx, norm)| {
+            (heading_counts.get(&norm).copied().unwrap_or(0) >= 3).then_some(idx)
+        })
+        .collect();
+    if split_starts.len() >= 3 {
+        let mut heading_sections = Vec::with_capacity(split_starts.len());
+        for (i, &start) in split_starts.iter().enumerate() {
+            let end = split_starts.get(i + 1).copied().unwrap_or(lines.len());
+            if let Some(fp) = build_section_fingerprint(&lines, start, end) {
+                heading_sections.push(fp);
+            }
+        }
+        if let Some(cut) = first_loop_cut_in_sections(&heading_sections) {
+            return Some(cut);
+        }
+    }
+
+    None
+}
+
 /// Detect degenerate prose outputs stuck repeating the same sentence/clause many
 /// times (observed on small edge models spilling repetitive monologues after
 /// thinking budget exhaustion or in-context imitation of prior loops).
@@ -342,18 +630,20 @@ pub fn is_repetitive_output_loop(text: &str) -> bool {
         }
     }
     // Pass 2: all clauses including short CJK phrases, checked on full stream and trailing windows
-    if clauses.len() < 8 {
-        return false;
+    if clauses.len() >= 8 {
+        if window_has_short_loop(&clauses) {
+            return true;
+        }
+        let tail24 = &clauses[clauses.len().saturating_sub(24)..];
+        if window_has_short_loop(tail24) {
+            return true;
+        }
+        let tail16 = &clauses[clauses.len().saturating_sub(16)..];
+        if window_has_short_loop(tail16) {
+            return true;
+        }
     }
-    if window_has_short_loop(&clauses) {
-        return true;
-    }
-    let tail24 = &clauses[clauses.len().saturating_sub(24)..];
-    if window_has_short_loop(tail24) {
-        return true;
-    }
-    let tail16 = &clauses[clauses.len().saturating_sub(16)..];
-    window_has_short_loop(tail16)
+    find_repetitive_section_loop_cut_line(text).is_some()
 }
 
 /// Truncate detected repetition loops before feeding them back into retry
@@ -451,8 +741,24 @@ pub fn trim_repetitive_loop_tail_aborted(text: &str) -> String {
 }
 
 fn trim_repetitive_loop_tail_impl(text: &str) -> String {
-    let clauses = extract_normalized_prose_clauses(text);
     let lines: Vec<&str> = text.lines().collect();
+
+    if let Some(mut cut) = find_repetitive_section_loop_cut_line(text) {
+        cut = cut.min(lines.len());
+        while cut > 0
+            && (lines[cut - 1].trim().is_empty() || is_divider_line(lines[cut - 1].trim()))
+        {
+            cut -= 1;
+        }
+        if cut < lines.len() {
+            let candidate = lines[..cut].join("\n");
+            if !candidate.trim().is_empty() && !is_repetitive_output_loop(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    let clauses = extract_normalized_prose_clauses(text);
 
     // Pass A: Identify loop clauses directly at the very tail (last <=10 clauses)
     // and walk backward from the bottom of `lines`, stripping lines whose clauses

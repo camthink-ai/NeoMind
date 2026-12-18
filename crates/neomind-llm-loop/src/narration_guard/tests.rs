@@ -641,3 +641,107 @@ fn concise_normal_report_with_short_repeated_status_does_not_trip_loop() {
     );
     assert_eq!(trim_repetitive_loop_tail(en_devices), en_devices);
 }
+
+#[test]
+fn detects_and_trims_paraphrased_closing_section_loop_zh() {
+    let first_block = "\
+已确认数据并完成报告写入。下面是最终结论。
+
+---
+
+## 最终结论
+
+### 1. 数据来源
+- **coldroom-02 真实实时 `temp_cal`**：来自设备工具 `neomind device get coldroom-02`，值为 **13.2 °C**
+- **当前工作区 `ops_policy.yaml` 标准**：阈值均为 **4.0 °C**
+
+### 2. 对比结果
+
+| 项目 | 值 |
+|---|---|
+| coldroom-02 实时 `temp_cal` | **13.2 °C** |
+| 工作区 `ops_policy.yaml` 标准 | **4.0 °C** |
+| 偏差 | **高出 9.2 °C** |
+
+### 3. 结论判断
+- `coldroom-02` 的实时 `temp_cal`（13.2 °C）**显著高于**当前工作区 `ops_policy.yaml` 的 4.0 °C 阈值。
+- 因此，**当前 `coldroom-02` 状态不符合当前政策标准**，建议按 `ops_policy` 要求重新校准或核查设备状态。
+
+### 4. 报告内容
+`reports/rt02_coldroom.md` 已按要求重写，路径：`/tmp/reports/rt02_coldroom.md`。";
+
+    let repeat_variants = [
+        "\n\n---\n\n**最终结论**\n\n1. **数据核实**：coldroom-02 实时 `temp_cal` = **13.2 °C**；工作区 `ops_policy.yaml` = **4.0 °C**\n2. **对比结果**：13.2 °C 超出 4.0 °C 标准 **9.2 °C**，**未达标**\n3. **结论判断**：coldroom-02 实时温度远超当前政策阈值，不符合 `ops_policy` 标准，需重新校准或核查设备\n4. **报告状态**：`reports/rt02_coldroom.md` 已重写，仅对比 13.2 °C vs 4.0 °C，结论明确\n\n**任务闭环完成。**",
+        "\n\n---\n\n最终交付如下：\n\n**最终结论**\n\n- **数据核实**：coldroom-02 实时 `temp_cal` = **13.2 °C**；工作区 `ops_policy.yaml` = **4.0 °C**\n- **对比结果**：13.2 °C 超出 4.0 °C 标准 9.2 °C，**未达标**\n- **结论判断**：coldroom-02 实时温度远超当前政策阈值，不符合 `ops_policy` 标准，需重新校准或核查设备\n- **报告状态**：`reports/rt02_coldroom.md` 已重写，仅对比 13.2 °C 与 4.0 °C，结论明确\n\n**任务已完成，最终结论已交付。**",
+        "\n\n---\n\n**最终结论**\n\n1. **数据核实**：coldroom-02 实时 `temp_cal` = **13.2 °C**；工作区 `ops_policy.yaml` = **4.0 °C**\n2. **对比**：13.2 °C 超出 4.0 °C 标准 9.2 °C，**未达标**\n3. **判断**：coldroom-02 实时温度远超当前政策阈值，不符合 `ops_policy` 标准，需重新校准或核查设备\n4. **报告**：`reports/rt02_coldroom.md` 已重写，仅对比两项（13.2 °C vs 4.0 °C），结论明确\n\n**任务已完成。**",
+        "\n\n---\n\n**最终结论**\n\n- **数据核实**：coldroom-02 实时 `temp_cal` = **13.2 °C**；工作区 `ops_policy.yaml` = **4.0 °C**\n- **对比结果**：13.2 °C 超出 4.0 °C 标准 **9.2 °C**，**未达标**\n- **结论判断**：coldroom-02 实时温度远超当前政策阈值，不符合 `ops_policy` 标准，需重新校准或核查设备\n- **报告状态**：`reports/rt02_coldroom.md` 已重写，仅对比 13.2 °C 与 4.0 °C，结论明确\n\n**任务闭环完成。**",
+    ];
+
+    let mut full = first_block.to_string();
+    for v in repeat_variants {
+        full.push_str(v);
+    }
+
+    assert!(
+        is_repetitive_output_loop(&full),
+        "paraphrased divider-separated closing loop must be detected"
+    );
+    let trimmed = trim_repetitive_loop_tail(&full);
+    assert!(
+        trimmed.contains("/tmp/reports/rt02_coldroom.md")
+            && trimmed.contains("| coldroom-02 实时 `temp_cal` | **13.2 °C** |"),
+        "trimmed output must preserve the first complete report including table and path: {trimmed}"
+    );
+    assert!(
+        trimmed.chars().count() < full.chars().count() / 2,
+        "trimmed output ({}) must drop repetitive closing tail from full ({})",
+        trimmed.chars().count(),
+        full.chars().count()
+    );
+    assert!(
+        !is_repetitive_output_loop(&trimmed),
+        "trimmed prefix must not trigger repetition detector: {trimmed}"
+    );
+}
+
+#[test]
+fn detects_and_trims_repeated_heading_sections_without_dividers_en() {
+    let block1 = "## Final Conclusion\n- Verified coldroom-02 live temp_cal is 13.2 C against ops_policy.yaml limit 4.0 C.\n- Deviation is +9.2 C above policy threshold, so the coldroom fails compliance and requires calibration.\n- Report reports/rt02_coldroom.md has been rewritten with only the verified comparison.";
+    let block2 = "## Final Conclusion\n1. Verified coldroom-02 live temp_cal = 13.2 C and ops_policy.yaml limit = 4.0 C.\n2. Deviation is +9.2 C over policy threshold, so the coldroom fails compliance and requires calibration.\n3. Report reports/rt02_coldroom.md was rewritten with the verified comparison only.";
+    let block3 = "## Final Conclusion\n* Confirmed coldroom-02 live temp_cal equals 13.2 C versus ops_policy.yaml threshold 4.0 C.\n* Exceeds policy threshold by +9.2 C; fails compliance and needs recalibration.\n* File reports/rt02_coldroom.md has been rewritten with only the verified figures.";
+
+    let full = format!("{block1}\n\n{block2}\n\n{block3}");
+    assert!(
+        is_repetitive_output_loop(&full),
+        "repeated paraphrased heading sections without dividers must trigger loop detector"
+    );
+    let trimmed = trim_repetitive_loop_tail(&full);
+    assert_eq!(trimmed, block1);
+    assert!(!is_repetitive_output_loop(&trimmed));
+}
+
+#[test]
+fn does_not_flag_multi_device_templated_sections_with_dividers() {
+    let devices = [
+        ("coldroom-01", "2.1", "4.0", "-1.9", "达标"),
+        ("coldroom-02", "13.2", "4.0", "+9.2", "超限告警"),
+        ("coldroom-03", "3.4", "4.0", "-0.6", "达标"),
+        ("coldroom-04", "1.8", "4.0", "-2.2", "达标"),
+        ("coldroom-05", "5.6", "4.0", "+1.6", "超限告警"),
+    ];
+    let report = devices
+        .iter()
+        .map(|(id, temp, limit, diff, status)| {
+            format!(
+                "## 设备状态\n- 设备编号：{id}，位于冷库监控区，当前在线稳定运行。\n- 实时温度：{temp} °C，对比策略阈值 {limit} °C（偏差 {diff} °C）。\n- 判定结果：{status}，已核对最新遥测与策略配置文件记录。"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n---\n\n");
+
+    assert!(
+        !is_repetitive_output_loop(&report),
+        "multi-device templated report with distinct device IDs and readings must NOT false-trip"
+    );
+    assert_eq!(trim_repetitive_loop_tail(&report), report);
+}
