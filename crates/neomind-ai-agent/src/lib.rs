@@ -10,8 +10,6 @@ pub mod input;
 pub mod model;
 pub mod persist;
 pub mod ports;
-pub mod post_run;
-pub mod preprocess;
 pub mod runner;
 pub mod service;
 pub mod side_effects;

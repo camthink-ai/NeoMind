@@ -7,8 +7,6 @@ use crate::adapter::{AdapterError, AdapterResult, ConnectionStatus};
 
 use crate::mdl::MetricValue;
 
-use crate::protocol::ProtocolMapping;
-
 use crate::registry::DeviceRegistry;
 
 use crate::telemetry::TimeSeriesStorage;
@@ -55,7 +53,6 @@ impl MqttAdapter {
             event_tx,
             running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             devices: Arc::new(RwLock::new(Vec::new())),
-            protocol_mapping: None,
             device_types: Arc::new(RwLock::new(HashMap::new())),
             mqtt_clients: Arc::new(RwLock::new(HashMap::new())),
             connection_status: Arc::new(RwLock::new(ConnectionStatus::Disconnected)),
@@ -112,49 +109,7 @@ impl MqttAdapter {
         });
     }
 
-    /// Create a new MQTT adapter with a protocol mapping.
-    pub fn with_mapping(
-        config: MqttAdapterConfig,
-        mapping: Arc<dyn ProtocolMapping>,
-        event_bus: Option<Arc<EventBus>>,
-    ) -> Self {
-        let (event_tx, _) = broadcast::channel(1000);
-        let device_registry = Arc::new(DeviceRegistry::new());
-        let extractor = Arc::new(UnifiedExtractor::new(device_registry.clone()));
-
-        Self {
-            config,
-            event_tx,
-            running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            devices: Arc::new(RwLock::new(Vec::new())),
-            protocol_mapping: Some(mapping),
-            device_types: Arc::new(RwLock::new(HashMap::new())),
-            mqtt_clients: Arc::new(RwLock::new(HashMap::new())),
-            connection_status: Arc::new(RwLock::new(ConnectionStatus::Disconnected)),
-            event_bus,
-            device_registry: Arc::new(RwLock::new(device_registry)),
-            telemetry_storage: Arc::new(RwLock::new(None)),
-            metric_cache: Arc::new(RwLock::new(HashMap::new())),
-            topic_to_device: Arc::new(RwLock::new(HashMap::new())),
-            outbound_echoes: Arc::new(RwLock::new(OutboundEchoBuffer::new())),
-            uncollectable: Arc::new(RwLock::new(std::collections::HashSet::new())),
-            extractor,
-            data_dir: Arc::new(RwLock::new(None)),
-            chunked_images: Arc::new(Mutex::new(chunked_image::ChunkedImageReassembler::new())),
-        }
-    }
-
-    /// Set the protocol mapping.
-    pub async fn set_mapping(&mut self, mapping: Arc<dyn ProtocolMapping>) {
-        self.protocol_mapping = Some(mapping);
-    }
-
-    /// Get the current protocol mapping.
-    pub fn mapping(&self) -> Option<&Arc<dyn ProtocolMapping>> {
-        self.protocol_mapping.as_ref()
-    }
-
-    /// Register a device type with its ID (for protocol mapping).
+    /// Register a device type with its ID.
     pub async fn register_device_type(&self, device_id: String, device_type: String) {
         let mut types = self.device_types.write().await;
         types.insert(device_id, device_type);

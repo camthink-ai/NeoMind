@@ -575,59 +575,6 @@ fn extract_json_value(
     Ok(current.clone())
 }
 
-/// Device instance - created from a device type definition
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceInstance {
-    /// Device type this instance belongs to
-    pub device_type: String,
-
-    /// Unique device ID
-    pub device_id: String,
-
-    /// Device name (optional override)
-    pub name: Option<String>,
-
-    /// Connection status
-    pub status: ConnectionStatus,
-
-    /// Last seen timestamp
-    pub last_seen: chrono::DateTime<chrono::Utc>,
-
-    /// Instance-specific configuration
-    pub config: HashMap<String, String>,
-
-    /// Current metric values
-    pub current_values: HashMap<String, (MetricValue, chrono::DateTime<chrono::Utc>)>,
-
-    /// Adapter/Plugin ID that manages this device (e.g., "hass-discovery", "external-mqtt-1")
-    /// None means manually added via internal MQTT
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub adapter_id: Option<String>,
-}
-
-/// Connection status for device instances
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ConnectionStatus {
-    Disconnected,
-    Connecting,
-    Online,
-    Offline,
-    Error,
-}
-
-impl ConnectionStatus {
-    /// Convert to lowercase string for API responses
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ConnectionStatus::Disconnected => "disconnected",
-            ConnectionStatus::Connecting => "connecting",
-            ConnectionStatus::Online => "online",
-            ConnectionStatus::Offline => "offline",
-            ConnectionStatus::Error => "error",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

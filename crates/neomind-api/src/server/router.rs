@@ -922,16 +922,10 @@ pub fn create_router_with_state(state: ServerState) -> Router {
                 ),
         )
         // System Memory API (read-only; mutations require Admin below)
-        .route("/api/memory", get(memory::get_all_memory))
         .route("/api/memory/export", get(memory::export_all))
         .route("/api/memory/stats", get(memory::get_stats))
         .route("/api/memory/config", get(memory::get_config))
-        .route("/api/memory/category/:category", get(memory::get_category))
-        .route(
-            "/api/memory/:source_type/:id",
-            get(memory::get_memory_content),
-        )
-        // New file-based memory API (2-file layout, read-only)
+        // File-based memory API (read-only)
         .route("/api/memory/file/:target", get(memory::get_memory_file))
         // Custom memory files API (read-only)
         .route("/api/memory/custom", get(memory::list_custom_files))
@@ -1346,14 +1340,6 @@ pub fn create_router_with_state(state: ServerState) -> Router {
                 // System Memory mutating operations (admin-only; GET endpoints remain accessible)
                 .route("/api/memory/config", put(memory::update_config))
                 .route("/api/memory/compress", post(memory::trigger_compress))
-                .route(
-                    "/api/memory/category/:category",
-                    put(memory::update_category),
-                )
-                .route(
-                    "/api/memory/:source_type/:id",
-                    put(memory::update_memory_content).delete(memory::delete_memory_file),
-                )
                 .route("/api/memory/file/:target", put(memory::update_memory_file))
                 .route(
                     "/api/memory/custom/:name",
@@ -1796,8 +1782,6 @@ mod rbac_tests {
             (Method::PUT, "/api/memory/file/user"),
             (Method::PUT, "/api/memory/custom/notes"),
             (Method::DELETE, "/api/memory/custom/notes"),
-            (Method::PUT, "/api/memory/agent/a1"),
-            (Method::DELETE, "/api/memory/agent/a1"),
             (Method::POST, "/api/skills"),
             (Method::POST, "/api/skills/reload"),
             (Method::PUT, "/api/skills/custom-1"),

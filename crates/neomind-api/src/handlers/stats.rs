@@ -12,8 +12,6 @@ use serde_json::json;
 #[allow(unused_imports)]
 use futures::future::join_all;
 
-// Re-export ConnectionStatus from mdl_format for DeviceInstance
-
 /// System statistics summary.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SystemStats {

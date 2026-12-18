@@ -35,7 +35,7 @@ pub enum DeviceTypeMode {
     Full,
 }
 
-/// Device type template (simplified version matching neomind_devices::mdl_format::DeviceTypeTemplate)
+/// Device type template (simplified version matching `neomind_devices::registry::DeviceTypeTemplate`)
 #[derive(utoipa::ToSchema, Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DeviceTypeTemplate {
     pub device_type: String,

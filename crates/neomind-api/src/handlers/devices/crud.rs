@@ -8,20 +8,38 @@ use serde_json::json;
 use std::sync::OnceLock;
 use uuid::Uuid;
 
-use super::compat::config_to_device_instance;
 use super::models::{
     AddDeviceRequest, BatchCurrentValuesRequest, DeviceDto, PaginationMeta, PaginationQuery,
     UpdateDeviceRequest,
 };
+
+fn flatten_connection_config(
+    cc: &neomind_devices::ConnectionConfig,
+) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    if let Some(topic) = &cc.telemetry_topic {
+        map.insert("telemetry_topic".to_string(), topic.clone());
+    }
+    if let Some(topic) = &cc.command_topic {
+        map.insert("command_topic".to_string(), topic.clone());
+    }
+    for (key, value) in &cc.extra {
+        let rendered = match value {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::Bool(b) => b.to_string(),
+            other => other.to_string(),
+        };
+        map.insert(key.clone(), rendered);
+    }
+    map
+}
 use crate::handlers::{
     ServerState,
     common::{HandlerResult, ok},
 };
 use crate::models::ErrorResponse;
-use neomind_devices::{
-    adapter::ConnectionStatus as AdapterConnectionStatus,
-    mdl::ConnectionStatus as MdlConnectionStatus,
-};
+use neomind_devices::adapter::ConnectionStatus as AdapterConnectionStatus;
 
 /// Transform-generated metric namespaces.
 /// Cached for performance - avoids recreating this array on every request.
@@ -67,17 +85,6 @@ pub(crate) fn is_legacy_value_dump(
         }
         // Number / Bool / Null / Array / plain string / missing → keep.
         _ => false,
-    }
-}
-
-/// Convert AdapterConnectionStatus to MdlConnectionStatus
-fn convert_status(status: AdapterConnectionStatus) -> MdlConnectionStatus {
-    match status {
-        AdapterConnectionStatus::Connected => MdlConnectionStatus::Connected,
-        AdapterConnectionStatus::Connecting => MdlConnectionStatus::Connecting,
-        AdapterConnectionStatus::Disconnected => MdlConnectionStatus::Disconnected,
-        AdapterConnectionStatus::Reconnecting => MdlConnectionStatus::Reconnecting,
-        AdapterConnectionStatus::Error => MdlConnectionStatus::Error,
     }
 }
 
@@ -298,11 +305,6 @@ pub async fn list_devices_handler(
             chrono::DateTime::from_timestamp(effective_last_seen, 0).map(|dt| dt.to_rfc3339())
         };
 
-        let last_seen_dt = chrono::DateTime::from_timestamp(effective_last_seen, 0)
-            .unwrap_or_else(chrono::Utc::now);
-        let instance =
-            config_to_device_instance(&config, convert_status(device_status.status), last_seen_dt);
-
         // Look up template from batch-fetched map (no per-device lock)
         let template = template_map.get(config.device_type.as_str());
         let metric_count = template.map(|t| t.metrics.len());
@@ -311,10 +313,7 @@ pub async fn list_devices_handler(
         dtos.push(DeviceDto {
             id: config.device_id.clone(),
             device_id: config.device_id.clone(),
-            name: instance
-                .name
-                .clone()
-                .unwrap_or_else(|| config.device_id.clone()),
+            name: config.name.clone(),
             device_type: config.device_type.clone(),
             adapter_type: config.adapter_type.clone(),
             status: status_str.to_string(),
@@ -334,7 +333,7 @@ pub async fn list_devices_handler(
             metric_count,
             command_count,
             current_values: None, // Skip for list view to reduce payload
-            config: Some(instance.config),
+            config: Some(flatten_connection_config(&config.connection_config)),
         });
     }
 
@@ -399,15 +398,8 @@ pub async fn get_device_handler(
     );
     let online = device_status.is_connected_within(effective_timeout);
 
-    // Determine status string based on actual connectivity
-    let status = if online {
-        MdlConnectionStatus::Connected
-    } else {
-        MdlConnectionStatus::Disconnected
-    };
-    let status = convert_status(status);
     // Wire status matches the list endpoint exactly (three states) — see
-    // three_state_status. The enum above feeds the instance object only.
+    // three_state_status.
     let status_str = three_state_status(online, config.last_seen);
 
     // Use persisted last_seen (survives server restart) with in-memory fallback.
@@ -426,9 +418,6 @@ pub async fn get_device_handler(
     } else {
         chrono::DateTime::from_timestamp(effective_last_seen, 0).map(|dt| dt.to_rfc3339())
     };
-    let last_seen_dt =
-        chrono::DateTime::from_timestamp(effective_last_seen, 0).unwrap_or_else(chrono::Utc::now);
-    let instance = config_to_device_instance(&config, status, last_seen_dt);
 
     // Get plugin info for display
     let (plugin_id, plugin_name) = get_plugin_info(&config.adapter_id);
@@ -454,7 +443,7 @@ pub async fn get_device_handler(
         "metric_count": metric_count,
         "command_count": command_count,
         "current_values": current_values_json,
-        "config": instance.config,
+        "config": flatten_connection_config(&config.connection_config),
         "plugin_id": plugin_id,
         "plugin_name": plugin_name,
         "adapter_id": config.adapter_id,
@@ -497,14 +486,8 @@ pub async fn get_device_current_handler(
         neomind_storage::DeviceDefaults::get().default_offline_timeout_secs,
     );
     let online = device_status.is_connected_within(effective_timeout);
-    let status = if online {
-        MdlConnectionStatus::Connected
-    } else {
-        MdlConnectionStatus::Disconnected
-    };
-    let status = convert_status(status);
     // Wire status matches the list endpoint exactly (three states) — see
-    // three_state_status. The enum above feeds the instance object only.
+    // three_state_status.
     let status_str = three_state_status(online, config.last_seen);
 
     // Use persisted last_seen (survives server restart) with in-memory fallback.
@@ -523,9 +506,6 @@ pub async fn get_device_current_handler(
     } else {
         chrono::DateTime::from_timestamp(effective_last_seen, 0).map(|dt| dt.to_rfc3339())
     };
-    let last_seen_dt =
-        chrono::DateTime::from_timestamp(effective_last_seen, 0).unwrap_or_else(chrono::Utc::now);
-    let _instance = config_to_device_instance(&config, status, last_seen_dt);
 
     // Get plugin info
     let (plugin_id, plugin_name) = get_plugin_info(&config.adapter_id);
@@ -1302,21 +1282,6 @@ mod crud_logic_tests {
         let (id, name) = get_plugin_info(&Some("modbus-gw1".into()));
         assert_eq!(id.as_deref(), Some("modbus-gw1"));
         assert_eq!(name.as_deref(), Some("modbus-gw1"));
-    }
-
-    /// Adapter→API status mapping is total (no variant silently dropped).
-    #[test]
-    fn status_mapping_is_total() {
-        use AdapterConnectionStatus as A;
-        let roundtrip = |a: A, expects: &str| {
-            let s = format!("{:?}", convert_status(a)).to_lowercase();
-            assert!(s.contains(expects), "{a:?} → {s}, expected {expects}");
-        };
-        roundtrip(A::Connected, "connected");
-        roundtrip(A::Connecting, "connecting");
-        roundtrip(A::Disconnected, "disconnected");
-        roundtrip(A::Reconnecting, "reconnecting");
-        roundtrip(A::Error, "error");
     }
 }
 

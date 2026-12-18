@@ -136,8 +136,4 @@ pub use data::{list_all_data_sources_handler, query_telemetry_handler};
 // Tools API
 pub use tools::{get_tool_handler, list_tools_handler};
 // System Memory API
-pub use memory::{
-    delete_memory_file, export_all, export_memory, get_all_memory, get_category, get_config,
-    get_memory_content, get_stats, trigger_compress, update_category, update_config,
-    update_memory_content,
-};
+pub use memory::{export_all, get_config, get_stats, trigger_compress, update_config};

@@ -1411,11 +1411,6 @@ pub static ROUTES: &[RouteDoc] = &[
     },
     RouteDoc {
         method: "GET",
-        path: "/api/memory",
-        auth: "jwt-or-api-key",
-    },
-    RouteDoc {
-        method: "GET",
         path: "/api/memory/export",
         auth: "jwt-or-api-key",
     },
@@ -1437,31 +1432,6 @@ pub static ROUTES: &[RouteDoc] = &[
     RouteDoc {
         method: "POST",
         path: "/api/memory/compress",
-        auth: "jwt-or-api-key",
-    },
-    RouteDoc {
-        method: "GET",
-        path: "/api/memory/category/:category",
-        auth: "jwt-or-api-key",
-    },
-    RouteDoc {
-        method: "PUT",
-        path: "/api/memory/category/:category",
-        auth: "jwt-or-api-key",
-    },
-    RouteDoc {
-        method: "GET",
-        path: "/api/memory/:source_type/:id",
-        auth: "jwt-or-api-key",
-    },
-    RouteDoc {
-        method: "PUT",
-        path: "/api/memory/:source_type/:id",
-        auth: "jwt-or-api-key",
-    },
-    RouteDoc {
-        method: "DELETE",
-        path: "/api/memory/:source_type/:id",
         auth: "jwt-or-api-key",
     },
     RouteDoc {

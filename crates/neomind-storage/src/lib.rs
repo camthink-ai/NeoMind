@@ -56,7 +56,6 @@ pub mod secret;
 pub mod session;
 pub mod settings;
 pub mod system_memory;
-pub mod task_understanding;
 pub mod timeseries;
 
 // Re-exports
@@ -104,15 +103,10 @@ pub use agent_migration::{
 pub use device_registry::DeviceRegistryStore;
 
 // System memory exports (Markdown-based)
-pub use system_memory::{CategoryStats, MarkdownMemoryStore, MemoryCategory, MemoryFileInfo};
+pub use system_memory::MarkdownMemoryStore;
 
 // Memory configuration exports
 pub use memory_config::MemoryConfig;
-
-// Task-understanding knowledge file (the agent's task definition)
-pub use task_understanding::{
-    MissionRepair, TASK_UNDERSTANDING_FILE, task_understanding_mission, task_understanding_repair,
-};
 
 /// Version information
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

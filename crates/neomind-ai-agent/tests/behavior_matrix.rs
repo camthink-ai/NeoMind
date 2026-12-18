@@ -6,7 +6,6 @@ use neomind_ai_agent::model::{AgentStatus, DeliveryState, NotifyPolicy, daily_br
 use neomind_ai_agent::ports::{
     DisabledTools, SourceReadResult, ToolExecContext, ToolInvocation, ToolRegistryPort,
 };
-use neomind_ai_agent::post_run::PostRunPipeline;
 
 fn seed_brief(h: &neomind_ai_agent::harness::TestHarness, now: i64) {
     h.sources.set_extension(
@@ -68,10 +67,7 @@ async fn operator_pause_cas_wins() {
             "test-channel",
         ))
         .unwrap();
-    let pipeline = PostRunPipeline {
-        store: h.store.clone(),
-    };
-    pipeline.force_operator_pause(&spec.id, now).unwrap();
+    h.service.set_status(&spec.id, AgentStatus::Paused).unwrap();
     let rt = h.service.runtime(&spec.id).unwrap();
     assert_eq!(rt.status, AgentStatus::Paused);
     let err = h.service.invoke(&spec.id).await.expect_err("paused");

@@ -8,20 +8,9 @@
 //! Uplink telemetry: `device/{device_type}/{device_id}/uplink`
 //! Downlink commands: `device/{device_type}/{device_id}/downlink`
 //! Discovery: `{discovery_prefix}/announce`
-//!
-//! ## Protocol Mapping Integration
-//!
-//! The adapter can use a `ProtocolMapping` for flexible topic and payload handling:
-//! ```text
-//! Device Type Definition       MQTT Mapping
-//! ├─ temperature capability  ──→ sensor/${id}/temperature
-//! ├─ humidity capability     ──→ sensor/${id}/humidity
-//! └─ set_interval command    ──→ sensor/${id}/command
-//! ```
 
 use crate::adapter::{ConnectionStatus, DeviceAdapter, DeviceEvent};
 use crate::mdl::MetricValue;
-use crate::protocol::ProtocolMapping;
 use crate::registry::DeviceRegistry;
 use crate::telemetry::TimeSeriesStorage;
 use crate::unified_extractor::UnifiedExtractor;
@@ -219,9 +208,7 @@ pub struct MqttAdapter {
     pub(crate) running: Arc<std::sync::atomic::AtomicBool>,
     /// Connected devices
     pub(crate) devices: Arc<RwLock<Vec<String>>>,
-    /// Optional protocol mapping for flexible topic/payload handling
-    pub(crate) protocol_mapping: Option<Arc<dyn ProtocolMapping>>,
-    /// Device ID to device type mapping (used with protocol mapping)
+    /// Device ID to device type mapping
     pub(crate) device_types: Arc<RwLock<HashMap<String, String>>>,
     /// Multiple MQTT broker connections (broker_id -> client)
     pub(crate) mqtt_clients: Arc<RwLock<HashMap<String, MqttClientInner>>>,
@@ -266,38 +253,6 @@ pub fn create_mqtt_adapter(
     let adapter = Arc::new(
         MqttAdapter::new(config)
             .with_event_bus(event_bus_arc)
-            .with_device_registry(device_registry),
-    );
-
-    let adapter_clone = adapter.clone();
-    let event_bus = event_bus.clone();
-
-    // Spawn event forwarding task
-    tokio::spawn(async move {
-        let mut rx = adapter_clone.subscribe();
-        while let Some(event) = rx.next().await {
-            if let Some(device_id) = event.device_id() {
-                let source = format!("adapter:mqtt:{}", device_id);
-                let neomind_event = event.clone().to_neomind_event();
-                event_bus.publish_with_source(neomind_event, source).await;
-            }
-        }
-    });
-
-    adapter
-}
-
-/// Create an MQTT adapter with protocol mapping.
-pub fn create_mqtt_adapter_with_mapping(
-    config: MqttAdapterConfig,
-    mapping: Arc<dyn ProtocolMapping>,
-    event_bus: &EventBus,
-    device_registry: Arc<DeviceRegistry>,
-) -> Arc<MqttAdapter> {
-    let event_bus_arc = Arc::new(event_bus.clone());
-
-    let adapter = Arc::new(
-        MqttAdapter::with_mapping(config, mapping, Some(event_bus_arc))
             .with_device_registry(device_registry),
     );
 

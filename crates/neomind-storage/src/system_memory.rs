@@ -4,7 +4,7 @@
 //! Based on 2026 research (Voxos.ai, Letta), simple file storage (74% accuracy)
 //! outperforms complex graph/RAG systems (68.5%).
 //!
-//! ## Architecture (2-file persistent + session temp files)
+//! ## Architecture (persistent + custom + session temp files)
 //!
 //! ```text
 //! data/memory/
@@ -14,17 +14,12 @@
 //! │   ## Domain Knowledge             #   - System Resources (auto-generated)
 //! │   ## Agent Experiences            #   - Domain Knowledge (AI-managed)
 //! │                                   #   - Agent Experiences (auto-generated)
+//! ├── PROCEDURES.md                    # Persistent: SOPs / playbooks
 //! ├── agents/{agent_id}.md            # Agent summaries (created by bridge)
 //! ├── custom/{name}.md                # Custom domain-specific files (max agent_char_limit chars/file)
 //! └── sessions/{session_id}/          # Session temp files (no char limit, 7-day TTL)
 //!     └── notes.md
 //! ```
-//!
-//! ## Migration from Legacy
-//!
-//! The old 4-category system (UserProfile, DomainKnowledge, TaskPatterns, SystemEvolution)
-//! has been simplified to 2 persistent files + session temp files. Legacy APIs are
-//! deprecated but still available for backward compatibility.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,141 +27,14 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::atomic_write;
 use crate::error::{Error, Result};
 use crate::memory_config::MemoryConfig;
 
 // ============================================================================
-// Legacy Types (deprecated, kept for backward compatibility)
-// ============================================================================
-
-/// Memory category - four types for organized storage (DEPRECATED)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum MemoryCategory {
-    /// 用户画像 - User preferences, habits, focus areas
-    #[default]
-    UserProfile,
-    /// 领域知识 - Domain knowledge, devices, environment rules
-    DomainKnowledge,
-    /// 任务模式 - Task patterns, agent execution experience
-    TaskPatterns,
-    /// 系统进化 - System evolution, self-learning records
-    SystemEvolution,
-}
-
-impl MemoryCategory {
-    /// Get the markdown filename for this category (legacy mapping)
-    pub fn filename(&self) -> &'static str {
-        match self {
-            Self::UserProfile => "user_profile.md",
-            Self::DomainKnowledge => "domain_knowledge.md",
-            Self::TaskPatterns => "task_patterns.md",
-            Self::SystemEvolution => "system_evolution.md",
-        }
-    }
-
-    /// Get display name
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            Self::UserProfile => "User Profile",
-            Self::DomainKnowledge => "Domain Knowledge",
-            Self::TaskPatterns => "Task Patterns",
-            Self::SystemEvolution => "System Evolution",
-        }
-    }
-
-    /// Get max entries for this category (legacy)
-    pub fn max_entries(&self) -> usize {
-        match self {
-            Self::UserProfile => 50,
-            Self::DomainKnowledge => 100,
-            Self::TaskPatterns => 80,
-            Self::SystemEvolution => 30,
-        }
-    }
-
-    /// Parse from string
-    pub fn parse_category(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            // English names
-            "user_profile" | "user profile" | "userprofile" => Some(Self::UserProfile),
-            "domain_knowledge" | "domain knowledge" | "domainknowledge" => {
-                Some(Self::DomainKnowledge)
-            }
-            "task_patterns" | "task patterns" | "taskpatterns" => Some(Self::TaskPatterns),
-            "system_evolution" | "system evolution" | "systemevolution" => {
-                Some(Self::SystemEvolution)
-            }
-            // Chinese names (backward compatibility)
-            "用户画像" => Some(Self::UserProfile),
-            "领域知识" => Some(Self::DomainKnowledge),
-            "任务模式" => Some(Self::TaskPatterns),
-            "系统进化" => Some(Self::SystemEvolution),
-            // Legacy aliases for backward compatibility
-            "pattern" | "patterns" => Some(Self::TaskPatterns),
-            "entity" | "entities" => Some(Self::DomainKnowledge),
-            "preference" | "preferences" => Some(Self::UserProfile),
-            "fact" | "facts" => Some(Self::DomainKnowledge),
-            _ => None,
-        }
-    }
-
-    /// All categories
-    pub fn all() -> &'static [Self] {
-        &[
-            Self::UserProfile,
-            Self::DomainKnowledge,
-            Self::TaskPatterns,
-            Self::SystemEvolution,
-        ]
-    }
-}
-
-impl std::fmt::Display for MemoryCategory {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}",
-            serde_json::to_string(self)
-                .unwrap_or_default()
-                .trim_matches('"')
-        )
-    }
-}
-
-/// Category statistics (legacy)
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct CategoryStats {
-    /// Number of entries in the category
-    pub entry_count: usize,
-    /// File size in bytes
-    pub file_size: u64,
-    /// Last modified timestamp (Unix seconds)
-    pub modified_at: i64,
-}
-
-/// Metadata for a memory file (for UI display, DEPRECATED)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemoryFileInfo {
-    /// File identifier (agent_id, session_id, or "system")
-    pub id: String,
-    /// Display name
-    pub name: String,
-    /// Source type: "agent", "chat", or "system"
-    pub source_type: String,
-    /// File size in bytes
-    pub size: u64,
-    /// Last modified timestamp (Unix seconds)
-    pub modified_at: i64,
-    /// Number of entries in the file
-    pub entry_count: usize,
-}
-
-// ============================================================================
-// New Types (2-file layout)
+// Persistent Memory Store Types
 // ============================================================================
 
 /// Memory statistics for the persistent-file memory layout
@@ -399,17 +267,6 @@ impl MarkdownMemoryStore {
                 > Add step-by-step procedures that future conversations should follow.\n\n";
             atomic_write::write(&procedures_path, content)?;
             info!(path = %procedures_path.display(), "Created PROCEDURES.md");
-        }
-
-        // Create legacy directories for backward compatibility
-        fs::create_dir_all(self.base_path.join("chat"))?;
-
-        // Create system.md if it doesn't exist (legacy)
-        let system_path = self.base_path.join("system.md");
-        if !system_path.exists() {
-            let content = "# System Memory\n\n## User Profile\n\n## Domain Knowledge\n\n## Task Patterns\n\n## System Evolution\n";
-            atomic_write::write(&system_path, content)?;
-            info!(path = %system_path.display(), "Created legacy system.md");
         }
 
         Ok(())
@@ -1308,91 +1165,8 @@ impl MarkdownMemoryStore {
         Ok(())
     }
 
-    // ========================================================================
-    // Legacy API (deprecated - kept for backward compatibility)
-    // ========================================================================
-
-    /// Get the file path for a category (DEPRECATED - maps to legacy files)
-    #[deprecated(note = "Use write_file/read_file with 'user' or 'knowledge' instead")]
-    pub fn category_path(&self, category: &MemoryCategory) -> PathBuf {
-        self.base_path.join(category.filename())
-    }
-
-    /// Read markdown content for a category (DEPRECATED)
-    #[deprecated(note = "Use read_file instead")]
-    #[allow(deprecated)]
-    pub fn read_category(&self, category: &MemoryCategory) -> Result<String> {
-        warn!(?category, "read_category called (deprecated)");
-        let path = self.category_path(category);
-        if !path.exists() {
-            return Ok(self.default_category_content(category));
-        }
-        fs::read_to_string(&path)
-            .map_err(|e| Error::Storage(format!("Failed to read {:?}: {}", category, e)))
-    }
-
-    /// Write markdown content for a category (DEPRECATED)
-    #[deprecated(note = "Use write_file instead")]
-    #[allow(deprecated)]
-    pub fn write_category(&self, category: &MemoryCategory, content: &str) -> Result<()> {
-        warn!(?category, "write_category called (deprecated)");
-        if content.chars().count() > crate::memory_config::MAX_PERSISTENT_CHAR_LIMIT {
-            return Err(Error::InvalidInput(format!(
-                "Category content exceeds {} char limit",
-                crate::memory_config::MAX_PERSISTENT_CHAR_LIMIT
-            )));
-        }
-        let path = self.category_path(category);
-
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        atomic_write::write(&path, content)
-            .map_err(|e| Error::Storage(format!("Failed to write {:?}: {}", category, e)))?;
-
-        info!(category = ?category, size = content.len(), "Wrote category memory file (deprecated)");
-        Ok(())
-    }
-
-    /// Get statistics for a category (DEPRECATED)
-    #[deprecated(note = "Use stats instead")]
-    #[allow(deprecated)]
-    pub fn category_stats(&self, category: &MemoryCategory) -> Result<CategoryStats> {
-        warn!(?category, "category_stats called (deprecated)");
-        let path = self.category_path(category);
-
-        let content = self.read_category(category)?;
-        let entry_count = content
-            .lines()
-            .filter(|l| l.trim().starts_with('-'))
-            .count();
-
-        let (file_size, modified_at) = if path.exists() {
-            let metadata = fs::metadata(&path)?;
-            let modified = metadata
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            (metadata.len(), modified)
-        } else {
-            (content.len() as u64, 0)
-        };
-
-        Ok(CategoryStats {
-            entry_count,
-            file_size,
-            modified_at,
-        })
-    }
-
-    /// Export all categories as a single markdown string (DEPRECATED)
-    #[deprecated(note = "Use stats instead")]
-    #[allow(deprecated)]
+    /// Export all active persistent and custom memory files as a single Markdown document.
     pub fn export_all(&self) -> Result<String> {
-        warn!("export_all called (deprecated)");
         let mut output = String::new();
         output.push_str("# NeoMind Memory Export\n\n");
         output.push_str(&format!(
@@ -1400,205 +1174,56 @@ impl MarkdownMemoryStore {
             Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
         ));
 
-        for category in MemoryCategory::all() {
-            let content = self.read_category(category)?;
-            output.push_str(&format!("---\n\n# {}\n\n", category.display_name()));
-            output.push_str(&content);
-            output.push_str("\n\n");
+        for (title, filename) in [
+            ("User Profile", "USER.md"),
+            ("Domain Knowledge", "KNOWLEDGE.md"),
+            ("Procedures", "PROCEDURES.md"),
+        ] {
+            let path = self.base_path.join(filename);
+            if path.exists() {
+                let content = fs::read_to_string(&path)
+                    .map_err(|e| Error::Storage(format!("Failed to read {filename}: {e}")))?;
+                if !content.trim().is_empty() {
+                    output.push_str(&format!("---\n\n# {title}\n\n{}\n\n", content.trim()));
+                }
+            }
+        }
+
+        let custom_dir = self.base_path.join("custom");
+        if custom_dir.exists() {
+            let mut custom_entries: Vec<(String, PathBuf)> = fs::read_dir(&custom_dir)?
+                .filter_map(|e| e.ok())
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    if path.extension().and_then(|s| s.to_str()) == Some("md") {
+                        path.file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(|stem| (stem.to_string(), path.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            custom_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+            for (name, path) in custom_entries {
+                let content = fs::read_to_string(&path)
+                    .map_err(|e| Error::Storage(format!("Failed to read custom/{name}.md: {e}")))?;
+                if !content.trim().is_empty() {
+                    output.push_str(&format!(
+                        "---\n\n# Custom: {name}\n\n{}\n\n",
+                        content.trim()
+                    ));
+                }
+            }
         }
 
         Ok(output)
     }
 
-    /// Generate default content for a category file (DEPRECATED)
-    fn default_category_content(&self, category: &MemoryCategory) -> String {
-        format!(
-            "# {}\n\n> Last updated: {}\n> Total entries: 0\n\n",
-            category.display_name(),
-            Utc::now().format("%Y-%m-%d %H:%M")
-        )
-    }
-
     /// Get the base path
     pub fn base_path(&self) -> &Path {
         &self.base_path
-    }
-
-    // ========================================================================
-    // Legacy File-based API (for UI display, DEPRECATED)
-    // ========================================================================
-
-    /// List all memory files (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    pub fn list_files(&self) -> Result<Vec<MemoryFileInfo>> {
-        warn!("list_files called (deprecated)");
-        let mut files = Vec::new();
-
-        // System memory
-        let system_path = self.base_path.join("system.md");
-        if system_path.exists()
-            && let Some(info) = self.get_file_info(&system_path, "system", "System", "system")?
-        {
-            files.push(info);
-        }
-
-        // Agent memories
-        let agents_path = self.base_path.join("agents");
-        if agents_path.exists() {
-            for entry in fs::read_dir(&agents_path)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.extension().map(|e| e == "md").unwrap_or(false)
-                    && let Some(agent_id) = path.file_stem().and_then(|s| s.to_str())
-                    && let Some(info) = self.get_file_info(
-                        &path, agent_id,
-                        agent_id, // Will be replaced with actual agent name if available
-                        "agent",
-                    )?
-                {
-                    files.push(info);
-                }
-            }
-        }
-
-        // Chat memories
-        let chat_path = self.base_path.join("chat");
-        if chat_path.exists() {
-            for entry in fs::read_dir(&chat_path)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.extension().map(|e| e == "md").unwrap_or(false)
-                    && let Some(session_id) = path.file_stem().and_then(|s| s.to_str())
-                {
-                    let display_name =
-                        format!("Chat {}", &session_id[..session_id.floor_char_boundary(8)]);
-                    if let Some(info) =
-                        self.get_file_info(&path, session_id, &display_name, "chat")?
-                    {
-                        files.push(info);
-                    }
-                }
-            }
-        }
-
-        // Sort by modified time, newest first
-        files.sort_by_key(|f| std::cmp::Reverse(f.modified_at));
-
-        Ok(files)
-    }
-
-    /// Get file info helper (DEPRECATED)
-    fn get_file_info(
-        &self,
-        path: &Path,
-        id: &str,
-        name: &str,
-        source_type: &str,
-    ) -> Result<Option<MemoryFileInfo>> {
-        let metadata = match fs::metadata(path) {
-            Ok(m) => m,
-            Err(_) => return Ok(None),
-        };
-
-        let modified_at = metadata
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-
-        let content = fs::read_to_string(path).unwrap_or_default();
-        let entry_count = content.lines().filter(|l| l.starts_with('-')).count();
-
-        Ok(Some(MemoryFileInfo {
-            id: id.to_string(),
-            name: name.to_string(),
-            source_type: source_type.to_string(),
-            size: metadata.len(),
-            modified_at,
-            entry_count,
-        }))
-    }
-
-    /// Read raw markdown content from a memory file (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    pub fn read_raw_markdown(&self, source_type: &str, id: &str) -> Result<String> {
-        warn!(source_type, id, "read_raw_markdown called (deprecated)");
-        let path = match source_type {
-            "agent" => {
-                Self::validate_agent_id(id)?;
-                self.base_path.join("agents").join(format!("{}.md", id))
-            }
-            "chat" => {
-                Self::validate_session_id(id)?;
-                self.base_path.join("chat").join(format!("{}.md", id))
-            }
-            _ => self.base_path.join("system.md"),
-        };
-
-        if !path.exists() {
-            return Err(Error::Storage(format!("Memory file not found: {:?}", path)));
-        }
-
-        fs::read_to_string(&path)
-            .map_err(|e| Error::Storage(format!("Failed to read memory file: {}", e)))
-    }
-
-    /// Update raw markdown content for a memory file (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    pub fn write_raw_markdown(&self, source_type: &str, id: &str, content: &str) -> Result<()> {
-        warn!(source_type, id, "write_raw_markdown called (deprecated)");
-        if content.chars().count() > crate::memory_config::MAX_PERSISTENT_CHAR_LIMIT {
-            return Err(Error::InvalidInput(format!(
-                "Memory content exceeds {} char limit",
-                crate::memory_config::MAX_PERSISTENT_CHAR_LIMIT
-            )));
-        }
-        let path = match source_type {
-            "agent" => {
-                Self::validate_agent_id(id)?;
-                self.base_path.join("agents").join(format!("{}.md", id))
-            }
-            "chat" => {
-                Self::validate_session_id(id)?;
-                self.base_path.join("chat").join(format!("{}.md", id))
-            }
-            _ => self.base_path.join("system.md"),
-        };
-
-        // Ensure parent directory exists
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        atomic_write::write(&path, content)?;
-
-        Ok(())
-    }
-
-    /// Delete a memory file (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    pub fn delete_file(&self, source_type: &str, id: &str) -> Result<()> {
-        warn!(source_type, id, "delete_file called (deprecated)");
-        let path = match source_type {
-            "agent" => {
-                Self::validate_agent_id(id)?;
-                self.base_path.join("agents").join(format!("{}.md", id))
-            }
-            "chat" => {
-                Self::validate_session_id(id)?;
-                self.base_path.join("chat").join(format!("{}.md", id))
-            }
-            _ => return Err(Error::Storage("Cannot delete system memory".to_string())),
-        };
-
-        if !path.exists() {
-            return Err(Error::Storage(format!("Memory file not found: {:?}", path)));
-        }
-
-        fs::remove_file(&path)?;
-
-        Ok(())
     }
 }
 
@@ -2500,104 +2125,47 @@ mod tests_new_layout {
 // ============================================================================
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
-    // These tests intentionally exercise the surviving legacy MarkdownMemoryStore API
-    // (write_category/list_files/read_raw_markdown/write_raw_markdown/delete_file/export_all)
-    // backing OpenAPI routes. The new API (write_file/stats) is covered by tests_new_layout above.
     use super::*;
     use tempfile::TempDir;
 
-    #[test]
-    fn test_memory_category_parsing() {
-        // New names
-        assert_eq!(
-            MemoryCategory::parse_category("user_profile"),
-            Some(MemoryCategory::UserProfile)
-        );
-        assert_eq!(
-            MemoryCategory::parse_category("domain_knowledge"),
-            Some(MemoryCategory::DomainKnowledge)
-        );
-        // Legacy aliases
-        assert_eq!(
-            MemoryCategory::parse_category("pattern"),
-            Some(MemoryCategory::TaskPatterns)
-        );
-        assert_eq!(
-            MemoryCategory::parse_category("PREFERENCES"),
-            Some(MemoryCategory::UserProfile)
-        );
-        assert_eq!(MemoryCategory::parse_category("invalid"), None);
-    }
-
-    #[test]
-    fn test_new_memory_categories() {
-        assert_eq!(MemoryCategory::UserProfile.filename(), "user_profile.md");
-        assert_eq!(
-            MemoryCategory::DomainKnowledge.filename(),
-            "domain_knowledge.md"
-        );
-        assert_eq!(MemoryCategory::TaskPatterns.filename(), "task_patterns.md");
-        assert_eq!(
-            MemoryCategory::SystemEvolution.filename(),
-            "system_evolution.md"
-        );
-
-        assert_eq!(MemoryCategory::UserProfile.max_entries(), 50);
-        assert_eq!(MemoryCategory::DomainKnowledge.max_entries(), 100);
-        assert_eq!(MemoryCategory::TaskPatterns.max_entries(), 80);
-        assert_eq!(MemoryCategory::SystemEvolution.max_entries(), 30);
-
-        assert_eq!(MemoryCategory::all().len(), 4);
-    }
-
-    #[test]
-    fn test_export_import() {
+    #[tokio::test]
+    async fn test_export_all_reads_active_and_custom_files_without_legacy_dirs() {
         let temp_dir = TempDir::new().unwrap();
         let store = MarkdownMemoryStore::new(temp_dir.path());
         store.init().unwrap();
 
-        // Add some entries to category files (new API location)
-        let content = "# Domain Knowledge\n\n- Test fact\n";
+        // Init no longer creates legacy system.md or chat/ directory.
+        assert!(!temp_dir.path().join("system.md").exists());
+        assert!(!temp_dir.path().join("chat").exists());
+
         store
-            .write_category(&MemoryCategory::DomainKnowledge, content)
+            .write_file("user", "# User\n- Prefers Celsius\n")
+            .await
+            .unwrap();
+        store
+            .write_file("knowledge", "# Knowledge\n- Greenhouse sensor online\n")
+            .await
+            .unwrap();
+        store
+            .write_file("procedures", "# Procedures\n- Check alerts daily\n")
+            .await
+            .unwrap();
+        store
+            .write_custom_file("devices", "# Devices\n- cam-01 calibrated\n")
+            .await
             .unwrap();
 
-        // Export
         let exported = store.export_all().unwrap();
-        assert!(exported.contains("Test fact"));
         assert!(exported.contains("NeoMind Memory Export"));
-    }
-
-    #[test]
-    fn test_file_operations() {
-        let temp_dir = TempDir::new().unwrap();
-        let store = MarkdownMemoryStore::new(temp_dir.path());
-        store.init().unwrap();
-
-        // List files
-        let files = store.list_files().unwrap();
-        assert!(!files.is_empty());
-
-        // Read raw markdown
-        let content = store.read_raw_markdown("system", "system").unwrap();
-        assert!(content.contains("System Memory"));
-
-        // Write raw markdown
-        let new_content = "# Test\n\nContent";
-        store
-            .write_raw_markdown("system", "system", new_content)
-            .unwrap();
-        let read_back = store.read_raw_markdown("system", "system").unwrap();
-        assert_eq!(read_back, new_content);
-
-        // Delete agent file
-        store
-            .write_raw_markdown("agent", "test_agent", "Test")
-            .unwrap();
-        let result = store.delete_file("agent", "test_agent");
-        assert!(result.is_ok());
+        assert!(exported.contains("# User Profile"));
+        assert!(exported.contains("Prefers Celsius"));
+        assert!(exported.contains("# Domain Knowledge"));
+        assert!(exported.contains("Greenhouse sensor online"));
+        assert!(exported.contains("# Procedures"));
+        assert!(exported.contains("Check alerts daily"));
+        assert!(exported.contains("# Custom: devices"));
+        assert!(exported.contains("cam-01 calibrated"));
     }
 
     #[test]

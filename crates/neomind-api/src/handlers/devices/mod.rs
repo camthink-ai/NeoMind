@@ -4,7 +4,6 @@
 
 pub mod auto_onboard;
 pub mod ble_provision;
-pub mod compat;
 pub mod crud;
 pub mod mdl;
 pub mod metrics;

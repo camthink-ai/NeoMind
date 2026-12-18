@@ -820,14 +820,6 @@ fn is_file_older_than(path: &Path, max_age_secs: i64) -> bool {
         .unwrap_or(false)
 }
 
-/// Legacy human-text health path removed (S2-3): `Command::Health` now
-/// goes through `neomind_cli_ops::system::health_check` for JSON parity
-/// with in-process Chat dispatch. Kept as a no-op marker for grep history.
-#[allow(dead_code)]
-async fn run_health_legacy_removed() -> Result<()> {
-    anyhow::bail!("use neomind_cli_ops::system::health_check")
-}
-
 /// Run logs command.
 async fn run_logs(
     tail: usize,
@@ -854,13 +846,6 @@ async fn run_logs(
         std::path::PathBuf::from(&home).join(".local/share/com.neomind.neomind/data/logs"),
         // Windows
         std::path::PathBuf::from(&appdata).join("com.neomind.neomind/data/logs"),
-        // Legacy Tauri path (≤ 0.9.1): <app_data>/logs/ — kept for one release
-        // so users upgrading from older versions can still read pre-migration
-        // logs via `neomind logs` before restarting the desktop app.
-        std::path::PathBuf::from(&home)
-            .join("Library/Application Support/com.neomind.neomind/logs"),
-        std::path::PathBuf::from(&home).join(".local/share/com.neomind.neomind/logs"),
-        std::path::PathBuf::from(&appdata).join("com.neomind.neomind/logs"),
         // Fallback: ~/.neomind/logs/
         std::path::PathBuf::from(&home).join(".neomind/logs"),
     ];

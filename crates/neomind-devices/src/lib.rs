@@ -34,9 +34,6 @@ pub mod command_validation;
 pub mod registry;
 pub mod service;
 
-// Protocol mapping layer - decouples MDL from protocol implementations
-pub mod protocol;
-
 // Adapter interface for event-driven architecture
 pub mod adapter;
 
