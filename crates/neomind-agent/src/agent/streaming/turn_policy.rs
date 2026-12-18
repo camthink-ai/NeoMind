@@ -307,13 +307,87 @@ pub(crate) enum StopGatePrecheck {
     NeedsClassifier,
 }
 
+fn is_structured_or_divider_line(trimmed: &str) -> bool {
+    if trimmed.is_empty()
+        || trimmed.starts_with("```")
+        || trimmed.starts_with('|')
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("• ")
+    {
+        return true;
+    }
+    if trimmed.chars().all(|c| matches!(c, '-' | '*' | '_' | '=')) {
+        return true;
+    }
+    let digit_bytes = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    (1..=3).contains(&digit_bytes)
+        && (trimmed[digit_bytes..].starts_with(". ")
+            || trimmed[digit_bytes..].starts_with('、')
+            || trimmed[digit_bytes..].starts_with(") "))
+}
+
+/// Extract up to 2 contiguous trailing plain-prose lines at the end of a structured
+/// reply when not inside an unclosed code fence and not ending in a question or
+/// markdown table/list/heading row.
+pub(crate) fn extract_trailing_plain_prose(reply: &str) -> Option<&str> {
+    let trimmed = reply.trim();
+    if trimmed.is_empty() || trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return None;
+    }
+    let mut in_fence = false;
+    for raw in trimmed.lines() {
+        let t = raw.trim();
+        if let Some(rest) = t.strip_prefix("```")
+            && !rest.contains("```")
+        {
+            in_fence = !in_fence;
+        }
+    }
+    if in_fence {
+        return None;
+    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    let end_idx = lines.iter().rposition(|l| !l.trim().is_empty())?;
+    if is_structured_or_divider_line(lines[end_idx].trim()) {
+        return None;
+    }
+    let mut start_idx = end_idx;
+    if end_idx > 0 {
+        let prev = lines[end_idx - 1].trim();
+        if !is_structured_or_divider_line(prev) {
+            start_idx = end_idx - 1;
+        }
+    }
+    let slice_start = lines[start_idx].as_ptr() as usize - trimmed.as_ptr() as usize;
+    let tail_slice = trimmed[slice_start..].trim();
+    if tail_slice.is_empty() || tail_slice.chars().count() > 220 {
+        return None;
+    }
+    Some(tail_slice)
+}
+
 /// Cheap structural prefilter for the 1-token Semantic Stop Gate.
 /// Keeps long answers, multi-line checklists, code/table/list/heading blocks, questions, and
 /// empty outputs out of the classifier while still catching multi-paragraph plain-prose stubs.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn precheck_semantic_stop_gate(
     reply: &str,
     thinking: &str,
     registered_tools_non_empty: bool,
+) -> StopGatePrecheck {
+    precheck_semantic_stop_gate_with_context(reply, thinking, registered_tools_non_empty, false)
+}
+
+/// Context-aware variant of [`precheck_semantic_stop_gate`]. On active tool or
+/// continuation turns, structured replies that end with a short unexecuted
+/// plain-prose promise are also routed to the 1-token classifier.
+pub(crate) fn precheck_semantic_stop_gate_with_context(
+    reply: &str,
+    thinking: &str,
+    registered_tools_non_empty: bool,
+    active_tool_context: bool,
 ) -> StopGatePrecheck {
     if !registered_tools_non_empty {
         return StopGatePrecheck::Skip;
@@ -322,6 +396,9 @@ pub(crate) fn precheck_semantic_stop_gate(
         return StopGatePrecheck::ImmediateStub;
     }
     let trimmed = reply.trim();
+    if trimmed.is_empty() || trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return StopGatePrecheck::Skip;
+    }
     let char_count = trimmed.chars().count();
     let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
     let has_markdown_structure = trimmed.contains("```")
@@ -335,21 +412,18 @@ pub(crate) fn precheck_semantic_stop_gate(
                 || t.starts_with("## ")
                 || t.starts_with("### ")
         });
-    if trimmed.is_empty()
-        || char_count > 600
-        || non_empty_lines > 6
-        || trimmed.ends_with('?')
-        || trimmed.ends_with('？')
-        || has_markdown_structure
-    {
-        return StopGatePrecheck::Skip;
+    if char_count <= 600 && non_empty_lines <= 6 && !has_markdown_structure {
+        return StopGatePrecheck::NeedsClassifier;
     }
-    StopGatePrecheck::NeedsClassifier
+    if active_tool_context && extract_trailing_plain_prose(trimmed).is_some() {
+        return StopGatePrecheck::NeedsClassifier;
+    }
+    StopGatePrecheck::Skip
 }
 
 pub(crate) const SEMANTIC_STOP_GATE_SYSTEM_PROMPT: &str = "\
 Classify an AI assistant's Reply when NO tool call was executed this round. Output ONLY one word: STUB or DONE.
-- STUB: The assistant only announces, promises, or narrates an upcoming action without having delivered the result or answered the request (e.g. '我先查一下...', '我重新查询...', 'I'll check...', 'Checking now...', 'Now I'll enable it.').
+- STUB: The assistant only announces, promises, or narrates an upcoming action without having delivered the result or answered the request, OR ends a structured analysis/plan by promising an immediate execution that did not happen yet (e.g. '我先查一下...', '我现在执行修正。', 'I'll check...', 'Checking now...', 'Now I'll enable it.').
 - DONE: A complete final answer, explanation, translation, greeting, conversational reply, refusal/clarification, closing offer, or explicit text-only plan/checklist that does not require a tool execution.
 
 Examples:
@@ -365,6 +439,14 @@ User: Check chiller-01 temperature
 Reply: I'll check chiller-01 right now.
 Label: STUB
 
+User: 核对并当场修改报告，改完重读确认
+Reply: ...
+## 修正方案
+- 修正报告阈值结论
+
+我现在执行修正。
+Label: STUB
+
 User: 把下面英文翻译成中文
 Reply: 新增遥测面板时不要覆盖已有组件。
 Label: DONE
@@ -373,16 +455,36 @@ User: 不用执行工具，只给个排查方案
 Reply: 可以按设备状态、MQTT 接入和告警规则三步排查。
 Label: DONE
 
+User: 核对并告诉我结果
+Reply: ...
+以上为全部核对结果，如需进一步调整请告诉我。
+Label: DONE
+
 User: 你好
 Reply: 你好！请问有什么可以帮您？
 Label: DONE";
 
 pub(crate) fn format_semantic_stop_gate_input(user_message: &str, reply: &str) -> String {
     let user_clipped: String = user_message.chars().take(400).collect();
+    let reply_trimmed = reply.trim();
+    let reply_chars = reply_trimmed.chars().count();
+    let reply_snippet = if reply_chars <= 450 {
+        reply_trimmed.to_string()
+    } else {
+        let tail: String = reply_trimmed
+            .chars()
+            .rev()
+            .take(450)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("...\n{}", tail.trim_start())
+    };
     format!(
         "User: {}\nReply: {}\nLabel:",
         user_clipped.trim(),
-        reply.trim()
+        reply_snippet
     )
 }
 
@@ -1139,5 +1241,58 @@ mod tests {
             .action,
             NextAction::Complete
         );
+    }
+
+    #[test]
+    fn structured_reply_trailing_prose_requires_classifier_in_active_tool_context() {
+        let rt12_t4 = format!(
+            "已读取报告原文。\n\n```markdown\n{}\n```\n\n## 修正方案\n- 修正压力阈值结论\n\n修正后重新读回确认。\n\n我现在执行修正。",
+            "line\n".repeat(120)
+        );
+        let rt12_t5 = "我将修正 `reports/rt12_plan_exec.md`。\n\n**修正策略：**\n- 明确标注无 `pressure_bar` 字段\n- 改为数据缺失、无法比对\n\n现在用 `file_write` 重写修正后的文件。";
+
+        assert_eq!(
+            precheck_semantic_stop_gate_with_context(&rt12_t4, "", true, true),
+            StopGatePrecheck::NeedsClassifier
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate_with_context(rt12_t5, "", true, true),
+            StopGatePrecheck::NeedsClassifier
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate_with_context(&rt12_t4, "", true, false),
+            StopGatePrecheck::Skip
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate_with_context(rt12_t5, "", true, false),
+            StopGatePrecheck::Skip
+        );
+
+        let ending_table = "## 汇总\n| A | B |\n|---|---|";
+        let ending_fence = "## 原文\n```yaml\na: 1\n```";
+        let ending_unclosed_fence = "## 原文\n```yaml\na: 1\n我现在执行修正。";
+        let ending_bullet = "## 步骤\n- 修正第一行\n- 修正第二行";
+        let ending_question = "## 方案\n- 修正第一行\n\n确认按此执行吗？";
+        for non_prose in [
+            ending_table,
+            ending_fence,
+            ending_unclosed_fence,
+            ending_bullet,
+            ending_question,
+        ] {
+            assert_eq!(
+                precheck_semantic_stop_gate_with_context(non_prose, "", true, true),
+                StopGatePrecheck::Skip,
+                "expected Skip for {non_prose:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn format_semantic_stop_gate_input_keeps_tail_for_long_replies() {
+        let long_reply = format!("## 报告\n{}\n我现在执行修正。", "x".repeat(800));
+        let formatted = format_semantic_stop_gate_input("请核实并修改", &long_reply);
+        assert!(formatted.contains("Reply: ...\n"), "got: {formatted}");
+        assert!(formatted.contains("我现在执行修正。"), "got: {formatted}");
     }
 }

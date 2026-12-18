@@ -204,10 +204,11 @@ pub(super) fn run_no_tool_reply<'a>(
                         || (rt.tool_iteration_count > 0 && search_breaker_tripped));
 
                 let is_unexecuted_action_stub = if can_trigger_stub_gate {
-                    match super::super::turn_policy::precheck_semantic_stop_gate(
+                    match super::super::turn_policy::precheck_semantic_stop_gate_with_context(
                         &raw_response,
                         &rt.thinking_content,
                         !registered_tools.is_empty(),
+                        rt.tool_iteration_count > 0 || task_view.is_continuation,
                     ) {
                         super::super::turn_policy::StopGatePrecheck::Skip => false,
                         super::super::turn_policy::StopGatePrecheck::ImmediateStub => true,

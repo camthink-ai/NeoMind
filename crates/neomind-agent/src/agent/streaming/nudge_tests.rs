@@ -2145,3 +2145,72 @@ async fn repeated_stub_after_soft_nudge_escalates_to_required_tool_call() {
         "must complete with final reply after escalated tool execution: {events:?}"
     );
 }
+
+#[tokio::test]
+async fn structured_continuation_plan_with_trailing_promise_triggers_required_tool_call() {
+    use neomind_core::llm::backend::ToolChoice;
+
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::text(
+            "我将修正 `reports/rt12_plan_exec.md`。\n\n**修正策略：**\n- 明确标注无 `pressure_bar` 字段\n- 改为数据缺失、无法比对\n\n现在用 `file_write` 重写修正后的文件。",
+        ),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "rewritten"})),
+        MockResponse::text("已完成报告重写并重新读回确认。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "DONE"]);
+    let (iface, state, registry) = harness(&rt);
+
+    let turn_id = {
+        let mut st = state.write().await;
+        st.push_message(crate::agent::types::AgentMessage::user("请修正报告"));
+        st.push_message(crate::agent::types::AgentMessage::assistant_with_tools(
+            "",
+            vec![crate::agent::types::ToolCall {
+                id: "tc-prev".into(),
+                name: "echo".into(),
+                arguments: serde_json::json!({"msg": "read"}),
+                result: None,
+                round: None,
+            }],
+        ));
+        st.push_message(crate::agent::types::AgentMessage::tool_result("echo", "ok"));
+        st.accept_user_message(
+            crate::agent::types::AgentMessage::user("继续吧"),
+            None,
+            None,
+        )
+        .call_site_turn
+    };
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            registry,
+            "继续吧",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            turn_id,
+        )
+        .await
+        .expect("structured continuation stream"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 3);
+    assert_eq!(
+        rt.captured_tool_choices().get(1).cloned().flatten(),
+        Some(ToolChoice::Required),
+        "structured continuation trailing promise must escalate via Stop Gate to ToolChoice::Required"
+    );
+    assert!(
+        has_tool_call_start(&events, "echo"),
+        "expected echo tool execution after Stop Gate rescue: {events:?}"
+    );
+    assert!(
+        joined_content(&events).contains("已完成报告重写并重新读回确认。"),
+        "must complete with final reply: {events:?}"
+    );
+}
