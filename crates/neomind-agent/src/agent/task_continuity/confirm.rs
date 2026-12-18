@@ -123,6 +123,105 @@ fn has_confirmation_caveat(trimmed: &str, lower: &str) -> bool {
         || lower.contains("n't")
 }
 
+/// Non-target scope-preservation clause (e.g. `"其他三条正式规则不要动"`,
+/// `"don't touch the other rules"`). Ignored ONLY when nested inside an explicit
+/// affirmative confirmation so a user confirming deletion of the listed items while
+/// clarifying untouched siblings is not falsely treated as cancelling.
+fn is_scope_preservation_clause(clause: &str) -> bool {
+    let trimmed = clause.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '。' | '.' | '，' | ',' | ';' | '；' | '!' | '！')
+    });
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains('?')
+        || trimmed.contains('？')
+        || [
+            "但",
+            "不过",
+            "先",
+            "如果",
+            "若",
+            "暂",
+            "等",
+            "不要删",
+            "别删",
+            "不删",
+            "吗",
+            "呢",
+        ]
+        .iter()
+        .any(|k| trimmed.contains(k))
+        || [
+            "but",
+            "however",
+            "first",
+            "wait",
+            "unless",
+            "if",
+            "don't delete",
+            "do not delete",
+        ]
+        .iter()
+        .any(|w| contains_ascii_word(&lower, w))
+    {
+        return false;
+    }
+    let starts_other = ["其他", "其余", "剩余", "剩下"]
+        .iter()
+        .any(|p| trimmed.starts_with(p))
+        || ["the other", "other ", "rest of "]
+            .iter()
+            .any(|p| lower.starts_with(p));
+    let keeps_intact = [
+        "不要动",
+        "别动",
+        "不动",
+        "不要改",
+        "别改",
+        "不改",
+        "保留",
+        "保持不变",
+    ]
+    .iter()
+    .any(|s| trimmed.contains(s))
+        || ["untouched", "unchanged", "leave alone", "as is"]
+            .iter()
+            .any(|s| lower.contains(s));
+    starts_other && keeps_intact
+}
+
+fn split_confirm_clauses(msg: &str) -> Vec<&str> {
+    msg.split([',', '，', ';', '；', '。', '.', '\n'])
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+fn clause_is_pure_ack(clause: &str) -> bool {
+    let cl = clause.trim_end_matches(['。', '！', '!', '.', ' ']);
+    let cl_low = cl.to_ascii_lowercase();
+    const ZH_ACK: &[&str] = &[
+        "好", "行", "是", "确认", "确定", "是的", "好的", "可以", "继续", "同意",
+    ];
+    const EN_ACK: &[&str] = &[
+        "confirm",
+        "confirmed",
+        "yes",
+        "ok",
+        "okay",
+        "sure",
+        "proceed",
+        "continue",
+        "go ahead",
+        "do it",
+        "yes please",
+        "please",
+    ];
+    ZH_ACK.contains(&cl) || EN_ACK.contains(&cl_low.as_str())
+}
+
 impl PendingBulkDelete {
     pub fn is_cancel_message(msg: &str) -> bool {
         let trimmed = msg.trim();
@@ -162,14 +261,7 @@ impl PendingBulkDelete {
         if allow_bulk_phrases && is_bulk_delete_card_payload(trimmed, &lower) {
             return true;
         }
-        if Self::is_cancel_message(trimmed) || has_confirmation_caveat(trimmed, &lower) {
-            return false;
-        }
-        if allow_bulk_phrases && starts_with_explicit_bulk_confirm_prefix(trimmed, &lower) {
-            return true;
-        }
-        let bare = trimmed.trim_end_matches(['。', '！', '!', '.', '，', ',', ' ', '~', '～']);
-        let bare_lower = bare.to_ascii_lowercase();
+
         const ZH_ACK: &[&str] = &[
             "好", "行", "是", "确认", "确定", "是的", "好的", "可以", "继续", "同意",
         ];
@@ -218,11 +310,47 @@ impl PendingBulkDelete {
             "removing all",
         ];
 
-        let clauses: Vec<&str> = trimmed
-            .split([',', '，', ';', '；', '\n'])
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .collect();
+        // When a bulk-delete reply starts with an explicit affirmative ack clause
+        // (e.g. "确认，帮我删掉…就行，其他三条正式规则不要动。"), strip benign
+        // non-target preservation clauses before checking for cancellations/caveats.
+        let raw_clauses = split_confirm_clauses(trimmed);
+        let starts_with_ack = raw_clauses.first().is_some_and(|first| {
+            let fl = first.to_ascii_lowercase();
+            clause_is_pure_ack(first) || starts_with_explicit_bulk_confirm_prefix(first, &fl)
+        });
+        let effective_owned: Option<String> =
+            if allow_bulk_phrases && starts_with_ack && raw_clauses.len() > 1 {
+                let kept: Vec<&str> = raw_clauses
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, c)| *idx == 0 || !is_scope_preservation_clause(c))
+                    .map(|(_, c)| *c)
+                    .collect();
+                if kept.len() < raw_clauses.len() {
+                    Some(kept.join("，"))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+        let effective = effective_owned.as_deref().unwrap_or(trimmed);
+        let effective_lower = effective.to_ascii_lowercase();
+
+        if Self::is_cancel_message(effective)
+            || has_confirmation_caveat(effective, &effective_lower)
+        {
+            return false;
+        }
+        if allow_bulk_phrases
+            && starts_with_explicit_bulk_confirm_prefix(effective, &effective_lower)
+        {
+            return true;
+        }
+        let bare = effective.trim_end_matches(['。', '！', '!', '.', '，', ',', ' ', '~', '～']);
+        let bare_lower = bare.to_ascii_lowercase();
+
+        let clauses = split_confirm_clauses(effective);
         let all_clauses_ack = !clauses.is_empty()
             && clauses.iter().all(|c| {
                 let cl = c.trim_end_matches(['。', '！', '!', '.', ' ']);
@@ -234,16 +362,24 @@ impl PendingBulkDelete {
                             || EN_DELETE_EXACT.contains(&cl_low.as_str())))
             });
 
+        let has_delete_phrase = ZH_PHRASES.iter().any(|k| bare.contains(k))
+            || EN_PHRASES.iter().any(|k| bare_lower.contains(k));
+        let explicit_ack_plus_delete = allow_bulk_phrases
+            && starts_with_ack
+            && bare.chars().count() <= 160
+            && (has_delete_phrase
+                || bare.contains('删')
+                || contains_ascii_word(&bare_lower, "delete")
+                || contains_ascii_word(&bare_lower, "remove"));
+
         ZH_ACK.contains(&bare)
             || EN_ACK.contains(&bare_lower.as_str())
             || (allow_bulk_phrases
                 && (ZH_DELETE_EXACT.contains(&bare)
                     || EN_DELETE_EXACT.contains(&bare_lower.as_str())))
             || all_clauses_ack
-            || (allow_bulk_phrases
-                && bare.chars().count() <= 48
-                && (ZH_PHRASES.iter().any(|k| bare.contains(k))
-                    || EN_PHRASES.iter().any(|k| bare_lower.contains(k))))
+            || explicit_ack_plus_delete
+            || (allow_bulk_phrases && bare.chars().count() <= 48 && has_delete_phrase)
     }
 }
 

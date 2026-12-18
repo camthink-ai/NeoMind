@@ -469,19 +469,25 @@ pub fn finalize_operation_from_tool_result(
     if operation_id.is_empty() {
         return;
     }
-    let (target, non_unknown_host_shell) = match state.operation(operation_id) {
-        Some(op) => {
-            let is_local = crate::tools::resolve_tool_name(tool_name) == "shell"
-                && serde_json::from_str::<serde_json::Value>(&op.arguments)
-                    .ok()
-                    .is_some_and(|v| {
-                        crate::toolkit::shell::is_proven_readonly_host_shell_args(&v)
-                            || crate::toolkit::shell::is_local_script_invocation_args(&v)
+    let (target, non_unknown_host_shell, op_domain, op_action, op_args_json) =
+        match state.operation(operation_id) {
+            Some(op) => {
+                let args_val = serde_json::from_str::<serde_json::Value>(&op.arguments).ok();
+                let is_local = crate::tools::resolve_tool_name(tool_name) == "shell"
+                    && args_val.as_ref().is_some_and(|v| {
+                        crate::toolkit::shell::is_proven_readonly_host_shell_args(v)
+                            || crate::toolkit::shell::is_local_script_invocation_args(v)
                     });
-            (op.target.clone(), is_local)
-        }
-        None => (None, false),
-    };
+                (
+                    op.target.clone(),
+                    is_local,
+                    op.domain.clone(),
+                    op.action.clone(),
+                    args_val,
+                )
+            }
+            None => (None, false, None, None, None),
+        };
     if outcome_is_unknown(result) {
         if non_unknown_host_shell {
             let (body, err) = match result {
@@ -554,6 +560,16 @@ pub fn finalize_operation_from_tool_result(
             );
         }
         Ok(out) => {
+            if is_benign_failed_shell_probe(
+                tool_name,
+                op_domain.as_deref(),
+                op_action.as_deref(),
+                op_args_json.as_ref(),
+                out,
+            ) && state.discard_non_mutating_probe_operation(operation_id)
+            {
+                return;
+            }
             let body = out.data.to_string();
             let err = extract_diagnostic_error(out);
             let rejected = outcome_is_pre_submission_rejection(tool_name, result);
@@ -574,6 +590,14 @@ pub fn finalize_operation_from_tool_result(
             }
         }
         Err(e) => {
+            if crate::tools::resolve_tool_name(tool_name) == "shell"
+                && op_args_json
+                    .as_ref()
+                    .is_some_and(crate::toolkit::shell::is_proven_readonly_host_shell_args)
+                && state.discard_non_mutating_probe_operation(operation_id)
+            {
+                return;
+            }
             let err = e.to_string();
             let rejected = outcome_is_pre_submission_rejection(tool_name, result);
             let structured = build_structured_result_with_cache(
@@ -593,6 +617,86 @@ pub fn finalize_operation_from_tool_result(
             }
         }
     }
+}
+
+/// True when a failed/rejected `shell` call that entered the op ledger fail-closed
+/// was actually a benign read-only host probe or a pre-execution syntax typo
+/// (`unrecognized subcommand`, bare domain usage dump, or a read-only CLI query missing
+/// an argument) or `cd: too many arguments` before any command ran.
+fn is_benign_failed_shell_probe(
+    tool_name: &str,
+    op_domain: Option<&str>,
+    op_action: Option<&str>,
+    op_args_json: Option<&serde_json::Value>,
+    out: &crate::toolkit::tool::ToolOutput,
+) -> bool {
+    if crate::tools::resolve_tool_name(tool_name) != "shell" {
+        return false;
+    }
+    if op_args_json.is_some_and(crate::toolkit::shell::is_proven_readonly_host_shell_args) {
+        return true;
+    }
+    let stderr = out
+        .data
+        .get("stderr")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if stderr.contains("cd: too many arguments") {
+        return true;
+    }
+    if out.data.get("exit_code").and_then(|v| v.as_i64()) != Some(2) {
+        return false;
+    }
+    if stderr.contains("unrecognized subcommand") {
+        return true;
+    }
+    if op_action.is_none() && stderr.contains("Usage: neomind") {
+        return true;
+    }
+    if let (Some(domain), Some(action)) = (op_domain, op_action) {
+        if neomind_core::command_contract::find_domain_command_contract(domain, action).is_some_and(
+            |c| c.side_effect == neomind_core::command_contract::DomainCommandSideEffect::ReadOnly,
+        ) {
+            return true;
+        }
+        if matches!(
+            action,
+            "list"
+                | "get"
+                | "status"
+                | "logs"
+                | "history"
+                | "latest"
+                | "explain"
+                | "executions"
+                | "latest-execution"
+                | "conversation"
+                | "memory"
+                | "metrics"
+                | "data-sources"
+                | "commands"
+                | "channel-list"
+                | "channel-get"
+                | "channel-types"
+                | "channel-type-schema"
+                | "plan-preview"
+                | "test"
+                | "test-code"
+                | "stats"
+                | "health"
+                | "info"
+                | "export"
+                | "validate"
+                | "timezone"
+                | "timezones"
+                | "retention"
+                | "subscriptions"
+                | "market-list"
+        ) {
+            return true;
+        }
+    }
+    false
 }
 
 fn extract_diagnostic_error(out: &crate::toolkit::tool::ToolOutput) -> String {

@@ -340,6 +340,73 @@ pub(crate) fn user_narrowed_to_single_delete(msg: &str) -> bool {
         })
 }
 
+/// True when a user explicitly asks to delete a single remaining item one by one
+/// (e.g. `"单独删一次"`, `"只剩 tmp-test-rule-2 这一条，再单独删"`), without
+/// issuing a positive whole-domain wipe command. Prevents historical explanations
+/// (e.g. `"触发了批量限制"`) from triggering a false bulk-delete block on a
+/// single explicitly-named target.
+pub(crate) fn user_explicitly_requests_single_target_delete(msg: &str) -> bool {
+    if user_narrowed_to_single_delete(msg) {
+        return true;
+    }
+    let clauses = split_user_clauses(msg);
+    let positive_all_wipe = clauses.iter().any(|c| {
+        let stripped = strip_anti_confirm(c);
+        if clause_has_negation(&stripped) {
+            return false;
+        }
+        let low = stripped.to_ascii_lowercase();
+        [
+            "清空",
+            "全删",
+            "全部删",
+            "统统删",
+            "一律删",
+            "都删",
+            "delete all",
+            "delete every",
+            "remove all",
+            "remove every",
+            "wipe everything",
+            "wipe all",
+            "clear all",
+            "purge all",
+            "uninstall all",
+        ]
+        .iter()
+        .any(|k| low.contains(k))
+            || (clause_has_bulk_scope(&stripped) && clause_has_delete_verb(&stripped))
+                && !["批量限制", "批量规则", "批量检查"]
+                    .iter()
+                    .any(|noun| c.contains(noun))
+    });
+    if positive_all_wipe {
+        return false;
+    }
+    let low = msg.to_ascii_lowercase();
+    let has_single_cue = [
+        "单独删",
+        "只删",
+        "仅删",
+        "这一条",
+        "这1条",
+        "这一项",
+        "只剩",
+        "一次只删一条",
+        "one by one",
+        "delete just",
+        "delete only",
+        "only this one",
+        "just this one",
+    ]
+    .iter()
+    .any(|k| low.contains(k));
+    has_single_cue
+        && clauses
+            .iter()
+            .any(|c| clause_has_delete_verb(c) && !clause_has_negation(c))
+}
+
 /// True when a user message asks for bulk / wildcard deletion across multiple resources.
 pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
     let clauses = split_user_clauses(msg);
@@ -443,9 +510,10 @@ pub(crate) fn bulk_delete_confirmation_block(
     let latest = recent_user_messages.last()?;
     let targets = extract_all_neomind_delete_targets(cmd);
     let narrowed = user_narrowed_to_single_delete(latest);
+    let explicit_single = user_explicitly_requests_single_target_delete(latest);
     if targets.len() == 1
         && !targets[0].1.is_empty()
-        && narrowed
+        && (narrowed || explicit_single)
         && message_names_target_token(latest, &targets[0].1)
     {
         return None;
@@ -930,6 +998,24 @@ mod cache_regressions {
         // Non-delete command on Turn 1 bulk wipe -> allowed (e.g., device list)
         let list_args = serde_json::json!({"command": "neomind device list"});
         assert!(bulk_delete_confirmation_block("shell", &list_args, &zh_t1).is_none());
+
+        // Single explicitly-named delete must NOT be falsely blocked when the user
+        // explains the prior bulk-limit error (`req-16` Turn 7 pattern).
+        let single_rule_args = serde_json::json!({"command": "neomind rule delete cf5dccf0-7c48-4bcd-814e-5911262127c1"});
+        let t7_single = vec![
+            "太好了，`tmp-test-rule-1` 已经删掉了！第二条被拦是因为你在同一轮里删了两条触发了批量限制；现在这一轮只剩 `tmp-test-rule-2`（`cf5dccf0-7c48-4bcd-814e-5911262127c1`）这一条，再单独删一次试试。".to_string(),
+        ];
+        assert!(
+            bulk_delete_confirmation_block("shell", &single_rule_args, &t7_single).is_none(),
+            "explicit single-target delete must not be blocked by explanatory bulk phrasing"
+        );
+        // Positive bulk-wipe still blocks even if one target token appears.
+        let t7_pos_bulk =
+            vec!["把所有规则全部删掉，先单独删 cf5dccf0-7c48-4bcd-814e-5911262127c1".to_string()];
+        assert!(
+            bulk_delete_confirmation_block("shell", &single_rule_args, &t7_pos_bulk).is_some(),
+            "positive all-delete must remain gated"
+        );
     }
 
     #[test]

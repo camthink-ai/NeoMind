@@ -4063,6 +4063,14 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
         "确认删除以下 2 个规则：emergency_stop_rule, sensor_no_1"
     ));
     assert!(PendingBulkDelete::is_confirm_message("好的！"));
+    assert!(PendingBulkDelete::is_confirm_message(
+        "确认，帮我删掉这两条临时规则（`tmp-test-rule-1` 和 `tmp-test-rule-2`）就行，其他三条正式规则不要动。删完帮我确认下。"
+    ));
+    assert!(!PendingBulkDelete::is_confirm_message("确认，先别删"));
+    assert!(!PendingBulkDelete::is_confirm_message("其他不要动"));
+    assert!(!PendingBulkDelete::is_confirm_message("确认？"));
+    assert!(!PendingBulkDelete::is_confirm_message("确认，但先备份再删"));
+    assert!(!PendingBulkDelete::is_confirm_message("别全删，只删这条"));
     assert!(!PendingBulkDelete::is_confirm_message(
         "好的，帮我查一下设备状态"
     ));
@@ -4440,6 +4448,103 @@ fn release_background_handoff_operation_clears_running_lease_without_locking_pre
     assert!(matches!(
         ts.dispatch_mutating_write(fp),
         WriteDispatch::Execute { .. }
+    ));
+}
+
+#[test]
+fn benign_failed_shell_probes_are_discarded_while_real_mutations_stay_recorded() {
+    let mut cache = crate::agent::types::LargeDataCache::default();
+
+    // 1. Unrecognized subcommand probe (`neomind skill list`, exit_code=2) -> discarded.
+    let mut ts = TaskState::default();
+    let args1 = serde_json::json!({ "command": "neomind skill list" });
+    let fp1 = "shell|neomind skill list";
+    let op1 = match evaluate_mutating_gate(&mut ts, "shell", &args1, fp1, Some("s1"), 1) {
+        MutatingGateOutcome::Proceed { operation_id } => operation_id,
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+    let out1 = crate::toolkit::tool::ToolOutput {
+        success: false,
+        data: serde_json::json!({
+            "exit_code": 2,
+            "stdout": "",
+            "stderr": "error: unrecognized subcommand 'skill'\n\nUsage: neomind [OPTIONS] <COMMAND>"
+        }),
+        error: Some("Command exited with code 2".into()),
+        metadata: None,
+    };
+    finalize_operation_from_tool_result(&mut ts, &mut cache, &op1, "shell", &Ok(out1));
+    assert!(ts.operation(&op1).is_none());
+    assert!(matches!(
+        ts.system_goal_status(),
+        SystemGoalStatus::NotApplicable
+    ));
+
+    // 2. Unquoted `cd` error (`cd: too many arguments`) -> discarded.
+    let args2 = serde_json::json!({ "command": "cd /tmp/a b && python3 scan.py" });
+    let fp2 = "shell|cd /tmp/a b && python3 scan.py";
+    let op2 = match evaluate_mutating_gate(&mut ts, "shell", &args2, fp2, Some("s1"), 1) {
+        MutatingGateOutcome::Proceed { operation_id } => operation_id,
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+    let out2 = crate::toolkit::tool::ToolOutput {
+        success: false,
+        data: serde_json::json!({
+            "exit_code": 1,
+            "stdout": "",
+            "stderr": "/bin/bash: line 1: cd: too many arguments\n"
+        }),
+        error: Some("Command exited with code 1".into()),
+        metadata: None,
+    };
+    finalize_operation_from_tool_result(&mut ts, &mut cache, &op2, "shell", &Ok(out2));
+    assert!(ts.operation(&op2).is_none());
+
+    // 3. Read-only subcommand missing arg (`neomind message channel-get --json`) -> discarded.
+    let args3 = serde_json::json!({ "command": "neomind message channel-get --json" });
+    let fp3 = "shell|neomind message channel-get --json";
+    let op3 = match evaluate_mutating_gate(&mut ts, "shell", &args3, fp3, Some("s1"), 1) {
+        MutatingGateOutcome::Proceed { operation_id } => operation_id,
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+    let out3 = crate::toolkit::tool::ToolOutput {
+        success: false,
+        data: serde_json::json!({
+            "exit_code": 2,
+            "stdout": "",
+            "stderr": "error: the following required arguments were not provided:\n  <NAME>"
+        }),
+        error: Some("Command exited with code 2".into()),
+        metadata: None,
+    };
+    finalize_operation_from_tool_result(&mut ts, &mut cache, &op3, "shell", &Ok(out3));
+    assert!(ts.operation(&op3).is_none());
+
+    // 4. Genuine mutating command syntax error MUST remain Recorded/Rejected.
+    let args4 = serde_json::json!({ "command": "neomind rule create --bad-flag" });
+    let fp4 = "shell|neomind rule create --bad-flag";
+    let op4 = match evaluate_mutating_gate(&mut ts, "shell", &args4, fp4, Some("s1"), 1) {
+        MutatingGateOutcome::Proceed { operation_id } => operation_id,
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+    let out4 = crate::toolkit::tool::ToolOutput {
+        success: false,
+        data: serde_json::json!({
+            "exit_code": 2,
+            "stdout": "",
+            "stderr": "error: unexpected argument '--bad-flag' found"
+        }),
+        error: Some("Command exited with code 2".into()),
+        metadata: None,
+    };
+    finalize_operation_from_tool_result(&mut ts, &mut cache, &op4, "shell", &Ok(out4));
+    assert_eq!(
+        ts.operation(&op4).unwrap().status,
+        OperationStatus::Rejected
+    );
+    assert!(matches!(
+        ts.system_goal_status(),
+        SystemGoalStatus::Incomplete { .. }
     ));
 }
 

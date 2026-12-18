@@ -223,9 +223,13 @@ pub(super) fn run_tool_batch<'a>(
                             }
                         }
                         let narrowed = super::super::tool_exec::user_narrowed_to_single_delete(latest_user);
+                        let explicit_single =
+                            super::super::tool_exec::user_explicitly_requests_single_target_delete(
+                                latest_user,
+                            );
                         let narrowed_single = all_targets.len() == 1
                             && !all_targets[0].is_empty()
-                            && narrowed
+                            && (narrowed || explicit_single)
                             && super::super::tool_exec::message_names_target_token(
                                 latest_user,
                                 &all_targets[0],

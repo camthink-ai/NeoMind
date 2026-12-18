@@ -831,14 +831,7 @@ impl TaskState {
         self.reconcile_operation_from_lookup(op_id, status, result_summary, error_summary, evidence)
     }
 
-    /// Release a still-`Running` background-handoff shell operation instead of
-    /// finalizing it as `Succeeded` before the subprocess actually completes.
-    ///
-    /// Removing the uncommitted `Running` entry prevents both false
-    /// `PreferKnown` locks (blocking retries when the background task later
-    /// exits non-zero) and `StreamLeaseGuard` converting an intentionally
-    /// detached background process into `OperationStatus::Unknown`.
-    pub fn release_background_handoff_operation(&mut self, operation_id: &str) -> bool {
+    fn remove_running_operation(&mut self, operation_id: &str) -> bool {
         if operation_id.is_empty() {
             return false;
         }
@@ -856,6 +849,26 @@ impl TaskState {
                 .unwrap_or_default();
         }
         true
+    }
+
+    /// Release a still-`Running` background-handoff shell operation instead of
+    /// finalizing it as `Succeeded` before the subprocess actually completes.
+    ///
+    /// Removing the uncommitted `Running` entry prevents both false
+    /// `PreferKnown` locks (blocking retries when the background task later
+    /// exits non-zero) and `StreamLeaseGuard` converting an intentionally
+    /// detached background process into `OperationStatus::Unknown`.
+    pub fn release_background_handoff_operation(&mut self, operation_id: &str) -> bool {
+        self.remove_running_operation(operation_id)
+    }
+
+    /// Discard a failed/rejected fail-closed `Running` entry when post-execution
+    /// inspection proves the shell call was a non-mutating read-only probe or a
+    /// pre-execution clap/shell parse failure (e.g. `unrecognized subcommand`,
+    /// missing subcommand usage dump, or `cd: too many arguments` before any
+    /// trailing command ran). Prevents benign probes from leaving `goalStatus: incomplete`.
+    pub fn discard_non_mutating_probe_operation(&mut self, operation_id: &str) -> bool {
+        self.remove_running_operation(operation_id)
     }
 
     /// Whether a failed write may open a new Operation under its capability.
