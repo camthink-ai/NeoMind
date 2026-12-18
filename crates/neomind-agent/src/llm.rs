@@ -2842,6 +2842,66 @@ impl LlmInterface {
         })
     }
 
+    /// Ultra-short, non-thinking, uncached plain completion used as a semantic stop gate.
+    /// Does not modify `last_finish_reason` or `last_stream_tool_calls`, and keeps Slot 0
+    /// KV cache untouched (`cache_prompt: Some(false)`).
+    pub async fn classify_plain_short(
+        &self,
+        system_prompt: &str,
+        user_message: impl Into<String>,
+        max_tokens: usize,
+    ) -> AgentResult<String> {
+        let user_message = user_message.into();
+        let _permit = self.limiter.acquire().await;
+        let _fg_guard = ForegroundChatGuard::acquire();
+
+        let model_from_config = self.model.read().await.as_ref().cloned();
+        let model = if let Some(m) = model_from_config {
+            m
+        } else {
+            let llm_guard = self.llm.read().await;
+            if let Some(ref llm) = *llm_guard {
+                llm.model_name().to_string()
+            } else {
+                "qwen3.5:4b".to_string()
+            }
+        };
+
+        let max_context = self.max_context_length().await;
+        let params = neomind_core::llm::backend::GenerationParams {
+            temperature: Some(0.0),
+            top_p: Some(1.0),
+            top_k: Some(1),
+            max_tokens: Some(max_tokens),
+            stop: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            thinking_enabled: Some(false),
+            thinking_effort: None,
+            max_context: Some(max_context),
+            json_mode: None,
+            cache_prompt: Some(false),
+            reasoning_budget: Some(0),
+        };
+
+        let messages = vec![Message::system(system_prompt), Message::user(&user_message)];
+        let input = LlmInput {
+            messages,
+            params,
+            model: Some(model),
+            stream: false,
+            tools: None,
+            tool_choice: None,
+        };
+
+        let llm = self.get_runtime().await?;
+        let output = llm
+            .generate(input)
+            .await
+            .map_err(|e| NeoMindError::Llm(e.to_string()))?;
+        Ok(output.text)
+    }
+
     /// Send a chat message with conversation history.
     pub async fn chat_with_history(
         &self,

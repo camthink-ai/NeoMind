@@ -499,6 +499,30 @@ pub(super) fn run_tool_commit<'a>(
                                 serde_json::from_str::<serde_json::Value>(&slimmed_str)
                             })
                             .unwrap_or_else(|_| result_value.clone());
+                            if succeeded
+                                && matches!(
+                                    real_name.as_str(),
+                                    "file_read" | "file_write" | "file_edit"
+                                )
+                                && !result_value
+                                    .get("is_directory")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
+                            {
+                                for raw_path in [
+                                    exec_arguments.get("path").and_then(|v| v.as_str()),
+                                    result_value.get("path").and_then(|v| v.as_str()),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                {
+                                    let norm =
+                                        super::super::turn_policy::normalize_tracked_path(raw_path);
+                                    if !norm.is_empty() {
+                                        rt.touched_file_paths.insert(norm);
+                                    }
+                                }
+                            }
                             let display_round = rt.display_round();
                             tool_calls_with_results.push(ToolCall {
                                 name: name.clone(),

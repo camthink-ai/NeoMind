@@ -13,16 +13,12 @@ fn text_prefers_chinese_detects_cjk_ideographs() {
 
 #[test]
 fn native_tools_nudge_omits_json_array_fallback_syntax() {
-    let zh_native = narration_nudge_prompt_for_mode("我来查看一下。", true);
-    assert!(!zh_native.contains("[{\"name\""));
-    assert!(!zh_native.contains("[]"));
+    let native = narration_nudge_prompt_for_mode(true);
+    assert!(!native.contains("[{\"name\""));
+    assert!(!native.contains("[]"));
 
-    let en_native = narration_nudge_prompt_for_mode("Let me check.", true);
-    assert!(!en_native.contains("[{\"name\""));
-    assert!(!en_native.contains("[]"));
-
-    let zh_text = narration_nudge_prompt_for_mode("我来查看一下。", false);
-    assert!(zh_text.contains("[{\"name\""));
+    let text_tools = narration_nudge_prompt_for_mode(false);
+    assert!(text_tools.contains("[{\"name\""));
 }
 
 #[test]

@@ -120,22 +120,113 @@ pub(super) fn run_no_tool_reply<'a>(
                     has_running_bg_tasks,
                 };
                 let registered_tools = rt.tools.list();
-                let is_unexecuted_action_stub = !registered_tools.is_empty()
-                    && super::super::turn_policy::is_unexecuted_action_stub(
+                let data_dir = rt
+                    .tools
+                    .get("file_read")
+                    .and_then(|t| {
+                        t.try_as_any()
+                            .and_then(|a| a.downcast_ref::<crate::toolkit::file_read::FileReadTool>())
+                    })
+                    .map(|f| f.data_dir().to_path_buf())
+                    .or_else(|| std::env::var_os("NEOMIND_DATA_DIR").map(std::path::PathBuf::from));
+                let unread_requested_files = if rt.tool_iteration_count > 0 {
+                    let shell_cmds: Vec<String> =
+                        rt.recently_executed_commands.iter().cloned().collect();
+                    super::super::turn_policy::extract_unread_requested_files(
+                        &rt.user_message,
+                        data_dir.as_deref(),
+                        &rt.touched_file_paths,
+                        &shell_cmds,
+                    )
+                } else {
+                    Vec::new()
+                };
+                let is_degenerate = is_degenerate_final_output(&raw_response);
+                let is_repetitive = rt.stream_loop_aborted
+                    || neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response);
+                let search_breaker_tripped = rt.web_search_tracker.lock().unwrap().tripped;
+
+                let can_trigger_stub_gate = !policy_cfg.guards_disabled
+                    && !rt.round_is_nudge
+                    && !is_degenerate
+                    && !is_repetitive
+                    && !task_view.has_running_bg_tasks
+                    && !task_view.has_active_unfinished_op
+                    && unread_requested_files.is_empty()
+                    && ((turn_budget.foreshadow_continues < turn_budget.max_foreshadow_continues
+                        && turn_budget.shared_continue_budget_left()
+                        && turn_budget.iteration_budget_left()
+                        && !turn_budget.wall_clock_exhausted)
+                        || (rt.tool_iteration_count > 0 && search_breaker_tripped));
+
+                let is_unexecuted_action_stub = if can_trigger_stub_gate {
+                    match super::super::turn_policy::precheck_semantic_stop_gate(
                         &raw_response,
                         &rt.thinking_content,
-                        &rt.user_message,
-                        &registered_tools,
-                    );
+                        !registered_tools.is_empty(),
+                    ) {
+                        super::super::turn_policy::StopGatePrecheck::Skip => false,
+                        super::super::turn_policy::StopGatePrecheck::ImmediateStub => true,
+                        super::super::turn_policy::StopGatePrecheck::NeedsClassifier => {
+                            let gate_started = std::time::Instant::now();
+                            let gate_input =
+                                super::super::turn_policy::format_semantic_stop_gate_input(
+                                    &rt.user_message,
+                                    &raw_response,
+                                );
+                            match tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                rt.llm_interface.classify_plain_short(
+                                    super::super::turn_policy::SEMANTIC_STOP_GATE_SYSTEM_PROMPT,
+                                    gate_input,
+                                    8,
+                                ),
+                            )
+                            .await
+                            {
+                                Ok(Ok(raw_label)) => {
+                                    let is_stub =
+                                        super::super::turn_policy::parse_semantic_stop_gate_verdict(
+                                            &raw_label,
+                                        );
+                                    tracing::info!(
+                                        round = rt.tool_iteration_count + 1,
+                                        verdict = if is_stub { "STUB" } else { "DONE" },
+                                        raw = %raw_label.trim(),
+                                        elapsed_ms = gate_started.elapsed().as_millis() as u64,
+                                        "Semantic stop gate verdict"
+                                    );
+                                    is_stub
+                                }
+                                Ok(Err(e)) => {
+                                    tracing::warn!(
+                                        round = rt.tool_iteration_count + 1,
+                                        error = %e,
+                                        "Semantic stop gate classifier failed — failing open as DONE"
+                                    );
+                                    false
+                                }
+                                Err(_) => {
+                                    tracing::warn!(
+                                        round = rt.tool_iteration_count + 1,
+                                        "Semantic stop gate classifier timed out — failing open as DONE"
+                                    );
+                                    false
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    false
+                };
+
                 let no_tool_obs = super::super::turn_policy::NoToolObservation {
-                    is_degenerate_output: is_degenerate_final_output(&raw_response),
-                    is_repetitive_loop: rt.stream_loop_aborted
-                        || neomind_llm_loop::narration_guard::is_repetitive_output_loop(
-                            &raw_response,
-                        ),
+                    is_degenerate_output: is_degenerate,
+                    is_repetitive_loop: is_repetitive,
                     is_unexecuted_action_stub,
                     round_is_nudge: rt.round_is_nudge,
-                    search_breaker_tripped: rt.web_search_tracker.lock().unwrap().tripped,
+                    search_breaker_tripped,
+                    unread_requested_files,
                 };
                 let decision = super::super::turn_policy::decide_no_tool(
                     &no_tool_obs,
@@ -151,7 +242,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     kind: _,
                     tool_choice,
                     directive,
-                    reason: _,
+                    reason,
                 } = decision.action
                 {
                     rt.foreshadow_continues += 1;
@@ -159,6 +250,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     tracing::info!(
                         round = rt.tool_iteration_count + 1,
                         chars = raw_response.chars().count(),
+                        reason = reason,
                         "Foreshadow without tool — bounded foreshadow continue"
                     );
                     yield PhaseItem::Event(AgentEvent::progress(

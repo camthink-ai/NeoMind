@@ -78,7 +78,7 @@ pub(crate) fn keep_images_on_recent_user_msgs(max_context: Option<usize>) -> usi
 /// `neomind-llm-loop` (shared with the standalone agent runtime); re-exported
 /// so existing paths are unchanged.
 pub use neomind_llm_loop::narration_guard::{
-    narration_nudge_prompt, narration_nudge_prompt_for_mode, text_prefers_chinese,
+    narration_nudge_prompt_for_mode, text_prefers_chinese,
 };
 
 /// Strip images from every user message older than the most recent
@@ -327,31 +327,18 @@ mod narration_tests {
     use super::*;
 
     /// Internal narration nudge prompts stay pure English (no mixed Chinese
-    /// and English instructions) regardless of input language, while reminding
-    /// the model to reply in the user's language.
+    /// and English instructions), while directing the model to reply in the
+    /// user's language.
     #[test]
     fn nudge_prompt_is_single_language() {
-        let from_zh = narration_nudge_prompt("我现在使用 shell 工具执行命令。");
-        assert!(from_zh.contains("Decide first"), "{from_zh}");
-        assert!(
-            !from_zh
-                .chars()
-                .any(|c| matches!(c, '\u{4e00}'..='\u{9fff}')),
-            "no CJK in internal nudge prompt: {from_zh}"
-        );
-        assert_eq!(
-            from_zh,
-            narration_nudge_prompt("我用 neomind dashboard add-components 来添加组件。")
-        );
-
-        let from_en = narration_nudge_prompt("Let me run the command now.");
-        assert_eq!(from_zh, from_en);
-        assert!(
-            !from_en
-                .chars()
-                .any(|c| matches!(c, '\u{4e00}'..='\u{9fff}')),
-            "no CJK in internal nudge prompt: {from_en}"
-        );
+        for native in [false, true] {
+            let prompt = narration_nudge_prompt_for_mode(native);
+            assert!(prompt.contains("Decide first"), "{prompt}");
+            assert!(
+                !prompt.chars().any(|c| matches!(c, '\u{4e00}'..='\u{9fff}')),
+                "no CJK in internal nudge prompt: {prompt}"
+            );
+        }
     }
 
     #[test]

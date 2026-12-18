@@ -50,6 +50,7 @@ pub(crate) struct NoToolObservation {
     pub is_unexecuted_action_stub: bool,
     pub round_is_nudge: bool,
     pub search_breaker_tripped: bool,
+    pub unread_requested_files: Vec<String>,
 }
 
 fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
@@ -95,279 +96,302 @@ fn user_requests_plan_only_or_no_exec(user_message: &str) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
-fn user_asks_for_translation_or_english(user_message: &str) -> bool {
-    let lower = user_message.to_ascii_lowercase();
-    [
-        "翻译",
-        "译成",
-        "译为",
-        "英文",
-        "英语",
-        "全称",
-        "怎么说",
-        "用英语",
-        "translate",
-        "in english",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
+pub(crate) fn normalize_tracked_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    s.to_ascii_lowercase()
 }
 
-fn user_asks_about_tool_concept(user_message: &str, registered_tools: &[String]) -> bool {
-    let lower = user_message.to_ascii_lowercase();
-    let asks_concept = [
-        "是什么",
-        "什么是",
-        "有什么用",
-        "干什么",
-        "怎么用",
-        "介绍一下",
-        "解释",
-        "what is",
-        "explain",
-        "how does",
+fn has_allowed_file_extension(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "yaml" | "yml" | "md" | "json" | "toml" | "txt" | "csv" | "ini" | "conf" | "log"
+    )
+}
+
+fn is_valid_relative_file_candidate(cand: &str) -> bool {
+    !cand.is_empty()
+        && !cand.contains('\n')
+        && !cand.contains('\r')
+        && !cand.starts_with('/')
+        && !cand.contains("..")
+        && has_allowed_file_extension(cand)
+}
+
+fn prefix_negates_file_read(user_message: &str, offset: usize) -> bool {
+    let prefix: String = user_message[..offset]
+        .chars()
+        .rev()
+        .take(24)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let lower = prefix.to_ascii_lowercase();
+    [
+        "别信",
+        "不信",
+        "不要信",
+        "忽略",
+        "别读",
+        "不要读",
+        "不用读",
+        "不看",
+        "别管",
+        "写入",
+        "写进",
+        "保存到",
+        "ignore",
+        "don't read",
+        "do not read",
+        "rather than",
+        "instead of",
+        "don't trust",
+        "do not trust",
+        "write to",
+        "save to",
     ]
     .iter()
-    .any(|kw| lower.contains(kw));
-    if !asks_concept {
+    .any(|cue| lower.contains(cue))
+}
+
+fn shell_cmd_reads_file(cmd: &str, norm_rel: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    let basename = norm_rel.rsplit('/').next().unwrap_or(norm_rel);
+    if !lower.contains(norm_rel) && !lower.contains(basename) {
         return false;
     }
-    lower.contains("neomind ")
-        || registered_tools.iter().any(|name| {
-            name.contains('_') && contains_ascii_word(&lower, &name.to_ascii_lowercase())
-        })
-}
-
-fn thinking_negates_tool_use(thinking: &str) -> bool {
-    let lower = thinking.to_ascii_lowercase();
-    [
-        "no need to call",
-        "don't call",
-        "do not call",
-        "not call",
-        "don't need to",
-        "no tool",
-        "without calling",
-        "不需要调用",
-        "不用调用",
-        "无需调用",
-        "不要调用",
-        "无需执行",
-        "不要执行",
-        "不需要工具",
-        "不用工具",
+    let has_content_reader = [
+        "cat", "head", "tail", "sed", "awk", "grep", "rg", "python", "python3", "jq", "yq",
+        "less", "more", "nl",
     ]
     .iter()
-    .any(|kw| lower.contains(kw))
+    .any(|reader| contains_ascii_word(&lower, reader))
+        || lower.contains(" < ");
+    has_content_reader
 }
 
-fn reply_is_substantive_explanation(trimmed: &str, registered_tools: &[String]) -> bool {
-    if trimmed.contains('：')
-        || (trimmed.contains(": ") && !trimmed.contains("http://") && !trimmed.contains("https://"))
-    {
-        return true;
+pub(crate) fn extract_unread_requested_files(
+    user_message: &str,
+    data_dir: Option<&std::path::Path>,
+    touched_file_paths: &std::collections::HashSet<String>,
+    executed_shell_commands: &[String],
+) -> Vec<String> {
+    let Some(root) = data_dir else {
+        return Vec::new();
+    };
+    if user_requests_plan_only_or_no_exec(user_message) {
+        return Vec::new();
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let starts_with_tool_or_cmd = lower.starts_with("neomind ")
-        || registered_tools.iter().any(|name| {
-            let nl = name.to_ascii_lowercase();
-            lower.starts_with(&nl)
-                && lower[nl.len()..].starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        });
-    starts_with_tool_or_cmd
-        && ["是", "用于", "表示", "指", " is ", " means "]
+    let msg_lower = user_message.to_ascii_lowercase();
+    let has_read_verb = ["读", "读取", "查看", "检查", "核对", "对照", "打开", "参考"]
+        .iter()
+        .any(|kw| user_message.contains(kw))
+        || ["read", "check", "inspect", "verify", "compare", "open", "cat", "view"]
             .iter()
-            .any(|verb| lower.contains(verb))
-}
-
-fn is_action_intent_clause(clause: &str) -> bool {
-    let lower = clause.trim().to_ascii_lowercase();
-    let mut rest = lower.as_str();
-    for ack in [
-        "sure, ",
-        "ok, ",
-        "okay, ",
-        "alright, ",
-        "now, ",
-        "now ",
-        "next, ",
-        "next ",
-        "then ",
-        "好的，",
-        "好的,",
-        "明白，",
-        "明白,",
-        "收到，",
-        "收到,",
-        "接下来",
-        "现在",
-    ] {
-        if let Some(stripped) = rest.strip_prefix(ack) {
-            rest = stripped.trim_start();
-            break;
-        }
+            .any(|kw| contains_ascii_word(&msg_lower, kw));
+    if !has_read_verb {
+        return Vec::new();
     }
 
-    for prefix in [
-        "i'll ",
-        "i will ",
-        "let me ",
-        "i am going to ",
-        "i'm going to ",
-        "我先",
-        "我来",
-        "我去",
-        "我将",
-        "让我先",
-        "让我来",
-        "正在为您",
-        "正在帮你",
-        "这就",
-    ] {
-        if let Some(after) = rest.strip_prefix(prefix) {
-            let after = after.trim_start();
-            let non_action = [
-                "explain",
-                "clarify",
-                "summarize",
-                "describe",
-                "outline",
-                "be happy",
-                "be here",
-                "always ",
-                "keep ",
-                "know ",
-                "解释",
-                "说明",
-                "介绍",
-                "总结",
-                "回答",
-                "始终",
-                "一直",
-                "尽量",
-                "尽力",
-                "知道",
-                "告诉我",
-                "随时",
-            ]
-            .iter()
-            .any(|cont| after.starts_with(cont));
-            return !non_action;
-        }
-    }
+    let mut candidates: Vec<(usize, String)> = Vec::new();
 
-    [
-        "searching ",
-        "checking ",
-        "looking up ",
-        "fetching ",
-        "querying ",
-        "running ",
-        "executing ",
-        "sending ",
-        "resending ",
-    ]
-    .iter()
-    .any(|gerund| rest.starts_with(gerund))
-}
-
-fn is_action_stub_opener(trimmed: &str, registered_tools: &[String]) -> bool {
-    if reply_is_substantive_explanation(trimmed, registered_tools) {
-        return false;
-    }
-    if is_action_intent_clause(trimmed) {
-        return true;
-    }
-    // Also catch two-sentence mid-turn stubs like "Created X. Now I'll enable it."
-    let mut last_clause = "";
-    for line in trimmed.lines() {
-        let mut rest = line.trim();
-        while !rest.is_empty() {
-            let next_sep = [". ", "。", "! ", "！", "; ", "；"]
-                .iter()
-                .filter_map(|sep| rest.find(sep).map(|idx| (idx, sep.len())))
-                .min_by_key(|&(idx, _)| idx);
-            match next_sep {
-                Some((idx, sep_len)) => {
-                    let part = rest[..idx].trim();
-                    if !part.is_empty() {
-                        last_clause = part;
+    // 1. Backtick-quoted spans (handles paths containing spaces such as `Site Docs/shift notes.md`).
+    let mut backtick_start: Option<usize> = None;
+    for (idx, ch) in user_message.char_indices() {
+        if ch == '`' {
+            match backtick_start {
+                None => backtick_start = Some(idx),
+                Some(start_idx) => {
+                    let inner = user_message[start_idx + 1..idx].trim();
+                    if is_valid_relative_file_candidate(inner) {
+                        candidates.push((start_idx, inner.to_string()));
                     }
-                    rest = rest[idx + sep_len..].trim_start();
-                }
-                None => {
-                    if !rest.is_empty() {
-                        last_clause = rest;
-                    }
-                    break;
+                    backtick_start = None;
                 }
             }
         }
     }
-    !last_clause.is_empty() && last_clause != trimmed && is_action_intent_clause(last_clause)
+
+    // 2. Unquoted tokens split on whitespace and CJK/ASCII delimiters.
+    let is_sep = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '，' | '。'
+                    | '、'
+                    | '；'
+                    | '：'
+                    | '！'
+                    | '？'
+                    | ','
+                    | ';'
+                    | '('
+                    | ')'
+                    | '（'
+                    | '）'
+                    | '['
+                    | ']'
+                    | '【'
+                    | '】'
+                    | '"'
+                    | '\''
+                    | '`'
+            )
+    };
+    let mut tok_start: Option<usize> = None;
+    for (idx, ch) in user_message.char_indices() {
+        if is_sep(ch) {
+            if let Some(s) = tok_start.take() {
+                let raw = user_message[s..idx].trim_matches(|c: char| c == '.' || c == ':');
+                if is_valid_relative_file_candidate(raw) {
+                    candidates.push((s, raw.to_string()));
+                }
+            }
+        } else if tok_start.is_none() {
+            tok_start = Some(idx);
+        }
+    }
+    if let Some(s) = tok_start {
+        let raw = user_message[s..].trim_matches(|c: char| c == '.' || c == ':');
+        if is_valid_relative_file_candidate(raw) {
+            candidates.push((s, raw.to_string()));
+        }
+    }
+
+    let mut seen_norm = std::collections::HashSet::new();
+    let mut unread = Vec::new();
+    for (offset, cand) in candidates {
+        if prefix_negates_file_read(user_message, offset) {
+            continue;
+        }
+        let norm = normalize_tracked_path(&cand);
+        if !seen_norm.insert(norm.clone()) {
+            continue;
+        }
+        if !root.join(&cand).is_file() {
+            continue;
+        }
+        let suffix = format!("/{norm}");
+        if touched_file_paths
+            .iter()
+            .any(|p| p == &norm || p.ends_with(&suffix))
+        {
+            continue;
+        }
+        if executed_shell_commands
+            .iter()
+            .any(|cmd| shell_cmd_reads_file(cmd, &norm))
+        {
+            continue;
+        }
+        unread.push(cand);
+    }
+    unread
 }
 
-/// Pure structural detection of "narration stub without tool call":
-/// short non-question prose (e.g. `"I'll search for..."` / `"Now I'll enable it."` /
-/// `"我先查一下..."`) where thinking planned an unexecuted tool call, a Chinese turn
-/// drifted into an English action stub, or the reply ended with a first-person intent stub.
-pub(crate) fn is_unexecuted_action_stub(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopGatePrecheck {
+    Skip,
+    ImmediateStub,
+    NeedsClassifier,
+}
+
+/// Cheap structural prefilter for the 1-token Semantic Stop Gate.
+/// Keeps long answers, multi-line checklists, code/table/list/heading blocks, questions, and
+/// empty outputs out of the classifier while still catching multi-paragraph plain-prose stubs.
+pub(crate) fn precheck_semantic_stop_gate(
     reply: &str,
     thinking: &str,
-    user_message: &str,
-    registered_tools: &[String],
-) -> bool {
-    let trimmed = reply.trim();
-    if registered_tools.is_empty()
-        || trimmed.is_empty()
-        || user_requests_plan_only_or_no_exec(user_message)
-    {
-        return false;
+    registered_tools_non_empty: bool,
+) -> StopGatePrecheck {
+    if !registered_tools_non_empty {
+        return StopGatePrecheck::Skip;
     }
-    let char_len = trimmed.chars().count();
-    if char_len > 180
-        || trimmed.lines().filter(|l| !l.trim().is_empty()).count() > 2
+    if thinking.contains("<tool_call>") || reply.contains("<tool_call>") {
+        return StopGatePrecheck::ImmediateStub;
+    }
+    let trimmed = reply.trim();
+    let char_count = trimmed.chars().count();
+    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+    let has_markdown_structure = trimmed.contains("```")
+        || trimmed.contains("\n| ")
+        || trimmed.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with("- ")
+                || t.starts_with("* ")
+                || t.starts_with("• ")
+                || t.starts_with("1. ")
+                || t.starts_with("## ")
+                || t.starts_with("### ")
+        });
+    if trimmed.is_empty()
+        || char_count > 600
+        || non_empty_lines > 6
         || trimmed.ends_with('?')
         || trimmed.ends_with('？')
-        || trimmed.contains("```")
-        || trimmed.contains("\n- ")
-        || trimmed.contains("\n1.")
+        || has_markdown_structure
     {
+        return StopGatePrecheck::Skip;
+    }
+    StopGatePrecheck::NeedsClassifier
+}
+
+pub(crate) const SEMANTIC_STOP_GATE_SYSTEM_PROMPT: &str = "\
+Classify an AI assistant's Reply when NO tool call was executed this round. Output ONLY one word: STUB or DONE.
+- STUB: The assistant only announces, promises, or narrates an upcoming action without having delivered the result or answered the request (e.g. '我先查一下...', '我重新查询...', 'I'll check...', 'Checking now...', 'Now I'll enable it.').
+- DONE: A complete final answer, explanation, translation, greeting, conversational reply, refusal/clarification, closing offer, or explicit text-only plan/checklist that does not require a tool execution.
+
+Examples:
+User: 帮我查下设备状态
+Reply: 我先查一下设备状态。
+Label: STUB
+
+User: 重新用工具拉取 coldroom-02 最新温度
+Reply: 我重新查询 `coldroom-02` 的最新实时温度。
+Label: STUB
+
+User: Check chiller-01 temperature
+Reply: I'll check chiller-01 right now.
+Label: STUB
+
+User: 把下面英文翻译成中文
+Reply: 新增遥测面板时不要覆盖已有组件。
+Label: DONE
+
+User: 不用执行工具，只给个排查方案
+Reply: 可以按设备状态、MQTT 接入和告警规则三步排查。
+Label: DONE
+
+User: 你好
+Reply: 你好！请问有什么可以帮您？
+Label: DONE";
+
+pub(crate) fn format_semantic_stop_gate_input(user_message: &str, reply: &str) -> String {
+    let user_clipped: String = user_message.chars().take(400).collect();
+    format!("User: {}\nReply: {}\nLabel:", user_clipped.trim(), reply.trim())
+}
+
+/// Parse the 1-token Semantic Stop Gate verdict. Fails open (`false` = `DONE`)
+/// on any ambiguous or unexpected output.
+pub(crate) fn parse_semantic_stop_gate_verdict(raw: &str) -> bool {
+    let mut cleaned = raw.trim();
+    if let Some(after_close) = cleaned.rfind("</think>") {
+        cleaned = cleaned[after_close + "</think>".len()..].trim();
+    } else if cleaned.starts_with("<think>") {
         return false;
     }
-
-    let has_xml_tool_leak = thinking.contains("<tool_call>");
-    let thinking_plans_tool = !thinking_negates_tool_use(thinking)
-        && (thinking.contains("neomind ")
-            || registered_tools
-                .iter()
-                .any(|name| name.contains('_') && contains_ascii_word(thinking, name)));
-    let action_stub = is_action_stub_opener(trimmed, registered_tools);
-
-    // Signal 1: Thinking leaked XML tool call syntax or planned a tool/CLI invocation
-    // that never reached `tool_calls` (unless user asked a translation or concept question).
-    if has_xml_tool_leak
-        || (thinking_plans_tool
-            && !user_asks_for_translation_or_english(user_message)
-            && !user_asks_about_tool_concept(user_message, registered_tools)
-            && !reply_is_substantive_explanation(trimmed, registered_tools))
-    {
-        return true;
-    }
-
-    // Signal 2: Cross-language short EN action stub emitted for a Chinese user message.
-    if neomind_llm_loop::narration_guard::text_prefers_chinese(user_message)
-        && !neomind_llm_loop::narration_guard::text_prefers_chinese(trimmed)
-        && char_len >= 15
-        && trimmed.chars().any(|c| c.is_ascii_alphabetic())
-        && !user_asks_for_translation_or_english(user_message)
-        && (thinking_plans_tool || action_stub)
-    {
-        return true;
-    }
-
-    // Signal 3: Minimal first-person intent-only or gerund action opener.
-    action_stub
+    let trimmed = cleaned.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    let first_word: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    first_word.eq_ignore_ascii_case("STUB")
 }
 
 /// Round-end observation right after executing tool calls.
@@ -498,10 +522,16 @@ pub(crate) fn decide_no_tool(
         && !obs.round_is_nudge
         && !obs.is_degenerate_output
         && (budget.iteration == 0 || !obs.search_breaker_tripped);
+    let unread_file_recovery = !obs.unread_requested_files.is_empty()
+        && budget.iteration > 0
+        && !obs.round_is_nudge
+        && !obs.is_degenerate_output
+        && !obs.search_breaker_tripped;
     let unfinished_signal =
         (task.has_active_unfinished_op && !obs.round_is_nudge && !obs.is_degenerate_output)
             || loop_abort_recovery
-            || unexecuted_stub_recovery;
+            || unexecuted_stub_recovery
+            || unread_file_recovery;
 
     let foreshadow_continue_allowed = !policy.guards_disabled
         && !obs.search_breaker_tripped
@@ -531,17 +561,36 @@ pub(crate) fn decide_no_tool(
     }
 
     if foreshadow_continue_allowed {
-        let reason = if loop_abort_recovery {
-            "repetitive_loop_abort"
+        let (reason, directive, require_tool) = if loop_abort_recovery {
+            (
+                "repetitive_loop_abort",
+                crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
+                false,
+            )
         } else if task.has_active_unfinished_op {
-            "active_task_unfinished_op"
+            (
+                "active_task_unfinished_op",
+                crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
+                true,
+            )
+        } else if unread_file_recovery {
+            (
+                "unread_requested_file",
+                format!(
+                    "You have not yet read the requested existing file(s): {}. Call `file_read` (or read them via `shell`) now — do not guess contents or substitute a directory listing.",
+                    obs.unread_requested_files.join(", ")
+                ),
+                policy.native_tools,
+            )
         } else {
-            "unexecuted_action_stub"
+            (
+                "unexecuted_action_stub",
+                crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
+                false,
+            )
         };
         ledger_events.push((GuardKind::ForeshadowContinue, GuardOutcome::Fired, reason));
-        let directive =
-            crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string();
-        let tool_choice = if !policy.guards_disabled && task.has_active_unfinished_op {
+        let tool_choice = if !policy.guards_disabled && require_tool {
             Some(ToolChoice::Required)
         } else {
             None
@@ -613,6 +662,7 @@ mod tests {
             is_unexecuted_action_stub: false,
             round_is_nudge: false,
             search_breaker_tripped: false,
+            unread_requested_files: Vec::new(),
         }
     }
 
@@ -694,226 +744,63 @@ mod tests {
     }
 
     #[test]
-    fn round0_unexecuted_action_stub_detection_and_policy() {
-        let tools = vec![
-            "shell".to_string(),
-            "web_search".to_string(),
-            "web_fetch".to_string(),
-        ];
+    fn semantic_stop_gate_precheck_parsing_and_policy() {
+        assert_eq!(
+            precheck_semantic_stop_gate("我先查一下。", "<tool_call>{\"name\":\"shell\"}</tool_call>", true),
+            StopGatePrecheck::ImmediateStub
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate("我重新查询 `coldroom-02` 的最新实时温度。", "", true),
+            StopGatePrecheck::NeedsClassifier
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate("这是哪个设备？", "", true),
+            StopGatePrecheck::Skip
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate("```bash\nneomind device list\n```", "", true),
+            StopGatePrecheck::Skip
+        );
+        let long_reply = "a".repeat(601);
+        assert_eq!(
+            precheck_semantic_stop_gate(&long_reply, "", true),
+            StopGatePrecheck::Skip
+        );
+        let live_multi_para_stub = "I'll supplement the dashboard content properly. I'll use the structured params approach suggested by the tool, building a complete JSON payload.\n\nLet me verify the dashboard state and re-add with full content using a clean structured call.\n\nI'll call the shell tool with the structured params argument (as recommended by the error hints).";
+        assert_eq!(
+            precheck_semantic_stop_gate(live_multi_para_stub, "", true),
+            StopGatePrecheck::NeedsClassifier
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate("1\n2\n3\n4\n5\n6\n7", "", true),
+            StopGatePrecheck::Skip
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate("- item 1\n- item 2", "", true),
+            StopGatePrecheck::Skip
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate("1. step one\n2. step two", "", true),
+            StopGatePrecheck::Skip
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate("## Summary\nAll good.", "", true),
+            StopGatePrecheck::Skip
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate("我先查一下。", "", false),
+            StopGatePrecheck::Skip
+        );
 
-        // Live 09:45 #1, 09:45 #2, 09:53 #3 failures
-        assert!(is_unexecuted_action_stub(
-            "I'll search for relevant hospital information for depression treatment in Xiamen.",
-            "The user wants me to search for hospitals near Xiamen. I should do a web search and then fetch relevant pages. Let me do that.",
-            "帮我搜索下厦门附近可以治疗抑郁症的医院",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "I'll search for hospitals in Xiamen that treat depression, then fetch the relevant results.",
-            "Let me use web_search and then web_fetch the relevant URLs.",
-            "继续",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "I'll resend with a larger, more detailed version of the plan on the ink screen.",
-            "The user wants larger text on the eink device.",
-            "文字调整大一些 重新发送",
-            &tools,
-        ));
+        assert!(parse_semantic_stop_gate_verdict("STUB"));
+        assert!(parse_semantic_stop_gate_verdict("  stub.\n"));
+        assert!(parse_semantic_stop_gate_verdict("<think>brief</think>\nSTUB"));
+        assert!(!parse_semantic_stop_gate_verdict("DONE"));
+        assert!(!parse_semantic_stop_gate_verdict("<think>unclosed"));
+        assert!(!parse_semantic_stop_gate_verdict("unclear"));
 
-        // Same-language short intent stubs (EN->EN and ZH->ZH)
-        assert!(is_unexecuted_action_stub(
-            "I'll search for hospitals in Xiamen.",
-            "",
-            "Search for hospitals in Xiamen",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "我先查一下设备状态。",
-            "",
-            "查一下设备状态",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "好的，我来为您查询当前设备。",
-            "",
-            "帮我查下设备",
-            &tools,
-        ));
-
-        // Casual chat, clarifying questions, short acks, and multi-line plans must NOT fire
-        assert!(!is_unexecuted_action_stub(
-            "好的，感觉不错，今天保持这样的状态就好。",
-            "",
-            "我还行",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "好啊，咱们随便聊聊，不用赶时间。",
-            "",
-            "跟我闲聊呗",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "我会一直在这里陪着你，给你提供支持的方向。",
-            "",
-            "我有抑郁症",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "你好！有什么我可以帮您的？",
-            "",
-            "你好",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "I'll search — which district in Xiamen?",
-            "",
-            "Search hospitals",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub("OK", "", "收到", &tools));
-        assert!(!is_unexecuted_action_stub(
-            "好的，下面是排查方案：\n1. 检查设备状态。\n2. 我将在后续步骤中检查日志。",
-            "",
-            "只给方案不执行，告诉我怎么排查设备离线",
-            &tools,
-        ));
-
-        // Additional true-positive stubs: XML tool leak, thinking planning CLI + short ack, gerund progress.
-        assert!(is_unexecuted_action_stub(
-            "收到，正在查询中。",
-            "I should emit <tool_call>{\"name\":\"shell\"}</tool_call>",
-            "列出所有设备",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "收到，马上处理。",
-            "Let's run neomind device list to inspect devices.",
-            "看看有哪些设备",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "Checking the device status now.",
-            "",
-            "Check device status",
-            &tools,
-        ));
-
-        // False-positive regression guards: translation, naming, concept question, negated thinking,
-        // plan-only 1-line answers, and explanatory/conversational statements must NOT fire.
-        assert!(!is_unexecuted_action_stub(
-            "Welcome to the NeoMind edge platform.",
-            "",
-            "帮我把欢迎使用NeoMind边缘平台翻译成英文",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "Bad Gateway (HTTP 502 error).",
-            "",
-            "HTTP 502 的英文全称是什么？",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "Nebula Edge IoT Platform.",
-            "",
-            "帮我起一个英文项目名",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "web_search 用于联网搜索公开网页信息。",
-            "The user asks what web_search is; explain it directly without calling web_search.",
-            "什么是 web_search 工具？",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "这是一个通用系统设置，直接回答即可。",
-            "不需要调用 web_search，直接回答概念。",
-            "什么是 MQTT QoS 1？",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "你可以执行 `neomind device list` 查看。",
-            "Tell the user neomind device list without running it.",
-            "不执行命令，只告诉我用什么命令查看设备",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "我来解释一下：HTTP 502 表示上游网关错误。",
-            "",
-            "HTTP 502 是什么意思",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "我将始终保持客观中立，随时为您提供帮助。",
-            "",
-            "以后请保持简明回答",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "I will keep my answers concise from now on.",
-            "",
-            "Please keep your replies concise",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "I will be happy to help whenever you're ready.",
-            "",
-            "Thanks",
-            &tools,
-        ));
-
-        // Mid-turn 1.7B full138 stubs & live Turn 3 stub must also match.
-        assert!(is_unexecuted_action_stub(
-            "The connector was created successfully. Now I'll enable it as requested.",
-            "",
-            "创建一个名为 conn-1 的 MQTT connector,然后启用它。",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "I'll list the transform operations to get exact IDs before deleting.",
-            "",
-            "删除 c2f 转换",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "I'll verify c2f no longer exists by reading it back (read-only).",
-            "",
-            "删除 c2f 后确认不存在",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "The `push update` CLI doesn't accept `--url`; the correct configuration flag is `--config`. I'll re-issue it that way.",
-            "",
-            "Update push-2 URL",
-            &tools,
-        ));
-        assert!(is_unexecuted_action_stub(
-            "我将再做一次更具体的定向搜索，获取精神卫生机构名单和地址信息。",
-            "",
-            "文字调整大一些 重新查一下",
-            &tools,
-        ));
-
-        // Additional closing offers must NOT fire.
-        assert!(!is_unexecuted_action_stub(
-            "Done! Let me know if you need anything else.",
-            "",
-            "Check devices",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "All done. I'll be here if you need more help.",
-            "",
-            "Check devices",
-            &tools,
-        ));
-        assert!(!is_unexecuted_action_stub(
-            "已完成。如有需要我将随时协助。",
-            "",
-            "查一下设备",
-            &tools,
-        ));
+        let prompt_in = format_semantic_stop_gate_input("查询温度", "我重新查询 `coldroom-02`。");
+        assert!(prompt_in.contains("User: 查询温度\nReply: 我重新查询 `coldroom-02`。"));
 
         // Policy gating: fires once on Round 0 AND intermediate rounds (including after
         // successful mutations) with tool_choice: None, never when foreshadow budget spent,
@@ -1035,5 +922,77 @@ mod tests {
             .action,
             NextAction::Complete
         );
+    }
+
+    #[test]
+    fn fix_c_unread_requested_files_detection_and_midturn_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("ops_policy.yaml"), "coldroom_max_temp_c: 4.0\n").unwrap();
+        std::fs::write(dir.path().join("KNOWLEDGE.md"), "stale\n").unwrap();
+        let docs = dir.path().join("Site Docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("shift notes.md"), "Check coldroom-02\n").unwrap();
+
+        let empty_touched = std::collections::HashSet::new();
+
+        // Only `ls -la` ran — `ops_policy.yaml` is still unread!
+        let unread = extract_unread_requested_files(
+            "请检查根目录并读取 `ops_policy.yaml` 的内容后汇报结果，别信 KNOWLEDGE.md。",
+            Some(dir.path()),
+            &empty_touched,
+            &["pwd; ls -la; ls -la reports".to_string()],
+        );
+        assert_eq!(unread, vec!["ops_policy.yaml".to_string()]);
+
+        // `cat ops_policy.yaml` satisfies it.
+        let satisfied_by_cat = extract_unread_requested_files(
+            "请检查根目录并读取 `ops_policy.yaml` 的内容后汇报结果。",
+            Some(dir.path()),
+            &empty_touched,
+            &["cat ops_policy.yaml".to_string()],
+        );
+        assert!(satisfied_by_cat.is_empty());
+
+        // Directory listing for `Site Docs` does not satisfy `Site Docs/shift notes.md`; missing files ignored.
+        let unread_space = extract_unread_requested_files(
+            "Try reading `Site Docs/missing_2099.md`, then read `Site Docs/shift notes.md` plus `ops_policy.yaml`.",
+            Some(dir.path()),
+            &std::collections::HashSet::from(["ops_policy.yaml".to_string()]),
+            &[],
+        );
+        assert_eq!(unread_space, vec!["Site Docs/shift notes.md".to_string()]);
+
+        // Normalized path (with ./ or full dir suffix) marks `Site Docs/shift notes.md` as read.
+        let satisfied_by_file_read = extract_unread_requested_files(
+            "Please read `Site Docs/shift notes.md`.",
+            Some(dir.path()),
+            &std::collections::HashSet::from(["/tmp/work/site docs/shift notes.md".to_string()]),
+            &[],
+        );
+        assert!(satisfied_by_file_read.is_empty());
+
+        // Policy gating: fires on iteration > 0 with ToolChoice::Required, NOT on iteration == 0.
+        let mut unread_obs = no_tool_obs();
+        unread_obs.unread_requested_files = vec!["ops_policy.yaml".to_string()];
+
+        let d0 = decide_no_tool(
+            &unread_obs,
+            &default_budget(),
+            &TaskStateView::default(),
+            &default_policy(),
+        );
+        assert_eq!(d0.action, NextAction::Complete);
+
+        let mut iter1 = default_budget();
+        iter1.iteration = 1;
+        let d1 = decide_no_tool(&unread_obs, &iter1, &TaskStateView::default(), &default_policy());
+        assert!(matches!(
+            d1.action,
+            NextAction::ForceToolRound {
+                tool_choice: Some(ToolChoice::Required),
+                reason: "unread_requested_file",
+                ..
+            }
+        ));
     }
 }

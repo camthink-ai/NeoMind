@@ -59,6 +59,10 @@ impl FileReadTool {
             validator: PathValidator::new(data_dir),
         }
     }
+
+    pub fn data_dir(&self) -> &std::path::Path {
+        self.validator.data_dir()
+    }
 }
 
 /// The freshness snapshot shared by the file tool family: what the file
@@ -180,6 +184,10 @@ impl Tool for FileReadTool {
 
     fn category(&self) -> ToolCategory {
         ToolCategory::System
+    }
+
+    fn try_as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
 
     async fn execute(&self, args: Value) -> Result<ToolOutput> {

@@ -27,16 +27,10 @@ Reply in the same language as the user. Address the user directly; never quote i
 
 /// Pick the nudge prompt in pure English (with `native_tools == true` omitting
 /// raw JSON-array syntax).
-pub fn narration_nudge_prompt_for_mode(_language_hint: &str, native_tools: bool) -> &'static str {
+pub fn narration_nudge_prompt_for_mode(native_tools: bool) -> &'static str {
     if native_tools {
         NARRATION_NUDGE_PROMPT_EN_NATIVE_TOOLS
     } else {
         NARRATION_NUDGE_PROMPT_EN_TEXT_TOOLS
     }
-}
-
-/// Legacy compatibility wrapper (text-tools mode). Prefer
-/// [`narration_nudge_prompt_for_mode`].
-pub fn narration_nudge_prompt(language_hint: &str) -> &'static str {
-    narration_nudge_prompt_for_mode(language_hint, false)
 }
