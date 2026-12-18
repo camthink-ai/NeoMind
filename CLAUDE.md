@@ -94,6 +94,16 @@ Read these first — each one has caused real bugs:
 13. **Chat history estimate must price what `to_core()` sends.** A tool call's stored `result` reaches the model only as its 120-character preview (`tool_result_preview`); the full body lives in the paired `role=tool` message. Pricing the stored copy in full turned a ~20K-token history into 180K phantom tokens (T4 2026-11-23: one 273.9KB `device history` output), the hard budget evicted everything, tools were stripped for four turns, and no summary ran — auto-summarization after a trim still needs the trimmed request to bill ≥35% of the window, which a request trimmed to 3 messages never does (only a failed hard-budget auto-recover forces it).
 14. **A tool result is stored twice; slim both.** The streaming path writes a `role=tool` message AND `tool_calls[].result` on the assistant message. Both must carry the copy that went through `slim_large_strings_in_json` + `sanitize_tool_result_for_prompt` — the raw body in the call record landed whole in `sessions.redb` and in the browser's history (T4 2026-11-23). Likewise never `load_history` to count sessions or cut a preview: `message_count` / `load_history_prefix` exist for that, and `GET /api/suggestions` must stay on the light listing — it fires while the user types.
 
+## Agent Harness Principles (No Over-Engineering / Subtraction-First)
+
+Apply these invariants to all changes in `neomind-agent`, `neomind-llm-loop`, `neomind-devices`, and `eval/`:
+
+1. **Single source of truth per concern**: keep one authoritative implementation each for shell tokenization, read-only vs. mutating classification, loop/repeat protection, history trimming, and tool-result formatting. Replace or consolidate existing logic instead of layering a second parallel path beside it.
+2. **Subtraction before addition**: when a guard false-triggers or a fallback misbehaves, narrow or delete the over-eager source guard first — never patch around it by adding a downstream fallback, extra flag, or device/template-specific special case.
+3. **Never brutally chop structured payloads**: never use raw `chars().take(N)`, `floor_char_boundary`, or `rfind(' ')` to slice JSON envelopes or shell results. Compact oversized string values while keeping status/error keys (`exit_code`, `stderr`, `suggestion`, `$cached:` refs) and schema shape intact.
+4. **Respect small-model prompt budgets (1.7B–4B, 8K–16K windows)**: do not stack redundant or conflicting meta-instructions across system prompts, dynamic reminders, and tool outputs; never emit raw JSON-array tool instructions when `native_tools == true`; validate prompt/guard additions via paired A/B eval (`docs/development/agent-eval-method.md`) and drop neutral/net-negative rules.
+5. **Keep uncommitted retry drafts & internal metadata out of history/UI**: never persist UI-wiped transient assistant replies into `state.memory`, and never render `_`-prefixed internal tool keys (`_duplicate`, `_note`, etc.) in user-facing output.
+
 ## Canonical Source-of-Truth (read before modifying)
 
 When changing X, the canonical location to read first:

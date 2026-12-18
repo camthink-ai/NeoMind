@@ -8,7 +8,7 @@ Freeze the baseline and candidate scope, model/runtime/settings, cases, grading 
 
 Review task state, command errors, calls, latency and factual grounding separately. Correct commands do not prove the final diagnosis is correct. Do not credit an unexercised new branch for a gain, or describe a small targeted screen as full-regression improvement. Keep failed and interrupted trials with their reasons.
 
-Withdraw unhelpful prompt expansions rather than accumulating them. Retain deterministic evidence-preservation fixes when backed by meaningful tests. Run checks for the final retained source; a green earlier experiment does not validate later code.
+Withdraw unhelpful prompt expansions rather than accumulating them (measure total prompt-token overhead, KV-prefix hit rate, and net pass delta via paired A/B arms before retaining any prompt or guard rule; delete or narrow false-positive guards instead of adding downstream workarounds). Retain deterministic evidence-preservation fixes when backed by meaningful tests. Run checks for the final retained source; a green earlier experiment does not validate later code.
 
 Stop this experiment's dedicated inference/queue at completion and retain raw records. Do not commit, push, deploy or publish without an explicit user instruction.
 
