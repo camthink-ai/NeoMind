@@ -281,6 +281,7 @@ pub fn has_residual_nested_command_json(cmd: &str) -> bool {
         .and_then(|v| v.as_object().cloned())
         .and_then(|o| {
             o.get("command")
+                .or_else(|| o.get("cmd"))
                 .and_then(|c| c.as_str())
                 .map(str::to_string)
         })
@@ -297,6 +298,20 @@ pub fn has_residual_nested_command_json(cmd: &str) -> bool {
 /// `ShellTool::execute`) deterministically rejects it via `has_residual_nested_command_json`.
 pub fn unwrap_nested_shell_json_args(args: &mut Value) {
     const MAX_UNWRAP_DEPTH: usize = 8;
+    // Promote common `cmd` alias to canonical `command` when `command` is absent/blank.
+    if let Some(obj) = args.as_object_mut()
+        && obj
+            .get("command")
+            .and_then(|v| v.as_str())
+            .is_none_or(|s| s.trim().is_empty())
+        && obj
+            .get("cmd")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+        && let Some(cmd_val) = obj.remove("cmd")
+    {
+        obj.insert("command".to_string(), cmd_val);
+    }
     let Some(first_cmd) = args.get("command").and_then(|v| v.as_str()) else {
         return;
     };
@@ -318,6 +333,7 @@ pub fn unwrap_nested_shell_json_args(args: &mut Value) {
         };
         let Some(inner_cmd) = nested
             .remove("command")
+            .or_else(|| nested.remove("cmd"))
             .and_then(|v| match v {
                 Value::String(s) => Some(s),
                 _ => None,
@@ -355,88 +371,5 @@ pub fn unwrap_nested_shell_json_args(args: &mut Value) {
             .is_some_and(has_residual_nested_command_json)
     {
         *args = snapshot;
-    }
-}
-
-pub(super) const LEAKED_XML_TOOL_TAGS: &[&str] =
-    &["</arg_key>", "<arg_value>", "</arg_value>", "</tool_call>"];
-
-pub(super) fn contains_leaked_xml_tool_fragment(s: &str) -> bool {
-    LEAKED_XML_TOOL_TAGS.iter().any(|tag| s.contains(tag))
-}
-
-pub(super) fn strip_dangling_primary_json_flag(prefix: &str) -> &str {
-    let trimmed = prefix.trim_end();
-    if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace) {
-        let bare = tail.strip_suffix('=').unwrap_or(tail);
-        if is_primary_json_cli_flag(bare) {
-            return head.trim_end();
-        }
-    }
-    trimmed
-}
-
-/// Sanitize leaked XML tool-call tag fragments from `shell` tool `command` strings
-/// (e.g. `neomind dashboard add-components d1 --params</arg_key><arg_value>{"params":[...]}`).
-///
-/// Only activates when `command` contains leaked `<arg_key>` / `<arg_value>` / `<tool_call>`
-/// closing/opening tags so ordinary shell redirections (`<`, `>`) are never touched.
-pub fn sanitize_leaked_xml_tool_fragments(args: &mut Value) {
-    let Some(raw_cmd) = args.get("command").and_then(|v| v.as_str()) else {
-        return;
-    };
-    let Some(first_tag_idx) = LEAKED_XML_TOOL_TAGS
-        .iter()
-        .filter_map(|tag| raw_cmd.find(tag))
-        .min()
-    else {
-        return;
-    };
-
-    let raw_prefix = raw_cmd[..first_tag_idx].trim();
-    let suffix = &raw_cmd[first_tag_idx..];
-
-    let after_open = suffix
-        .find("<arg_value>")
-        .map(|i| &suffix[i + "<arg_value>".len()..])
-        .unwrap_or(suffix);
-    let candidate = after_open
-        .find("</arg_value>")
-        .or_else(|| after_open.find("</tool_call>"))
-        .map(|end| &after_open[..end])
-        .unwrap_or(after_open)
-        .trim();
-
-    let parsed_json = if candidate.starts_with('{') || candidate.starts_with('[') {
-        serde_json::from_str::<Value>(candidate)
-            .ok()
-            .filter(|v| v.is_object() || v.is_array())
-    } else {
-        None
-    };
-
-    let raw_prefix_owned = raw_prefix.to_string();
-    let clean_without_dangling = strip_dangling_primary_json_flag(raw_prefix).to_string();
-
-    let Some(obj) = args.as_object_mut() else {
-        return;
-    };
-    let params_absent = obj.get("params").is_none_or(Value::is_null);
-    if let Some(parsed) = parsed_json {
-        if !clean_without_dangling.is_empty() {
-            obj.insert("command".to_string(), Value::String(clean_without_dangling));
-        }
-        if params_absent {
-            obj.insert("params".to_string(), parsed);
-        }
-    } else if !raw_prefix_owned.is_empty() {
-        let next_cmd = if params_absent {
-            raw_prefix_owned
-        } else {
-            clean_without_dangling
-        };
-        if !next_cmd.is_empty() {
-            obj.insert("command".to_string(), Value::String(next_cmd));
-        }
     }
 }

@@ -1,8 +1,5 @@
-//! Tool name mapping and interaction tools.
+//! Tool name mapping.
 
-pub mod interaction;
 pub mod mapper;
-
-pub use interaction::{AskUserTool, ClarifyIntentTool, ConfirmActionTool};
 
 pub use mapper::resolve_tool_name;

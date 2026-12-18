@@ -49,30 +49,37 @@ fn bench_token_estimation(c: &mut Criterion) {
     });
 }
 
-/// Benchmark context compaction (synchronous)
-fn bench_context_compaction(c: &mut Criterion) {
-    c.bench_function("compact_10_messages", |b| {
-        b.iter_batched(
-            || create_test_messages(10),
-            |messages| black_box(neomind_agent::agent::compact_tool_results(&messages, 2)),
-            criterion::BatchSize::SmallInput,
-        );
+/// Benchmark large payload digest generation (synchronous)
+fn bench_payload_digest(c: &mut Criterion) {
+    let large_payload = serde_json::json!({
+        "devices": (0..100).map(|i| serde_json::json!({
+            "id": format!("dev-{i:03}"),
+            "name": format!("Sensor Node {i}"),
+            "status": if i % 2 == 0 { "online" } else { "offline" },
+        })).collect::<Vec<_>>()
+    })
+    .to_string();
+
+    c.bench_function("digest_large_payload_200_chars", |b| {
+        b.iter(|| {
+            black_box(
+                neomind_agent::agent::types::LargeDataCache::build_large_payload_digest(
+                    &large_payload,
+                    200,
+                ),
+            )
+        });
     });
 
-    c.bench_function("compact_50_messages", |b| {
-        b.iter_batched(
-            || create_test_messages(50),
-            |messages| black_box(neomind_agent::agent::compact_tool_results(&messages, 2)),
-            criterion::BatchSize::LargeInput,
-        );
-    });
-
-    c.bench_function("compact_100_messages", |b| {
-        b.iter_batched(
-            || create_test_messages(100),
-            |messages| black_box(neomind_agent::agent::compact_tool_results(&messages, 2)),
-            criterion::BatchSize::LargeInput,
-        );
+    c.bench_function("digest_large_payload_520_chars", |b| {
+        b.iter(|| {
+            black_box(
+                neomind_agent::agent::types::LargeDataCache::build_large_payload_digest(
+                    &large_payload,
+                    520,
+                ),
+            )
+        });
     });
 }
 
@@ -124,7 +131,7 @@ fn bench_message_creation(c: &mut Criterion) {
 criterion_group!(
     agent_benches,
     bench_token_estimation,
-    bench_context_compaction,
+    bench_payload_digest,
     bench_memory_operations,
     bench_semaphore_acquire,
     bench_message_creation

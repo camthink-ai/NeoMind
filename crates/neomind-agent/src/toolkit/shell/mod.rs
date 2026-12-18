@@ -350,12 +350,14 @@ mod classify;
 mod dispatch;
 pub(crate) mod exec;
 mod extension_bind;
+pub mod parse;
 mod subprocess;
 pub mod tasks;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use extension_bind::shell_cmd_is_extension_invoke;
 pub(crate) use subprocess::strip_truncation_pipeline_base;
 pub use tasks::{
     AdoptOutcome, BackgroundTaskEvent, BackgroundTaskSnapshot, CommandTaskLookup,
@@ -384,21 +386,19 @@ pub(super) fn current_live_output_sink() -> Option<LiveOutputCallback> {
 }
 
 pub(crate) use argv_normalize::tokenize_neomind_command;
-pub use argv_normalize::{
-    has_residual_nested_command_json, sanitize_leaked_xml_tool_fragments,
-    unwrap_nested_shell_json_args,
-};
+pub use argv_normalize::{has_residual_nested_command_json, unwrap_nested_shell_json_args};
 #[cfg(test)]
-pub(crate) use classify::{classify_shell_capability, is_proven_readonly_host_shell};
+pub(crate) use classify::is_proven_readonly_host_shell;
 pub(crate) use classify::{
-    classify_shell_capability_with_args, is_local_script_invocation_args,
-    is_proven_readonly_host_shell_args, not_in_process_uses_parsed_argv,
+    classify_shell_capability, classify_shell_capability_with_args,
+    is_local_script_invocation_args, is_proven_readonly_host_shell_args,
+    not_in_process_uses_parsed_argv,
 };
 pub(crate) use extension_bind::extension_invoke_params_retry_tip;
+pub(crate) use extension_bind::strip_host_meta_from_argv;
 pub use extension_bind::{
     normalize_extension_invoke_dot_params, validate_extension_params_sources,
 };
-pub(crate) use extension_bind::{normalize_leaked_shell_params_flags, strip_host_meta_from_argv};
 
 use extension_bind::*;
 pub(crate) use subprocess::spill_truncated_output;
@@ -458,7 +458,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
         let props = serde_json::json!({
             "command": {
                 "type": "string",
-                "description": "Command. neomind runs in-process (no pipes/redirects; use built-in filter flags); native host commands support pipes. JSON via params; never _new_operation."
+                "description": "Command. neomind runs in-process (no pipes/redirects; use built-in filter flags); native host commands support pipes. JSON via params; never embed meta-flags inside command."
             },
             "params": {
                 "anyOf": [
@@ -507,7 +507,6 @@ Quick reference (`neomind <domain> --help` or `skill`):
     fn execution_timeout(&self, args: &Value) -> Result<Duration> {
         let mut normalized = args.clone();
         unwrap_nested_shell_json_args(&mut normalized);
-        sanitize_leaked_xml_tool_fragments(&mut normalized);
         if normalized
             .get("task_id")
             .and_then(|v| v.as_str())
@@ -521,7 +520,6 @@ Quick reference (`neomind <domain> --help` or `skill`):
 
     async fn execute(&self, mut args: Value) -> Result<ToolOutput> {
         unwrap_nested_shell_json_args(&mut args);
-        sanitize_leaked_xml_tool_fragments(&mut args);
         normalize_extension_invoke_dot_params(&mut args);
 
         if let Some(task_id) = args
@@ -621,7 +619,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
                         "background": true,
                         "already_running": true,
                         "task_id": res.snapshot.id,
-                        "command": res.snapshot.command,
+                        "command": compact_command_echo(&res.snapshot.command, MAX_RESULT_COMMAND_ECHO_CHARS),
                         "elapsed_ms": res.snapshot.elapsed_ms,
                         "stdout": stdout,
                         "stderr": stderr,
@@ -658,7 +656,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
                     );
                     let mut result = serde_json::json!({
                         "task_id": res.snapshot.id,
-                        "command": res.snapshot.command,
+                        "command": compact_command_echo(&res.snapshot.command, MAX_RESULT_COMMAND_ECHO_CHARS),
                         "status": res.snapshot.status,
                         "exit_code": res.snapshot.exit_code,
                         "elapsed_ms": res.snapshot.elapsed_ms,
@@ -744,7 +742,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
                 "completed": false,
                 "background": true,
                 "task_id": bg_id,
-                "command": command,
+                "command": compact_command_echo(command, MAX_RESULT_COMMAND_ECHO_CHARS),
                 "elapsed_ms": output.elapsed_ms.unwrap_or(0),
                 "stdout": stdout,
                 "stderr": stderr,
@@ -774,7 +772,7 @@ Quick reference (`neomind <domain> --help` or `skill`):
             "exit_code": output.exit_code,
             "stdout": stdout,
             "stderr": stderr,
-            "command": command,
+            "command": compact_command_echo(command, MAX_RESULT_COMMAND_ECHO_CHARS),
             "timed_out": output.timed_out
         });
         if let Some(path) = output.full_output_path {
@@ -947,4 +945,150 @@ fn fabricated_tool_output(command: &str) -> Option<String> {
         .collect::<Vec<_>>()
         .join(" ");
     (real.len() > 3).then_some(real)
+}
+
+const MAX_RESULT_COMMAND_ECHO_CHARS: usize = 512;
+
+fn compact_long_str_body(s: &str, min_chars: usize, head: usize, tail: usize) -> String {
+    let total = s.chars().count();
+    if total <= min_chars || total <= head + tail + 16 {
+        return s.to_string();
+    }
+    let mut prefix: String = s.chars().take(head).collect();
+    while prefix.ends_with('\\') {
+        prefix.pop();
+    }
+    let suffix: String = s.chars().skip(total - tail).collect();
+    format!("{prefix}…[{total} chars]…{suffix}")
+}
+
+fn compact_escaped_json_strings(span: &str, min_chars: usize, head: usize, tail: usize) -> String {
+    let bytes = span.as_bytes();
+    let mut out = String::with_capacity(span.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"\\\"") {
+            out.push_str("\\\"");
+            i += 2;
+            let body_start = i;
+            let mut body_end = None;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    let mut k = 0usize;
+                    while i + k < bytes.len() && bytes[i + k] == b'\\' {
+                        k += 1;
+                    }
+                    if i + k < bytes.len() && bytes[i + k] == b'"' {
+                        if k == 1 {
+                            body_end = Some(i);
+                            i += 2;
+                            break;
+                        }
+                        i += k + 1;
+                        continue;
+                    }
+                    i += k;
+                    continue;
+                }
+                let ch_len = span[i..].chars().next().map_or(1, char::len_utf8);
+                i += ch_len;
+            }
+            if let Some(end) = body_end {
+                out.push_str(&compact_long_str_body(
+                    &span[body_start..end],
+                    min_chars,
+                    head,
+                    tail,
+                ));
+                out.push_str("\\\"");
+            } else {
+                out.push_str(&compact_long_str_body(
+                    &span[body_start..],
+                    min_chars,
+                    head,
+                    tail,
+                ));
+            }
+        } else {
+            let ch = span[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn compact_long_quoted_values(command: &str, min_chars: usize, head: usize, tail: usize) -> String {
+    let bytes = command.as_bytes();
+    let mut out = String::with_capacity(command.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            out.push('"');
+            i += 1;
+            let span_start = i;
+            let mut span_end = None;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    let mut k = 0usize;
+                    while i + k < bytes.len() && bytes[i + k] == b'\\' {
+                        k += 1;
+                    }
+                    if i + k < bytes.len() && bytes[i + k] == b'"' {
+                        if k.is_multiple_of(2) {
+                            span_end = Some(i + k);
+                            i += k + 1;
+                            break;
+                        }
+                        i += k + 1;
+                        continue;
+                    }
+                    i += k;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    span_end = Some(i);
+                    i += 1;
+                    break;
+                }
+                let ch_len = command[i..].chars().next().map_or(1, char::len_utf8);
+                i += ch_len;
+            }
+            let (span, closed) = match span_end {
+                Some(end) => (&command[span_start..end], true),
+                None => (&command[span_start..], false),
+            };
+            let trimmed = span.trim_start();
+            if (trimmed.starts_with('{') || trimmed.starts_with('[')) && span.contains("\\\"") {
+                out.push_str(&compact_escaped_json_strings(span, min_chars, head, tail));
+            } else {
+                out.push_str(&compact_long_str_body(span, min_chars, head, tail));
+            }
+            if closed {
+                out.push('"');
+            }
+        } else {
+            let ch = command[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn compact_command_echo(command: &str, max_chars: usize) -> String {
+    if command.chars().count() <= max_chars {
+        return command.to_string();
+    }
+    let structured = compact_long_quoted_values(command, 120, 72, 20);
+    let total_chars = structured.chars().count();
+    if total_chars <= max_chars {
+        return structured;
+    }
+    let head = max_chars * 3 / 5;
+    let tail = max_chars / 4;
+    let omitted = total_chars.saturating_sub(head + tail);
+    let prefix: String = structured.chars().take(head).collect();
+    let suffix: String = structured.chars().skip(total_chars - tail).collect();
+    format!("{prefix}… [omitted {omitted} chars, {total_chars} total] …{suffix}")
 }

@@ -43,17 +43,29 @@ pub fn parse_image_data(s: &str) -> Option<ParsedImage<'_>> {
 /// Returns `None` if `s` is not a data URL, has no comma separator, or
 /// the MIME subtype is unrecognized.
 pub fn parse_data_image_url(s: &str) -> Option<ParsedImage<'_>> {
-    let after_data = s.strip_prefix("data:")?;
+    let trimmed = s.trim();
+    if !trimmed
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+    {
+        return None;
+    }
+    let after_data = &trimmed[5..];
     let (header, data) = after_data.split_once(',')?;
+    let data = data.trim();
     if data.is_empty() {
         return None;
     }
     // Header is like "image/jpeg;base64" or "image/png;base64"
     let (mime_part, _params) = header.split_once(';').unwrap_or((header, ""));
-    if !mime_part.starts_with("image/") {
+    let mime_part = mime_part.trim();
+    if !mime_part
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("image/"))
+    {
         return None;
     }
-    let subtype = &mime_part["image/".len()..];
+    let subtype = &mime_part[6..];
     let mime_type = normalize_mime_subtype(subtype)?;
     Some(ParsedImage {
         mime_type,

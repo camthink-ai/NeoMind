@@ -4,17 +4,16 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::loop_guards::ChatLoopProgress;
+use super::loop_guards::LoopGuard;
 use super::*;
 
-pub(super) const RECENT_CHUNK_WINDOW: usize = 10;
 pub(super) const THINKING_TIMEOUT_SECS: u64 = 300;
 pub(super) const THINKING_STALL_ABORT_SECS: u64 = 180;
 pub(super) const THINKING_STALL_ABORT_CHARS: usize = 28_000;
 pub(super) const MAX_TOOL_ITERATIONS: usize = 30;
 pub(super) const CHAT_IDENTICAL_ROUNDS_LIMIT: usize = 3;
 pub(super) const REUSABLE_TOOLS: &[&str] = &["image_edit", "vision"];
-pub(super) const FORESHADOW_CONTINUE_MAX: usize = 3;
+pub(super) const FORESHADOW_CONTINUE_MAX: usize = 1;
 pub(super) const FORCED_CONTINUE_MAX: usize = 4;
 
 pub(super) struct ReactTurnState {
@@ -27,7 +26,6 @@ pub(super) struct ReactTurnState {
     pub(super) turn_context: super::super::context::TurnContext,
     pub(super) effective_max: usize,
     pub(super) call_site_turn: u64,
-    pub(super) intent_tier: crate::tool_graph::IntentTier,
     pub(super) stream_owner: crate::agent::task_continuity::StreamOwnerId,
     pub(super) turn_delete_targets: std::collections::HashMap<String, Vec<String>>,
     pub(super) turn_confirmed_bulk_domains: std::collections::HashSet<String>,
@@ -50,33 +48,19 @@ pub(super) struct ReactTurnState {
     pub(super) last_event_time: Instant,
     pub(super) last_progress_time: Instant,
     pub(super) timeout_warned: bool,
-    pub(super) recent_chunks: Vec<String>,
     pub(super) thinking_start_time: Option<Instant>,
     pub(super) thinking_timeout_warned: bool,
     pub(super) recently_executed_tools: VecDeque<String>,
     pub(super) recently_executed_commands: VecDeque<String>,
     pub(super) successful_mutations: Vec<String>,
-    pub(super) tool_graph_bb: crate::tool_graph::EntityBlackboard,
-    pub(super) tg_prior_tools: bool,
     pub(super) tool_iteration_count: usize,
     pub(super) turn_wall_clock_budget: Duration,
     pub(super) turn_started_at: Instant,
     pub(super) all_round_tool_results: Vec<(String, String)>,
     pub(super) has_unrecovered_tool_failure: bool,
     pub(super) last_round_had_failed_tool_call: bool,
-    pub(super) recent_failed_tool_calls: usize,
     pub(super) seen_tool_sigs: std::collections::HashSet<String>,
-    pub(super) loop_progress: ChatLoopProgress,
-    pub(super) thrash_guard: super::loop_guards::ThrashGuard,
-    pub(super) skill_exploration: super::super::guard::SkillExplorationBudget,
-    pub(super) guide_recovery_pending: bool,
-    pub(super) guide_recovery_used: bool,
-    pub(super) seen_non_skill_outcomes: std::collections::HashSet<String>,
-    pub(super) successful_image_edits_this_turn: usize,
-    pub(super) consecutive_unverified_image_edits: usize,
-    pub(super) this_turn_edited_urls: std::collections::HashSet<String>,
-    pub(super) last_turn_edited_url: Option<String>,
-    pub(super) vision_image_set_counts: std::collections::HashMap<String, (usize, String)>,
+    pub(super) loop_guard: LoopGuard,
     pub(super) last_round_success_sigs: std::collections::HashSet<String>,
     pub(super) executed_tool_signatures:
         std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
@@ -92,14 +76,8 @@ pub(super) struct ReactTurnState {
     pub(super) truncation_retries: usize,
     pub(super) truncation_retry_pending: Option<String>,
     pub(super) forced_tool_choice_pending: Option<neomind_core::llm::backend::ToolChoice>,
-    pub(super) status_poll_progress_rounds: usize,
     pub(super) narration_nudge_pending: Option<String>,
     pub(super) foreshadow_continues: usize,
-    pub(super) post_failure_foreshadow_continues: usize,
-    pub(super) consecutive_foreshadow_stalls: usize,
-    pub(super) transient_guard_assistant: Option<String>,
-    pub(super) no_execution_requested: bool,
-    pub(super) greeting_input: bool,
     pub(super) guards_disabled: bool,
     pub(super) round_is_nudge: bool,
     pub(super) round_forces_tool_array_guard: bool,
@@ -109,15 +87,6 @@ pub(super) struct ReactTurnState {
     pub(super) first_chunk_at: Option<Instant>,
     pub(super) long_thinking_warned: bool,
     pub(super) round_new_calls: usize,
-    pub(super) guide_recovery_this_round: bool,
-    pub(super) consecutive_same_file_write: Option<(String, usize)>,
-    pub(super) file_rewrite_blocks: usize,
-    pub(super) total_file_writes_by_path: std::collections::HashMap<String, usize>,
-    pub(super) total_file_rewrite_blocks: usize,
-    pub(super) unexecuted_shell_file_writes: usize,
-    pub(super) unverified_edited_file: Option<String>,
-    pub(super) unverified_edit_nudges: usize,
-    pub(super) had_shell_failure_before_edit: bool,
     pub(super) round_number_offset: usize,
 }
 
@@ -150,7 +119,6 @@ pub(super) async fn init_turn_state(
     first_call_without_feedback: bool,
     call_site_turn: u64,
     mode: InitialStreamMode,
-    intent_tier: crate::tool_graph::IntentTier,
     stream_owner: crate::agent::task_continuity::StreamOwnerId,
 ) -> (ReactTurnState, Vec<AgentEvent>) {
     let mut initial_events: Vec<AgentEvent> = Vec::new();
@@ -216,39 +184,20 @@ pub(super) async fn init_turn_state(
     let mut last_event_time = Instant::now();
     let last_progress_time = Instant::now();
     let timeout_warned = false;
-    let recent_chunks: Vec<String> = Vec::new();
     let thinking_start_time: Option<Instant> = None;
     let thinking_timeout_warned = false;
     let recently_executed_tools: VecDeque<String> = VecDeque::new();
     let recently_executed_commands: VecDeque<String> = VecDeque::new();
     let successful_mutations: Vec<String> = Vec::new();
-    let (tool_graph_bb, tg_prior_tools) = {
-        let st = internal_state.read().await;
-        let mut bb =
-            crate::tool_graph::EntityBlackboard::begin_turn_from(&st.tool_graph_blackboard);
-        bb.platform_intent_seen |= crate::tool_graph::has_platform_domain_cue(&user_message);
-        bb.platform_intent_persisted |=
-            crate::tool_graph::has_explicit_session_platform_cue(&user_message);
-        let call_site_turn_u32 = u32::try_from(call_site_turn).unwrap_or(u32::MAX);
-        bb.current_turn = call_site_turn_u32;
-        bb.enforce_host_confirm_turn_scope = true;
-        if bb
+    {
+        let mut st = internal_state.write().await;
+        if st
             .pending_host_mutation_turn
-            .is_some_and(|pending| call_site_turn_u32 > pending.saturating_add(1))
+            .is_some_and(|pending| call_site_turn > pending.saturating_add(1))
         {
-            bb.pending_host_mutation_turn = None;
+            st.pending_host_mutation_turn = None;
         }
-        let prior_tools = st.memory.iter().any(|m| m.role == "tool");
-        let prior_assistant = st.memory.iter().any(|m| m.role == "assistant");
-        bb.ambiguous_write_turn = crate::tool_graph::is_enabled()
-            && crate::tool_graph::assess_intent_clarity_with_history(
-                &user_message,
-                intent_tier,
-                prior_tools,
-                prior_assistant,
-            ) == crate::tool_graph::IntentClarity::NeedsClarification;
-        (bb, prior_tools)
-    };
+    }
     let tool_iteration_count = 0usize;
     let turn_wall_clock_budget = std::time::Duration::from_secs(
         neomind_storage::AgentDefaults::get().chat_turn_timeout_secs,
@@ -290,19 +239,8 @@ pub(super) async fn init_turn_state(
     let round_number_offset =
         usize::from(safeguards.synthetic_continuation && has_injected_bg_results);
     let last_round_had_failed_tool_call = false;
-    let recent_failed_tool_calls: usize = 0;
     let seen_tool_sigs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let loop_progress = ChatLoopProgress::default();
-    let skill_exploration = super::super::guard::SkillExplorationBudget::default();
-    let guide_recovery_pending = false;
-    let guide_recovery_used = false;
-    let seen_non_skill_outcomes = std::collections::HashSet::new();
-    let successful_image_edits_this_turn: usize = 0;
-    let consecutive_unverified_image_edits: usize = 0;
-    let this_turn_edited_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let last_turn_edited_url: Option<String> = None;
-    let vision_image_set_counts: std::collections::HashMap<String, (usize, String)> =
-        std::collections::HashMap::new();
+    let loop_guard = LoopGuard::default();
     let last_round_success_sigs: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let executed_tool_signatures: std::sync::Arc<
@@ -339,16 +277,8 @@ pub(super) async fn init_turn_state(
     let truncation_retries: usize = 0;
     let truncation_retry_pending: Option<String> = None;
     let forced_tool_choice_pending: Option<neomind_core::llm::backend::ToolChoice> = None;
-    let status_poll_progress_rounds: usize = 0;
     let narration_nudge_pending: Option<String> = None;
     let foreshadow_continues = 0usize;
-    let post_failure_foreshadow_continues = 0usize;
-    let consecutive_foreshadow_stalls = 0usize;
-    let transient_guard_assistant: Option<String> = None;
-    let no_execution_requested = crate::agent::user_requested_no_execution(&user_message)
-        || (crate::tool_graph::is_enabled()
-            && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory);
-    let greeting_input = crate::agent::is_simple_greeting(&user_message);
     let guards_disabled =
         super::super::guard::guards_disabled(std::env::var("NEOMIND_GUARD_MODE").ok().as_deref());
     let round_is_nudge = false;
@@ -356,14 +286,6 @@ pub(super) async fn init_turn_state(
     let mut turn_system_notes: Vec<String> = Vec::new();
     let mut hard_budget_degrade_note_sent = false;
     let mut guard_ledger = super::super::guard::GuardLedger::new();
-    if no_execution_requested {
-        guard_ledger.record(
-            super::super::guard::GuardKind::PlanOnlySuppression,
-            super::super::guard::GuardOutcome::Suppressed,
-            0,
-            "user asked for a plan",
-        );
-    }
     if guards_disabled {
         guard_ledger.record(
             super::super::guard::GuardKind::GuardsDisabled,
@@ -373,18 +295,7 @@ pub(super) async fn init_turn_state(
         );
     }
     match mode {
-        InitialStreamMode::Text {
-            intent_event,
-            plan_steps,
-        } => {
-            if let Some(ev) = intent_event {
-                initial_events.push(ev);
-                last_event_time = Instant::now();
-            }
-            for (step, stage) in &plan_steps {
-                initial_events.push(AgentEvent::plan(*step, *stage));
-            }
-        }
+        InitialStreamMode::Text => {}
         InitialStreamMode::Multimodal { has_images } => {
             if has_images {
                 initial_events.push(AgentEvent::progress("正在分析图像...", "analyzing", 0));
@@ -392,10 +303,7 @@ pub(super) async fn init_turn_state(
             }
         }
     }
-    if first_call_without_feedback
-        && !(crate::tool_graph::is_enabled()
-            && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory)
-    {
+    if first_call_without_feedback {
         hard_budget_degrade_note_sent = true;
         let note = super::turn_prep::hard_budget_degrade_note().to_string();
         turn_system_notes.push(note.clone());
@@ -412,7 +320,6 @@ pub(super) async fn init_turn_state(
         turn_context,
         effective_max,
         call_site_turn,
-        intent_tier,
         stream_owner,
         turn_delete_targets,
         turn_confirmed_bulk_domains,
@@ -435,33 +342,19 @@ pub(super) async fn init_turn_state(
         last_event_time,
         last_progress_time,
         timeout_warned,
-        recent_chunks,
         thinking_start_time,
         thinking_timeout_warned,
         recently_executed_tools,
         recently_executed_commands,
         successful_mutations,
-        tool_graph_bb,
-        tg_prior_tools,
         tool_iteration_count,
         turn_wall_clock_budget,
         turn_started_at,
         all_round_tool_results,
         has_unrecovered_tool_failure,
         last_round_had_failed_tool_call,
-        recent_failed_tool_calls,
         seen_tool_sigs,
-        loop_progress,
-        thrash_guard: super::loop_guards::ThrashGuard::default(),
-        skill_exploration,
-        guide_recovery_pending,
-        guide_recovery_used,
-        seen_non_skill_outcomes,
-        successful_image_edits_this_turn,
-        consecutive_unverified_image_edits,
-        this_turn_edited_urls,
-        last_turn_edited_url,
-        vision_image_set_counts,
+        loop_guard,
         last_round_success_sigs,
         executed_tool_signatures,
         failed_tool_signatures,
@@ -474,14 +367,8 @@ pub(super) async fn init_turn_state(
         truncation_retries,
         truncation_retry_pending,
         forced_tool_choice_pending,
-        status_poll_progress_rounds,
         narration_nudge_pending,
         foreshadow_continues,
-        post_failure_foreshadow_continues,
-        consecutive_foreshadow_stalls,
-        transient_guard_assistant,
-        no_execution_requested,
-        greeting_input,
         guards_disabled,
         round_is_nudge,
         round_forces_tool_array_guard,
@@ -491,15 +378,6 @@ pub(super) async fn init_turn_state(
         first_chunk_at: None,
         long_thinking_warned: false,
         round_new_calls: 0,
-        guide_recovery_this_round: false,
-        consecutive_same_file_write: None,
-        file_rewrite_blocks: 0,
-        total_file_writes_by_path: std::collections::HashMap::new(),
-        total_file_rewrite_blocks: 0,
-        unexecuted_shell_file_writes: 0,
-        unverified_edited_file: None,
-        unverified_edit_nudges: 0,
-        had_shell_failure_before_edit: false,
         round_number_offset,
     };
     (rt, initial_events)

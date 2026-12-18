@@ -321,31 +321,20 @@ impl Agent {
         let real_tool_name = self.resolve_tool_name(name);
 
         // Convert simplified parameter names to actual tool parameters.
-        // Pass original name (not resolved) so domain-specific mapping works.
         let mapped_arguments = self.map_simplified_parameters(name, arguments);
 
-        // === SEMANTIC MAPPING: Convert natural language to technical IDs ===
-        // This maps "客厅灯" -> "light_living_main" for device_id parameters.
-        // Use original name for domain matching (semantic_mapper expects "device", not "shell").
-        let domain_name = crate::tools::mapper::resolve_domain_name(name);
-        let semantically_mapped = self
-            .semantic_mapper
-            .map_tool_parameters(&domain_name, mapped_arguments.clone())
-            .await
-            .unwrap_or(mapped_arguments);
-
         // Sanitize arguments for logging (limit size to avoid log spam)
-        let args_preview = if semantically_mapped.to_string().len() > 200 {
+        let args_preview = if mapped_arguments.to_string().len() > 200 {
             format!(
                 "{}...",
-                semantically_mapped
+                mapped_arguments
                     .to_string()
                     .chars()
                     .take(200)
                     .collect::<String>()
             )
         } else {
-            semantically_mapped.to_string()
+            mapped_arguments.to_string()
         };
 
         tracing::debug!(
@@ -358,10 +347,10 @@ impl Agent {
         // If mapper resolved a CLI domain name to "shell", convert structured args
         // to a CLI command string that ShellTool expects: {"command": "neomind <domain> ..."}
         let exec_args = if real_tool_name == "shell" && name != "shell" {
-            crate::tools::mapper::build_cli_command(name, &semantically_mapped)
-                .unwrap_or(semantically_mapped.clone())
+            crate::tools::mapper::build_cli_command(name, &mapped_arguments)
+                .unwrap_or(mapped_arguments.clone())
         } else {
-            semantically_mapped.clone()
+            mapped_arguments.clone()
         };
 
         let mut last_error = String::new();

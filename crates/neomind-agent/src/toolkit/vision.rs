@@ -1093,28 +1093,9 @@ fn parse_vision_image_inputs(args: &Value) -> Result<Vec<(String, Option<String>
     Ok(items)
 }
 
-/// True when the caller explicitly requested localization via `locate` or
-/// bounding-box/coordinate keywords in `prompt`.
-pub(crate) fn wants_localization(prompt: &str, locate: Option<&str>) -> bool {
-    if locate.is_some_and(|s| !s.trim().is_empty()) {
-        return true;
-    }
-    let lower = prompt.to_ascii_lowercase();
-    const KEYWORDS: &[&str] = &[
-        "bbox",
-        "bounding box",
-        "coordinates",
-        "locate",
-        "position of",
-        "where is",
-        "检测框",
-        "标注框",
-        "坐标",
-        "具体位置",
-        "框出",
-        "圈出",
-    ];
-    KEYWORDS.iter().any(|kw| lower.contains(kw))
+/// True when the caller explicitly requested localization via `locate`.
+pub(crate) fn wants_localization(_prompt: &str, locate: Option<&str>) -> bool {
+    locate.is_some_and(|s| !s.trim().is_empty())
 }
 
 /// Returns `true` when all values are finite within `-0.02..=1.02` and at least
@@ -2185,7 +2166,6 @@ mod candidate_tests {
             "describe the image",
             Some("overhead crane")
         ));
-        assert!(wants_localization("请给出吊机检测框的坐标", None));
         assert!(!wants_localization("describe this warehouse scene", None));
 
         let json_norm = r#"Overhead crane is at top-center.

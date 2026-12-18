@@ -283,51 +283,6 @@ impl OperationRecord {
     }
 }
 
-/// Compact per-target receipt aggregated by `(target, operation_id)` for
-/// multi-target / multi-step write tasks (E4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TargetReceipt {
-    pub target: String,
-    pub operation_id: OperationId,
-    pub status: OperationStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-}
-
-impl TargetReceipt {
-    /// Compact one-item summary, e.g. `device_a: adapter_accepted` or
-    /// `device_b: failed(offline)`.
-    pub fn format_compact(&self) -> String {
-        match self.status {
-            OperationStatus::Succeeded => {
-                if let Some(delivery) = self.delivery.as_deref().filter(|s| !s.is_empty()) {
-                    format!("{}: {}", self.target, delivery)
-                } else {
-                    format!("{}: succeeded", self.target)
-                }
-            }
-            OperationStatus::Failed => match self.detail.as_deref().filter(|s| !s.is_empty()) {
-                Some(d) => format!("{}: failed({d})", self.target),
-                None => format!("{}: failed", self.target),
-            },
-            OperationStatus::Unknown => match self.detail.as_deref().filter(|s| !s.is_empty()) {
-                Some(d) => format!("{}: unknown({d})", self.target),
-                None => format!("{}: unknown", self.target),
-            },
-            OperationStatus::Rejected => match self.detail.as_deref().filter(|s| !s.is_empty()) {
-                Some(d) => format!("{}: rejected({d})", self.target),
-                None => format!("{}: rejected", self.target),
-            },
-            OperationStatus::Prepared | OperationStatus::Running => {
-                format!("{}: in_progress", self.target)
-            }
-            OperationStatus::Cancelled => format!("{}: cancelled", self.target),
-        }
-    }
-}
-
 /// How the stream path should treat a mutating write (Round 2 + prod lease).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteDispatch {
@@ -498,20 +453,6 @@ pub enum ExecutionMethod {
     DeviceNativeCommand,
 }
 
-/// Delivery routes the user rejected for the current task.
-///
-/// General classes only — never product-specific (eink / weather / …).
-/// Negation is scoped to the **rejected** side of an explicit relation
-/// (“don’t use X, use Y”) — preferring webhook must not ban webhook.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExcludedRoute {
-    /// Notification, data-push, or webhook configuration/delivery paths.
-    NotificationOrWebhook,
-    /// Device-native command path (`device_command` / device control).
-    DeviceNativeCommand,
-}
-
 /// Provenance ladder for goal results (config ≠ dispatch ≠ ACK ≠ physical).
 ///
 /// Ordered: higher means stronger proof. `queued` / adapter accept stop at
@@ -532,18 +473,7 @@ pub enum GoalEvidenceLevel {
     PhysicalEffectVerified = 4,
 }
 
-/// Structured claim kinds checked against per-operation goal evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GoalClaimKind {
-    /// "sent" / "command issued" / "dispatched to device".
-    CommandSent,
-    /// "screen refreshed" / "device updated" / physical effect done.
-    PhysicalEffect,
-    /// Mark the task Completed.
-    TaskComplete,
-}
-
-/// Why the stream ended (orthogonal to [`SystemGoalStatus`] evidence).
+/// Why the stream ended (orthogonal to [`SystemGoalStatus`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamEndReason {
@@ -576,8 +506,8 @@ impl StreamEndReason {
 
 /// System-judged goal status for the final response (not model NL).
 ///
-/// Structured completion is decided only from execution evidence via
-/// [`TaskState::evaluate_goal_claim`] / [`TaskState::complete_with_evidence`].
+/// Structured completion is decided from operation ledger state via
+/// [`TaskState::system_goal_status`] / [`TaskState::complete_with_evidence`].
 /// Assistant prose is display-only within this limit — never scanned for
 /// success keywords. [`Self::NotApplicable`] is **not** verified success.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -619,42 +549,15 @@ pub enum SystemGoalStatus {
     Cancelled,
 }
 
-/// Goal-relevant evidence from one Operation's tool results (not model prose).
-///
-/// Level is derived **only** from a structured exact `delivery` enum
-/// (plus config-route classification). `delivery_note` / free text is
-/// display-only and must never raise the level. Entries are keyed by
-/// [`Self::operation_id`] — a later queued op must not inherit an earlier
-/// physical-verified level.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoalEvidence {
-    pub level: GoalEvidenceLevel,
-    pub device_id: Option<String>,
-    pub command: Option<String>,
-    /// Exact delivery enum tag when known (`adapter_accepted`, …).
-    pub delivery: Option<String>,
-    /// Bound Operation id for this observation (required for claim matching).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operation_id: Option<String>,
-    /// Human-readable note (display-only; not used for level).
-    pub summary: String,
-}
-
 /// Lightweight cross-turn task state (G2) + Round 2 operation ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskState {
     pub goal: Option<String>,
     pub object: Option<String>,
     pub content: Option<String>,
-    /// Preferred execution method after a user correction (kept across Continue).
+    /// Preferred execution method when set by structured goal/evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<ExecutionMethod>,
-    /// Routes the user rejected; additive across corrections; kept on Continue.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub excluded_routes: Vec<ExcludedRoute>,
-    /// Per-operation tool-proven goal evidence (not a global max across ops).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub goal_evidences: Vec<GoalEvidence>,
     pub confirmed_steps: Vec<ConfirmedStep>,
     pub next_action: Option<NextAction>,
     pub status: TaskStatus,
@@ -694,8 +597,6 @@ impl Default for TaskState {
             object: None,
             content: None,
             method: None,
-            excluded_routes: Vec::new(),
-            goal_evidences: Vec::new(),
             confirmed_steps: Vec::new(),
             next_action: None,
             status: TaskStatus::Idle,
@@ -716,23 +617,11 @@ impl Default for TaskState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskDirective {
     /// Establish or replace the working goal fields (does **not** change
-    /// operation scope or wipe write facts). Clears prior method /
-    /// excluded-route constraints (new charter).
+    /// operation scope or wipe write facts). Clears prior method / evidence.
     SetGoal {
         goal: String,
         object: Option<String>,
         content: Option<String>,
-    },
-    /// Correction overwrites the prior goal (and optional fields). Keeps
-    /// prior facts when a field is omitted. Does **not** lift anti-replay.
-    /// May bind [`ExecutionMethod`] / [`ExcludedRoute`] from the correction.
-    Correct {
-        goal: String,
-        object: Option<String>,
-        content: Option<String>,
-        method: Option<ExecutionMethod>,
-        /// Additive exclusions (union with existing); empty = leave as-is.
-        exclude_routes: Vec<ExcludedRoute>,
     },
     Cancel,
     /// Resume without replaying writes recorded on the current operation.

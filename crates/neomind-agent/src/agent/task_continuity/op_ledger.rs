@@ -85,7 +85,7 @@ impl TaskState {
 
     /// Cancel Prepared (not-yet-executed) operations; keep executed facts.
     ///
-    /// Session-wide (Correct / Cancel directives). Stream teardown must use
+    /// Session-wide (Cancel directives). Stream teardown must use
     /// [`Self::abandon_owned_operations_on_interrupt`] instead.
     pub fn cancel_prepared_operations(&mut self) {
         for op in &mut self.operations {
@@ -398,7 +398,7 @@ impl TaskState {
             let trimmed = cmd.trim();
             if trimmed == "neomind"
                 || trimmed.starts_with("neomind ")
-                || !crate::tool_graph::catalog::parse_all_neomind_actions(trimmed).is_empty()
+                || !crate::toolkit::shell::parse::parse_all_neomind_actions(trimmed).is_empty()
             {
                 return true;
             }
@@ -891,59 +891,4 @@ impl TaskState {
             RetryPolicy::Never => false,
         }
     }
-}
-
-/// Token/path-boundary substring check so `calc.py` does not falsely match `recalc.py`
-/// or `a.py` match `data.py`, while `/dir/calc.py` and `"calc.py"` still match.
-pub(crate) fn contains_path_token(haystack: &str, token: &str) -> bool {
-    if token.is_empty() {
-        return false;
-    }
-    let bytes = haystack.as_bytes();
-    let mut start = 0;
-    while let Some(rel) = haystack[start..].find(token) {
-        let idx = start + rel;
-        let before_ok = idx == 0
-            || matches!(
-                bytes[idx - 1],
-                b' ' | b'\t'
-                    | b'\n'
-                    | b'\r'
-                    | b'\''
-                    | b'"'
-                    | b'='
-                    | b':'
-                    | b';'
-                    | b'/'
-                    | b'\\'
-                    | b'('
-                    | b')'
-                    | b'|'
-                    | b'&'
-            );
-        let after_idx = idx + token.len();
-        let after_ok = after_idx == bytes.len()
-            || matches!(
-                bytes[after_idx],
-                b' ' | b'\t'
-                    | b'\n'
-                    | b'\r'
-                    | b'\''
-                    | b'"'
-                    | b';'
-                    | b':'
-                    | b','
-                    | b')'
-                    | b'|'
-                    | b'&'
-                    | b'>'
-                    | b'<'
-            );
-        if before_ok && after_ok {
-            return true;
-        }
-        let step = haystack[idx..].chars().next().map_or(1, char::len_utf8);
-        start = idx + step;
-    }
-    false
 }

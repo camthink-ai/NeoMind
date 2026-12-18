@@ -165,7 +165,7 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
         return Ok(());
     }
     let argv = tokenize_neomind_command(cmd).map_err(|e| e.to_string())?;
-    let argv = normalize_leaked_shell_params_flags(strip_host_meta_from_argv(argv));
+    let argv = strip_host_meta_from_argv(argv);
     let Some(spec) = neomind_cli_ops::json_arg::primary_json_spec(&argv) else {
         // Structured params with no known primary flag — ignore (legacy callers).
         return Ok(());
@@ -551,11 +551,46 @@ pub(super) fn strip_cli_flag_occurrences(argv: Vec<String>, names: &[&str]) -> V
     cleaned
 }
 
+fn segment_is_extension_invoke(seg: &str) -> bool {
+    let trimmed = seg.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let pipe_base = super::subprocess::split_truncation_pipeline(trimmed);
+    let base = pipe_base
+        .as_ref()
+        .map(|(b, _, _)| b.trim())
+        .unwrap_or(trimmed);
+    let Ok(argv) = super::argv_normalize::tokenize_neomind_command(base) else {
+        return false;
+    };
+    let mut argv = strip_host_meta_from_argv(argv);
+    if argv.first().is_some_and(|a| {
+        a.rsplit('/')
+            .next()
+            .is_some_and(|b| b.eq_ignore_ascii_case("neomind"))
+    }) {
+        argv[0] = "neomind".to_string();
+    }
+    neomind_cli_ops::json_arg::domain_action_from_argv(&argv) == Some(("extension", "invoke"))
+}
+
+pub(crate) fn shell_cmd_is_extension_invoke(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some((_, parts)) = super::subprocess::split_shell_chain_outside_quotes(trimmed) {
+        return parts.into_iter().any(shell_cmd_is_extension_invoke);
+    }
+    segment_is_extension_invoke(trimmed)
+}
+
 pub(super) fn extension_invoke_host_context_from_args(
     args: &Value,
 ) -> Option<neomind_cli_ops::dispatch::ExtensionInvokeHostContext> {
     let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
-    let is_invoke = cmd.contains("extension invoke") || cmd.contains("extension  invoke");
+    let is_invoke = shell_cmd_is_extension_invoke(cmd);
     let ticket = args
         .get(crate::agent::task_continuity::HOST_PREPARED_OPERATION_ARG)
         .and_then(|v| v.as_str())
@@ -615,152 +650,6 @@ pub(crate) fn strip_host_meta_from_argv(argv: Vec<String>) -> Vec<String> {
         i += 1;
     }
     out
-}
-
-/// Edge 1.7B–4B models occasionally leak the `shell` tool schema's `params`
-/// key onto the CLI string (e.g. `neomind device delete pump-A --params `,
-/// `neomind rule disable <id> --param name=<id>`, or `neomind rule create --params '{...}'`).
-/// Normalize only on tokenized `Vec<String>` execution/classify paths for commands
-/// that do NOT natively accept `--params` / `--param`.
-pub(crate) fn normalize_leaked_shell_params_flags(argv: Vec<String>) -> Vec<String> {
-    let Some((domain, action)) = neomind_core::command_contract::domain_action_from_argv(&argv)
-    else {
-        return argv;
-    };
-    // Commands with native `--params` or `--param` flags must never be touched.
-    if (domain == "device" && action == "control")
-        || (domain == "extension" && action == "invoke")
-        || (domain == "message" && matches!(action, "channel-create" | "channel-update"))
-    {
-        return argv;
-    }
-
-    let is_unary_id_action = matches!(
-        action,
-        "delete"
-            | "remove"
-            | "enable"
-            | "disable"
-            | "start"
-            | "stop"
-            | "pause"
-            | "resume"
-            | "activate"
-            | "get"
-            | "show"
-            | "channel-delete"
-            | "channel-test"
-    ) || (domain == "agent" && action == "control");
-    // Inspect stripped-global argv starting at `idx = 3` (`neomind <domain> <action> ...`)
-    // so global flags like `--json` / `--format json` never shift indices, and `--id <val>`
-    // flag values are not mistaken for a positional `<ID>`.
-    let core_argv = neomind_cli_ops::json_arg::strip_global_cli_flags(&argv);
-    let has_positional_target = {
-        let mut idx = 3;
-        let mut found = false;
-        while idx < core_argv.len() {
-            let t = core_argv[idx].as_str();
-            if t == "--param" || t == "--params" || t == "--id" {
-                idx += if idx + 1 < core_argv.len() && !core_argv[idx + 1].starts_with('-') {
-                    2
-                } else {
-                    1
-                };
-                continue;
-            }
-            if !t.starts_with('-') {
-                found = true;
-                break;
-            }
-            idx += 1;
-        }
-        found
-    };
-
-    if is_unary_id_action && has_positional_target {
-        let mut cleaned = Vec::with_capacity(argv.len());
-        let mut idx = 0;
-        while idx < argv.len() {
-            let t = argv[idx].as_str();
-            if t == "--param" || t == "--params" {
-                idx += if idx + 1 < argv.len() && !argv[idx + 1].starts_with('-') {
-                    2
-                } else {
-                    1
-                };
-                continue;
-            }
-            if t.starts_with("--param=") || t.starts_with("--params=") {
-                idx += 1;
-                continue;
-            }
-            cleaned.push(argv[idx].clone());
-            idx += 1;
-        }
-        return cleaned;
-    }
-
-    if domain == "dashboard" && action == "snapshot" {
-        let is_img_fmt = |val: &str| {
-            matches!(
-                val.trim().to_ascii_lowercase().as_str(),
-                "png"
-                    | "jpg"
-                    | "jpeg"
-                    | "ek410-frame"
-                    | "ek410_frame"
-                    | "ek410"
-                    | "ek410-raw"
-                    | "ek410_raw"
-                    | "raw4bpp"
-            )
-        };
-        let mut normalized = Vec::with_capacity(argv.len());
-        let mut idx = 0;
-        while idx < argv.len() {
-            let t = argv[idx].as_str();
-            if t == "--format" && idx + 1 < argv.len() && is_img_fmt(&argv[idx + 1]) {
-                normalized.push("--image-format".to_string());
-                normalized.push(argv[idx + 1].clone());
-                idx += 2;
-                continue;
-            }
-            if let Some(val) = t.strip_prefix("--format=")
-                && is_img_fmt(val)
-            {
-                normalized.push(format!("--image-format={val}"));
-                idx += 1;
-                continue;
-            }
-            normalized.push(argv[idx].clone());
-            idx += 1;
-        }
-        return normalize_trailing_empty_params(normalized);
-    }
-
-    normalize_trailing_empty_params(argv)
-}
-
-pub(super) fn normalize_trailing_empty_params(argv: Vec<String>) -> Vec<String> {
-    let mut cleaned = Vec::with_capacity(argv.len());
-    let mut idx = 0;
-    while idx < argv.len() {
-        let t = argv[idx].as_str();
-        // Drop trailing empty `--params` / `--param` or `--params=` with empty value.
-        if (t == "--params" || t == "--param")
-            && (idx + 1 == argv.len() || argv[idx + 1].trim().is_empty())
-        {
-            idx += if idx + 1 < argv.len() { 2 } else { 1 };
-            continue;
-        }
-        if t == "--params=" || t == "--param=" {
-            idx += 1;
-            continue;
-        }
-        cleaned.push(argv[idx].clone());
-        idx += 1;
-    }
-    cleaned
 }
 
 pub(super) fn is_host_meta_token(tok: &str) -> bool {

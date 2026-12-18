@@ -11,13 +11,11 @@ use super::loop_guards::{
     loop_break_message, loop_break_message_with_limit, unknown_tool_loop_break_message,
 };
 use super::state::*;
-use super::turn_prep::extract_tool_graph_observation;
 use super::*;
 
 pub(super) struct ToolBatchExecuted {
     pub(super) tool_calls_to_execute: Vec<ToolCall>,
     pub(super) tool_results_executed: Vec<(usize, String, ToolExecutionResult)>,
-    pub(super) pre_observed_indices: std::collections::HashSet<usize>,
     pub(super) pre_invalidated_indices: std::collections::HashSet<usize>,
 }
 
@@ -26,8 +24,13 @@ pub(super) fn should_defer_after_file_mutation(
     real_name: &str,
     first_file_mut_idx: Option<usize>,
 ) -> bool {
-    first_file_mut_idx
-        .is_some_and(|m| idx > m && matches!(real_name, "shell" | "task" | "file_read"))
+    first_file_mut_idx.is_some_and(|m| {
+        idx > m
+            && matches!(
+                real_name,
+                "shell" | "task" | "file_read" | "file_write" | "file_edit"
+            )
+    })
 }
 
 pub(super) fn is_task_stop_call(real_name: &str, arguments: &serde_json::Value) -> bool {
@@ -70,8 +73,6 @@ pub(super) fn run_tool_batch<'a>(
     rt: &'a mut ReactTurnState,
 ) -> Pin<Box<dyn Stream<Item = PhaseItem<ToolBatchOutcome>> + Send + 'a>> {
     Box::pin(async_stream::stream! {
-                // Real tool progress resets consecutive foreshadow stall tracking.
-                rt.consecutive_foreshadow_stalls = 0;
                 // Nudge effectiveness: the retried round actually acted.
                 if rt.round_is_nudge {
                     rt.guard_ledger.record(
@@ -107,7 +108,7 @@ pub(super) fn run_tool_batch<'a>(
                 let tool_calls_to_execute = rt.tool_calls.clone();
 
                 // Resolve cached data references in tool arguments and snapshot
-                // the last 3 user messages for pre-execution display_url source checks.
+                // recent user messages for pre-execution confirmation checks.
                 let (large_cache, cache, recent_user_messages) = {
                     let state = rt.internal_state.read().await;
                     let mut users: Vec<String> = state
@@ -162,9 +163,6 @@ pub(super) fn run_tool_batch<'a>(
                                 crate::toolkit::shell::unwrap_nested_shell_json_args(
                                     &mut resolved_args,
                                 );
-                                crate::toolkit::shell::sanitize_leaked_xml_tool_fragments(
-                                    &mut resolved_args,
-                                );
                             }
                             (
                                 i,
@@ -177,17 +175,15 @@ pub(super) fn run_tool_batch<'a>(
 
                 // Pre-batch behavior-based bulk-delete scan:
                 // Inspect ALL `neomind <domain> delete <target>` calls in this batch
-                // combined with prior rounds of this turn. If >= 2 distinct targets
-                // in a domain (or Turn-1 explicit bulk phrase) are attempted without
-                // a 1-turn-TTL PendingBulkDelete confirmation, block the ENTIRE batch
+                // combined with prior rounds of this turn. If >= BULK_DELETE_MIN_TARGETS (2)
+                // distinct targets in a domain (or Turn-1 explicit bulk phrase) are attempted
+                // without a 1-turn-TTL PendingBulkDelete confirmation, block the ENTIRE batch
                 // before executing even the first delete and emit BulkDeleteConfirmRequest
                 // for the UI confirmation card.
                 let mut blocked_bulk_domains: std::collections::HashMap<String, Vec<String>> =
                     std::collections::HashMap::new();
                 let mut confirmed_bulk_domains: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
-                if !(crate::tool_graph::is_enabled()
-                    && rt.intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory)
                 {
                     let latest_user = recent_user_messages.last().map(String::as_str).unwrap_or("");
                     let mut batch_by_domain: std::collections::HashMap<String, Vec<String>> =
@@ -240,7 +236,8 @@ pub(super) fn run_tool_batch<'a>(
                                 latest_user,
                                 &all_targets[0],
                             );
-                        let bulk_behavior = all_targets.len() >= 2
+                        let bulk_behavior = all_targets.len()
+                            >= super::super::tool_exec::BULK_DELETE_MIN_TARGETS
                             || narrowed_wrong_target
                             || (!narrowed_single
                                 && super::super::tool_exec::user_requests_bulk_delete(latest_user));
@@ -346,7 +343,6 @@ pub(super) fn run_tool_batch<'a>(
                 let interrupt_signal_for_tools = rt.safeguards.interrupt_signal.clone();
                 let blocked_bulk_domains_for_tools = std::sync::Arc::new(blocked_bulk_domains);
                 let confirmed_bulk_domains_for_tools = std::sync::Arc::new(confirmed_bulk_domains);
-                let tg_user_msg_for_tools = std::sync::Arc::new(rt.user_message.clone());
 
                 type ToolWaveItem = (
                     usize,
@@ -354,7 +350,7 @@ pub(super) fn run_tool_batch<'a>(
                     serde_json::Value,
                     Option<crate::toolkit::tool::ToolOutput>,
                 );
-                // Split same-batch prerequisite reads before Gate-3-dependent writes AND split
+                // Split same-batch prerequisite reads before dependent writes AND split
                 // trailing verification/shell/task/file_read calls behind an earlier
                 // file_write/file_edit so Wave 2 runs against the updated disk state and
                 // cleared PreferKnown/failed-shell strikes.
@@ -369,7 +365,6 @@ pub(super) fn run_tool_batch<'a>(
                     let real_name = crate::tools::resolve_tool_name(&item.1);
                     is_task_stop_call(&real_name, &item.2)
                 });
-                let tg_enabled = crate::tool_graph::is_enabled();
                 let waves: Vec<Vec<ToolWaveItem>> =
                     if tool_inputs.len() > 1 {
                         let mut wave1 = Vec::new();
@@ -388,17 +383,7 @@ pub(super) fn run_tool_batch<'a>(
                                 is_stop_call,
                                 has_task_stop,
                             );
-                            let defer_by_tg = tg_enabled
-                                && !is_stop_call
-                                && crate::tool_graph::check_precondition_gate(
-                                    &item.1,
-                                    &item.2,
-                                    &rt.tool_graph_bb,
-                                    rt.intent_tier,
-                                    &rt.user_message,
-                                )
-                                .is_some();
-                            if defer_after_edit || defer_after_stop || defer_by_tg {
+                            if defer_after_edit || defer_after_stop {
                                 wave2.push(item);
                             } else {
                                 wave1.push(item);
@@ -416,36 +401,16 @@ pub(super) fn run_tool_batch<'a>(
 
                 let total_waves = waves.len();
                 let mut tool_results_executed = Vec::new();
-                let mut pre_observed_indices: std::collections::HashSet<usize> =
-                    std::collections::HashSet::new();
                 let mut pre_invalidated_indices: std::collections::HashSet<usize> =
                     std::collections::HashSet::new();
 
-                let unverified_edits_snapshot = rt.consecutive_unverified_image_edits;
-                let last_edited_snapshot = rt.last_turn_edited_url.clone();
-                let mut batch_rewrite_streak = rt.consecutive_same_file_write.clone();
-                let mut batch_total_file_writes = rt.total_file_writes_by_path.clone();
-                let mut batch_unexecuted_shell_writes = rt.unexecuted_shell_file_writes;
-                let mut batch_vision_counts: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::new();
-                let orig_source_snapshot = rt.internal_state
-                    .read()
-                    .await
-                    .large_data_cache
-                    .original_source_image_ref()
-                    .map(str::to_string);
-
-
                 let tools_for_waves = rt.tools.clone();
-                let intent_tier_for_waves = rt.intent_tier;
-                let guide_recovery_for_waves = rt.guide_recovery_this_round;
                 let current_round = rt.display_round();
                 for (wave_idx, wave_inputs) in waves.into_iter().enumerate() {
                     let tools_for_waves = tools_for_waves.clone();
                     let (live_tx, mut live_rx) =
                         tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
 
-                    let tg_bb_for_tools = std::sync::Arc::new(rt.tool_graph_bb.clone());
                     let wave_futs: Vec<_> = wave_inputs.into_iter().map(|(i, name, arguments, cached_read)| {
                     let tools_clone = tools_for_waves.clone();
                     let cache_clone = cache.clone();
@@ -460,118 +425,6 @@ pub(super) fn run_tool_batch<'a>(
                     let mut tool_interrupt_rx = interrupt_signal_for_tools.clone();
                     let blocked_bulk_domains = blocked_bulk_domains_for_tools.clone();
                     let confirmed_bulk_domains = confirmed_bulk_domains_for_tools.clone();
-                    let tg_bb = tg_bb_for_tools.clone();
-                    let tg_user_msg = tg_user_msg_for_tools.clone();
-                    let last_edited_for_cap = last_edited_snapshot.clone();
-                    let rewrite_streak_for_cap = batch_rewrite_streak.clone();
-                    let total_file_writes_for_cap = batch_total_file_writes.clone();
-                    let unexecuted_shell_writes_for_cap = batch_unexecuted_shell_writes;
-                    let resolved_item_name = crate::tools::resolve_tool_name(&name);
-                    let shell_write_target = if cached_read.is_none() && resolved_item_name == "shell"
-                    {
-                        arguments
-                            .get("command")
-                            .and_then(|v| v.as_str())
-                            .and_then(super::loop_guards::extract_shell_file_write_target)
-                    } else {
-                        None
-                    };
-                    let is_pure_shell_file_write = shell_write_target.is_some();
-                    let write_target_for_cap = if cached_read.is_none() {
-                        if resolved_item_name == "file_write" {
-                            arguments
-                                .get("path")
-                                .or_else(|| arguments.get("file_path"))
-                                .and_then(|v| v.as_str())
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string)
-                        } else {
-                            shell_write_target
-                        }
-                    } else {
-                        None
-                    };
-                    let vision_repeat_block_msg = if cached_read.is_none()
-                        && resolved_item_name == "vision"
-                        && let Some(img_key) =
-                            super::loop_guards::canonical_vision_image_set(&arguments)
-                    {
-                        let sig_for_reuse =
-                            super::super::intent::canonical_tool_call_fingerprint(&name, &arguments);
-                        if reuse_map.lock().unwrap().contains_key(&sig_for_reuse) {
-                            None
-                        } else {
-                            let (prior_completed, excerpt) = rt
-                                .vision_image_set_counts
-                                .get(&img_key)
-                                .map(|(c, ex)| (*c, ex.as_str()))
-                                .unwrap_or((0, ""));
-                            let in_batch = batch_vision_counts.entry(img_key).or_insert(0);
-                            if let Some(msg) =
-                                super::loop_guards::vision_same_image_repeat_block_message(
-                                    prior_completed,
-                                    *in_batch,
-                                    excerpt,
-                                )
-                            {
-                                Some(msg)
-                            } else {
-                                *in_batch += 1;
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    if cached_read.is_none() {
-                        if resolved_item_name == "file_edit"
-                            || (resolved_item_name == "shell"
-                                && !is_pure_shell_file_write
-                                && !arguments
-                                    .get("command")
-                                    .and_then(|v| v.as_str())
-                                    .is_some_and(super::loop_guards::is_trivial_non_exec_shell_cmd))
-                        {
-                            batch_rewrite_streak = None;
-                            if resolved_item_name == "shell"
-                                && !arguments
-                                    .get("command")
-                                    .and_then(|v| v.as_str())
-                                    .is_some_and(super::super::dedup::is_neomind_cli_command)
-                            {
-                                batch_unexecuted_shell_writes = 0;
-                            }
-                        } else if let Some(ref raw_path) = write_target_for_cap {
-                            let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
-                            let consec_blocked = batch_rewrite_streak.as_ref().is_some_and(|(k, s)| {
-                                k == &norm_key
-                                    && *s >= super::loop_guards::MAX_CONSECUTIVE_UNVERIFIED_FILE_WRITES
-                            });
-                            let total_blocked = batch_total_file_writes
-                                .get(&norm_key)
-                                .copied()
-                                .unwrap_or(0)
-                                >= super::loop_guards::MAX_TOTAL_FULL_FILE_WRITES_PER_PATH;
-                            let shell_unexec_blocked = is_pure_shell_file_write
-                                && batch_unexecuted_shell_writes
-                                    >= super::loop_guards::MAX_UNEXECUTED_SHELL_FILE_WRITES;
-                            if !consec_blocked && !total_blocked && !shell_unexec_blocked {
-                                let next_streak = match &batch_rewrite_streak {
-                                    Some((prev_key, prev_streak)) if prev_key == &norm_key => {
-                                        prev_streak + 1
-                                    }
-                                    _ => 1,
-                                };
-                                batch_rewrite_streak = Some((norm_key.clone(), next_streak));
-                                *batch_total_file_writes.entry(norm_key).or_insert(0) += 1;
-                                if is_pure_shell_file_write {
-                                    batch_unexecuted_shell_writes += 1;
-                                }
-                            }
-                        }
-                    }
-                    let orig_source_for_cap = orig_source_snapshot.clone();
                     let live_tx_item = live_tx.clone();
 
                     async move {
@@ -661,50 +514,14 @@ pub(super) fn run_tool_batch<'a>(
                             }
                             return finish(arguments, Ok(output), None);
                         }
-                        // Enforce the request-scoped exclusion even for a model
-                        // that emits an unadvertised tool in plain JSON.
-                        if guide_recovery_for_waves
-                            && crate::tools::resolve_tool_name(&name) == "skill"
-                        {
-                            return finish(
-                                arguments,
-                                Err(crate::toolkit::ToolError::Execution(
-                                    "The skill tool is unavailable for this recovery request. Use another available capability or answer honestly.".to_string()
-                                )),
-                                None,
-                            );
-                        }
                         // Shared shell deny-list gate (blocks catastrophic commands).
                         if let Some(blocked) = shell_policy_block(&name, &arguments) {
                             return with_call_meta(blocked);
                         }
-                        // Gate 3: Tool Graph precondition & host-safety gate.
-                        if crate::tool_graph::is_enabled()
-                            && let Some(msg) = crate::tool_graph::check_precondition_gate(
-                                &name,
-                                &arguments,
-                                &tg_bb,
-                                intent_tier_for_waves,
-                                &tg_user_msg,
-                            ) {
-                                return finish(
-                                    arguments,
-                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
-                                    None,
-                                );
-                            }
-                        // Pre-execution display_url source check: block target self-preview
-                        // when recent user messages name a different source device.
-                        if let Some(blocked) = super::super::tool_exec::display_url_source_block(
-                            &name,
-                            &arguments,
-                            &recent_user_messages,
-                        ) {
-                            return with_call_meta(blocked);
-                        }
-                        // Pre-execution bulk-delete confirmation guardrail:
-                        // 1) Behavior-based batch block (zero keywords needed when >= 2 targets)
-                        // 2) Fallback turn-1 phrase guard (skipped when confirmed via TaskState)
+                        // Pre-execution host-safety & bulk-delete confirmation guardrails:
+                        // 1) Turn-scoped catastrophic host reboot/network/firewall confirmation
+                        // 2) Behavior-based batch block (zero keywords needed when >= 3 targets)
+                        // 3) Fallback turn-1 phrase guard (skipped when confirmed via TaskState)
                         if crate::tools::resolve_tool_name(&name) == "shell" {
                             let canonical =
                                 crate::agent::task_continuity::canonicalize_tool_arguments(
@@ -713,6 +530,29 @@ pub(super) fn run_tool_batch<'a>(
                             if let Some(cmd) =
                                 canonical.get("command").and_then(|v| v.as_str())
                             {
+                                if crate::toolkit::policy::is_catastrophic_host_mutation(cmd) {
+                                    let latest = recent_user_messages
+                                        .last()
+                                        .map(String::as_str)
+                                        .unwrap_or("");
+                                    let mut st = state_for_write_gate.write().await;
+                                    let confirmed = st
+                                        .pending_host_mutation_turn
+                                        .is_some_and(|p| call_site_turn == p.saturating_add(1))
+                                        && crate::agent::task_continuity::PendingBulkDelete::is_ack_confirmation(latest);
+                                    if confirmed {
+                                        st.pending_host_mutation_turn = None;
+                                    } else {
+                                        st.pending_host_mutation_turn = Some(call_site_turn);
+                                        return finish(
+                                            arguments,
+                                            Err(crate::toolkit::error::ToolError::Execution(
+                                                "Confirmation required: Catastrophic host reset/reboot/network/firewall mutation blocked pending explicit user confirmation on the next turn.".into(),
+                                            )),
+                                            None,
+                                        );
+                                    }
+                                }
                                 for (domain, _) in
                                     super::super::tool_exec::extract_all_neomind_delete_targets(cmd)
                                 {
@@ -801,107 +641,6 @@ pub(super) fn run_tool_batch<'a>(
                                         None,
                                     );
                                 }
-
-                        // Checked AFTER REUSABLE_TOOLS so identical cached calls return `_reused`
-                        // cleanly; reworded repeats return a non-error advisory without poisoning failure guards.
-                        if let Some(msg) = vision_repeat_block_msg {
-                            return finish(
-                                arguments,
-                                Ok(crate::toolkit::tool::ToolOutput::success(serde_json::json!({
-                                    "status": "already_analyzed",
-                                    "reused_summary": true,
-                                    "message": msg,
-                                }))),
-                                None,
-                            );
-                        }
-
-                        if real_name == "image_edit" && unverified_edits_snapshot >= 3 {
-                            let latest_ref = last_edited_for_cap
-                                .as_deref()
-                                .unwrap_or("the previously edited image");
-                            let vision_target = orig_source_for_cap
-                                .as_deref()
-                                .or(last_edited_for_cap.as_deref())
-                                .unwrap_or("/api/images/...");
-                            let mut msg = format!(
-                                "Blocked 4th consecutive unverified image_edit in this turn (latest output: {latest_ref}). Do NOT blindly redraw again: either return {latest_ref} to the user now, or call vision(image=\"{vision_target}\", locate=\"<target>\") first to inspect or get exact pixel coordinates before any further edit."
-                            );
-                            if let Some(orig) = orig_source_for_cap.as_deref() {
-                                msg.push_str(&format!(" Clean original image: {orig}."));
-                            }
-                            return finish(
-                                arguments,
-                                Err(crate::toolkit::error::ToolError::Execution(msg)),
-                                None,
-                            );
-                        }
-
-                        if let Some(ref raw_path) = write_target_for_cap {
-                            if is_pure_shell_file_write
-                                && unexecuted_shell_writes_for_cap
-                                    >= super::loop_guards::MAX_UNEXECUTED_SHELL_FILE_WRITES
-                            {
-                                tracing::warn!(
-                                    path = %raw_path,
-                                    unexecuted = unexecuted_shell_writes_for_cap,
-                                    "Blocked unexecuted shell file write (#{})",
-                                    unexecuted_shell_writes_for_cap + 1
-                                );
-                                let block_msg =
-                                    super::loop_guards::unexecuted_shell_file_write_block_message(
-                                        raw_path,
-                                        unexecuted_shell_writes_for_cap,
-                                    );
-                                return finish(
-                                    arguments,
-                                    Err(crate::toolkit::error::ToolError::Execution(block_msg)),
-                                    None,
-                                );
-                            }
-                            let norm_key = super::loop_guards::normalize_file_write_key(raw_path);
-                            if let Some((ref prev_key, prev_streak)) = rewrite_streak_for_cap
-                                && prev_key == &norm_key
-                                && prev_streak >= super::loop_guards::MAX_CONSECUTIVE_UNVERIFIED_FILE_WRITES
-                            {
-                                tracing::warn!(
-                                    path = %raw_path,
-                                    streak = prev_streak,
-                                    "Blocked consecutive unverified file_write (#{})",
-                                    prev_streak + 1
-                                );
-                                let block_msg = super::loop_guards::file_rewrite_block_message(
-                                    raw_path,
-                                    prev_streak,
-                                );
-                                return finish(
-                                    arguments,
-                                    Err(crate::toolkit::error::ToolError::Execution(block_msg)),
-                                    None,
-                                );
-                            }
-                            let prior_total =
-                                total_file_writes_for_cap.get(&norm_key).copied().unwrap_or(0);
-                            if prior_total >= super::loop_guards::MAX_TOTAL_FULL_FILE_WRITES_PER_PATH
-                            {
-                                tracing::warn!(
-                                    path = %raw_path,
-                                    total = prior_total,
-                                    "Blocked per-turn total full-file rewrite (#{})",
-                                    prior_total + 1
-                                );
-                                let block_msg =
-                                    super::loop_guards::total_file_rewrite_block_message(
-                                        raw_path,
-                                        prior_total,
-                                    );
-                                return finish(
-                                    arguments,
-                                    Err(crate::toolkit::error::ToolError::Execution(block_msg)),
-                                    None,
-                                );
-                            }
-                        }
 
                         // Layer 2: Write gate / OperationLedger + failure circuit breaker.
                         // NM-240: bind PreparedInvoke id to this dispatch
@@ -1369,6 +1108,15 @@ pub(super) fn run_tool_batch<'a>(
                                                 m.remove(fam_key);
                                             }
                                         }
+                                        if is_workspace_mutating_success(
+                                            &real_name,
+                                            &canonical_sig,
+                                            tracked_operation_id.is_some(),
+                                        ) {
+                                            m.retain(|k, _| {
+                                                !is_workspace_read_or_file_failure_key(k)
+                                            });
+                                        }
                                     }
                                     None
                                 }
@@ -1494,19 +1242,8 @@ pub(super) fn run_tool_batch<'a>(
                 if total_waves > 1 && wave_idx == 0 {
                     wave_results.sort_by_key(|(i, _, _)| *i);
                     let mut wave1_mutated_workspace = false;
-                    let tg_enabled = crate::tool_graph::is_enabled();
                     for (idx, name, execution) in &wave_results {
                         let real_name = crate::tools::resolve_tool_name(name);
-                        if tg_enabled {
-                            let mut obs_args = execution.arguments.clone();
-                            crate::agent::task_continuity::strip_host_prepared_from_arguments(
-                                &mut obs_args,
-                            );
-                            let (tg_ok, tg_stdout) =
-                                extract_tool_graph_observation(&real_name, &execution.result);
-                            rt.tool_graph_bb.observe_tool_result(name, &obs_args, tg_ok, &tg_stdout);
-                            pre_observed_indices.insert(*idx);
-                        }
                         if matches!(real_name.as_str(), "file_write" | "file_edit")
                             && matches!(
                                 &execution.result,
@@ -1571,7 +1308,6 @@ pub(super) fn run_tool_batch<'a>(
         yield PhaseItem::Done(ToolBatchOutcome::Executed(ToolBatchExecuted {
             tool_calls_to_execute,
             tool_results_executed,
-            pre_observed_indices,
             pre_invalidated_indices,
         }));
     })
@@ -1661,4 +1397,67 @@ fn shell_key_cli_domain(key: &str) -> Option<String> {
     }
     let argv = crate::toolkit::shell::tokenize_neomind_command(body).ok()?;
     neomind_cli_ops::json_arg::domain_action_from_argv(&argv).map(|(d, _)| d.to_string())
+}
+
+pub(super) fn is_workspace_read_or_file_failure_key(key: &str) -> bool {
+    let stripped = key.strip_prefix("family:").unwrap_or(key);
+    stripped.starts_with("file_read|")
+        || stripped.starts_with("file_edit|")
+        || stripped.starts_with("vision|")
+        || stripped.starts_with("image_edit|")
+        || is_workspace_shell_failure_key(key)
+}
+
+pub(super) fn is_workspace_mutating_success(
+    real_name: &str,
+    canonical_sig: &str,
+    tracked_op: bool,
+) -> bool {
+    matches!(real_name, "file_write" | "file_edit" | "image_edit")
+        || (tracked_op && real_name == "shell" && shell_key_cli_domain(canonical_sig).is_none())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_mutation_clears_stale_file_read_strikes_only() {
+        assert!(is_workspace_mutating_success(
+            "file_write",
+            "file_write|{\"path\":\"a.md\"}",
+            false
+        ));
+        assert!(is_workspace_mutating_success(
+            "image_edit",
+            "image_edit|{\"image\":\"a.png\"}",
+            false
+        ));
+        assert!(is_workspace_mutating_success(
+            "shell",
+            "shell|{\"argv\":[\"touch\",\"a.md\"]}",
+            true
+        ));
+        assert!(!is_workspace_mutating_success(
+            "shell",
+            "shell|{\"argv\":[\"neomind\",\"device\",\"list\"]}",
+            true
+        ));
+
+        assert!(is_workspace_read_or_file_failure_key(
+            "file_read|{\"path\":\"treatment-plan.md\"}"
+        ));
+        assert!(is_workspace_read_or_file_failure_key(
+            "family:vision|{\"image\":\"out.png\"}"
+        ));
+        assert!(is_workspace_read_or_file_failure_key(
+            "shell|{\"argv\":[\"cat\",\"treatment-plan.md\"]}"
+        ));
+        assert!(!is_workspace_read_or_file_failure_key(
+            "web_search|{\"query\":\"xiamen\"}"
+        ));
+        assert!(!is_workspace_read_or_file_failure_key(
+            "shell|{\"argv\":[\"neomind\",\"rule\",\"create\"]}"
+        ));
+    }
 }

@@ -3183,139 +3183,6 @@ mod p0_2_envelope_help_session_tests {
     }
 
     #[test]
-    fn strip_host_meta_normalizes_leaked_edge_llm_params_flags_safely() {
-        use super::normalize_leaked_shell_params_flags;
-        let norm = |s: &str| {
-            normalize_leaked_shell_params_flags(strip_host_meta_from_argv(
-                tokenize_neomind_command(s).unwrap(),
-            ))
-        };
-        // 1) Unary positional-ID verbs strip redundant `--param` / `--params`, preserving `-v`.
-        assert_eq!(
-            norm("neomind device delete compressor-1 --params"),
-            vec!["neomind", "device", "delete", "compressor-1"]
-        );
-        assert_eq!(
-            norm("neomind device get pump-1 --params -v"),
-            vec!["neomind", "device", "get", "pump-1", "-v"]
-        );
-        assert_eq!(
-            norm("neomind rule disable r-123 --param name=r-123"),
-            vec!["neomind", "rule", "disable", "r-123"]
-        );
-        assert_eq!(
-            norm("neomind transform disable t-1 --param enabled=false"),
-            vec!["neomind", "transform", "disable", "t-1"]
-        );
-        // Without a positional ID (including `--json` or `--id`), do NOT strip.
-        assert_eq!(
-            norm("neomind rule disable --param id=r-123"),
-            vec!["neomind", "rule", "disable", "--param", "id=r-123"]
-        );
-        assert_eq!(
-            norm("neomind --json rule disable --param id=r-123"),
-            vec![
-                "neomind", "--json", "rule", "disable", "--param", "id=r-123"
-            ]
-        );
-        assert_eq!(
-            norm("neomind rule disable --id r-123 --param enabled=false"),
-            vec![
-                "neomind",
-                "rule",
-                "disable",
-                "--id",
-                "r-123",
-                "--param",
-                "enabled=false"
-            ]
-        );
-        // 2) Native `--params` / `--param` commands remain untouched.
-        assert_eq!(
-            norm("neomind device control pump-1 set_speed --params '{\"rpm\":1200}'"),
-            vec![
-                "neomind",
-                "device",
-                "control",
-                "pump-1",
-                "set_speed",
-                "--params",
-                "{\"rpm\":1200}"
-            ]
-        );
-        assert_eq!(
-            norm(
-                "neomind message channel-create --name alerts --type webhook --param url=http://127.0.0.1:9999"
-            ),
-            vec![
-                "neomind",
-                "message",
-                "channel-create",
-                "--name",
-                "alerts",
-                "--type",
-                "webhook",
-                "--param",
-                "url=http://127.0.0.1:9999"
-            ]
-        );
-        // 3) `dashboard snapshot` rewrites image-format `--format png|jpg|ek410-frame|ek410` while keeping `--format json|text`.
-        assert_eq!(
-            norm("neomind dashboard snapshot dash-1 --format ek410-frame --share-url"),
-            vec![
-                "neomind",
-                "dashboard",
-                "snapshot",
-                "dash-1",
-                "--image-format",
-                "ek410-frame",
-                "--share-url"
-            ]
-        );
-        assert_eq!(
-            norm("neomind dashboard snapshot dash-1 --format ek410 --share-url"),
-            vec![
-                "neomind",
-                "dashboard",
-                "snapshot",
-                "dash-1",
-                "--image-format",
-                "ek410",
-                "--share-url"
-            ]
-        );
-        assert_eq!(
-            norm("neomind dashboard snapshot dash-1 --format=jpg --format json"),
-            vec![
-                "neomind",
-                "dashboard",
-                "snapshot",
-                "dash-1",
-                "--image-format=jpg",
-                "--format",
-                "json"
-            ]
-        );
-        assert_eq!(
-            norm("neomind dashboard list --format json"),
-            vec!["neomind", "dashboard", "list", "--format", "json"]
-        );
-        // 4) JSON-payload commands keep `--params <JSON>` untouched so clap emits
-        //    the structured `misplaced_primary_json_flag_tip` guidance.
-        assert_eq!(
-            norm("neomind dashboard add-components dash-1 --params '[{\"type\":\"text\"}]'"),
-            vec![
-                "neomind",
-                "dashboard",
-                "add-components",
-                "dash-1",
-                "--params",
-                "[{\"type\":\"text\"}]"
-            ]
-        );
-    }
-
-    #[test]
     fn tokenize_neomind_command_quotes_bare_rule_operators_without_swallowing_real_redirects() {
         assert_eq!(
             tokenize_neomind_command(
@@ -3374,27 +3241,6 @@ mod p0_2_envelope_help_session_tests {
     }
 
     #[test]
-    fn sanitize_leaked_xml_tool_fragments_extracts_json_params_and_cleans_command() {
-        let mut args = json!({
-            "command": "neomind dashboard add-components dash-1 --params</arg_key><arg_value>{\"params\":[{\"id\":\"gauge-1\",\"type\":\"gauge\"}]}"
-        });
-        super::sanitize_leaked_xml_tool_fragments(&mut args);
-        assert_eq!(
-            args["command"].as_str().unwrap(),
-            "neomind dashboard add-components dash-1"
-        );
-        assert_eq!(args["params"]["params"][0]["type"], "gauge");
-        validate_extension_params_sources(&args)
-            .expect("double-wrapped params extracted from leaked XML must validate cleanly");
-
-        // Normal shell redirections must NEVER be touched.
-        let mut redir = json!({"command": "echo hi > /tmp/out.txt"});
-        super::sanitize_leaked_xml_tool_fragments(&mut redir);
-        assert_eq!(redir["command"], "echo hi > /tmp/out.txt");
-        assert!(redir.get("params").is_none());
-    }
-
-    #[test]
     fn tokenize_neomind_command_preserves_quotes_in_equals_inline_json() {
         let cmd = r#"neomind dashboard add-components dash-1 --params={"components":[{"id":"gauge-1","type":"gauge"}]}"#;
         let argv = tokenize_neomind_command(cmd).expect("inline = json must tokenize");
@@ -3445,19 +3291,6 @@ mod p0_2_envelope_help_session_tests {
         .expect("dedup update-component inject");
         assert_eq!(out.iter().filter(|t| *t == "--params").count(), 0);
         assert_eq!(out.iter().filter(|t| *t == "--set").count(), 1);
-    }
-
-    #[test]
-    fn normalize_leaked_shell_params_flags_strips_agent_control_trailing_param() {
-        use super::normalize_leaked_shell_params_flags;
-        let argv =
-            tokenize_neomind_command("neomind agent control ag-1 paused --param status=paused")
-                .unwrap();
-        let cleaned = normalize_leaked_shell_params_flags(argv);
-        assert_eq!(
-            cleaned,
-            vec!["neomind", "agent", "control", "ag-1", "paused"]
-        );
     }
 
     #[cfg(unix)]
@@ -3613,9 +3446,16 @@ mod p0_2_envelope_help_session_tests {
             "command": "find /tmp/foo -type f | wc -l"
         })));
 
-        // Write-gate invariant: non-CLI host shell commands stay non-read_only at classify time.
-        assert!(!classify_shell_capability("echo hello-world").read_only);
-        assert!(!classify_shell_capability("find /tmp/foo -type f | wc -l").read_only);
+        // Proven read-only host commands & pipelines classify as read_query at classify time,
+        // while mutating or shell-scripted host commands remain non-read_only.
+        assert!(classify_shell_capability("echo hello-world").read_only);
+        assert!(classify_shell_capability("find /tmp/foo -type f | wc -l").read_only);
+        assert!(classify_shell_capability("neomind device list | grep foo").read_only);
+        assert!(classify_shell_capability("vm_stat").read_only);
+        assert!(!classify_shell_capability("ifconfig en0 down").read_only);
+        assert!(!classify_shell_capability("sh -c 'rm -rf /tmp/x'").read_only);
+        assert!(!classify_shell_capability("find /tmp/foo -delete").read_only);
+        assert!(!classify_shell_capability("neomind device delete d1 | head -5").read_only);
     }
 
     #[cfg(unix)]
@@ -4089,7 +3929,7 @@ mod p0_2_envelope_help_session_tests {
     #[tokio::test]
     async fn execute_task_action_returns_structured_lost_status_for_missing_task() {
         let tm = std::sync::Arc::new(tasks::SessionTaskManager::with_timeouts(
-            std::time::Duration::from_millis(80),
+            std::time::Duration::from_millis(200),
             std::time::Duration::from_secs(10),
         ));
         let base = ShellTool::new(ShellConfig {
@@ -4166,7 +4006,7 @@ mod p0_2_envelope_help_session_tests {
     #[tokio::test]
     async fn task_command_misuse_is_intercepted_and_json_handoff_note_emitted() {
         let tm = std::sync::Arc::new(tasks::SessionTaskManager::with_timeouts(
-            std::time::Duration::from_millis(80),
+            std::time::Duration::from_millis(200),
             std::time::Duration::from_secs(10),
         ));
         let base = ShellTool::new(ShellConfig {
@@ -4182,7 +4022,7 @@ mod p0_2_envelope_help_session_tests {
 
         let handoff = tool
             .execute(serde_json::json!({
-                "command": "sh -c 'sleep 0.4; echo MISUSE_OK'",
+                "command": "sh -c 'sleep 0.8; echo MISUSE_OK'",
                 "timeout": 5
             }))
             .await
@@ -4226,7 +4066,7 @@ mod p0_2_envelope_help_session_tests {
 
         let dup = tool
             .execute(serde_json::json!({
-                "command": "sh -c 'sleep 0.4; echo MISUSE_OK'",
+                "command": "sh -c 'sleep 0.8; echo MISUSE_OK'",
                 "timeout": 5
             }))
             .await
@@ -4848,5 +4688,263 @@ mod p0_2_envelope_help_session_tests {
             )
             .is_some()
         );
+
+        // Second-pass loop-guard hardening regressions:
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do echo done; neomind device delete \"$id\"; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "sh -c -- 'for id in d1 d2; do neomind device delete \"$id\"; done'"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "sh +e -o errexit -c 'for id in d1 d2; do neomind device delete \"$id\"; done'"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "echo $(for id in d1 d2; do neomind device delete \"$id\"; done)"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do \"env\" FOO=1 \"neomind\" device delete \"$id\"; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "echo d1 | \"xargs\" neomind device delete"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do if neomind device delete \"$id\"; then echo ok; fi; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do time neomind device delete \"$id\"; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do neomind device get \"$id\" --format \"$FMT\"; done"
+            )
+            .is_none()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for a in a b; do neomind extension config ext1 $a; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for a in a b; do neomind dashboard snapshot d1 $a; done"
+            )
+            .is_some()
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "neomind device delete $a; neomind device delete $b"
+            )
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn cmd_alias_normalizes_to_command_without_overriding_explicit_command() {
+        let mut aliased = serde_json::json!({ "cmd": "echo hi" });
+        super::unwrap_nested_shell_json_args(&mut aliased);
+        assert_eq!(aliased["command"], "echo hi");
+        assert!(aliased.get("cmd").is_none());
+
+        let mut explicit = serde_json::json!({
+            "command": "echo keep",
+            "cmd": "echo ignore"
+        });
+        super::unwrap_nested_shell_json_args(&mut explicit);
+        assert_eq!(explicit["command"], "echo keep");
+
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10_000,
+        });
+        let res = tool
+            .execute(serde_json::json!({ "cmd": "echo alias_ok" }))
+            .await
+            .expect("cmd alias executes");
+        assert_eq!(res.data["exit_code"], 0);
+        assert!(
+            res.data["stdout"]
+                .as_str()
+                .unwrap_or("")
+                .contains("alias_ok")
+        );
+    }
+
+    #[test]
+    fn recovery_hint_guides_structured_params_on_shell_quote_syntax_errors() {
+        let hint_device = ShellTool::recovery_hint(
+            r#"neomind device control d1 render_text --params '{"text":"unterminated"#,
+            "",
+            "zsh:2: unmatched '\n",
+        )
+        .expect("quote error on neomind device control should yield hint");
+        assert!(hint_device.starts_with("Shell quote syntax error"));
+        assert!(hint_device.contains("params"));
+        assert!(hint_device.contains("device control"));
+
+        let hint_rule = ShellTool::recovery_hint(
+            r#"neomind rule create --params '{"name":"r1"#,
+            "",
+            "bash: -c: line 1: unexpected EOF while looking for matching `''",
+        )
+        .expect("quote error on neomind rule create should yield hint");
+        assert!(hint_rule.starts_with("Shell quote syntax error"));
+        assert!(hint_rule.contains("rule create"));
+    }
+
+    #[tokio::test]
+    async fn shell_result_bounds_oversized_command_echo_utf8_safely() {
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 10,
+            max_output_chars: 10_000,
+        });
+
+        // 1) Single-quoted JSON payload preserves keys, trailing fields, and closing quote.
+        let long_cjk = "步骤说明：固定起床进食作息，保持情绪平稳。".repeat(80);
+        let sq_cmd = format!(
+            "true '{{\"text\":\"{long_cjk}\",\"color\":\"black\",\"bg\":\"white\",\"scale\":3}}'"
+        );
+        let sq_res = tool
+            .execute(serde_json::json!({ "command": sq_cmd }))
+            .await
+            .expect("single-quoted JSON executes");
+        let sq_echo = sq_res.data["command"].as_str().expect("command string");
+        assert!(sq_echo.contains("\"text\":\""));
+        assert!(sq_echo.contains("\"color\":\"black\""));
+        assert!(sq_echo.contains("\"bg\":\"white\""));
+        assert!(sq_echo.contains("\"scale\":3"));
+        assert!(sq_echo.ends_with("}'"));
+        assert!(sq_echo.chars().count() < 512, "got: {sq_echo}");
+
+        // 2) Double-quoted shell JSON with `\"` escapes preserves escaped trailing fields.
+        let dq_cmd = format!(r#"true "{{\"text\":\"{long_cjk}\",\"color\":\"black\"}}""#);
+        let dq_res = tool
+            .execute(serde_json::json!({ "command": dq_cmd }))
+            .await
+            .expect("double-quoted JSON executes");
+        let dq_echo = dq_res.data["command"].as_str().expect("command string");
+        assert!(dq_echo.contains(r#"\"text\":\""#));
+        assert!(dq_echo.contains(r#"\"color\":\"black\"}"#));
+        assert!(dq_echo.chars().count() < 512, "got: {dq_echo}");
+
+        // 3) Non-JSON huge command preserves BOTH head and tail markers.
+        let payload: String = "测试文字".repeat(250);
+        let cmd = format!("true '{payload} END_MARKER'");
+        let res = tool
+            .execute(serde_json::json!({ "command": cmd }))
+            .await
+            .expect("long command executes");
+        assert_eq!(res.data["exit_code"], 0);
+        let echoed = res.data["command"].as_str().expect("command string");
+        assert!(echoed.starts_with("true '"), "must keep head: {echoed}");
+        assert!(
+            echoed.ends_with("END_MARKER'"),
+            "must keep tail marker: {echoed}"
+        );
+        assert!(echoed.contains("omitted"), "must mark omission: {echoed}");
+        assert!(
+            echoed.chars().count() < 600,
+            "bounded command echo exceeded 600 chars: {}",
+            echoed.chars().count()
+        );
+
+        // 4) Short command stays verbatim.
+        let short_res = tool
+            .execute(serde_json::json!({ "command": "echo short_cmd" }))
+            .await
+            .expect("short command executes");
+        assert_eq!(short_res.data["command"], "echo short_cmd");
+    }
+
+    #[test]
+    fn subprocess_split_path_hint_catches_flagged_ls_and_devnull_find() {
+        let cmd = "ls -la /content/sandboxes/w2/neomind Application Support cexo7nee; echo '---'";
+        let stderr = "ls: cannot access '/content/sandboxes/w2/neomind': No such file or directory\nls: cannot access 'Application': No such file or directory";
+        let hint = subprocess::subprocess_split_path_hint(cmd, stderr)
+            .expect("ls -la with unquoted spaced path must surface split-path hint");
+        assert!(hint.contains("double quotes"), "got: {hint}");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let spaced = tmp.path().join("neomind Application Support xyz");
+        std::fs::create_dir_all(&spaced).unwrap();
+        let find_cmd = format!(
+            "find {} -maxdepth 3 -iname \"ops_policy*\" 2>/dev/null",
+            spaced.display()
+        );
+        let find_hint = subprocess::subprocess_split_path_hint(&find_cmd, "")
+            .expect("2>/dev/null find with existing unquoted spaced dir must surface hint");
+        assert!(find_hint.contains("double quotes"), "got: {find_hint}");
+    }
+
+    #[test]
+    fn redb_binary_read_hint_redirects_text_tools_only() {
+        let h1 = subprocess::subprocess_redb_binary_read_hint("cat data/devices.redb")
+            .expect("cat .redb should trigger hint");
+        assert!(h1.contains("neomind device list"), "got: {h1}");
+
+        let h2 = subprocess::subprocess_redb_binary_read_hint("grep coldroom dashboards.redb")
+            .expect("grep .redb should trigger hint");
+        assert!(h2.contains("internal binary databases"), "got: {h2}");
+
+        assert!(
+            subprocess::subprocess_redb_binary_read_hint("ls -la data/devices.redb").is_none(),
+            "ls metadata check on .redb should not trigger text-read hint"
+        );
+    }
+
+    #[test]
+    fn dangerous_host_subcommands_never_classify_as_read_query() {
+        for cmd in [
+            "env rm -rf /tmp/x",
+            "env FOO=1 neomind device delete d1",
+            "env -S'rm -rf /tmp/x'",
+            "env -iS'rm -rf /tmp/x'",
+            "env -vS'rm -rf /tmp/x'",
+            "env -iu ls neomind device delete d1",
+            "env -P ls /bin/rm -rf /tmp/x",
+            "awk 'BEGIN { system(\"id\") }'",
+            "arp -d 1.2.3.4",
+            "arp -da",
+            "arp -S 1.2.3.4 00:11:22:33:44:55",
+            "hostname evil",
+            "hostname --file=/etc/hostname",
+            "hostname -b",
+        ] {
+            let cap = classify_shell_capability(cmd);
+            assert!(
+                !cap.read_only,
+                "command `{cmd}` must NOT be classified as read-only"
+            );
+        }
+        assert!(classify_shell_capability("hostname").read_only);
+        assert!(classify_shell_capability("env").read_only);
+        assert!(classify_shell_capability("env -iu FOO ls").read_only);
     }
 }

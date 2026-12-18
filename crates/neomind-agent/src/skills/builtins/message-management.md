@@ -55,30 +55,7 @@ Use skill(action="load", id="message-management", section="<exact returned title
 
 # Message Management & Channel Configuration
 
-Messages are platform notifications delivered through configurable channels. 7 channel types are supported: webhook, email, telegram, wecom, dingtalk, slack, feishu.
-
-## Command Cheat-Sheet (run these via `shell`)
-
-Always RUN the command yourself and report the real output.
-
-| Command | Purpose |
-|---|---|
-| `neomind message list` | List platform notifications |
-| `neomind message get <id>` | Platform notification details |
-| `neomind message send` | Create a platform notification (message center — not device delivery) |
-| `neomind message read <id>` | Acknowledge/read a platform notification (alias: `ack`) |
-| `neomind message channel-list` | List notification channels |
-| `neomind message channel-get <id>` | Channel details |
-| `neomind message channel-types` | List available channel types |
-| `neomind message channel-type-schema <TYPE>` | Config schema + examples for a channel type |
-| `neomind message channel-create` | Create a notification channel |
-| `neomind message channel-update <NAME> --param key=value` | Update channel config (`--param`, `--config`, or `--enabled true\|false`) |
-| `neomind message channel-enable <NAME>` | Enable a notification channel |
-| `neomind message channel-disable <NAME>` | Disable a notification channel without deleting it |
-| `neomind message channel-filter <NAME> [--min-severity <S>] [--categories <C>] [--source-types <T>]` | View or configure channel severity/category/source filters |
-| `neomind message channel-recipients <NAME> [--add <EMAIL>] [--remove <EMAIL>]` | Manage recipients on an email channel |
-| `neomind message channel-delete <id>` | Delete a channel |
-| `neomind message channel-test <id>` | Test a notification channel |
+Messages are platform notifications delivered through configurable channels. 7 channel types are supported: webhook, email, telegram, wecom, dingtalk, slack, feishu. Always RUN the command yourself and report the real output.
 
 ## CRITICAL Rules
 

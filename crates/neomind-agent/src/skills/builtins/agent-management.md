@@ -58,29 +58,7 @@ Use skill(action="load", id="agent-management", section="<exact returned title>"
 
 # AI Agent Management
 
-Agents are LLM-powered automated tasks. They can be scheduled (interval/cron) or event-driven, and have access to the shell tool to execute CLI commands.
-
-## Command Cheat-Sheet (run these via `shell`)
-
-All agent operations go through `shell`. Always RUN the command yourself and report the real output.
-
-| Command | Purpose |
-|---|---|
-| `neomind agent list` | List all agents |
-| `neomind agent get <id>` | Agent details |
-| `neomind agent plan-preview --draft '<json>'` | Static EffectivePlan from AgentSpecDraft JSON (no create) |
-| `neomind agent create` | Create a new agent |
-| `neomind agent update <id>` | Update an agent |
-| `neomind agent delete <id>` | Delete an agent |
-| `neomind agent control <id> <active|paused>` | Control agent status |
-| `neomind agent test <id>` | Dry-run / test a saved agent |
-| `neomind agent invoke <id> [input]` | Invoke / run an agent now (`--dry-run` for trial) |
-| `neomind agent memory <id>` | Get agent memory |
-| `neomind agent clear-memory <id>` | Clear agent memory |
-| `neomind agent executions <id>` | Execution history |
-| `neomind agent latest-execution <id>` | Latest execution |
-| `neomind agent conversation <id>` | Get agent conversation / messages |
-| `neomind agent send-message <id> <text>` | Send a message to an agent |
+Agents are LLM-powered automated tasks. They can be scheduled (interval/cron) or event-driven, and have access to the shell tool to execute CLI commands. All agent operations go through `shell`. Always RUN the command yourself and report the real output.
 
 ## CRITICAL: 4-step create SOP
 

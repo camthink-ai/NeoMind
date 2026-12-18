@@ -49,27 +49,7 @@ Use skill(action="load", id="connector-management", section="<exact returned tit
 
 # Connector Management & MQTT Configuration
 
-Connectors receive data from external MQTT brokers into NeoMind. `connector create` supports `mqtt` only. A webhook/MQTT data push target forwards data OUT of NeoMind: use `data-push-management` and `neomind push`. Message/alert notification channels use `message-management` and `neomind message`. Choose by the requested purpose and direction, not the transport word alone.
-
-## Command Cheat-Sheet (run these via `shell`)
-
-Always RUN the command yourself and report the real output.
-
-| Command | Purpose |
-|---|---|
-| `neomind connector list` | List all data connectors |
-| `neomind connector get <id>` | Connector details + connection status |
-| `neomind connector create` | Create a new data connector |
-| `neomind connector update <id>` | Update connector configuration |
-| `neomind connector delete <id>` | Delete a connector |
-| `neomind connector enable <id>` | Enable a connector |
-| `neomind connector disable <id>` | Disable a connector |
-| `neomind connector test <id>` | Test connectivity (real MQTT handshake) |
-| `neomind connector subscriptions` | List MQTT topic subscriptions |
-| `neomind connector subscribe --topic <TOPIC> [--qos 0-2]` | Subscribe to a custom MQTT topic (⚠️ `--topic` is a flag, not positional) |
-| `neomind connector unsubscribe --topic <TOPIC>` | Unsubscribe from a topic |
-
-Connectors link NeoMind to external MQTT brokers and data sources. They allow subscribing to topics and bridging data from remote systems.
+Connectors link NeoMind to external MQTT brokers and data sources (receiving telemetry or subscribing to topics). `connector create` supports `mqtt` only. A webhook/MQTT data push target forwards data OUT of NeoMind: use `data-push-management` and `neomind push`. Message/alert notification channels use `message-management` and `neomind message`. Choose by the requested purpose and direction, not the transport word alone.
 
 ## CRITICAL Rules
 

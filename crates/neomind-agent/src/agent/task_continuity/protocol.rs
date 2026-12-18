@@ -233,7 +233,6 @@ pub fn canonicalize_tool_arguments(
     let real = crate::tools::resolve_tool_name(tool_name);
     if real == "shell" {
         crate::toolkit::shell::unwrap_nested_shell_json_args(&mut cleaned);
-        crate::toolkit::shell::sanitize_leaked_xml_tool_fragments(&mut cleaned);
         // Strip lifecycle/internal flags again in case they were inside the nested JSON.
         strip_new_operation_flag(&mut cleaned);
         if let Some(obj) = cleaned.as_object_mut() {
@@ -777,137 +776,21 @@ fn format_extension_bind_attach_error(
     }
 }
 
-fn scan_shell_tokens_with_quoted(cmd: &str) -> Vec<(String, bool)> {
-    let mut toks = Vec::new();
-    let mut cur = String::new();
-    let mut in_tok = false;
-    let mut was_quoted = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    for ch in cmd.chars() {
-        if escaped {
-            cur.push(ch);
-            in_tok = true;
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' && !in_single {
-            escaped = true;
-            in_tok = true;
-            continue;
-        }
-        if ch == '\'' && !in_double {
-            in_single = !in_single;
-            in_tok = true;
-            was_quoted = true;
-            continue;
-        }
-        if ch == '"' && !in_single {
-            in_double = !in_double;
-            in_tok = true;
-            was_quoted = true;
-            continue;
-        }
-        if !in_single && !in_double && ch.is_whitespace() {
-            if in_tok {
-                toks.push((std::mem::take(&mut cur), was_quoted));
-                in_tok = false;
-                was_quoted = false;
-            }
-            continue;
-        }
-        cur.push(ch);
-        in_tok = true;
-    }
-    if in_tok {
-        toks.push((cur, was_quoted));
-    }
-    toks
-}
-
-fn scan_unquoted_shell_tokens(cmd: &str) -> Vec<String> {
-    scan_shell_tokens_with_quoted(cmd)
-        .into_iter()
-        .map(|(t, _)| t)
-        .collect()
-}
-
 fn shell_cmd_has_help_flag(cmd: &str) -> bool {
     if crate::toolkit::shell::exec::has_unquoted_shell_chain_or_redirect(cmd) {
         return false;
     }
-    let toks = scan_shell_tokens_with_quoted(cmd);
-    let mut i = 0usize;
-    while i < toks.len() {
-        let (ref tok, quoted) = toks[i];
-        if !quoted {
-            if tok == "--" {
-                break;
-            }
-            if matches!(tok.as_str(), "--help" | "-h") {
-                return true;
-            }
-            if matches!(
-                tok.as_str(),
-                "--format"
-                    | "-f"
-                    | "--url"
-                    | "--api-base"
-                    | "--api-key"
-                    | "--token"
-                    | "--timeout"
-                    | "--params"
-                    | "-p"
-                    | "--params-file"
-                    | "--prepared-operation-id"
-            ) {
-                i += 2;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-pub(crate) fn shell_cmd_is_extension_invoke(cmd: &str) -> bool {
-    let toks = scan_unquoted_shell_tokens(cmd);
-    let Some(first) = toks.first() else {
+    let Ok(argv) = crate::toolkit::shell::tokenize_neomind_command(cmd.trim()) else {
         return false;
     };
-    let bin = first.rsplit('/').next().unwrap_or(first.as_str());
-    if !bin.eq_ignore_ascii_case("neomind") {
-        return false;
-    }
-    let mut i = 1usize;
-    while i < toks.len() {
-        let tok = toks[i].as_str();
-        if matches!(
-            tok,
-            "--json" | "--verbose" | "-v" | "--quiet" | "-q" | "--no-color" | "--help" | "-h"
-        ) || tok.starts_with("--format=")
-            || tok.starts_with("--url=")
-            || tok.starts_with("--api-base=")
-            || tok.starts_with("--api-key=")
-            || tok.starts_with("--token=")
-            || tok.starts_with("--timeout=")
-        {
-            i += 1;
-            continue;
-        }
-        if matches!(
-            tok,
-            "--format" | "-f" | "--url" | "--api-base" | "--api-key" | "--token" | "--timeout"
-        ) {
-            i += 2;
-            continue;
-        }
-        break;
-    }
-    toks.get(i).map(String::as_str) == Some("extension")
-        && toks.get(i + 1).map(String::as_str) == Some("invoke")
+    use clap::CommandFactory;
+    matches!(
+        neomind_cli_ops::dispatch::commands::Args::command().try_get_matches_from(argv.iter()),
+        Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp
+    )
 }
+
+pub(crate) use crate::toolkit::shell::shell_cmd_is_extension_invoke;
 
 fn parse_extension_invoke_argv(argv: &[String]) -> Option<(String, String, serde_json::Value)> {
     use clap::Parser;

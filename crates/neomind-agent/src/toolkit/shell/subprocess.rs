@@ -754,7 +754,10 @@ pub(super) fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<
     ]
     .iter()
     .any(|needle| lower_err.contains(needle));
-    if !has_path_error {
+    let silent_devnull = !has_path_error
+        && stderr.is_empty()
+        && (command.contains("2>/dev/null") || command.contains("2> /dev/null"));
+    if !has_path_error && !silent_devnull {
         return None;
     }
 
@@ -863,7 +866,7 @@ pub(super) fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<
 
     const PATH_COMMANDS: &[&str] = &[
         "cd", "ls", "cat", "bash", "sh", "zsh", "python", "python3", "node", "head", "tail",
-        "chmod", "stat", "file",
+        "chmod", "stat", "file", "find", "grep", "rg", "wc", "cp", "mv", "rm", "mkdir", "touch",
     ];
 
     for (idx, pair) in tokens.windows(2).enumerate() {
@@ -877,23 +880,48 @@ pub(super) fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<
         if next.text.starts_with('-') || rooted(&next.text) {
             continue;
         }
-        let cmd_base = if idx > 0 && !tokens[idx - 1].is_op {
-            tokens[idx - 1]
-                .text
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or("")
-        } else {
-            ""
-        };
+        let mut cmd_idx = idx;
+        let mut cmd_base = "";
+        while cmd_idx > 0 {
+            cmd_idx -= 1;
+            if tokens[cmd_idx].is_op {
+                break;
+            }
+            if !tokens[cmd_idx].text.starts_with('-') {
+                cmd_base = tokens[cmd_idx]
+                    .text
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("");
+                break;
+            }
+        }
         let preceded_by_path_cmd = !cmd_base.is_empty() && PATH_COMMANDS.contains(&cmd_base);
         if !next.text.contains('/') && !preceded_by_path_cmd {
             continue;
         }
-        let cd_too_many_args = idx > 0
-            && !tokens[idx - 1].is_op
-            && tokens[idx - 1].text == "cd"
-            && lower_err.contains("too many arguments");
+        if silent_devnull {
+            let mut joined = prev.text.clone();
+            let mut joined_exists = false;
+            for tok in tokens.iter().skip(idx + 1).take(3) {
+                if tok.is_op || !tok.unquoted || tok.text.starts_with('-') || rooted(&tok.text) {
+                    break;
+                }
+                joined.push(' ');
+                joined.push_str(&tok.text);
+                if std::path::Path::new(&joined).exists() {
+                    joined_exists = true;
+                    break;
+                }
+            }
+            if joined_exists {
+                return Some(
+                    "\n[Hint: Your command contains an unquoted path with SPACES (e.g. \"Application Support\"). Wrap the full path in double quotes (e.g. bash \"/path/with spaces/script.sh\" or bash \"$NEOMIND_DATA_DIR/script.sh\").]",
+                );
+            }
+            continue;
+        }
+        let cd_too_many_args = cmd_base == "cd" && lower_err.contains("too many arguments");
         // Avoid flagging `python3 /app/script.py status` or `cat /tmp/missing.txt other.txt`:
         // when `prev` already ends in a filename extension and isn't `cd`, only fire if
         // joining `"<prev> <next>"` actually exists on disk.
@@ -913,6 +941,90 @@ pub(super) fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<
         if prev_evidence || next_evidence || cd_too_many_args {
             return Some(
                 "\n[Hint: Your command contains an unquoted path with SPACES (e.g. \"Application Support\"). Wrap the full path in double quotes (e.g. bash \"/path/with spaces/script.sh\" or bash \"$NEOMIND_DATA_DIR/script.sh\").]",
+            );
+        }
+    }
+    None
+}
+
+/// Detect when a shell segment tries to inspect internal binary `*.redb`
+/// storage files using text-oriented CLI utilities (`cat`, `grep`, etc.)
+/// instead of `neomind` CLI domain commands.
+pub(super) fn subprocess_redb_binary_read_hint(command: &str) -> Option<&'static str> {
+    const TEXT_READERS: &[&str] = &[
+        "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "strings", "less", "more", "sed",
+        "awk",
+    ];
+
+    // Split into shell segments respecting quotes, then inspect words in each segment.
+    let mut segments: Vec<Vec<String>> = vec![Vec::new()];
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in command.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            c if c == '\n' || c.is_whitespace() => {
+                if !cur.is_empty() {
+                    segments.last_mut().unwrap().push(std::mem::take(&mut cur));
+                }
+            }
+            ';' | '|' | '&' => {
+                if !cur.is_empty() {
+                    segments.last_mut().unwrap().push(std::mem::take(&mut cur));
+                }
+                if !segments.last().unwrap().is_empty() {
+                    segments.push(Vec::new());
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        segments.last_mut().unwrap().push(cur);
+    }
+
+    for seg in segments {
+        let Some(first) = seg.first() else {
+            continue;
+        };
+        let cmd_base = first.rsplit(['/', '\\']).next().unwrap_or("");
+        if !TEXT_READERS.contains(&cmd_base) {
+            continue;
+        }
+        if seg.iter().skip(1).any(|tok| {
+            let trimmed = tok.trim_matches(|c| c == '\'' || c == '"');
+            trimmed.to_ascii_lowercase().ends_with(".redb")
+        }) {
+            return Some(
+                "\n[Hint: *.redb files are internal binary databases and cannot be read with shell text tools. Use `neomind` CLI commands (e.g. `neomind device list`, `neomind rule list`, `neomind dashboard list`, `neomind message list`) instead.]",
             );
         }
     }
@@ -1389,6 +1501,7 @@ pub(super) fn stderr_has_server_guidance(stderr: &str) -> bool {
 pub(super) fn is_targeted_parse_hint(hint: &str) -> bool {
     hint.starts_with("ID is a positional argument")
         || hint.starts_with("Device-defined command parameters")
+        || hint.starts_with("Shell quote syntax error")
         || hint.contains("does not take CLI `--params`")
         || hint.starts_with("Subcommand is `neomind system info`")
         || hint.starts_with("Notification channel commands live under")

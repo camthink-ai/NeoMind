@@ -1,4 +1,3 @@
-use super::evidence::evidence_id_suggests_physical;
 use super::*;
 
 impl TaskState {
@@ -17,10 +16,8 @@ impl TaskState {
                 if content.is_some() {
                     self.content = content;
                 }
-                // New charter — drop prior method / route exclusions / evidence.
+                // New charter — drop prior method.
                 self.method = None;
-                self.excluded_routes.clear();
-                self.goal_evidences.clear();
                 self.next_action = None;
                 // Target / goal change invalidates a pending Unknown re-run grant.
                 self.clear_user_authorized_new_op();
@@ -28,59 +25,11 @@ impl TaskState {
                 self.status = TaskStatus::Active;
                 ApplyOutcome::Applied
             }
-            TaskDirective::Correct {
-                goal,
-                object,
-                content,
-                method,
-                exclude_routes,
-            } => {
-                // Correction updates the charter; write ledger + executed
-                // operation anti-replay stay. Cancel not-yet-executed ops.
-                // Omitted fields keep prior facts (object / content / method).
-                let prior_object = self.object.clone();
-                self.goal = Some(goal);
-                if let Some(o) = object {
-                    self.object = Some(o);
-                }
-                if let Some(c) = content {
-                    self.content = Some(c);
-                }
-                if let Some(m) = method {
-                    self.method = Some(m);
-                }
-                for route in exclude_routes {
-                    if !self.excluded_routes.contains(&route) {
-                        self.excluded_routes.push(route);
-                    }
-                }
-                // Target device change invalidates prior goal evidence
-                // (compare canonical type+id, not display wrappers).
-                let object_changed = match (&prior_object, &self.object) {
-                    (Some(a), Some(b)) => !goal_objects_equivalent(a, b),
-                    (None, Some(_)) | (Some(_), None) => true,
-                    (None, None) => false,
-                };
-                if object_changed {
-                    self.goal_evidences.clear();
-                }
-                self.next_action = None;
-                self.cancel_prepared_operations();
-                // Target change invalidates a pending Unknown re-run grant.
-                self.clear_user_authorized_new_op();
-                self.cancel_all_confirm_requests();
-                if !matches!(self.status, TaskStatus::Cancelled) {
-                    self.status = TaskStatus::Active;
-                }
-                ApplyOutcome::Applied
-            }
             TaskDirective::Cancel => {
                 self.status = TaskStatus::Cancelled;
                 self.next_action = None;
                 self.method = None;
                 self.confirmed_steps.clear();
-                self.excluded_routes.clear();
-                self.goal_evidences.clear();
                 self.cancel_prepared_operations();
                 self.clear_user_authorized_new_op();
                 self.cancel_all_confirm_requests();
@@ -131,7 +80,7 @@ impl TaskState {
 
     /// Exit `TaskStatus::Cancelled` back to `TaskStatus::Idle` when the user
     /// sends a brand-new ordinary request (not `Continue` / `Cancel` /
-    /// `Correct` / `AuthorizeNewOperation`).
+    /// `AuthorizeNewOperation`).
     ///
     /// Clears the cancelled charter (`goal` / `object` / `content` /
     /// `next_action`) while preserving historical `operations` and
@@ -146,17 +95,12 @@ impl TaskState {
                 self.content = None;
                 self.next_action = None;
                 self.method = None;
-                self.excluded_routes.clear();
                 self.confirmed_steps.clear();
                 self.cancel_prepared_operations();
             }
             TaskStatus::Halted { .. } => {
-                // Unwedge `Halted` so Turn 2 does not end with `CannotContinue`, while
-                // preserving binding `excluded_routes` / `method` / `goal` / `next_action`
-                // (e.g. `InquireUnknown` follow-ups or user route bans on an uncompleted task).
                 let has_active_context = self.goal.is_some()
                     || self.method.is_some()
-                    || !self.excluded_routes.is_empty()
                     || !self.operations.is_empty()
                     || !self.write_ledger.is_empty();
                 self.status = if has_active_context {
@@ -211,30 +155,15 @@ impl TaskState {
         if let Some(c) = &self.content {
             out.push_str(&format!("- Content: {c}\n"));
         }
-        if self.method.is_some() || !self.excluded_routes.is_empty() {
-            out.push_str("- Constraints (user corrections; binding):\n");
-            if let Some(m) = &self.method {
-                let method_line = match m {
-                    ExecutionMethod::DeviceNativeCommand => {
-                        "method=device_native_command (device type template command \
-                         via `neomind device control` — not notification/push/webhook)"
-                    }
-                };
-                out.push_str(&format!("  - {method_line}\n"));
-            }
-            for route in &self.excluded_routes {
-                let line = match route {
-                    ExcludedRoute::NotificationOrWebhook => {
-                        "excluded=notification_or_webhook (do not configure or send via \
-                         push/message/webhook for this goal)"
-                    }
-                    ExcludedRoute::DeviceNativeCommand => {
-                        "excluded=device_native_command (do not use \
-                         `neomind device control` for this goal — prefer the allowed route)"
-                    }
-                };
-                out.push_str(&format!("  - {line}\n"));
-            }
+        if let Some(m) = &self.method {
+            out.push_str("- Constraints:\n");
+            let method_line = match m {
+                ExecutionMethod::DeviceNativeCommand => {
+                    "method=device_native_command (device type template command \
+                     via `neomind device control` — not notification/push/webhook)"
+                }
+            };
+            out.push_str(&format!("  - {method_line}\n"));
             if let (Some(o), Some(c)) = (&self.object, &self.content) {
                 out.push_str(&format!(
                     "  - relation: deliver content `{c}` to device `{o}` using the constrained method\n"
@@ -243,61 +172,6 @@ impl TaskState {
                 out.push_str(&format!(
                     "  - relation: act on device `{o}` using the constrained method\n"
                 ));
-            }
-        }
-        if self.goal_needs_device_command_evidence() || !self.goal_evidences.is_empty() {
-            out.push_str("- Goal verification (tool evidence only; do not invent):\n");
-            out.push_str(
-                "  - ladder: config_success < command_dispatched < device_ack < physical_effect\n",
-            );
-            out.push_str(
-                "  - scope: evidence is per Operation — a later op does not inherit \
-                 an earlier physical/ACK level\n",
-            );
-            match self.current_goal_evidence() {
-                Some(ev) => {
-                    out.push_str(&format!(
-                        "  - proven (current op): level={:?} device={} command={} delivery={} op={}\n",
-                        ev.level,
-                        ev.device_id.as_deref().unwrap_or("-"),
-                        ev.command.as_deref().unwrap_or("-"),
-                        ev.delivery.as_deref().unwrap_or("-"),
-                        ev.operation_id.as_deref().unwrap_or("-"),
-                    ));
-                    out.push_str(&format!("  - note (display-only): {}\n", ev.summary));
-                }
-                None => {
-                    out.push_str(
-                        "  - proven (current op): none — no target device command on this Operation\n",
-                    );
-                }
-            }
-            out.push_str(
-                "  - claims: do NOT say sent/updated without command_dispatched to the \
-                 goal device on the current Operation; queued/adapter_accepted/\
-                 extension_accepted ≠ device ACK ≠ physical effect (screen refresh unproven)\n",
-            );
-            out.push_str(
-                "  - completion: structured status is system-judged from evidence; \
-                 your prose is display-only and cannot raise completion\n",
-            );
-            if self.goal_needs_device_command_evidence() {
-                if self
-                    .evaluate_goal_claim(GoalClaimKind::CommandSent)
-                    .is_err()
-                {
-                    out.push_str(
-                        "  - status: CommandSent NOT allowed yet (need device command to goal object on this op)\n",
-                    );
-                }
-                if self
-                    .evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-                    .is_err()
-                {
-                    out.push_str(
-                        "  - status: PhysicalEffect NOT allowed (need physical_effect_verified on this op)\n",
-                    );
-                }
             }
         }
         if !self.confirmed_steps.is_empty() {
@@ -433,74 +307,25 @@ impl TaskState {
     /// Cancelled — Unknown must inquire, never auto-replay), or when the
     /// current-scope write ledger already recorded the fingerprint.
     pub fn may_execute_write(&self, write_fingerprint: &str) -> bool {
-        if matches!(self.status, TaskStatus::Cancelled) {
-            return false;
-        }
-        for op in self
-            .operations
-            .iter()
-            .rev()
-            .filter(|op| op.write_fingerprint.as_deref() == Some(write_fingerprint))
-        {
-            match op.status {
-                // Only Prepared may take the execution lease. Running means
-                // another concurrent caller already holds it.
-                OperationStatus::Prepared => return true,
-                OperationStatus::Rejected => {
-                    let prior_unknown = self
-                        .operations
-                        .iter()
-                        .rev()
-                        .find(|o| {
-                            o.write_fingerprint.as_deref() == Some(write_fingerprint)
-                                && o.status != OperationStatus::Rejected
-                        })
-                        .is_some_and(|o| o.status == OperationStatus::Unknown);
-                    return !prior_unknown;
-                }
-                OperationStatus::Failed if op.replay_invalidated => continue,
-                OperationStatus::Running
-                | OperationStatus::Succeeded
-                | OperationStatus::Failed
-                | OperationStatus::Unknown
-                | OperationStatus::Cancelled => return false,
-            }
-        }
-        if self.current_operation_id.is_empty() {
-            return true;
-        }
-        !self.write_ledger.iter().any(|w| {
-            w.operation_id == self.current_operation_id && w.fingerprint == write_fingerprint
-        })
+        matches!(
+            self.dispatch_mutating_write(write_fingerprint),
+            crate::agent::task_continuity::WriteDispatch::Execute { .. }
+        )
     }
 
-    /// Mark completed only with an evidence id (device ACK, metric, etc.).
+    /// Mark completed with an explicit evidence id (device ACK, metric, etc.).
     ///
-    /// When the task requires a target device command, refuses completion
-    /// until [`GoalEvidenceLevel::CommandDispatched`] (or stronger) is proven
-    /// for that device. Physical-sounding evidence ids still cannot complete
-    /// without [`GoalEvidenceLevel::PhysicalEffectVerified`].
-    ///
-    /// Returns `true` when Completed; `false` when refused (status unchanged).
+    /// Returns `true` when Completed; `false` when cancelled/halted.
     pub fn complete_with_evidence(&mut self, evidence_id: impl Into<String>) -> bool {
-        if matches!(self.status, TaskStatus::Cancelled) {
+        if matches!(
+            self.status,
+            TaskStatus::Cancelled | TaskStatus::Halted { .. }
+        ) {
             return false;
         }
-        let id = evidence_id.into();
-        if self
-            .evaluate_goal_claim(GoalClaimKind::TaskComplete)
-            .is_err()
-        {
-            return false;
-        }
-        if evidence_id_suggests_physical(&id)
-            && self
-                .evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-                .is_err()
-        {
-            return false;
-        }
-        self.status = TaskStatus::Completed { evidence_id: id };
+        self.status = TaskStatus::Completed {
+            evidence_id: evidence_id.into(),
+        };
         self.next_action = None;
         true
     }

@@ -1022,7 +1022,6 @@ impl LlmRuntime for OllamaRuntime {
                                 "Stream timeout after {} seconds",
                                 stream_config.max_stream_duration_secs
                             );
-                            println!("[ollama.rs] {}", error_msg);
                             tracing::warn!("{}", error_msg);
                             let _ = tx.send(Err(LlmError::Generation(error_msg))).await;
                             return;
@@ -1115,7 +1114,7 @@ impl LlmRuntime for OllamaRuntime {
                                             //
                                             // Set a flag to ignore any further thinking/content after tool_calls
                                             // But still process the stream until Ollama sends done=true
-                                            println!(
+                                            tracing::debug!(
                                                 "[ollama.rs] Tool calls sent, will continue consuming stream until done=true (ignoring further content)"
                                             );
                                             tool_calls_sent = true;
@@ -1333,10 +1332,6 @@ impl LlmRuntime for OllamaRuntime {
 
                     if !_sent_done {
                         // Channel closed without done signal - log this as it might indicate a problem
-                        println!(
-                            "[ollama.rs] Stream closed without done=true signal, total_bytes: {}",
-                            total_bytes
-                        );
                         tracing::warn!(
                             "Ollama stream closed prematurely without done signal, {} bytes transferred",
                             total_bytes
@@ -1345,7 +1340,7 @@ impl LlmRuntime for OllamaRuntime {
                     }
                 }
                 Err(e) => {
-                    println!("[ollama.rs] Request failed: {}", e);
+                    tracing::debug!("[ollama.rs] Request failed: {}", e);
                     let _ = tx.send(Err(LlmError::Network(e.to_string()))).await;
                 }
             }

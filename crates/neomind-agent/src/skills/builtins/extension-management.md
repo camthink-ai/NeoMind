@@ -68,28 +68,7 @@ Install, configure, diagnose (status/logs), and invoke installed extensions — 
    1. `neomind extension market-list <用户要的东西>` — pick the exact `id`
    2. `neomind extension market-install <id>`
    3. `neomind extension list` — confirm it appears; report success to the user
-   Do NOT re-run `market-list` (the output is large), do NOT load this skill twice, and do NOT summarize the market listing — the user asked to INSTALL, so install.
-
-## Command Cheat-Sheet
-
-| Command | Purpose |
-|---|---|
-| `neomind extension list` | List installed extensions |
-| `neomind extension get <id>` | Show one extension's info (alias: `info`) |
-| `neomind extension commands --search "<task>"` | Rank AI-visible commands for a task |
-| `neomind extension commands <id>` | Command schemas + invoke examples |
-| shell `{command:"neomind extension invoke <id> <command>", params:{…}}` | Run a command (prefer structured `params`) |
-| `neomind extension status <id>` | Extension health/status |
-| `neomind extension logs <id>` | Extension logs (debug crashes/errors) |
-| `neomind extension config <id>` | Get/set extension configuration |
-| `neomind extension reload <id>` | Reload an extension after changes |
-| `neomind extension validate <path.nep>` | Validate a local `.nep` package before install |
-| `neomind extension install <path.nep>` | Install a local `.nep` package |
-| `neomind extension uninstall <id>` | Uninstall an extension |
-| `neomind extension market-list <关键词>` | Search the marketplace (compact: id/name/version). ALWAYS give a keyword — the unfiltered dump is huge. `-v` for full metadata |
-| `neomind extension market-install <id>` | Install an extension from the marketplace |
-| `neomind extension create` | Scaffold a NEW extension (dev — see `extension-development` skill) |
-| `neomind extension build` | Build extension from source (dev — see `extension-development` skill) |
+   Do NOT re-run `market-list` (the output is large; pass a keyword to filter compactly, `-v` for full metadata), do NOT load this skill twice, and do NOT summarize the market listing — the user asked to INSTALL, so install.
 
 ### Examples
 

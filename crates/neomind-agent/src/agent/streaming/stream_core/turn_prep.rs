@@ -4,64 +4,6 @@ use std::sync::Arc;
 
 use super::{AgentEventStream, PreparedTurn};
 
-pub(super) fn extract_tool_graph_observation(
-    real_name: &str,
-    result: &std::result::Result<
-        crate::toolkit::tool::ToolOutput,
-        crate::toolkit::error::ToolError,
-    >,
-) -> (bool, String) {
-    let tg_ok = matches!(
-        result,
-        Ok(out) if crate::toolkit::tool::effective_success(real_name, out)
-    );
-    let tg_stdout = match result {
-        Ok(out) => {
-            let s_out = out
-                .data
-                .get("stdout")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty());
-            let s_err = out
-                .data
-                .get("stderr")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let err_msg = out
-                .error
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if tg_ok {
-                s_out
-                    .map(str::to_string)
-                    .unwrap_or_else(|| out.data.to_string())
-            } else {
-                let parts: Vec<&str> = [s_out, s_err, err_msg].into_iter().flatten().collect();
-                if parts.is_empty() {
-                    out.data.to_string()
-                } else {
-                    parts.join("\n")
-                }
-            }
-        }
-        Err(e) => e.to_string(),
-    };
-    (tg_ok, tg_stdout)
-}
-
-pub(in crate::agent::streaming) fn continuation_source_turn_id(
-    call_site_turn: u64,
-    has_trailing_user: bool,
-) -> u64 {
-    if has_trailing_user {
-        call_site_turn.saturating_sub(1)
-    } else {
-        call_site_turn
-    }
-}
-
 /// Exclude trailing unanswered `bg_*` background-result pairs (`assistant(bg_*)` and
 /// contiguous `role == "tool"` messages) from `fold_prior_before_mem_idx` so a freshly
 /// drained/auto-woken failure (`exit_code != 0`, `timed_out`) reaches Round 1 verbatim
@@ -105,7 +47,7 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
     user_message: &str,
     conversation_summary: Option<String>,
     summary_up_to_index: Option<u64>,
-    call_site_turn: u64,
+    _call_site_turn: u64,
 ) -> (super::super::context::TurnContext, Option<String>) {
     let max_ctx_for_turn = llm_interface.max_context_length().await;
     let replay_reasoning_for_turn = llm_interface.replays_reasoning().await;
@@ -131,24 +73,11 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
         let mut section = state.task_state.to_prompt_section();
         let mut cont_note = None;
         if is_continuation {
-            let prior_turn = continuation_source_turn_id(call_site_turn, has_trailing_user);
-            let fact = state
-                .task_state
-                .build_summary_goal_status_fact_block(prior_turn, false);
-            let working = match (fact, section.as_deref()) {
-                (Some(f), _) => f,
-                (None, Some(s)) => s.to_string(),
-                (None, None) => {
-                    "## Continuation Context\nThe user asked to continue the unfinished request from the immediately preceding turn. Inspect the recent steps above and execute the remaining pending action or deliver the final answer without repeating completed writes.".to_string()
-                }
-            };
+            let working = section.clone().unwrap_or_else(|| {
+                "## Continuation Context\nThe user asked to continue the unfinished request from the immediately preceding turn. Inspect the recent steps above and execute the remaining pending action or deliver the final answer without repeating completed writes.".to_string()
+            });
             cont_note = Some(working.clone());
-            if let Some(existing) = section.as_mut() {
-                if !existing.contains(&working) {
-                    existing.push_str("\n\n");
-                    existing.push_str(&working);
-                }
-            } else {
+            if section.is_none() {
                 section = Some(working);
             }
         }

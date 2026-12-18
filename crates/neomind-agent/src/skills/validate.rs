@@ -18,8 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::skills::types::Skill;
 
-/// Global CLI flags before the domain token that take a following value argument.
-const GLOBAL_VALUE_FLAGS: &[&str] = &["--format", "--model", "-m"];
+pub(super) const PROSE_STOP_WORDS: &[&str] = &[
+    "or", "and", "flag", "from", "with", "to", "for", "in", "is", "are", "the", "a", "an", "via",
+    "of", "on", "as", "by", "not", "if", "when", "instead", "option", "argument",
+];
 
 /// Cached CLI grammar derived directly from clap (`Args::command()`).
 /// Maps each top-level domain/alias -> (level-2 command/alias -> level-3 commands/aliases).
@@ -324,9 +326,9 @@ fn check_cli_drift(body: &str) -> Vec<String> {
         }
 
         for frag in fragments {
-            for seg in crate::tool_graph::catalog::split_shell_segments(&frag) {
-                let tokens_owned = crate::tool_graph::catalog::split_shell_tokens(&seg);
-                let start = crate::tool_graph::catalog::skip_wrapper_prefixes(&tokens_owned);
+            for seg in crate::toolkit::shell::parse::split_shell_segments(&frag) {
+                let tokens_owned = crate::toolkit::shell::parse::split_shell_tokens(&seg);
+                let start = crate::toolkit::shell::parse::skip_wrapper_prefixes(&tokens_owned);
                 let Some(head) = tokens_owned.get(start) else {
                     continue;
                 };
@@ -343,7 +345,10 @@ fn check_cli_drift(body: &str) -> Vec<String> {
                     let flag = tok.split('=').next().unwrap_or(tok);
                     let has_eq = tok.contains('=');
                     j += 1;
-                    if !has_eq && GLOBAL_VALUE_FLAGS.contains(&flag) && j < tokens_owned.len() {
+                    if !has_eq
+                        && crate::toolkit::policy::GLOBAL_VALUE_FLAGS.contains(&flag)
+                        && j < tokens_owned.len()
+                    {
                         j += 1;
                     }
                 }
@@ -483,10 +488,6 @@ pub fn has_raw_secret_leak(body: &str) -> bool {
         "--refresh-token",
         "--auth-token",
         "--private-key",
-    ];
-    const PROSE_STOP_WORDS: &[&str] = &[
-        "or", "and", "flag", "from", "with", "to", "for", "in", "is", "are", "the", "a", "an",
-        "via", "of", "on", "as", "by", "not", "if", "when", "instead", "option", "argument",
     ];
     for (i, raw_tok) in tokens.iter().enumerate() {
         let tok = raw_tok.trim_matches(|c: char| c == '`' || c == '"' || c == '\'');

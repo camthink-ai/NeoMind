@@ -45,6 +45,15 @@ pub fn tool_exposed_in_profile(
     )
 }
 
+/// Whether the `"vision"` tool should be exposed for this profile/turn.
+pub fn vision_exposed_in_profile(
+    profile: ToolProfile,
+    has_user_images: bool,
+    vlm_available: bool,
+) -> bool {
+    vlm_available && !(has_user_images && profile == ToolProfile::Light)
+}
+
 /// Same as [`tool_exposed_in_profile`], but separates current-turn inline images
 /// (`has_user_images`, which gates `vision`) from session-wide image presence
 /// (`has_session_images`, which keeps `image_edit` reachable on follow-up text
@@ -61,8 +70,7 @@ pub fn tool_exposed_in_profile_with_session_images(
     // VLMs) so Balanced/Standard multimodal models keep a KV-stable tool list
     // across rounds and can still compare inline uploads with `/api/images/...`
     // camera frames or request `locate` coordinates on Round 1.
-    if tool_name == "vision"
-        && (!vlm_available || (has_user_images && profile == ToolProfile::Light))
+    if tool_name == "vision" && !vision_exposed_in_profile(profile, has_user_images, vlm_available)
     {
         return false;
     }

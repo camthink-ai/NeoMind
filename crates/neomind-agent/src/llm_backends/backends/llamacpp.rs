@@ -393,10 +393,11 @@ impl LlamaCppRuntime {
                 && matches!(choice, ToolChoice::Required | ToolChoice::Named(_))
             {
                 // llama-server's GBNF grammar for tool_choice="required" +
-                // enable_thinking=true + unbounded max_tokens can stall small
-                // thinking models in multi-minute reasoning loops; disable
-                // thinking and bound completion length on forced tool rounds.
-                req_body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(false);
+                // unbounded thinking can stall small thinking models in long
+                // reasoning loops. Bound thinking via `reasoning_budget: 0`
+                // rather than flipping `chat_template_kwargs.enable_thinking`,
+                // so the compiled system+history KV cache prefix stays intact.
+                req_body["reasoning_budget"] = serde_json::json!(0);
                 if req_body
                     .get("max_tokens")
                     .and_then(|v| v.as_u64())
@@ -3160,7 +3161,8 @@ mod kv_cache_hit_telemetry_tests {
         );
         assert_eq!(body_req["tool_choice"], "required");
         assert_eq!(body_req["tools"].as_array().unwrap().len(), 2);
-        assert_eq!(body_req["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(body_req["reasoning_budget"], 0);
+        assert!(body_req.get("chat_template_kwargs").is_none());
         assert_eq!(body_req["max_tokens"], 4096);
 
         let mut body_named = serde_json::json!({});
@@ -3173,7 +3175,8 @@ mod kv_cache_hit_telemetry_tests {
         let narrowed = body_named["tools"].as_array().unwrap();
         assert_eq!(narrowed.len(), 1);
         assert_eq!(narrowed[0]["function"]["name"], "shell");
-        assert_eq!(body_named["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(body_named["reasoning_budget"], 0);
+        assert!(body_named.get("chat_template_kwargs").is_none());
         assert_eq!(body_named["max_tokens"], 4096);
 
         // 2) RK neomind-rkllm-server endpoint (flagged via `.with_rknn3(true)`,

@@ -22,7 +22,7 @@ anti_triggers:
 
 Ask vs inspect vs mutate: how-to / "how would I…" questions → answer with zero writes; inspect with `get`/`list`/`explain`/`history`/`test`; mutate only on an explicit create/update/enable/disable/delete request.
 Split intents: rename / notify text / frequency (`cooldown`/`for_duration`) are targeted updates; "why didn't it fire" is diagnosis (enabled → data → condition → cooldown/duration → channels) — do not rewrite the rule while diagnosing unless asked.
-Always inspect with `neomind device list` / `neomind device get <id>` before `rule create` — never guess device IDs or metric names (e.g. `temp` vs `temp_c` vs `soil_moisture`). Use actual source IDs and metric names from device/extension/transform/system/AI inspection, OR built-in virtual connectivity metrics: `--metric __online` (`1`/`0`), `--metric __transport_connected` (`1`/`0`), `--metric __last_seen_age_secs --operator greater_than --threshold 300`, and `--source extension:<id>:__online` (`1`/`0`; virtual metrics require `--cooldown >= 60000`). If a metric does not exist, stop and ask or report — NEVER substitute an unrelated metric (e.g. `battery_percent > 100`) or fabricate missing channel webhooks/credentials.
+Always inspect with `neomind device list` / `neomind device get <id>` before `rule create` — never guess device IDs or metric names (e.g. `temp` vs `temp_c` vs `soil_moisture`). Use actual source IDs and metric names from device/extension/transform/system/AI inspection, OR built-in virtual connectivity metrics: `--metric __online` (`1`/`0`), `--metric __transport_connected` (`1`/`0`), `--metric __last_seen_age_secs --operator greater_than --threshold 300`, and `--source extension:<id>:__online` (`1`/`0`; virtual metrics require `--cooldown >= 60000`). If a metric does not exist, stop and ask or report — NEVER substitute an unrelated metric or fabricate missing channel webhooks/credentials.
 For a simple numeric threshold, use `rule create` flags (`--name "<N>" --trigger-device <id> --metric <m> --operator <op> --threshold <v> [--notify "<msg>"]` OR `--source <prefix>:<id>:<m>`; never mix `--trigger-device` with `--body`); for logical/range/multi-action rules use `neomind rule create --body '<JSON>'` where EVERY `source` starts with `device:`, `extension:`, `transform:`, `system:`, or `ai:` and conditions use `"condition_type"` (never `"type"`). Load the condition/action reference section before constructing an unfamiliar shape.
 Source IDs use `device:<id>:<field>`, `extension:<id>:<field>`, `transform:<transform-id>:<field>`, `system:<scope>:<field>` (`system:host`, `system:neomind`), or `ai:<agent_id>:<field>`. Transform ID is not output_prefix.
 Actions: notify creates a message routed through configured channels; execute uses a discovered command and parameters; trigger_agent invokes an agent. Inspect channels only when delivery is requested or being diagnosed.
@@ -51,23 +51,7 @@ Use skill(action="load", id="rule-management", section="<exact returned title>")
 
 # Rule Management
 
-## Command Cheat-Sheet (via `shell` when mutating or inspecting live state)
-
-Ask → answer from this guide with examples (**zero shell writes**). Inspect → read (`list`/`get`/`explain`/`history`/`test`). Mutate → write only on an explicit create/update/enable/disable/delete request; then report the real output.
-
-| Command | Purpose |
-|---|---|
-| `neomind rule list` | List all rules |
-| `neomind rule get <id>` | Rule details |
-| `neomind rule create --name "<N>" --trigger-device <dev> --metric <m> --operator <op> --threshold <v>` | Create a rule (quote multi-word `--name`; NEVER mix `--trigger-device` with `--source`) |
-| `neomind rule update <id>` | Update a rule |
-| `neomind rule delete <id>` | Delete a rule |
-| `neomind rule enable <id>` | Enable a rule |
-| `neomind rule disable <id>` | Disable a rule |
-| `neomind rule test <id>` | Test a rule |
-| `neomind rule history <id>` | Rule execution history |
-
-Create, update, diagnose, or delete event-driven rules over device / extension / transform metrics. Skipped discovery is the #1 cause of silent rule failures.
+Create, update, diagnose, or delete event-driven rules over device / extension / transform metrics. Skipped discovery is the #1 cause of silent rule failures. Ask → answer from this guide with examples (**zero shell writes**); Inspect → read (`list`/`get`/`explain`/`history`/`test`); Mutate → write only on an explicit create/update/enable/disable/delete request and report the real output.
 
 ## When to Load This Skill
 

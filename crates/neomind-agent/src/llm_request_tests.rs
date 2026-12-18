@@ -623,12 +623,6 @@ async fn read_after_write_never_reuses_pre_write_state() {
     let state = Arc::new(tokio::sync::RwLock::new(
         crate::agent::types::AgentInternalState::new("read-write-read".into()),
     ));
-    state
-        .write()
-        .await
-        .tool_graph_blackboard
-        .verified_device_commands
-        .insert("sensor-1".to_string());
     review_run_turn(iface, state, Arc::new(registry), None).await;
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(
@@ -681,72 +675,6 @@ async fn agent_conversation_does_not_get_device_history_guidance() {
             .contains("Use `neomind device history"),
         "agent conversation query received device telemetry instructions in its system prompt"
     );
-}
-
-#[tokio::test]
-async fn task_guidance_requires_unambiguous_domain_evidence() {
-    let cases = [
-        ("查看 demo-agent 最近的对话历史", None),
-        ("查看代理温度查询的会话历史", None),
-        ("查看助手最近的温度记录", None),
-        ("查看定时任务的数据执行历史", None),
-        ("Show cron temperature query history", None),
-        ("Show message history", None),
-        ("Open the dashboard", None),
-        ("Create a new agent to read temperature", None),
-        ("查询历史", None),
-        ("What is the current configuration?", None),
-        ("Show photosensor metadata", None),
-        (
-            "工作区里的 decode_payload.py 算出来的温度大了 10 倍，用 file_edit 修复",
-            None,
-        ),
-        (
-            "读取工作区里的 retention.yaml，把 telemetry_days: 30 改成 180",
-            None,
-        ),
-        ("List devices", Some("Device Management")),
-        ("读取设备历史", Some("Device Management")),
-        ("Read temperature telemetry", Some("Data Analysis")),
-        ("查询温度指标", Some("Data Analysis")),
-        ("Show rule execution history", Some("Rule Management")),
-        (
-            "Create an automation rule when the sensor temperature is high",
-            Some("Rule Management"),
-        ),
-    ];
-    let (iface, requests) = harness(vec![MockResponse::text("done"); cases.len()]).await;
-    for (message, _) in cases {
-        drain(iface.chat_stream_with_history(message, &[]).await.unwrap()).await;
-    }
-    let requests = requests.lock().unwrap();
-    for (request, (message, expected)) in requests.iter().zip(cases) {
-        let messages = request["messages"].as_array().unwrap();
-        let system = messages[0].to_string();
-        assert!(
-            !system.contains("## Current Task:"),
-            "intent addon must stay out of static messages[0] for: {message}"
-        );
-        let all_messages = request["messages"].to_string();
-        match expected {
-            Some(task) => {
-                assert!(
-                    messages.len() >= 3,
-                    "expected [Turn Context] msg for: {message}"
-                );
-                let turn_ctx = &messages[messages.len() - 2];
-                assert_eq!(turn_ctx["role"], "user");
-                let turn_ctx_text = turn_ctx["content"].as_str().unwrap_or("");
-                assert!(
-                    turn_ctx_text.starts_with("[Turn Context]\n")
-                        && turn_ctx_text.contains(&format!("## Current Task: {task}")),
-                    "expected ## Current Task: {task} in [Turn Context] for: {message}, got: {turn_ctx_text}"
-                );
-                assert_eq!(messages.last().unwrap()["content"], *message);
-            }
-            None => assert!(!all_messages.contains("## Current Task:"), "{message}"),
-        }
-    }
 }
 
 struct ProbeResult(serde_json::Value);
@@ -867,50 +795,6 @@ async fn bound_backend_settings_reach_streaming_and_nonstreaming_requests() {
     assert_eq!(params.0, 0.4);
     assert_eq!(params.1, iface.top_p);
     assert_eq!(iface.resolve_thinking_control().await, (None, None));
-}
-
-#[tokio::test]
-async fn guide_recovery_excludes_only_skill_for_one_request() {
-    let (iface, requests) = harness(vec![
-        MockResponse::text("recover"),
-        MockResponse::text("normal"),
-    ])
-    .await;
-    iface
-        .set_tool_definitions(vec![tool("shell"), tool("skill")])
-        .await;
-    drain(
-        iface
-            .chat_stream_tool_followup_without_guides(
-                "创建 webhook 推送目标",
-                "Guide lookup repeated without new evidence",
-                &[],
-                None,
-            )
-            .await
-            .unwrap(),
-    )
-    .await;
-    drain(
-        iface
-            .chat_stream_tool_followup("创建 webhook 推送目标", "continue", &[], None)
-            .await
-            .unwrap(),
-    )
-    .await;
-    {
-        let captured = requests.lock().unwrap();
-        assert_eq!(captured[0]["tool_names"], serde_json::json!(["shell"]));
-        assert_eq!(
-            captured[1]["tool_names"],
-            serde_json::json!(["shell", "skill"])
-        );
-    }
-    assert_eq!(
-        iface.get_tool_definitions().await.len(),
-        2,
-        "request must not mutate the session's tools"
-    );
 }
 
 fn thinking_instance(integral: bool) -> neomind_storage::LlmBackendInstance {
@@ -2113,48 +1997,6 @@ async fn p1_4_multimodal_unified_engine_multi_round_prepared_invoke_and_foreshad
         let params = seen_params.lock().unwrap();
         assert_eq!(params[2], Some(serde_json::json!({"city": "Xiamen"})));
     }
-
-    // Part B: P1-c-3 bounded foreshadow_continue up to FORESHADOW_CONTINUE_MAX (3 retries -> 4 calls)
-    // under default behavioral_guards=false.
-    let (iface_fs, requests_fs) = harness(vec![
-        MockResponse::text("好的，我马上帮您查询设备状态："),
-        MockResponse::text("我现在来查看一下设备情况："),
-        MockResponse::text("让我继续核对当前设备数据："),
-        MockResponse::text("接下来我将为您获取设备状态："),
-    ])
-    .await;
-    let state_fs = Arc::new(tokio::sync::RwLock::new(
-        crate::agent::types::AgentInternalState::new("p1-4-mm-foreshadow".into()),
-    ));
-    let mut stream_fs = crate::agent::streaming::process_multimodal_stream_events_with_safeguards(
-        iface_fs,
-        state_fs,
-        Arc::new(crate::toolkit::ToolRegistry::new()),
-        "帮我查一下设备状态",
-        vec!["data:image/png;base64,iVBORw0KGgo=".to_string()],
-        Default::default(),
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    let mut notes = Vec::new();
-    while let Some(ev) = stream_fs.next().await {
-        if let crate::agent::types::AgentEvent::SystemNote { note } = ev {
-            notes.push(note);
-        }
-    }
-    assert_eq!(
-        requests_fs.lock().unwrap().len(),
-        4,
-        "multimodal stream must retry up to FORESHADOW_CONTINUE_MAX (3 retries -> 4 calls)"
-    );
-    assert!(
-        notes.iter().any(|n| n.contains("本次未取得结果")),
-        "after spending the 1x foreshadow budget, multimodal must emit honest no-result note: {notes:?}"
-    );
 }
 
 #[tokio::test]
@@ -2382,7 +2224,6 @@ async fn kv_prefix_stays_identical_through_summary_when_task_state_or_intent_cha
     assert!(turn_ctx1.starts_with("[Turn Context]\n"));
     assert!(turn_ctx1.contains("## Active Task State"));
     assert!(turn_ctx1.contains("Inspect rules"));
-    assert!(turn_ctx1.contains("## Current Task: Rule Management"));
     assert_eq!(msgs1[4]["role"], "user");
     assert_eq!(msgs1[4]["content"], "Show automation rules");
 }
@@ -2665,7 +2506,7 @@ async fn summary_for_task_disables_thinking_on_cloud_and_ollama_backends() {
 
         let captured = requests.lock().unwrap();
         assert_eq!(captured.len(), 1);
-        if matches!(backend, "ollama" | "custom") {
+        if backend == "ollama" {
             assert_eq!(captured[0]["tools_count"], 0, "{backend} drops tools");
             assert!(captured[0]["tool_choice"].is_null());
             assert_eq!(captured[0]["reasoning_budget"], 0);
@@ -2677,79 +2518,6 @@ async fn summary_for_task_disables_thinking_on_cloud_and_ollama_backends() {
                 "{backend} must disable thinking on summary/recovery calls"
             );
             assert_eq!(captured[0]["reasoning_budget"], 0, "{backend}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn without_tools_preserves_tools_with_tool_choice_none_on_llamacpp_and_openai_and_drops_on_ollama()
- {
-    struct WithoutToolsCaptureRuntime {
-        backend: &'static str,
-        inner: MockLlmRuntime,
-        requests: Arc<Mutex<Vec<serde_json::Value>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl LlmRuntime for WithoutToolsCaptureRuntime {
-        fn backend_id(&self) -> BackendId {
-            BackendId::new(self.backend)
-        }
-        fn model_name(&self) -> &str {
-            if self.backend == "llamacpp" {
-                "sparkx2.6-1.7b"
-            } else {
-                "qwen3.5-plus"
-            }
-        }
-        fn capabilities(&self) -> BackendCapabilities {
-            let mut caps = self.inner.capabilities();
-            caps.max_context = Some(65536);
-            caps.thinking_display = true;
-            caps.function_calling = true;
-            caps
-        }
-        fn max_context_length(&self) -> usize {
-            65536
-        }
-        async fn generate(&self, input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
-            self.inner.generate(input).await
-        }
-        async fn generate_stream(
-            &self,
-            input: LlmInput,
-        ) -> std::result::Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError>
-        {
-            self.requests.lock().unwrap().push(serde_json::json!({
-                "tools_count": input.tools.as_ref().map_or(0, Vec::len),
-                "tool_choice": input.tool_choice,
-            }));
-            self.inner.generate_stream(input).await
-        }
-    }
-
-    for backend in ["llamacpp", "openai", "ollama"] {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let iface = Arc::new(LlmInterface::new(ChatConfig::default()));
-        iface
-            .set_llm(Arc::new(WithoutToolsCaptureRuntime {
-                backend,
-                inner: MockLlmRuntime::new(vec![MockResponse::text("text-only reply")]),
-                requests: requests.clone(),
-            }))
-            .await;
-        iface.set_tool_definitions(vec![tool("shell")]).await;
-
-        drain(iface.chat_stream_without_tools("你好", &[]).await.unwrap()).await;
-
-        let captured = requests.lock().unwrap();
-        assert_eq!(captured.len(), 1);
-        if backend == "ollama" {
-            assert_eq!(captured[0]["tools_count"], 0, "ollama drops tools");
-            assert!(captured[0]["tool_choice"].is_null());
-        } else {
-            assert_eq!(captured[0]["tools_count"], 1, "{backend} keeps tools");
-            assert_eq!(captured[0]["tool_choice"], "None", "{backend}");
         }
     }
 }

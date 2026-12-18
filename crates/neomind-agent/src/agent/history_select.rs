@@ -567,12 +567,33 @@ pub enum ToolOutcomeHonesty {
 /// write was accepted.
 pub fn tool_outcome_honesty(body: &str) -> ToolOutcomeHonesty {
     let needles = extract_evidence_needles(body);
+    if evidence_bool(&needles, "timed_out") == Some("true") {
+        return ToolOutcomeHonesty::Failed;
+    }
     match evidence_bool(&needles, "success") {
         Some("true") => ToolOutcomeHonesty::Success,
         Some("false") => ToolOutcomeHonesty::Failed,
         _ => match evidence_bool(&needles, "failed") {
             Some("true") => ToolOutcomeHonesty::Failed,
-            _ => ToolOutcomeHonesty::Unknown,
+            _ => {
+                // Only inspect top-level JSON fields so nested stdout payloads cannot spoof exit_code.
+                if let Some(obj) = serde_json::from_str::<serde_json::Value>(body)
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                {
+                    if obj.get("timed_out").and_then(|v| v.as_bool()) == Some(true) {
+                        return ToolOutcomeHonesty::Failed;
+                    }
+                    if let Some(code) = obj.get("exit_code").and_then(|v| v.as_i64()) {
+                        return if code == 0 {
+                            ToolOutcomeHonesty::Success
+                        } else {
+                            ToolOutcomeHonesty::Failed
+                        };
+                    }
+                }
+                ToolOutcomeHonesty::Unknown
+            }
         },
     }
 }
@@ -1396,6 +1417,22 @@ mod tests {
         assert_eq!(
             tool_outcome_honesty(r#"{"success":false,"summary":"write-metric not executed"}"#),
             ToolOutcomeHonesty::Failed
+        );
+        assert_eq!(
+            tool_outcome_honesty(r#"{"command":"ls","exit_code":0,"stdout":"ok"}"#),
+            ToolOutcomeHonesty::Success
+        );
+        assert_eq!(
+            tool_outcome_honesty(r#"{"command":"ls","exit_code":2,"stderr":"no such file"}"#),
+            ToolOutcomeHonesty::Failed
+        );
+        assert_eq!(
+            tool_outcome_honesty(r#"{"command":"sleep","exit_code":0,"timed_out":true}"#),
+            ToolOutcomeHonesty::Failed
+        );
+        assert_eq!(
+            tool_outcome_honesty(r#"stdout: {"exit_code":0,"timed_out":false}"#),
+            ToolOutcomeHonesty::Unknown
         );
     }
 

@@ -951,6 +951,29 @@ impl WebSearchTool {
 
         if merged.is_empty()
             && let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY)
+            && let Ok(ddg_items) = self.search_ddg_html(query, budget).await
+            && !ddg_items.is_empty()
+        {
+            let raw_count = ddg_items.len();
+            let (kept, dropped) = filter_relevant_results(query, ddg_items);
+            rejected_count += dropped;
+            if kept.is_empty() {
+                tracing::warn!(
+                    provider = "duckduckgo",
+                    query = %query,
+                    raw_count,
+                    kept_count = 0,
+                    reason = "relevance_rejected",
+                    "Search provider results rejected by relevance gate"
+                );
+            } else {
+                engine_tag = "duckduckgo";
+                merged.extend(kept);
+            }
+        }
+
+        if merged.is_empty()
+            && let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY)
         {
             let wiki_q = wikipedia_search_query(query);
             if let Ok(wiki_items) = self.search_wikipedia(&wiki_q, budget).await
@@ -972,29 +995,6 @@ impl WebSearchTool {
                     engine_tag = "wikipedia";
                     merged.extend(kept);
                 }
-            }
-        }
-
-        if merged.is_empty()
-            && let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY)
-            && let Ok(ddg_items) = self.search_ddg_html(query, budget).await
-            && !ddg_items.is_empty()
-        {
-            let raw_count = ddg_items.len();
-            let (kept, dropped) = filter_relevant_results(query, ddg_items);
-            rejected_count += dropped;
-            if kept.is_empty() {
-                tracing::warn!(
-                    provider = "duckduckgo",
-                    query = %query,
-                    raw_count,
-                    kept_count = 0,
-                    reason = "relevance_rejected",
-                    "Search provider results rejected by relevance gate"
-                );
-            } else {
-                engine_tag = "duckduckgo";
-                merged.extend(kept);
             }
         }
 
@@ -1503,13 +1503,11 @@ pub(crate) fn compact_fallback_query(query: &str) -> Option<String> {
     None
 }
 
-const CJK_BOILERPLATE: &[&str] = &[
+const CJK_STOPWORDS: &[&str] = &[
     "官方网站",
     "官网",
-    "有什么",
     "推荐",
     "地址",
-    "附近",
     "名单",
     "列表",
     "怎么",
@@ -1518,18 +1516,7 @@ const CJK_BOILERPLATE: &[&str] = &[
     "哪些",
     "哪里",
     "查询",
-    "汇总",
-    "大全",
-    "排行榜",
-    "排名",
-    "文档",
-    "教程",
     "下载",
-    "参数",
-    "简介",
-    "介绍",
-    "详情",
-    "价格",
 ];
 
 fn is_year_token(s: &str) -> bool {
@@ -1538,13 +1525,12 @@ fn is_year_token(s: &str) -> bool {
         && matches!(s.parse::<u16>(), Ok(2020..=2035))
 }
 
-/// Normalize a search query for Wikipedia MediaWiki CirrusSearch fallback by stripping
-/// CJK boilerplate phrases and (on CJK queries) bare year tokens / punctuation.
+/// Normalize a search query for Wikipedia MediaWiki CirrusSearch fallback.
 pub(crate) fn wikipedia_search_query(query: &str) -> String {
     let mut cleaned = query.to_string();
-    for bp in CJK_BOILERPLATE {
-        if cleaned.contains(bp) {
-            cleaned = cleaned.replace(bp, " ");
+    for sw in CJK_STOPWORDS {
+        if cleaned.contains(sw) {
+            cleaned = cleaned.replace(sw, " ");
         }
     }
     if contains_cjk(query) {
@@ -1723,13 +1709,12 @@ pub(crate) fn extract_relevance_facets(query: &str) -> Vec<Vec<String>> {
     for run in &cjk_runs {
         let run_char_count = run.chars().count();
         let mut cleaned = run.clone();
-        for bp in CJK_BOILERPLATE {
-            cleaned = cleaned.replace(bp, " ");
+        for sw in CJK_STOPWORDS {
+            cleaned = cleaned.replace(sw, " ");
         }
         for seg in cleaned.split_whitespace() {
             let chars: Vec<char> = seg.chars().collect();
             if chars.len() == 1 && run_char_count >= 2 {
-                // Orphaned 1-char remnant after stripping boilerplate inside a multi-char run.
                 continue;
             }
             let mut seg_seen = std::collections::HashSet::new();
@@ -1824,6 +1809,7 @@ pub(crate) fn filter_relevant_results(
     if facets.is_empty() {
         return (items, 0);
     }
+    let raw_count = items.len();
     let mut flat_seen = std::collections::HashSet::new();
     let flat_terms: Vec<&str> = facets
         .iter()
@@ -1831,14 +1817,7 @@ pub(crate) fn filter_relevant_results(
         .map(String::as_str)
         .filter(|t| flat_seen.insert(*t))
         .collect();
-    let has_ascii_facet = facets.iter().any(|f| f.iter().all(|t| t.is_ascii()));
-    let has_cjk_facet = facets.iter().any(|f| f.iter().any(|t| !t.is_ascii()));
-    let is_mixed_script = has_ascii_facet && has_cjk_facet;
-
-    let raw_count = items.len();
     let mut scored: Vec<((usize, usize), SearchResult)> = Vec::new();
-    let mut best_facet_hits = 0usize;
-    let mut best_term_hits = 0usize;
 
     for item in items {
         let decoded_url = urldecode(&item.url);
@@ -1859,8 +1838,6 @@ pub(crate) fn filter_relevant_results(
             .filter(|&&t| haystack_matches_term(&haystack, t))
             .count();
         if facet_hits >= 1 {
-            best_facet_hits = best_facet_hits.max(facet_hits);
-            best_term_hits = best_term_hits.max(term_hits);
             scored.push(((facet_hits, term_hits), item));
         }
     }
@@ -1869,28 +1846,8 @@ pub(crate) fn filter_relevant_results(
         return (Vec::new(), raw_count);
     }
 
-    // Single coincidental 1-term hit inside a large (>= 5) otherwise completely unrelated batch
-    // on a multi-term query indicates SERP poisoning.
-    if raw_count >= 5 && scored.len() == 1 && flat_terms.len() >= 2 && best_term_hits == 1 {
-        return (Vec::new(), raw_count);
-    }
-
-    // Multi-concept SERP degradation: every returned page matches only a single facet
-    // (e.g. generic city pages when searching `"厦门 医院"` or `"厦门 三甲医院"`).
-    // Mixed-script queries (e.g. `"ESP32 数据手册"`) stay exempt so legitimate English
-    // official docs matching the ASCII entity facet are not dropped.
-    if !is_mixed_script && raw_count >= 3 && facets.len() >= 2 && best_facet_hits == 1 {
-        return (Vec::new(), raw_count);
-    }
-
-    // Unspaced compound CJK prefix-truncation: e.g. `"厦门三甲医院"` (5 bigrams) returning
-    // 5+ pages that only match the prefix bigram `"厦门"`.
-    if raw_count >= 5 && facets.len() == 1 && flat_terms.len() >= 4 && best_term_hits == 1 {
-        return (Vec::new(), raw_count);
-    }
-
     // Stable-sort so multi-facet hits (and tie-broken higher term_hits) rank ahead of
-    // generic single-facet hits while preserving engine order on equal scores.
+    // single-facet hits while preserving engine order on equal scores.
     scored.sort_by_key(|a| (std::cmp::Reverse(a.0.0), std::cmp::Reverse(a.0.1)));
 
     let kept: Vec<SearchResult> = scored.into_iter().map(|(_, item)| item).collect();
@@ -2733,55 +2690,7 @@ mod tests {
             excerpt: None,
         };
 
-        // 1. Bing-CN returning only generic city pages for spaced multi-facet queries.
-        let generic_city_3 = vec![
-            mk(
-                "厦门市_百度百科",
-                "https://baike.baidu.com/xiamen",
-                "福建省副省级城市",
-            ),
-            mk(
-                "厦门市人民政府门户网站",
-                "https://www.xm.gov.cn/",
-                "厦门政务服务",
-            ),
-            mk(
-                "2025厦门旅游全攻略",
-                "https://travel.example.com/xm",
-                "鼓浪屿美食景点",
-            ),
-        ];
-        let (kept_1, rej_1) = filter_relevant_results("厦门 医院", generic_city_3.clone());
-        assert!(kept_1.is_empty());
-        assert_eq!(rej_1, 3);
-
-        let (kept_2, rej_2) = filter_relevant_results("厦门 三甲医院", generic_city_3);
-        assert!(kept_2.is_empty());
-        assert_eq!(rej_2, 3);
-
-        // 2. Unspaced compound CJK prefix truncation (>= 5 pages matching only prefix bigram).
-        let generic_city_5 = vec![
-            mk("厦门市_百度百科", "https://baike.baidu.com/xiamen", "简介"),
-            mk("厦门市人民政府", "https://www.xm.gov.cn/", "门户"),
-            mk("厦门旅游攻略", "https://a.example.com", "景点"),
-            mk("厦门天气预报", "https://b.example.com", "气温"),
-            mk("厦门地铁线路", "https://c.example.com", "交通"),
-        ];
-        let (kept_cmp, rej_cmp) = filter_relevant_results("厦门三甲医院", generic_city_5);
-        assert!(kept_cmp.is_empty());
-        assert_eq!(rej_cmp, 5);
-
-        // 3. Single-facet 3-char CJK query stays allowed when partially matching.
-        let city_pages = vec![
-            mk("厦门简介", "https://example.com/1", "福建厦门概况"),
-            mk("鼓浪屿介绍", "https://example.com/2", "景区"),
-            mk("厦门历史", "https://example.com/3", "历史沿革"),
-        ];
-        let (kept_3c, rej_3c) = filter_relevant_results("厦门市", city_pages);
-        assert_eq!(kept_3c.len(), 2);
-        assert_eq!(rej_3c, 1);
-
-        // 4. Multi-facet results sort ahead of single-facet results.
+        // Multi-facet results sort ahead of single-facet results.
         let mixed_wiki = vec![
             mk(
                 "厦门市",
@@ -2806,9 +2715,9 @@ mod tests {
         assert_eq!(ranked[1].title, "厦门弘爱医院");
         assert_eq!(ranked[2].title, "厦门市");
 
-        // 5. Wikipedia query normalization strips CJK boilerplate & CJK bare years, preserves ASCII years.
+        // Wikipedia query normalization strips CJK bare years while preserving ASCII years.
         assert_eq!(
-            wikipedia_search_query("厦门 三甲医院 名单 2026"),
+            wikipedia_search_query("厦门 三甲医院 2026"),
             "厦门 三甲医院"
         );
         assert_eq!(
@@ -2816,11 +2725,11 @@ mod tests {
             "Rust 2024 edition"
         );
         assert_eq!(
-            wikipedia_search_query("厦门 三甲医院 名单 2023"),
+            wikipedia_search_query("厦门 三甲医院 2023"),
             "厦门 三甲医院"
         );
         assert_eq!(
-            wikipedia_search_query("厦门 三甲医院 名单 2027"),
+            wikipedia_search_query("厦门 三甲医院 2027"),
             "厦门 三甲医院"
         );
         assert!(extract_relevance_terms("厦门 三甲医院").contains(&"医院".to_string()));

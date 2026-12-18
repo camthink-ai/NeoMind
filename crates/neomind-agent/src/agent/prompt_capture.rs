@@ -80,41 +80,44 @@ pub struct DesensitizedPromptArchive {
 
 /// Redact common secret patterns. Returns (redacted_text, hit_count).
 pub fn redact_secrets(text: &str) -> (String, usize) {
-    let patterns: &[(&str, &str)] = &[
-        (r"(?i)(authorization\s*:\s*bearer\s+)\S+", "${1}[REDACTED]"),
-        (r"(?i)(api[_-]?key\s*[:=]\s*)\S+", "${1}[REDACTED]"),
-        (r"(?i)(x-api-key\s*[:=]\s*)\S+", "${1}[REDACTED]"),
-        (r"(?i)(token\s*[:=]\s*)\S{8,}", "${1}[REDACTED]"),
-        (r"(?i)(secret\s*[:=]\s*)\S{8,}", "${1}[REDACTED]"),
-        // Passwords: quoted values (incl. JSON `"password": "..."` — the
-        // quote between key and colon defeated the old bare pattern) must be
-        // matched BEFORE the bare form so `"a b"` is fully redacted, not cut
-        // at the first space. Double-quoted values honor JSON escapes
-        // (`\"`, `\\`, …) so `"prefix\" TAIL"` is not truncated at `\"`.
-        (
-            r#"(?i)(pass(?:word|wd)|pwd)["']?\s*[:=]\s*"(?:\\.|[^"\\])*""#,
-            "${1}=[REDACTED]",
-        ),
-        (
-            r#"(?i)(pass(?:word|wd)|pwd)['\"]?\s*[:=]\s*'(?:\\.|[^'\\])*'"#,
-            "${1}=[REDACTED]",
-        ),
-        (
-            r#"(?i)(pass(?:word|wd)|pwd)['\"]?\s*[:=]\s*[^\s,}]+"#,
-            "${1}=[REDACTED]",
-        ),
-        (
-            r"(?s)-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----.*?-----END [A-Z0-9 -]*PRIVATE KEY-----",
-            "[REDACTED_PEM]",
-        ),
-        (r"sk-[A-Za-z0-9]{16,}", "[REDACTED_SK]"),
-    ];
+    static RULES: std::sync::OnceLock<Vec<(regex::Regex, &'static str)>> =
+        std::sync::OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        let patterns: &[(&str, &str)] = &[
+            (r"(?i)(authorization\s*:\s*bearer\s+)\S+", "${1}[REDACTED]"),
+            (r"(?i)(api[_-]?key\s*[:=]\s*)\S+", "${1}[REDACTED]"),
+            (r"(?i)(x-api-key\s*[:=]\s*)\S+", "${1}[REDACTED]"),
+            (r"(?i)(token\s*[:=]\s*)\S{8,}", "${1}[REDACTED]"),
+            (r"(?i)(secret\s*[:=]\s*)\S{8,}", "${1}[REDACTED]"),
+            // Passwords: quoted values (incl. JSON `"password": "..."`) must be
+            // matched BEFORE the bare form so `"a b"` is fully redacted, not cut
+            // at the first space. Double-quoted values honor JSON escapes.
+            (
+                r#"(?i)(pass(?:word|wd)|pwd)["']?\s*[:=]\s*"(?:\\.|[^"\\])*""#,
+                "${1}=[REDACTED]",
+            ),
+            (
+                r#"(?i)(pass(?:word|wd)|pwd)['\"]?\s*[:=]\s*'(?:\\.|[^'\\])*'"#,
+                "${1}=[REDACTED]",
+            ),
+            (
+                r#"(?i)(pass(?:word|wd)|pwd)['\"]?\s*[:=]\s*[^\s,}]+"#,
+                "${1}=[REDACTED]",
+            ),
+            (
+                r"(?s)-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----.*?-----END [A-Z0-9 -]*PRIVATE KEY-----",
+                "[REDACTED_PEM]",
+            ),
+            (r"sk-[A-Za-z0-9]{16,}", "[REDACTED_SK]"),
+        ];
+        patterns
+            .iter()
+            .filter_map(|(pat, repl)| regex::Regex::new(pat).ok().map(|re| (re, *repl)))
+            .collect()
+    });
     let mut out = text.to_string();
     let mut hits = 0usize;
-    for (pat, repl) in patterns {
-        let Ok(re) = regex::Regex::new(pat) else {
-            continue;
-        };
+    for (re, repl) in rules {
         let replaced = re.replace_all(&out, *repl);
         if replaced != out {
             hits += 1;

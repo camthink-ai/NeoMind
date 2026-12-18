@@ -2,10 +2,10 @@
 //!
 //! Differs from `stream_core` only in first-round user message construction
 //! (image caching + `Content::Parts` / vision-companion delegation). The entire
-//! multi-round ReAct loop, two-layer gating, `PreparedInvoke` host context,
-//! single-copy skill tracking, `SkillExplorationBudget`, bounded NM-250
-//! `foreshadow_continue`, `ToolCallEnd` (`effective_success`), and tool-free
-//! empty-reply recovery are delegated to [`super::stream_core::drive_react_stream`].
+//! multi-round ReAct loop, bulk-delete/anti-replay gating, `PreparedInvoke` host
+//! context, single-copy skill tracking, bounded NM-250 `foreshadow_continue`,
+//! `ToolCallEnd` (`effective_success`), and tool-free empty-reply recovery are
+//! delegated to [`super::stream_core::drive_react_stream`].
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -47,8 +47,11 @@ pub async fn process_multimodal_stream_events_with_safeguards(
     const MAX_CHAT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
     const CHAT_IMAGE_MAX_DIM: u32 = 1280;
     let images_data_dir = neomind_core::paths::data_dir();
+    let images_dir = images_data_dir.join("images");
     let mut parts = vec![ContentPart::text(&user_message)];
     let mut resolved_mimes: Vec<Option<String>> = vec![None; images.len()];
+    let mut persisted_handles: Vec<Option<String>> = vec![None; images.len()];
+    let mut attachment_ok: Vec<bool> = vec![false; images.len()];
     fn encode_resized_image(
         bytes: Vec<u8>,
         orig_mime: String,
@@ -87,6 +90,8 @@ pub async fn process_multimodal_stream_events_with_safeguards(
             match prepared {
                 Ok(Ok((b64, model_mime, orig_mime))) => {
                     resolved_mimes[i] = Some(orig_mime);
+                    persisted_handles[i] = Some(image_data.clone());
+                    attachment_ok[i] = true;
                     parts.push(ContentPart::image_base64(b64, model_mime));
                 }
                 Ok(Err(e)) => {
@@ -110,8 +115,9 @@ pub async fn process_multimodal_stream_events_with_safeguards(
             }
         } else {
             let raw_input = image_data.clone();
+            let persist_dir = images_dir.clone();
             let prepared = tokio::task::spawn_blocking(
-                move || -> std::result::Result<(String, String, String), String> {
+                move || -> std::result::Result<(String, String, String, Option<String>), String> {
                     let parsed = if raw_input
                         .trim_start()
                         .get(..5)
@@ -136,13 +142,21 @@ pub async fn process_multimodal_stream_events_with_safeguards(
                             MAX_CHAT_IMAGE_BYTES
                         ));
                     }
-                    Ok(encode_resized_image(bytes, orig_mime, CHAT_IMAGE_MAX_DIM))
+                    let (b64, model_mime, orig_mime) =
+                        encode_resized_image(bytes, orig_mime, CHAT_IMAGE_MAX_DIM);
+                    let persisted = crate::session::SessionManager::persist_image_to_file(
+                        &raw_input,
+                        &persist_dir,
+                    );
+                    Ok((b64, model_mime, orig_mime, persisted))
                 },
             )
             .await;
             match prepared {
-                Ok(Ok((b64, model_mime, orig_mime))) => {
+                Ok(Ok((b64, model_mime, orig_mime, persisted))) => {
                     resolved_mimes[i] = Some(orig_mime);
+                    persisted_handles[i] = persisted;
+                    attachment_ok[i] = true;
                     parts.push(ContentPart::image_base64(b64, model_mime));
                 }
                 _ => {
@@ -155,16 +169,22 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         }
     }
 
-    // Store uploaded images in large_data_cache so image-aware tools can resolve them.
-    if !images.is_empty() {
+    // Store valid uploaded images in large_data_cache so image-aware tools can resolve them.
+    if attachment_ok.iter().any(|&ok| ok) {
         let mut state = internal_state.write().await;
         for (i, url) in images.iter().enumerate() {
+            if !attachment_ok[i] {
+                continue;
+            }
+            let cached_ref = persisted_handles[i].as_deref().unwrap_or(url.as_str());
             let cache_key = if i == 0 {
                 "user_image".to_string()
             } else {
                 format!("user_image_{}", i)
             };
-            state.large_data_cache.store_user_image(&cache_key, url);
+            state
+                .large_data_cache
+                .store_user_image(&cache_key, cached_ref);
         }
     }
     // Persist eagerly (content-hash idempotent) so album / NM-231 strip see
@@ -176,25 +196,19 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         .await
         .unwrap_or_default();
     let delegated_prompt = llm_interface.take_image_delegation_prompt().await;
-    let images_dir = neomind_core::paths::data_dir().join("images");
     let user_images: Vec<AgentMessageImage> = images
         .iter()
         .enumerate()
-        .map(|(i, data_url)| {
-            let mime_type = resolved_mimes[i].clone().or_else(|| {
-                crate::image_utils::parse_image_data(data_url).map(|p| p.mime_type.to_string())
-            });
-            let data = if data_url.starts_with("/api/images/") {
-                data_url.clone()
-            } else {
-                crate::session::SessionManager::persist_image_to_file(data_url, &images_dir)
-                    .unwrap_or_else(|| data_url.clone())
-            };
-            AgentMessageImage {
-                data,
-                mime_type,
-                caption: captions.get(i).cloned(),
+        .filter_map(|(i, _)| {
+            if !attachment_ok[i] {
+                return None;
             }
+            let handle = persisted_handles[i].clone()?;
+            Some(AgentMessageImage {
+                data: handle,
+                mime_type: resolved_mimes[i].clone(),
+                caption: captions.get(i).cloned(),
+            })
         })
         .collect();
     let call_site_turn = {
@@ -255,22 +269,9 @@ pub async fn process_multimodal_stream_events_with_safeguards(
     };
 
     let has_images = !images.is_empty();
-    let intent_tier = crate::tool_graph::classify_intent_tier(&user_message, false);
-    let stream_result = if crate::tool_graph::is_enabled()
-        && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory
-    {
-        tracing::info!(
-            ?intent_tier,
-            "Tool Graph T0 gate (multimodal): withholding tools per explicit user opt-out"
-        );
-        llm_interface
-            .chat_stream_multimodal_without_tools(llm_user_msg, &history_for_llm)
-            .await
-    } else {
-        llm_interface
-            .chat_stream_multimodal_with_history(llm_user_msg, &history_for_llm)
-            .await
-    };
+    let stream_result = llm_interface
+        .chat_stream_multimodal_with_history(llm_user_msg, &history_for_llm)
+        .await;
     let stream = stream_result.map_err(|e| NeoMindError::Llm(e.to_string()))?;
 
     Ok(drive_react_stream(
@@ -285,7 +286,6 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         first_call_without_feedback,
         call_site_turn,
         InitialStreamMode::Multimodal { has_images },
-        intent_tier,
     ))
 }
 

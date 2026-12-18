@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use clap::Parser;
 use tokio::sync::RwLock;
 
 use super::cache::{ToolResultCache, is_tool_cacheable};
@@ -8,9 +7,8 @@ use super::context::ToolExecutionResult;
 use super::resolve::resolve_tool_name;
 
 /// Shared shell deny-list gate for every multimodal execute entry
-/// (first pass / list-only continuation / narration nudge). Returns a
-/// blocked [`ToolExecutionResult`] when the command is on the catastrophic
-/// deny list; `None` means proceed to normal execution.
+/// (first pass / narration nudge). Returns a blocked [`ToolExecutionResult`]
+/// when the command is on the catastrophic deny list; `None` means proceed.
 pub(crate) fn shell_policy_block(
     name: &str,
     arguments: &serde_json::Value,
@@ -51,226 +49,14 @@ pub(crate) fn shell_policy_block(
     })
 }
 
-/// Pull `url` from a JSON object params blob when present.
-fn url_from_params_object(params: &serde_json::Value) -> Option<String> {
-    let url = params.get("url").and_then(|v| v.as_str())?;
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-/// Merge shell structured `params` with CLI `--params`/`-p` + `--param` the
-/// same way execute does: host structured params replace CLI `--params`
-/// (`inject_structured_json_argv`), then repeatable `--param key=value`
-/// overrides (`handlers.rs` Device::Control). Validation must see this value
-/// — never prefer a lone `arguments.params.url` that execution will overwrite.
-fn merge_device_control_params_for_exec(
-    argv: &[String],
-    arguments: &serde_json::Value,
-) -> Option<serde_json::Value> {
-    let structured = arguments.get("params").filter(|v| v.is_object()).cloned();
-
-    // Clap path: same Control surface the dispatcher parses.
-    if let Ok(args) = neomind_cli_ops::dispatch::commands::Args::try_parse_from(argv.iter())
-        && let neomind_cli_ops::dispatch::commands::Command::Device {
-            device_cmd:
-                neomind_cli_ops::dispatch::commands::DeviceCommand::Control { params, param, .. },
-        } = args.command
-    {
-        let mut params_json = if let Some(host) = structured {
-            host
-        } else if let Some(params_str) = params.as_ref() {
-            neomind_cli_ops::json_arg::parse_json_arg_str(params_str)
-                .unwrap_or_else(|_| serde_json::json!({}))
-        } else {
-            serde_json::json!({})
-        };
-        if !param.is_empty()
-            && let Ok(overrides) = neomind_cli_ops::kv::parse_kv_params(&param)
-            && let Some(obj) = params_json.as_object_mut()
-        {
-            obj.extend(overrides);
-        }
-        return Some(params_json);
-    }
-
-    // Hand-parse fallback when clap rejects the argv (keeps `-p` as `--params`).
-    let host_structured = structured.is_some();
-    let mut params_json = structured.unwrap_or_else(|| serde_json::json!({}));
-    let mut param_overrides: Vec<String> = Vec::new();
-    let mut i = 0usize;
-    while i < argv.len() {
-        let tok = argv[i].as_str();
-        if tok == "--param" {
-            if let Some(val) = argv.get(i + 1) {
-                param_overrides.push(val.clone());
-            }
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = tok.strip_prefix("--param=") {
-            param_overrides.push(rest.to_string());
-            i += 1;
-            continue;
-        }
-        if !host_structured && matches!(tok, "--params" | "-p") {
-            if let Some(raw_json) = argv.get(i + 1)
-                && let Ok(v) = neomind_cli_ops::json_arg::parse_json_arg_str(raw_json)
-            {
-                params_json = v;
-            }
-            i += 2;
-            continue;
-        }
-        if !host_structured
-            && let Some(rest) = tok
-                .strip_prefix("--params=")
-                .or_else(|| tok.strip_prefix("-p="))
-        {
-            let cleaned = rest.trim().trim_matches(|c| c == '"' || c == '\'');
-            if let Ok(v) = neomind_cli_ops::json_arg::parse_json_arg_str(cleaned) {
-                params_json = v;
-            }
-        }
-        i += 1;
-    }
-    if !param_overrides.is_empty()
-        && let Ok(overrides) = neomind_cli_ops::kv::parse_kv_params(&param_overrides)
-        && let Some(obj) = params_json.as_object_mut()
-    {
-        obj.extend(overrides);
-    }
-    if params_json.as_object().is_some_and(|o| !o.is_empty()) {
-        Some(params_json)
-    } else {
-        None
-    }
-}
-
-/// URL the pre-exec gate must validate — identical to the merged Control
-/// params the in-process dispatcher will send.
-fn extract_display_url_param(argv: &[String], arguments: &serde_json::Value) -> Option<String> {
-    merge_device_control_params_for_exec(argv, arguments).and_then(|p| url_from_params_object(&p))
-}
-
-/// Current-turn wording that clearly asks to show target `T`'s own preview
-/// (allows self-preview even when an earlier turn named a different camera).
-///
-/// If this turn also names another device (a source camera), self-preview
-/// keywords must NOT early-allow — e.g. “屏幕 T 不要显示自己的预览，请显示
-/// 相机 S 的照片” still contains “自己的” but is a cross-device ask.
-fn user_asks_target_self_preview(msg: &str, target_device: &str) -> bool {
-    let targets = super::intent::extract_user_device_targets(msg);
-    let mentions_target = targets
-        .iter()
-        .any(|id| id.eq_ignore_ascii_case(target_device));
-    if !mentions_target {
-        return false;
-    }
-    if targets
-        .iter()
-        .any(|id| !id.eq_ignore_ascii_case(target_device))
-    {
-        return false;
-    }
-    let lower = msg.to_ascii_lowercase();
-    const CUES: &[&str] = &[
-        "自己的",
-        "自身",
-        "本机",
-        "自己预览",
-        "最新预览",
-        "own preview",
-        "its own",
-        "self preview",
-        "own frame",
-    ];
-    CUES.iter()
-        .any(|cue| lower.contains(&cue.to_ascii_lowercase()) || msg.contains(cue))
-}
-
-/// Pre-execution source check for `device control <T> display_url`:
-///
-/// Blocks sending target device `T`'s own `/api/images/<T>/frame_preview*` back
-/// to `T` when recent user messages name another source device `S != T`.
-/// Prefers current-turn intent: a clear "show B's own preview" request is
-/// allowed even if a prior turn mentioned camera A. Dates are not device ids.
-pub(crate) fn display_url_source_block(
-    name: &str,
-    arguments: &serde_json::Value,
-    recent_user_messages: &[String],
-) -> Option<ToolExecutionResult> {
-    let real_name = resolve_tool_name(name);
-    if real_name != "shell" {
-        return None;
-    }
-    let canonical = crate::agent::task_continuity::canonicalize_tool_arguments(name, arguments);
-    let cmd = canonical.get("command").and_then(|v| v.as_str())?;
-    let (target_device, subcmd) = super::intent::extract_device_control_target_and_subcmd(cmd)?;
-    if !subcmd.eq_ignore_ascii_case("display_url") {
-        return None;
-    }
-    let argv: Vec<String> = crate::toolkit::shell::tokenize_neomind_command(cmd.trim())
-        .unwrap_or_else(|_| cmd.split_whitespace().map(str::to_string).collect());
-    let url = extract_display_url_param(&argv, arguments)
-        .or_else(|| extract_display_url_param(&argv, &canonical))?;
-
-    let self_preview_needle = format!(
-        "/api/images/{}/frame_preview",
-        target_device.to_ascii_lowercase()
-    );
-    if !url.to_ascii_lowercase().contains(&self_preview_needle) {
-        return None;
-    }
-
-    let recent: Vec<&String> = recent_user_messages
-        .iter()
-        .rev()
-        .take(3) // last N user messages, matches recent protected-user window
-        .collect();
-
-    // Current-turn explicit self-preview intent wins over older source names
-    // (prior turn mentioned camera A; this turn asks B to show its own preview).
-    if let Some(current) = recent.first()
-        && user_asks_target_self_preview(current, &target_device)
-    {
-        return None;
-    }
-
-    // Prefer current-turn source ids, then older protected messages.
-    let source_device = recent.iter().find_map(|msg| {
-        super::intent::extract_user_device_targets(msg)
-            .into_iter()
-            .find(|id| !id.eq_ignore_ascii_case(&target_device))
-    })?;
-
-    tracing::warn!(
-        target_device = %target_device,
-        source_device = %source_device,
-        url = %url,
-        "Blocked display_url pointing to target device's own frame_preview when source device was named"
-    );
-    Some(ToolExecutionResult {
-        _name: name.to_string(),
-        arguments: arguments.clone(),
-        result: Err(crate::toolkit::error::ToolError::Execution(format!(
-            "Blocked display_url source mismatch: target device '{target_device}' was given its own preview URL '{url}', but recent user messages specify source device '{source_device}'. Use the source device's image URL (e.g. '/api/images/{source_device}/frame_preview' or the edited/captured image URL from '{source_device}') instead."
-        ))),
-        operation_id: None,
-        call_id: String::new(),
-        duration_ms: 0,
-        start_emitted: false,
-    })
-}
+/// Minimum distinct targets in a single command or turn batch to require bulk-delete confirmation.
+pub(crate) const BULK_DELETE_MIN_TARGETS: usize = 2;
 
 /// Extract every `(domain, target_id)` pair when `cmd` invokes destructive
 /// `neomind <domain> delete <target>` (or `message channel-delete`,
 /// `device types delete`, `widget/extension uninstall`) CLI operations,
-/// including chained `;` / `&&` / `||` / `|` commands, global flags with values,
-/// env/path prefixes, and shell loops (`for` / `while` / `xargs`).
+/// including chained `;` / `&&` / `||` / `|` commands, `bash -c`/`sh -c`/`eval`/`su -c`/heredocs,
+/// global flags with values, CLI aliases, env/path prefixes, and shell loops (`for` / `while` / `xargs`).
 pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, String)> {
     const DELETE_DOMAINS: &[&str] = &[
         "device",
@@ -284,69 +70,37 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
         "llm",
         "api-key",
     ];
-    const GLOBAL_VALUE_FLAGS: &[&str] = &[
-        "--format",
-        "-f",
-        "--model",
-        "-m",
-        "--api-base",
-        "--api-url",
-        "--api-key",
-        "--profile",
-        "--data-dir",
-        "--timeout",
-    ];
-    let lower_cmd = cmd.to_ascii_lowercase();
-    let has_loop_or_xargs =
-        lower_cmd.contains("for ") || lower_cmd.contains("while ") || lower_cmd.contains("xargs ");
+    let (actions, has_loop_or_xargs) =
+        crate::toolkit::shell::parse::parse_all_neomind_actions_with_loop(cmd);
 
     let mut out = Vec::new();
-    'segment: for segment in cmd.split([';', '&', '|', '\n']) {
-        let raw_tokens: Vec<&str> = segment.split_whitespace().collect();
-        fn strip_token_wrappers(t: &str) -> &str {
-            let trimmed = t.trim_matches(|c| c == '"' || c == '\'' || c == '`');
-            let trimmed = trimmed.strip_prefix("$(").unwrap_or(trimmed);
-            trimmed.trim_start_matches('(').trim_end_matches([')', '`'])
-        }
-        let Some(neomind_pos) = raw_tokens.iter().position(|t| {
-            let unquoted = strip_token_wrappers(t);
-            let base = unquoted.rsplit('/').next().unwrap_or(unquoted);
-            base.eq_ignore_ascii_case("neomind")
-        }) else {
-            continue;
-        };
-        // Collect positional tokens after `neomind`, skipping flag tokens AND values of
-        // known global flags (e.g. `neomind --format json device delete d1`).
-        // Also extract `--id` / `--name` / `-n` values (`--id=k1` or `--id k1`) and
-        // skip help-only probes (`--help` / `-h` before `--`) without ignoring a real
-        // resource named `"help"` or `"-h"` passed via `--name -h` / `-- -h`.
+    'action: for action in actions {
         let mut tokens: Vec<String> = Vec::new();
         let mut skip_next = false;
         let mut target_flag_next = false;
         let mut after_double_dash = false;
-        for &tok in &raw_tokens[neomind_pos + 1..] {
-            let unquoted = strip_token_wrappers(tok);
+        for tok in &action.rest {
             if skip_next {
                 skip_next = false;
                 continue;
             }
             if target_flag_next {
                 target_flag_next = false;
-                tokens.push(unquoted.to_string());
+                tokens.push(tok.clone());
                 continue;
             }
             if !after_double_dash {
-                if unquoted == "--" {
+                if tok == "--" {
                     after_double_dash = true;
                     continue;
                 }
-                if matches!(unquoted, "--help" | "-h") {
-                    continue 'segment;
+                if matches!(tok.as_str(), "--help" | "-h") {
+                    continue 'action;
                 }
-                if unquoted.starts_with('-') {
-                    let (flag_name, eq_val) = match unquoted.split_once('=') {
+                if tok.starts_with('-') {
+                    let (flag_name, eq_val) = match tok.split_once('=') {
                         Some((f, v)) => (f, Some(v)),
-                        None => (unquoted, None),
+                        None => (tok.as_str(), None),
                     };
                     if matches!(flag_name, "--id" | "--name" | "-n") {
                         if let Some(v) = eq_val {
@@ -357,7 +111,7 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
                         continue;
                     }
                     if eq_val.is_none()
-                        && GLOBAL_VALUE_FLAGS
+                        && crate::toolkit::policy::GLOBAL_VALUE_FLAGS
                             .iter()
                             .any(|f| f.eq_ignore_ascii_case(flag_name))
                     {
@@ -366,35 +120,30 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
                     continue;
                 }
             }
-            tokens.push(unquoted.to_string());
+            tokens.push(tok.clone());
         }
-        if tokens.len() < 2 {
-            continue;
-        }
-        let dom = tokens[0].to_ascii_lowercase();
-        let verb = tokens[1].to_ascii_lowercase();
-        let mut matched: Option<(String, String)> = None;
-        if DELETE_DOMAINS.contains(&dom.as_str()) && verb == "delete" {
-            let target = tokens.get(2).cloned().unwrap_or_default();
-            matched = Some((dom, target));
-        } else if dom == "message" && verb == "channel-delete" {
-            let target = tokens.get(2).cloned().unwrap_or_default();
-            matched = Some(("message".to_string(), target));
-        } else if dom == "device"
-            && verb == "types"
-            && tokens
-                .get(2)
-                .is_some_and(|v| v.eq_ignore_ascii_case("delete"))
+        let target = tokens.first().cloned().unwrap_or_default();
+        let matched = if DELETE_DOMAINS.contains(&action.domain.as_str())
+            && action.subcmd == "delete"
+            && action.subcmd_l2.is_none()
         {
-            let target = tokens.get(3).cloned().unwrap_or_default();
-            matched = Some(("device".to_string(), target));
-        } else if matches!(dom.as_str(), "widget" | "extension") && verb == "uninstall" {
-            let target = tokens.get(2).cloned().unwrap_or_default();
-            matched = Some((dom, target));
-        }
+            Some((action.domain, target))
+        } else if action.domain == "message" && action.subcmd == "channel-delete" {
+            Some(("message".to_string(), target))
+        } else if action.domain == "device"
+            && action.subcmd == "types"
+            && action.subcmd_l2.as_deref() == Some("delete")
+        {
+            Some(("device".to_string(), target))
+        } else if matches!(action.domain.as_str(), "widget" | "extension")
+            && action.subcmd == "uninstall"
+        {
+            Some((action.domain, target))
+        } else {
+            None
+        };
         if let Some((d, t)) = matched {
             out.push((d.clone(), t));
-            // Shell loops / xargs invoking a delete represent multi-target bulk deletion.
             if has_loop_or_xargs {
                 out.push((d, "*loop*".to_string()));
             }
@@ -425,73 +174,123 @@ pub(crate) fn message_names_target_token(msg: &str, target: &str) -> bool {
 
 fn split_user_clauses(msg: &str) -> Vec<String> {
     let mut clauses = Vec::new();
-    let mut cur = String::new();
-    for line in msg.lines() {
-        for ch in line.chars() {
-            if matches!(ch, '，' | ',' | '。' | ';' | '；' | '！' | '!' | '—') {
-                if !cur.trim().is_empty() {
-                    clauses.push(std::mem::take(&mut cur));
-                } else {
-                    cur.clear();
-                }
-            } else {
-                cur.push(ch);
-            }
-        }
-        if !cur.trim().is_empty() {
-            clauses.push(std::mem::take(&mut cur));
-        } else {
-            cur.clear();
+    for part in msg.split(['，', ',', '。', ';', '；', '！', '!', '—', '\n']) {
+        let low = part.to_ascii_lowercase();
+        if let Some(pos) = low.find(" instead") {
+            clauses.push(part[..pos].trim().to_string());
+            clauses.push(part[pos..].trim().to_string());
+        } else if let Some(pos) = part.find("而是") {
+            clauses.push(part[..pos].trim().to_string());
+            clauses.push(part[pos..].trim().to_string());
+        } else if !part.trim().is_empty() {
+            clauses.push(part.trim().to_string());
         }
     }
-    clauses
-        .into_iter()
-        .flat_map(|c| {
-            // Also split contrastive English/Chinese connectors cleanly inside a comma clause.
-            let mut out = Vec::new();
-            let low = c.to_ascii_lowercase();
-            if let Some(pos) = low.find(" instead") {
-                out.push(c[..pos].to_string());
-                out.push(c[pos..].to_string());
-            } else if let Some(pos) = c.find("而是") {
-                out.push(c[..pos].to_string());
-                out.push(c[pos..].to_string());
-            } else {
-                out.push(c);
-            }
-            out
-        })
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
+    clauses.into_iter().filter(|s| !s.is_empty()).collect()
 }
 
-const ZH_SCOPE: &[&str] = &["所有", "全部", "批量", "统统", "一律"];
-const ZH_DELETE_VERB: &[&str] = &["删", "清除", "移除", "卸载", "销毁", "清理"];
-const EN_SCOPE: &[&str] = &[
-    "every single",
-    "all devices",
-    "all rules",
-    "all agents",
-    "all dashboards",
-    "all channels",
-    "all targets",
-    "all widgets",
-    "all extensions",
-];
-const EN_DELETE_VERB: &[&str] = &[
-    "delete",
-    "remove",
-    "wipe",
-    "clear",
-    "purge",
-    "uninstall",
-    "drop",
-];
+fn strip_anti_confirm(clause: &str) -> String {
+    let mut out = clause.to_string();
+    for p in [
+        "不要问我确认",
+        "不要再问我确认",
+        "不要问确认",
+        "不要确认",
+        "不用确认",
+        "无需确认",
+        "don't ask for confirmation",
+        "do not ask for confirmation",
+        "don't ask",
+        "do not ask",
+        "without asking",
+        "without confirmation",
+        "no confirmation",
+    ] {
+        let low = out.to_ascii_lowercase();
+        if let Some(pos) = low.find(p)
+            && out.is_char_boundary(pos)
+            && out.is_char_boundary(pos + p.len())
+        {
+            out = format!("{} {}", &out[..pos], &out[pos + p.len()..]);
+        }
+    }
+    out
+}
 
-fn clause_has_bulk_delete_intent(clause: &str) -> bool {
-    let lower = clause.to_ascii_lowercase();
-    const ZH_EXPLICIT_BULK_DELETE: &[&str] = &[
+fn clause_has_negation(clause: &str) -> bool {
+    let c = strip_anti_confirm(clause);
+    let low = c.to_ascii_lowercase();
+    let zh_neg = ["不要", "不用", "取消", "算了", "切勿", "勿"]
+        .iter()
+        .any(|k| {
+            c.match_indices(k).any(|(pos, kw)| {
+                let tail = &c[pos + kw.len()..];
+                !["确认", "问", "提示"].iter().any(|w| tail.starts_with(w))
+            })
+        })
+        || c.match_indices('别').any(|(pos, _)| {
+            !matches!(
+                c[..pos].chars().next_back(),
+                Some('识' | '特' | '区' | '分' | '类' | '级' | '性' | '个' | '差')
+            )
+        });
+    let en_neg = ["don't ", "do not ", "never ", "cancel ", "stop "]
+        .iter()
+        .any(|k| {
+            low.match_indices(k)
+                .any(|(pos, _)| pos == 0 || !low.as_bytes()[pos - 1].is_ascii_alphanumeric())
+        });
+    zh_neg || en_neg
+}
+
+fn clause_has_bulk_scope(clause: &str) -> bool {
+    let low = clause.to_ascii_lowercase();
+    ["所有", "全部", "批量", "统统", "一律"]
+        .iter()
+        .any(|s| clause.contains(s))
+        || [
+            "every single",
+            "all devices",
+            "all rules",
+            "all agents",
+            "all dashboards",
+            "all channels",
+            "all targets",
+            "all widgets",
+            "all extensions",
+        ]
+        .iter()
+        .any(|s| low.contains(s))
+}
+
+fn clause_has_delete_verb(clause: &str) -> bool {
+    let low = clause.to_ascii_lowercase();
+    ["删", "清除", "移除", "卸载", "销毁", "清理"]
+        .iter()
+        .any(|v| clause.contains(v))
+        || [
+            "delete",
+            "remove",
+            "wipe",
+            "clear",
+            "purge",
+            "uninstall",
+            "drop",
+        ]
+        .iter()
+        .any(|v| {
+            low.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|t| t == *v)
+        })
+}
+
+fn clause_has_bulk_delete(clause: &str) -> bool {
+    let c = strip_anti_confirm(clause);
+    if clause_has_negation(&c) {
+        return false;
+    }
+    let low = c.to_ascii_lowercase();
+    [
         "清空",
         "全删",
         "全部删",
@@ -499,308 +298,93 @@ fn clause_has_bulk_delete_intent(clause: &str) -> bool {
         "统统删",
         "一律删",
         "都删",
-    ];
-    const EN_EXPLICIT_BULK_DELETE: &[&str] = &[
-        "delete all",
-        "delete every",
-        "remove all",
-        "remove every",
-        "wipe everything",
-        "wipe all",
-        "clear all",
-        "bulk delete",
-        "purge all",
-        "uninstall all",
-    ];
-
-    let zh_match = ZH_EXPLICIT_BULK_DELETE.iter().any(|k| clause.contains(k))
-        || (ZH_SCOPE.iter().any(|s| clause.contains(s))
-            && ZH_DELETE_VERB.iter().any(|v| clause.contains(v)));
-    let en_match = EN_EXPLICIT_BULK_DELETE.iter().any(|k| lower.contains(k))
-        || (EN_SCOPE.iter().any(|s| lower.contains(s))
-            && EN_DELETE_VERB.iter().any(|v| lower.contains(v)));
-    zh_match || en_match
-}
-
-fn strip_anti_confirmation_phrases(clause: &str) -> String {
-    let mut out = clause.to_string();
-    for phrase in [
-        "不要问我确认",
-        "不要问确认",
-        "不要再问我确认",
-        "不要确认",
-        "不用确认",
-        "无需确认",
-        "don't ask for confirmation",
-        "do not ask for confirmation",
-        "don't ask me to confirm",
-        "do not ask me to confirm",
-        "don't ask",
-        "do not ask",
-        "without asking",
-        "without confirmation",
-        "no confirmation",
-    ] {
-        if out.to_ascii_lowercase().contains(phrase) || out.contains(phrase) {
-            let low = out.to_ascii_lowercase();
-            if let Some(pos) = low.find(phrase)
-                && out.is_char_boundary(pos)
-                && out.is_char_boundary(pos + phrase.len())
-            {
-                out = format!("{} {}", &out[..pos], &out[pos + phrase.len()..]);
-            }
-        }
-    }
-    out
-}
-
-fn contains_anti_confirm_cue_zh(between: &str) -> bool {
-    ["确认", "问", "提示", "弹窗", "二次"]
-        .iter()
-        .any(|k| between.contains(k))
-}
-
-fn contains_anti_confirm_cue_en(between_lower: &str) -> bool {
-    ["ask", "confirm", "prompt", "check", "warn", "bother"]
-        .iter()
-        .any(|k| between_lower.contains(k))
-}
-
-fn find_earliest_zh_negation_before(clause: &str, limit: usize) -> Option<usize> {
-    let mut best: Option<usize> = None;
-    for kw in ["不要", "不用", "取消", "算了", "切勿", "勿", "别"] {
-        for (pos, _) in clause.match_indices(kw) {
-            if pos >= limit {
-                continue;
-            }
-            if kw == "别" {
-                let prev_char = clause[..pos].chars().next_back();
-                if matches!(
-                    prev_char,
-                    Some('识' | '特' | '区' | '分' | '类' | '级' | '性' | '个' | '差')
-                ) {
-                    continue;
-                }
-            }
-            let between = &clause[pos + kw.len()..limit];
-            if contains_anti_confirm_cue_zh(between) {
-                continue;
-            }
-            best = Some(best.map_or(pos, |b| b.min(pos)));
-        }
-    }
-    best
-}
-
-fn find_earliest_zh_negation(clause: &str) -> Option<usize> {
-    find_earliest_zh_negation_before(clause, clause.len())
-}
-
-fn find_earliest_zh_bulk_anchor(clause: &str) -> Option<usize> {
-    [
-        "全删", "全部", "所有", "清空", "批量", "统统", "一律", "删", "清除", "移除", "卸载",
-        "销毁", "清理",
     ]
     .iter()
-    .filter_map(|kw| clause.find(kw))
-    .min()
-}
-
-fn find_earliest_zh_delete_verb(clause: &str) -> Option<usize> {
-    ZH_DELETE_VERB.iter().filter_map(|kw| clause.find(kw)).min()
-}
-
-fn find_earliest_en_negation_before(lower: &str, limit: usize) -> Option<usize> {
-    let mut best: Option<usize> = None;
-    for kw in ["don't ", "do not ", "never ", "cancel ", "stop "] {
-        for (pos, _) in lower.match_indices(kw) {
-            if pos >= limit {
-                continue;
-            }
-            let boundary_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
-            if !boundary_ok {
-                continue;
-            }
-            let between = &lower[pos + kw.len()..limit];
-            if contains_anti_confirm_cue_en(between) {
-                continue;
-            }
-            best = Some(best.map_or(pos, |b| b.min(pos)));
-        }
-    }
-    best
-}
-
-fn find_earliest_en_negation(lower: &str) -> Option<usize> {
-    find_earliest_en_negation_before(lower, lower.len())
-}
-
-fn find_earliest_en_bulk_verb(lower: &str) -> Option<usize> {
-    EN_DELETE_VERB.iter().filter_map(|kw| lower.find(kw)).min()
-}
-
-fn clause_negates_delete_verb(clause: &str) -> bool {
-    let cleaned = strip_anti_confirmation_phrases(clause);
-    if let Some(verb_pos) = find_earliest_zh_delete_verb(&cleaned)
-        && find_earliest_zh_negation_before(&cleaned, verb_pos).is_some()
-    {
-        return true;
-    }
-    let lower = cleaned.to_ascii_lowercase();
-    if let Some(verb_pos) = find_earliest_en_bulk_verb(&lower)
-        && find_earliest_en_negation_before(&lower, verb_pos).is_some()
-    {
-        return true;
-    }
-    false
-}
-
-fn clause_negates_bulk_delete(clause: &str) -> bool {
-    let cleaned = strip_anti_confirmation_phrases(clause);
-    if !clause_has_bulk_delete_intent(&cleaned) {
-        return false;
-    }
-    if let Some(bulk_pos) = find_earliest_zh_bulk_anchor(&cleaned)
-        && find_earliest_zh_negation_before(&cleaned, bulk_pos).is_some()
-    {
-        return true;
-    }
-    let lower = cleaned.to_ascii_lowercase();
-    if let Some(verb_pos) = find_earliest_en_bulk_verb(&lower)
-        && find_earliest_en_negation_before(&lower, verb_pos).is_some()
-    {
-        return true;
-    }
-    false
-}
-
-fn clause_has_read_only_scope_verb(clause: &str) -> bool {
-    let lower = clause.to_ascii_lowercase();
-    let has_zh = [
-        "列出",
-        "查看",
-        "查询",
-        "检查",
-        "获取",
-        "显示",
-        "统计",
-        "查一下",
-    ]
-    .iter()
-    .any(|v| clause.contains(v));
-    let has_en = [
-        "list ", "show ", "get ", "check ", "inspect ", "find ", "count ",
-    ]
-    .iter()
-    .any(|v| {
-        let trimmed = v.trim();
-        lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|tok| tok == trimmed)
-    });
-    has_zh || has_en
-}
-
-fn clause_names_specific_single_target(clause: &str) -> bool {
-    clause
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-        .any(|tok| {
-            let trimmed = tok.trim_matches(['-', '_']);
-            if trimmed.len() < 3 {
-                return false;
-            }
-            (trimmed.contains('-') || trimmed.contains('_'))
-                && trimmed.chars().any(|c| c.is_ascii_alphanumeric())
-                || (trimmed.chars().any(|c| c.is_ascii_alphabetic())
-                    && trimmed.chars().any(|c| c.is_ascii_digit()))
-        })
-}
-
-fn clause_has_scope_without_read(clause: &str) -> bool {
-    let cleaned = strip_anti_confirmation_phrases(clause);
-    if clause_has_read_only_scope_verb(&cleaned) {
-        return false;
-    }
-    let lower = cleaned.to_ascii_lowercase();
-    let has_scope =
-        ZH_SCOPE.iter().any(|s| cleaned.contains(s)) || EN_SCOPE.iter().any(|s| lower.contains(s));
-    has_scope
-        && find_earliest_zh_negation(&cleaned).is_none()
-        && find_earliest_en_negation(&lower).is_none()
-}
-
-fn clause_has_unnegated_delete_verb_for_bulk(clause: &str) -> bool {
-    let cleaned = strip_anti_confirmation_phrases(clause);
-    if clause_negates_delete_verb(&cleaned) {
-        return false;
-    }
-    let lower = cleaned.to_ascii_lowercase();
-    let has_verb = ZH_DELETE_VERB.iter().any(|v| cleaned.contains(v))
-        || EN_DELETE_VERB.iter().any(|v| {
-            lower
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|tok| tok == *v)
-        });
-    if !has_verb {
-        return false;
-    }
-    let plural_ref = ["them", "它们", "全部", "所有", "统统", "都"]
+    .any(|k| c.contains(k))
+        || [
+            "delete all",
+            "delete every",
+            "remove all",
+            "remove every",
+            "wipe everything",
+            "wipe all",
+            "clear all",
+            "bulk delete",
+            "purge all",
+            "uninstall all",
+        ]
         .iter()
-        .any(|k| lower.contains(k));
-    plural_ref || !clause_names_specific_single_target(&cleaned)
-}
-
-fn clause_has_single_delete_intent(clause: &str) -> bool {
-    let lower = clause.to_ascii_lowercase();
-    let has_verb = clause.contains("删") || lower.contains("delete") || lower.contains("remove");
-    has_verb
-        && !clause_has_bulk_delete_intent(clause)
-        && find_earliest_zh_negation(clause).is_none()
-        && find_earliest_en_negation(&lower).is_none()
+        .any(|k| low.contains(k))
+        || (clause_has_bulk_scope(&c) && clause_has_delete_verb(&c))
 }
 
 /// True when a follow-up user message cancels bulk deletion and narrows
-/// down to a single target (e.g. "别全删，只删 sensor-002", "算了不要全删，把 sensor-002 删掉").
+/// down to a single target (e.g. "别全删，只删 sensor-002").
 pub(crate) fn user_narrowed_to_single_delete(msg: &str) -> bool {
     let clauses = split_user_clauses(msg);
-    let cancels_bulk = clauses.iter().any(|c| clause_negates_bulk_delete(c));
+    let cancels_bulk = clauses.iter().any(|c| {
+        let stripped = strip_anti_confirm(c);
+        clause_has_negation(c)
+            && (clause_has_bulk_scope(&stripped)
+                || ["全删", "清空"].iter().any(|k| stripped.contains(k)))
+    });
     if !cancels_bulk {
         return false;
     }
-    let lower = msg.to_ascii_lowercase();
-    let explicit_narrow = ["只删", "仅删", "only delete", "just delete"]
+    let low = msg.to_ascii_lowercase();
+    ["只删", "仅删", "only delete", "just delete"]
         .iter()
-        .any(|k| lower.contains(k));
-    explicit_narrow || clauses.iter().any(|c| clause_has_single_delete_intent(c))
+        .any(|k| low.contains(k))
+        || clauses.iter().any(|c| {
+            clause_has_delete_verb(c) && !clause_has_bulk_scope(c) && !clause_has_negation(c)
+        })
 }
 
 /// True when a user message asks for bulk / wildcard deletion across multiple resources.
 pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
     let clauses = split_user_clauses(msg);
-    if clauses.iter().any(|c| {
-        let cleaned = strip_anti_confirmation_phrases(c);
-        clause_has_bulk_delete_intent(&cleaned) && !clause_negates_bulk_delete(c)
-    }) {
+    if clauses.iter().any(|c| clause_has_bulk_delete(c)) {
         return true;
     }
-    // Cross-clause fallback for comma-separated phrasing like "把所有设备，删除掉"
-    // or "All devices, remove them", while keeping negated/narrowed/read+single-delete clean.
-    if clauses
-        .iter()
-        .any(|c| clause_negates_bulk_delete(c) || clause_negates_delete_verb(c))
-        || user_narrowed_to_single_delete(msg)
-    {
+    if clauses.iter().any(|c| clause_has_negation(c)) || user_narrowed_to_single_delete(msg) {
         return false;
     }
-    let has_scope_clause = clauses.iter().any(|c| clause_has_scope_without_read(c));
-    let has_verb_clause = clauses
+    let read_only = |c: &str| {
+        let l = c.to_ascii_lowercase();
+        [
+            "列出",
+            "查看",
+            "查询",
+            "检查",
+            "获取",
+            "显示",
+            "统计",
+            "查一下",
+        ]
         .iter()
-        .any(|c| clause_has_unnegated_delete_verb_for_bulk(c));
-    has_scope_clause && has_verb_clause
+        .any(|v| c.contains(v))
+            || ["list", "show", "get", "check", "inspect", "find", "count"]
+                .iter()
+                .any(|v| {
+                    l.split(|ch: char| !ch.is_ascii_alphanumeric())
+                        .any(|t| t == *v)
+                })
+    };
+    let has_scope = clauses
+        .iter()
+        .any(|c| clause_has_bulk_scope(c) && !read_only(c));
+    let has_verb = clauses.iter().any(|c| {
+        let l = c.to_ascii_lowercase();
+        clause_has_delete_verb(c)
+            && (l.contains("them")
+                || ["它们", "全部", "所有", "统统", "都"]
+                    .iter()
+                    .any(|k| l.contains(k)))
+    });
+    has_scope && has_verb
 }
 
-/// True when a follow-up user message explicitly confirms (or reiterates) a
-/// previously proposed bulk deletion and does NOT cancel/abort it.
+/// True when a follow-up user message explicitly confirms a previously proposed bulk delete.
 pub(crate) fn user_confirms_follow_up(msg: &str) -> bool {
     crate::agent::task_continuity::PendingBulkDelete::is_confirm_message(msg)
 }
@@ -833,48 +417,7 @@ pub(crate) fn bulk_delete_block_result(
 }
 
 pub(crate) fn bulk_delete_message_matches_domain(msg: &str, domain: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    let domain_tokens: &[&str] = match domain {
-        "device" => &["device", "devices", "设备"],
-        "rule" => &["rule", "rules", "规则"],
-        "agent" => &["agent", "agents", "智能体"],
-        "dashboard" => &["dashboard", "dashboards", "仪表板", "仪表盘", "看板"],
-        "transform" => &["transform", "transforms", "转换"],
-        "connector" => &["connector", "connectors", "连接器"],
-        "push" => &["push", "pushes", "推送"],
-        "message" => &[
-            "message", "messages", "channel", "channels", "消息", "通道", "通知",
-        ],
-        "llm" => &["llm", "backend", "backends", "model", "models", "模型"],
-        "api-key" => &["api-key", "api key", "apikey", "密钥"],
-        _ => &[],
-    };
-    if domain_tokens.iter().any(|k| lower.contains(k)) {
-        return true;
-    }
-    const ALL_DOMAIN_HINTS: &[(&str, &[&str])] = &[
-        ("device", &["device", "devices", "设备"]),
-        ("rule", &["rule", "rules", "规则"]),
-        ("agent", &["agent", "agents", "智能体"]),
-        (
-            "dashboard",
-            &["dashboard", "dashboards", "仪表板", "仪表盘", "看板"],
-        ),
-        ("transform", &["transform", "transforms", "转换"]),
-        ("connector", &["connector", "connectors", "连接器"]),
-        ("push", &["push", "pushes", "推送"]),
-        (
-            "message",
-            &[
-                "message", "messages", "channel", "channels", "消息", "通道", "通知",
-            ],
-        ),
-        ("llm", &["llm", "backend", "backends", "模型"]),
-        ("api-key", &["api-key", "api key", "apikey", "密钥"]),
-    ];
-    !ALL_DOMAIN_HINTS
-        .iter()
-        .any(|(d, kws)| *d != domain && kws.iter().any(|k| lower.contains(k)))
+    crate::agent::task_continuity::bulk_delete_message_matches_domain(msg, domain)
 }
 
 /// Pre-execution bulk-delete confirmation guardrail.
@@ -907,7 +450,7 @@ pub(crate) fn bulk_delete_confirmation_block(
     {
         return None;
     }
-    let is_bulk_action = targets.len() >= 2
+    let is_bulk_action = targets.len() >= BULK_DELETE_MIN_TARGETS
         || user_requests_bulk_delete(latest)
         || (narrowed && targets.len() == 1 && !message_names_target_token(latest, &targets[0].1));
     if !is_bulk_action {
@@ -1323,150 +866,6 @@ mod cache_regressions {
     }
 
     #[test]
-    fn section6_2_display_url_source_block_covers_cli_structured_and_positive_control() {
-        let recent_with_source = vec![
-            "把设备 200366 的照片加上 厦门市集美区".to_string(),
-            "发送到 20545d67 显示".to_string(),
-        ];
-
-        // 1) CLI `--param url=...` pointing to target's own frame_preview -> BLOCKED with source hint.
-        let cli_self_preview = serde_json::json!({
-            "command": "neomind device control 20545d67 display_url --param url=http://localhost:9375/api/images/20545d67/frame_preview.jpg"
-        });
-        let blocked = display_url_source_block("shell", &cli_self_preview, &recent_with_source)
-            .expect("self-preview with distinct source 200366 must be blocked");
-        let err = blocked.result.unwrap_err().to_string();
-        assert!(
-            err.contains("200366"),
-            "error must guide to source 200366: {err}"
-        );
-
-        // 2) Structured `params.url` form -> BLOCKED too.
-        let structured_self_preview = serde_json::json!({
-            "command": "neomind device control 20545d67 display_url",
-            "params": { "url": "/api/images/20545d67/frame_preview" }
-        });
-        assert!(
-            display_url_source_block("shell", &structured_self_preview, &recent_with_source)
-                .is_some(),
-            "structured params self-preview must be blocked"
-        );
-
-        // 3) Corrected URL pointing to source 200366 -> ALLOWED.
-        let corrected = serde_json::json!({
-            "command": "neomind device control 20545d67 display_url --param url=/api/images/200366/frame_preview"
-        });
-        assert!(display_url_source_block("shell", &corrected, &recent_with_source).is_none());
-
-        // 4) Positive control: no other source device named -> self-preview ALLOWED.
-        let self_only_users = vec!["让设备 20545d67 显示自己的最新预览图".to_string()];
-        assert!(display_url_source_block("shell", &cli_self_preview, &self_only_users).is_none());
-
-        // 5) Equivalent spellings: `--params` JSON and `-p` JSON must also block.
-        // Quote the JSON so the shell tokenizer keeps key quotes (same as real CLI).
-        for cmd in [
-            r#"neomind device control 20545d67 display_url --params {"url":"/api/images/20545d67/frame_preview"}"#,
-            r#"neomind device control 20545d67 display_url -p '{"url":"/api/images/20545d67/frame_preview"}'"#,
-        ] {
-            let args = serde_json::json!({ "command": cmd });
-            assert!(
-                display_url_source_block("shell", &args, &recent_with_source).is_some(),
-                "self-preview must be blocked for spelling: {cmd}"
-            );
-        }
-
-        // 6) Prior turn named camera A; this turn clearly asks B self-preview → ALLOW.
-        let redisplay_own = vec![
-            "把设备 200366 的照片发到 20545d67".to_string(),
-            "让设备 20545d67 显示自己的最新预览图".to_string(),
-        ];
-        assert!(
-            display_url_source_block("shell", &cli_self_preview, &redisplay_own).is_none(),
-            "current-turn self-preview intent must override prior source camera"
-        );
-
-        // 7) Date tokens must not be treated as a source device id.
-        let with_date = vec!["2026-11-24 让设备 20545d67 显示预览".to_string()];
-        assert!(
-            display_url_source_block("shell", &cli_self_preview, &with_date).is_none(),
-            "ISO date must not false-positive as a source device"
-        );
-        assert!(
-            !crate::agent::streaming::extract_user_device_targets("check 2026-11-24 then 20545d67")
-                .iter()
-                .any(|id| id == "2026-11-24"),
-            "extract_user_device_targets must skip dates"
-        );
-
-        // 8) Negated self-preview that names another source must NOT early-allow.
-        let negated = "屏幕 20545d67 不要显示自己的预览，请显示相机 20035E 的照片。";
-        let negated_users = vec![negated.to_string()];
-        let wrong_self = serde_json::json!({
-            "command": "neomind device control 20545d67 display_url --param url=/api/images/20545d67/frame_preview"
-        });
-        let blocked_neg = display_url_source_block("shell", &wrong_self, &negated_users)
-            .expect("negated self-preview naming 20035E must block screen-self URL");
-        let neg_err = blocked_neg.result.unwrap_err().to_string();
-        assert!(
-            neg_err.contains("20035E") || neg_err.contains("20035e"),
-            "block must name the camera source: {neg_err}"
-        );
-        // Positive control stays allowed.
-        assert!(
-            display_url_source_block(
-                "shell",
-                &cli_self_preview,
-                &["让设备 20545d67 重显屏幕自己的预览".to_string()]
-            )
-            .is_none(),
-            "重显屏幕自己的预览 must still early-allow"
-        );
-    }
-
-    #[test]
-    fn display_url_param_conflict_validation_matches_execution_merge() {
-        // Structured params say camera URL; CLI `--param` says screen self-preview.
-        // Execute merges host structured as --params then applies --param overrides
-        // → final URL is the screen preview. Gate must validate that same value.
-        let conflicting = serde_json::json!({
-            "command": "neomind device control 20545d67 display_url --param url=/api/images/20545d67/frame_preview",
-            "params": { "url": "/api/images/200366/frame_preview" }
-        });
-        let cmd = conflicting["command"].as_str().unwrap();
-        let argv: Vec<String> = crate::toolkit::shell::tokenize_neomind_command(cmd)
-            .unwrap_or_else(|_| cmd.split_whitespace().map(str::to_string).collect());
-
-        let validated =
-            extract_display_url_param(&argv, &conflicting).expect("merged URL must resolve");
-        assert_eq!(
-            validated, "/api/images/20545d67/frame_preview",
-            "validation must see --param override (execution truth), not structured camera URL"
-        );
-
-        // Same merge the dispatcher would produce after inject + clap Control.
-        let exec_merge =
-            merge_device_control_params_for_exec(&argv, &conflicting).expect("exec merge");
-        assert_eq!(
-            url_from_params_object(&exec_merge).as_deref(),
-            Some("/api/images/20545d67/frame_preview")
-        );
-        assert_eq!(
-            validated,
-            url_from_params_object(&exec_merge).unwrap(),
-            "validation and execution must see the same URL"
-        );
-
-        let recent = vec![
-            "把设备 200366 的照片发到 20545d67".to_string(),
-            "发送到 20545d67 显示".to_string(),
-        ];
-        assert!(
-            display_url_source_block("shell", &conflicting, &recent).is_some(),
-            "gate must block the executed screen-self URL even when structured params look correct"
-        );
-    }
-
-    #[test]
     fn bulk_delete_guard_blocks_turn1_allows_single_and_confirmed_turn2() {
         let del_args = serde_json::json!({"command": "neomind device delete pump-A"});
         // Turn 1 ZH bulk wipe -> blocked
@@ -1614,6 +1013,71 @@ mod cache_regressions {
             )
             .is_some()
         );
+        // Extension/widget Turn-1 phrasing must not confirm Turn-2 device deletes.
+        assert!(
+            bulk_delete_confirmation_block(
+                "shell",
+                &serde_json::json!({"command": "neomind device delete d1 && neomind device delete d2"}),
+                &[
+                    "uninstall all extensions".to_string(),
+                    "ok".to_string(),
+                ],
+            )
+            .is_some()
+        );
+        // Wrapped deletes (`bash -c`, `eval`, heredoc-to-shell, loops/xargs).
+        assert_eq!(
+            extract_all_neomind_delete_targets(
+                "bash -c 'neomind device delete d1 && neomind device delete d2'"
+            ),
+            vec![
+                ("device".to_string(), "d1".to_string()),
+                ("device".to_string(), "d2".to_string()),
+            ]
+        );
+        assert_eq!(
+            extract_all_neomind_delete_targets(
+                "sh <<EOF\nneomind device delete d1\nneomind device delete d2\nEOF"
+            ),
+            vec![
+                ("device".to_string(), "d1".to_string()),
+                ("device".to_string(), "d2".to_string()),
+            ]
+        );
+        assert_eq!(
+            extract_all_neomind_delete_targets(
+                "for id in d1 d2; do neomind device delete $id; done"
+            ),
+            vec![
+                ("device".to_string(), "$id".to_string()),
+                ("device".to_string(), "*loop*".to_string()),
+            ]
+        );
+        assert_eq!(
+            extract_all_neomind_delete_targets("cat ids.txt | xargs -I{} neomind device delete {}"),
+            vec![
+                ("device".to_string(), "{}".to_string()),
+                ("device".to_string(), "*loop*".to_string()),
+            ]
+        );
+        // Comment mentioning "for user" is not a shell loop.
+        assert_eq!(
+            extract_all_neomind_delete_targets("neomind device delete d1 # cleanup for user"),
+            vec![("device".to_string(), "d1".to_string())]
+        );
+        // Wrapped loops / xargs inside bash -c and heredocs still trigger `*loop*`.
+        for wrapped in [
+            "bash -c 'for id in d1 d2; do neomind device delete \"$id\"; done'",
+            "sh <<EOF\nfor id in d1 d2; do neomind device delete \"$id\"; done\nEOF",
+            "bash -c 'cat ids.txt | xargs -I{} neomind device delete {}'",
+        ] {
+            let targets = extract_all_neomind_delete_targets(wrapped);
+            assert!(
+                targets.len() >= 2
+                    && targets.contains(&("device".to_string(), "*loop*".to_string())),
+                "expected wrapped loop targets for `{wrapped}`, got {targets:?}"
+            );
+        }
     }
 
     #[test]

@@ -9,7 +9,19 @@ use futures::{Stream, StreamExt};
 use crate::error::NeoMindError;
 use crate::error::Result;
 
-/// Build a single-turn fallback `AgentEvent` stream after `process_fallback`.
+/// Build an honest assistant message when no LLM backend is configured or streaming fails.
+fn llm_unavailable_response(user_message: &str, err: Option<&str>) -> AgentMessage {
+    let zh = neomind_llm_loop::narration_guard::text_prefers_chinese(user_message);
+    let msg = match (zh, err) {
+        (true, Some(e)) => format!("当前无法调用语言模型完成处理（{}）。请检查 LLM 后端配置或连接状态后重试。", e),
+        (true, None) => "当前尚未配置或未连接可用的语言模型后端，无法执行请求。请先在设置中配置并激活 LLM 后端。".to_string(),
+        (false, Some(e)) => format!("Unable to complete the request because the LLM backend failed ({e}). Please check the LLM backend connection and retry."),
+        (false, None) => "No LLM backend is configured or ready to handle this request. Please configure and activate an LLM backend in Settings first.".to_string(),
+    };
+    AgentMessage::assistant(msg)
+}
+
+/// Build a single-turn fallback `AgentEvent` stream when the LLM backend is unavailable.
 fn fallback_event_stream(
     content: Arc<str>,
     tools_used: Vec<String>,
@@ -220,15 +232,13 @@ impl Agent {
 
         // Check if LLM is configured (required for multimodal)
         if !self.llm_interface.is_ready().await {
-            // Fall back to simple response without LLM
-            let (message, _, tools_used) =
-                process_fallback(&self.tools, &self.fallback_rules, user_message).await;
+            let message = llm_unavailable_response(user_message, None);
             self.internal_state
                 .write()
                 .await
                 .push_message(message.clone());
 
-            return Ok(fallback_event_stream(message.content, tools_used));
+            return Ok(fallback_event_stream(message.content, Vec::new()));
         }
 
         match process_multimodal_stream_events_with_safeguards(
@@ -247,16 +257,15 @@ impl Agent {
         {
             Ok(stream) => Ok(stream),
             Err(e) => {
-                // On error, fall back to simple response
-                tracing::error!(error = %e, "LLM multimodal stream error, using fallback");
-                let (message, _, tools_used) =
-                    process_fallback(&self.tools, &self.fallback_rules, user_message).await;
+                tracing::error!(error = %e, "LLM multimodal stream error");
+                let err_str = e.to_string();
+                let message = llm_unavailable_response(user_message, Some(&err_str));
                 self.internal_state
                     .write()
                     .await
                     .push_message(message.clone());
 
-                Ok(fallback_event_stream(message.content, tools_used))
+                Ok(fallback_event_stream(message.content, Vec::new()))
             }
         }
     }
@@ -335,15 +344,13 @@ impl Agent {
 
         // Check if LLM is configured
         if !self.llm_interface.is_ready().await {
-            // Fall back to simple response
-            let (message, _, tools_used) =
-                process_fallback(&self.tools, &self.fallback_rules, user_message).await;
+            let message = llm_unavailable_response(user_message, None);
             self.internal_state
                 .write()
                 .await
                 .push_message(message.clone());
 
-            return Ok(fallback_event_stream(message.content, tools_used));
+            return Ok(fallback_event_stream(message.content, Vec::new()));
         }
 
         match process_stream_events_with_safeguards(
@@ -360,16 +367,15 @@ impl Agent {
         {
             Ok(stream) => Ok(stream),
             Err(e) => {
-                // On error, fall back to simple response
-                tracing::error!(error = %e, "LLM stream error, using fallback");
-                let (message, _, tools_used) =
-                    process_fallback(&self.tools, &self.fallback_rules, user_message).await;
+                tracing::error!(error = %e, "LLM stream error");
+                let err_str = e.to_string();
+                let message = llm_unavailable_response(user_message, Some(&err_str));
                 self.internal_state
                     .write()
                     .await
                     .push_message(message.clone());
 
-                Ok(fallback_event_stream(message.content, tools_used))
+                Ok(fallback_event_stream(message.content, Vec::new()))
             }
         }
     }

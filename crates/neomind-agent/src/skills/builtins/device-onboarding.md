@@ -1,6 +1,6 @@
 ---
 id: device-onboarding
-summary: Register devices, simulate/verify telemetry, send commands.
+summary: Control existing devices, register/onboard new devices, simulate/verify telemetry.
 not_for: [reading current values (use the CLI directly), dashboard display (dashboard-management), threshold alerts (rule-management), external brokers (connector-management)]
 name: Device Onboarding Guide
 aliases: [device, onboarding]
@@ -22,16 +22,18 @@ anti_triggers:
 
 # device-onboarding
 
-**Conversational end-to-end onboarding chain** (prefer creating ad-hoc custom device types directly from the user's conversation or sample payload — built-in/cloud templates are only a subset; NEVER force an unrelated template like a camera onto a weather/sensor virtual device):
-1. **Model the device type on the fly (or one-step with `device create --sample`)**: inspect `neomind device types list`; if no exact match exists, either run `neomind device create --name "<N>" --id <id> --adapter-type webhook --sample '<raw_json>'` to infer the custom type + register the device + get `webhook_url` in **one call**, or create the type explicitly via `neomind device types create --id <type_id> --name "<N>" --metric name:type:unit [--command cmd[:params]]` (or `--sample '<raw_json>'`). Refine anytime with `neomind device types update <type_id> --add-metric ... --add-command ...`.
-2. **Bind transport & register device**:
-   - **Virtual / HTTP Webhook** (inbound simulated/HTTP device → NeoMind): `neomind device create --name "<N>" --id <id> --adapter-type webhook --sample '<raw_json>'` (or `--device-type <type_id>` if the template exists; auto-returns `webhook_url` + `curl_example`; or `neomind device webhook-url <id>`). Never use `neomind push` (that is outbound) and never use `neomind device control` to push telemetry.
-   - **Embedded MQTT**: `neomind system info` (broker URL/auth) → `neomind device create --name "<N>" --device-type <type_id> --adapter-type mqtt [--id <id>] [--topic <uplink_topic>] [--command-topic <downlink_topic>]`
-   - **External MQTT Broker**: `neomind connector create ...` + `neomind connector test <conn_id>` → `neomind device create --name "<N>" --device-type <type_id> --adapter-type mqtt --connector <conn_id> --topic <uplink_topic>`
-   - **Auto-discovered drafts**: `neomind device drafts list` → `neomind device drafts get <id>` / `analyze <id>` / `suggest-types <id>` → create/update custom type if needed → `neomind device drafts approve <id> --name "<N>" --type <type_id>`.
-   - **Payload decoding / unit conversion**: if raw payloads need decoding or derived metrics, chain directly into `neomind transform create` + `neomind transform test-code`.
-3. **Simulate / push & verify telemetry**: inspect `neomind device get <id>` first to reuse existing device IDs and metric field names. Backfill multi-point history curves directly into NeoMind in **one call** using `neomind device write-metric <id> --data '[{"timestamp":"-2h","temperature":21.5,"humidity":52},{"timestamp":"-1h","temperature":22.5,"humidity":55}]'` (timestamps accept `-6h`/`-30m`/`-2d`, ISO-8601, or Unix ms/s; pass one scalar value per metric at each point), or push a single reading `neomind device write-metric <id> --data '<raw_json>' [--timestamp -1h]`. To exercise real adapter ingestion instead of `write-metric`, HTTP POST to `neomind device webhook-url <id>` (webhook devices) or publish JSON to `telemetry_topic` from `neomind device get <id>` on the MQTT broker from `neomind system info` (MQTT devices). Verify arrival with `neomind device get <id>` / `neomind device history <id> --metric <m> --time-range 24h`. Note: `neomind push` exports data out of NeoMind, and `neomind transform` only computes passive derived metrics when telemetry arrives. If offline, report configuration and missing telemetry separately.
-For control, inspect supported commands and parameters first (`neomind device get <id> --commands`). If a command takes NO parameters (e.g. `stop`, `reboot`, `calibrate`), run `neomind device control <ID> <CMD>` with NO `--param`/`--params` flags at all (never pass dummy `--param key=value`). Only when parameters are required, pass `{ "command": "neomind device control <ID> <CMD>", "params": {…} }` or `--param key=value`. Read delivery evidence: accepted is not physical completion.
+**Decision Rule #1 — Existing vs. New Device (check FIRST)**:
+- Before creating ANY device or type, check whether the user asked to **operate, control, or send/display content on an existing device**.
+- Run a **standalone** `neomind device list` FIRST (never pipe through `| head` or chain with `ls`/`uname`; online, controllable types appear first). Match registered devices by ID/name/type/`command_fields` (preferring `status="online"` / `online_ids` when no ID was named), then inspect `neomind device get <id> --commands` and run `neomind device control <id> <CMD>` (no `--param` for zero-arg commands; `params: {...}` when required).
+- **NEVER call `neomind device create` or invent a webhook device for an existing/physical device request.** If none match, report existing devices and ask the user.
+
+**Onboarding a NEW or virtual device** (ONLY when asked to add, register, connect, or simulate/mock a new device — infer custom types directly from the conversation/sample; never force an unrelated camera template onto a sensor):
+1. **Model type & create**: check `neomind device types list`. For quick HTTP/virtual onboarding, `neomind device create --name "<N>" --id <id> --adapter-type webhook --sample '<JSON>'` creates the custom type, registers the device, and returns `webhook_url` + `curl_example` in one call. Or create the type explicitly via `neomind device types create --id <type_id> --name "<N>" --metric name:type:unit [--command cmd[:params]]`.
+2. **Transport**:
+   - **Virtual / HTTP Webhook**: `device create --adapter-type webhook --sample '<JSON>'` (never `neomind push`, never `device control` for telemetry).
+   - **Embedded / External MQTT**: `neomind system info` (broker) or `neomind connector create` + `test` → `neomind device create --device-type <type_id> --adapter-type mqtt [--topic <T>] [--connector <CID>]`.
+   - **Drafts & Transform**: `neomind device drafts list` (plus `get`, `analyze`, `suggest-types`, `approve`); chain `neomind transform create` + `neomind transform test-code` for payload decoding.
+3. **Simulate / push & verify**: run `neomind device get <id>` to reuse existing IDs/metrics. Backfill curves in one call with `neomind device write-metric <id> --data '[{"timestamp":"-2h","temperature":21.5},{"timestamp":"-1h","temperature":22.5}]'` (timestamps: `-6h`/`-30m`, ISO-8601, Unix ms/s), or POST to `webhook_url` / publish to `telemetry_topic`. Verify via `device get <id>` / `device history <id>`. Read delivery receipts accurately (`adapter_accepted` ≠ physical completion).
 
 ## Commands
 | Command | Purpose |
@@ -43,7 +45,7 @@ For control, inspect supported commands and parameters first (`neomind device ge
 | `neomind device delete <id>` | Delete a device |
 | `neomind device history <id>` | Telemetry history |
 | `neomind device control <id> <COMMAND>` | Send a control command to a device |
-| `neomind device types list [--full]` | List existing device-type templates (compact summary with `metric_fields` & `command_names` by default; `--full` for complete schema) |
+| `neomind device types list [--full]` | List existing device-type templates (compact summary by default; omit `--full` unless needed, or use `device types get <id>`) |
 | `neomind device types create --name <N> [--id <T>] [--metric name:type:unit] [--command cmd] [--sample '<JSON>']` | Create an ad-hoc custom device type from flags or raw JSON sample |
 | `neomind device types update <type_id> [--add-metric ...] [--remove-metric ...] [--add-command ...]` | Incrementally evolve a custom device type |
 | `neomind device write-metric <ID> --data '<JSON>' [--timestamp -1h]` / `--metric <METRIC> --value <VALUE> [--timestamp -1h]` | Push multi-point historical JSON array (`'[{"timestamp":"-2h","temp":21},{"timestamp":"-1h","temp":22}]'`) or single snapshot (`'{"temp":25,"humidity":60}'`) in one call; `--timestamp` accepts `-6h`/`-30m`, ISO-8601, or Unix ms/s and brings devices online immediately |
@@ -58,22 +60,6 @@ Use skill(action="load", id="device-onboarding", section="<exact returned title>
 
 # Device Onboarding & Connection Guide
 
-## Command Cheat-Sheet (run these via `shell`)
-
-| Command | Purpose |
-|---|---|
-| `neomind device list` | List all devices (grouped by type) |
-| `neomind device get <id> [--commands] [--metric <f>]` | Details: metadata + commands + metrics (`--commands` omits metrics for fast command discovery) |
-| `neomind device create --name <N> [--device-type <TYPE>] [--sample '<JSON>'] [--id <id>] [--adapter-type <a>] [--topic <T>] [--connector <CID>]` | Create a device (pass `--sample '<JSON>'` to auto-register missing custom type and return `curl_example`) |
-| `neomind device update <id>` | Update a device |
-| `neomind device delete <id>` | Delete a device |
-| `neomind device history <id>` | Telemetry history |
-| `neomind device control <id> <COMMAND>` | Send a control command to a device |
-| `neomind device types list [--full]` | List device-type templates (compact summary by default; `--full` for complete schema) |
-| `neomind device write-metric <ID> --data '<JSON>' [--timestamp -1h]` / `--metric <METRIC> --value <VALUE> [--timestamp -1h]` | Push multi-point historical JSON array (`'[{"timestamp":"-2h","temp":21},{"timestamp":"-1h","temp":22}]'`) or single snapshot (`'{"temp":25,"humidity":60}'`) in one call; `--timestamp` accepts `-6h`/`-30m`, ISO-8601, or Unix ms/s and brings devices online immediately |
-| `neomind device webhook-url <id>` | Get the webhook URL for a device |
-| `neomind device drafts` | Manage auto-discovery drafts |
-
 **When the user gives a device ID in their request (e.g. "create cam-office"), you MUST pass `--id <that-id>`** — never silently swap it for an auto-generated one. If you omit `--id`, the CLI auto-generates a random ID and the user's requested identifier is lost.
 
 ## Sending Control Commands
@@ -83,7 +69,7 @@ To send a command to a device (stop, set speed, alarm, reboot, ...):
 1. **Always inspect first**: `neomind device get <id> --commands` (compact, omits metrics) or `neomind device get <id>` — its output lists the device's supported commands with `params_example` and `shell_example`. Do NOT guess a command name.
 2. **Send with the correct argument order**: `neomind device control <id> <COMMAND>` — the device ID comes FIRST, the command name SECOND. (Common mistake: writing the command before the ID, or `device <command> <id>`. The subcommand is `control`, not the command name.)
 3. Optional params — prefer shell `params: {…}` (or repeatable `--param key=value` / quoted `--params JSON` in terminal CLI). Numbers/booleans are auto-detected (`--param state=true --param speed=2`).
-4. **Do NOT retry or call `clear` after `sent: true`**: MQTT broker dispatch returns `sent: true` with `device acknowledgment: none; physical effect unverified` — that is normal dispatched status, NOT a failure. Report dispatched once and stop unless the user explicitly asks to verify or resend.
+4. **Do NOT retry or fire follow-up commands after `sent: true`**: transport dispatch returns `sent: true` with `device acknowledgment: none; physical effect unverified` — that is normal dispatched status, NOT a failure. Report dispatched once and stop unless the user explicitly asks to verify or resend.
 
 Example:
 ```bash

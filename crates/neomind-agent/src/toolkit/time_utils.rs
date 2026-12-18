@@ -1,7 +1,4 @@
-//! Shared time parsing utilities and trait definitions.
-
-use async_trait::async_trait;
-use serde_json::Value;
+//! Shared time parsing utilities.
 
 /// Parse relative time range string to seconds.
 /// Supports: "30min", "1h", "6h", "1d", "3d", "1w", "2w", "1m"/"1mo" (month), "3m"
@@ -30,22 +27,6 @@ pub fn parse_time_range(input: &str) -> Option<i64> {
         "mo" => num * 30 * 86400, // mo = months (explicit)
         _ => return None,
     })
-}
-
-/// Trait for transform storage operations.
-///
-/// Used by API-level tools that need to interact with the automation store
-/// for transform-specific operations.
-#[async_trait]
-pub trait TransformStore: Send + Sync {
-    /// Save a transform (create or update). Takes serde_json::Value representing the full Automation.
-    async fn save_transform(&self, data: Value) -> std::result::Result<String, String>;
-    /// Get a transform by ID. Returns None if not found, Err if not a transform.
-    async fn get_transform(&self, id: &str) -> std::result::Result<Option<Value>, String>;
-    /// List all transforms.
-    async fn list_transforms(&self) -> std::result::Result<Vec<Value>, String>;
-    /// Delete a transform by ID. Returns false if not found, Err if not a transform.
-    async fn delete_transform(&self, id: &str) -> std::result::Result<bool, String>;
 }
 
 #[cfg(test)]

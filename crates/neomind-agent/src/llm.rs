@@ -6,7 +6,7 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use futures::Stream;
 use tokio::sync::RwLock;
@@ -19,8 +19,6 @@ use neomind_core::{
 
 use crate::agent::tokenizer::estimate_tokens;
 
-// Import intent classifier for staged processing
-use crate::agent::staged::IntentClassifier;
 // Import the unified error type
 use crate::error::NeoMindError;
 // Import the Result type alias
@@ -694,8 +692,6 @@ pub struct LlmInterface {
     /// No auth headers / raw secrets. Take/peek for failure forensics.
     last_prompt_archive:
         Arc<tokio::sync::Mutex<Option<crate::agent::prompt_capture::DesensitizedPromptArchive>>>,
-    /// Intent classifier for staged processing.
-    intent_classifier: IntentClassifier,
     /// Global timezone for time-aware prompts (IANA format, e.g., "Asia/Shanghai").
     /// Loaded from settings and used for all time-related context.
     global_timezone: Arc<RwLock<Option<String>>>,
@@ -737,7 +733,7 @@ impl LlmInterface {
     ///
     /// Priority: local override (bool) > active instance's `thinking_effort`
     /// (unified) > instance's legacy `thinking_enabled` (bool) > model default.
-    async fn resolve_thinking_control(
+    pub(crate) async fn resolve_thinking_control(
         &self,
     ) -> (Option<bool>, Option<neomind_core::ThinkingEffort>) {
         let local_thinking = *self.thinking_enabled.read().await;
@@ -855,7 +851,6 @@ impl LlmInterface {
             )),
             hard_budget_auto_recover_exhausted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_prompt_archive: Arc::new(tokio::sync::Mutex::new(None)),
-            intent_classifier: IntentClassifier::default(),
             global_timezone: Arc::new(RwLock::new(None)), // Will be loaded from settings
             skill_registry: Arc::new(RwLock::new(None)),
             skill_context: Arc::new(RwLock::new(TransientSkillContext::default())),
@@ -913,7 +908,6 @@ impl LlmInterface {
             )),
             hard_budget_auto_recover_exhausted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_prompt_archive: Arc::new(tokio::sync::Mutex::new(None)),
-            intent_classifier: IntentClassifier::default(),
             global_timezone: Arc::new(RwLock::new(None)), // Will be loaded from settings
             skill_registry: Arc::new(RwLock::new(None)),
             skill_context: Arc::new(RwLock::new(TransientSkillContext::default())),
@@ -995,22 +989,19 @@ impl LlmInterface {
         runtime.backend_id().as_str() == "llamacpp"
     }
 
-    /// Cloud backends that honor native `ToolChoice::None` while keeping tools in
-    /// the request, but ignore `reasoning_budget: 0` and require `thinking_override = Some(false)`.
+    /// Cloud/API backends that honor native `ToolChoice::None` while keeping tools
+    /// in the request, without KV-preserving `reasoning_budget: 0` (currently
+    /// `llamacpp`) and excluding `ollama` (which ignores `ToolChoice::None`).
     async fn supports_cloud_tool_choice_none(&self) -> bool {
-        if self.tool_definitions.read().await.is_empty() {
+        if self.tool_definitions.read().await.is_empty()
+            || self.supports_kv_preserving_summary().await
+        {
             return false;
         }
         let Ok(runtime) = self.get_runtime().await else {
             return false;
         };
-        if !runtime.capabilities().function_calling {
-            return false;
-        }
-        matches!(
-            runtime.backend_id().as_str(),
-            "openai" | "anthropic" | "google" | "grok" | "qwen"
-        )
+        runtime.capabilities().function_calling && runtime.backend_id().as_str() != "ollama"
     }
 
     /// Whether the active runtime is a prefix-sensitive RKNN3 endpoint where KV
@@ -1326,6 +1317,16 @@ impl LlmInterface {
         tools: Option<&[neomind_core::llm::backend::ToolDefinition]>,
         boundary: &str,
     ) {
+        static CAPTURE_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let enabled = cfg!(test)
+            || *CAPTURE_ENABLED.get_or_init(|| {
+                std::env::var("NEOMIND_PROMPT_CAPTURE")
+                    .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+                    .unwrap_or(false)
+            });
+        if !enabled {
+            return;
+        }
         let tools_attached = tools.map(|t| !t.is_empty()).unwrap_or(false);
         let tool_names: Vec<String> = tools
             .map(|t| t.iter().map(|d| d.name.clone()).collect())
@@ -2473,11 +2474,10 @@ impl LlmInterface {
     ///   2. Transient skill body (`## Skill Reference`) & recent-usage note
     ///   3. Task state (`## Active Task State`)
     ///   4. Session image album
-    ///   5. Per-turn intent addon (`## Current Task: ...`)
-    ///   6. Optional one-shot `exclude_skill` fallback notice
+    ///   5. Optional one-shot `exclude_skill` fallback notice
     async fn assemble_turn_dynamic_sections(
         &self,
-        user_message: Option<&str>,
+        _user_message: Option<&str>,
         exclude_skill: bool,
         pinned_block: &str,
     ) -> Vec<String> {
@@ -2563,31 +2563,6 @@ impl LlmInterface {
         // Per-turn trajectory distillation guide for explicit skill-authoring turns.
         if let Some(distill) = self.skill_distill_prompt.read().await.clone() {
             let trimmed = distill.trim();
-            if !trimmed.is_empty() {
-                sections.push(trimmed.to_string());
-            }
-        }
-
-        // Add intent-specific addon if we can classify the user's message.
-        // Omitted on RKNN3 append-only runtimes so each turn's user message
-        // starts immediately after history without an ephemeral Turn Context.
-        if !omit_ephemeral
-            && let Some(msg) = user_message
-            && !crate::tool_graph::is_pure_local_workspace_file_task(msg)
-        {
-            let intent = self.intent_classifier.classify_for_prompt(msg);
-
-            use crate::prompts::PromptBuilder;
-
-            let task_type = match intent {
-                Some(crate::agent::staged::IntentCategory::Device) => "device",
-                Some(crate::agent::staged::IntentCategory::Data) => "data",
-                Some(crate::agent::staged::IntentCategory::Rule) => "rule",
-                _ => "general",
-            };
-
-            let addon = PromptBuilder::new().get_intent_prompt_addon(task_type);
-            let trimmed = addon.trim();
             if !trimmed.is_empty() {
                 sections.push(trimmed.to_string());
             }
@@ -2901,25 +2876,6 @@ impl LlmInterface {
         self.pin_turn_timestamp().await;
 
         let max_ctx = self.max_context_length().await;
-
-        // === FAST PATH: Simple greetings ===
-        // Bypass LLM for simple greetings to improve response time
-        // (is_simple_greeting is shared with the streaming guards).
-        if crate::agent::is_simple_greeting(&user_message) {
-            let greeting_response = "您好！我是 NeoMind 智能助手。我可以帮您：\n\
-                • 查看设备列表 - 说「列出设备」\n\
-                • 查询设备数据 - 说「查询温度」\n\
-                • 创建自动化规则 - 说「创建规则」\n\
-                • 查看所有规则 - 说「列出规则」";
-
-            return Ok(ChatResponse {
-                text: greeting_response.to_string(),
-                tokens_used: 0,
-                duration: Duration::from_millis(0),
-                finish_reason: "stop".to_string(),
-                thinking: None,
-            });
-        }
 
         // Acquire permit for concurrency limiting
         let _permit = self.limiter.acquire().await;
@@ -3321,14 +3277,16 @@ impl LlmInterface {
             );
         }
 
-        // Filter out `"vision"` when no VLM is available, or on `Light`
-        // small-context models when the user message already carries inline images.
+        // Filter out `"vision"` via the shared profile policy.
         let has_user_images = messages.last().is_some_and(|m| m.has_images());
         let hide_vision = if attach_tools {
             let vlm_available = self.any_vlm_available().await;
-            let is_light = crate::agent::tool_profile::select_tool_profile(max_ctx)
-                == crate::agent::tool_profile::ToolProfile::Light;
-            !vlm_available || (has_user_images && is_light)
+            let profile = crate::agent::tool_profile::select_tool_profile(max_ctx);
+            !crate::agent::tool_profile::vision_exposed_in_profile(
+                profile,
+                has_user_images,
+                vlm_available,
+            )
         } else {
             false
         };
@@ -3407,36 +3365,6 @@ impl LlmInterface {
         self.pin_turn_timestamp().await;
         self.chat_stream_internal(user_message, Some(history), true, None, None)
             .await
-    }
-
-    /// Stream an initial response with all tools withheld (used for `IntentTier::T0PureAdvisory`),
-    /// preserving the full session system prompt and (when supported) `tools` + `ToolChoice::None`
-    /// so KV prefix caching and style/language rules stay intact.
-    pub async fn chat_stream_without_tools(
-        &self,
-        user_message: impl Into<String>,
-        history: &[Message],
-    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
-        self.pin_turn_timestamp().await;
-        let use_tool_choice_none = self.supports_kv_preserving_summary().await
-            || self.supports_cloud_tool_choice_none().await;
-        let (include_tools, tool_choice) = if use_tool_choice_none {
-            (true, Some(neomind_core::llm::backend::ToolChoice::None))
-        } else {
-            (false, None)
-        };
-        self.chat_stream_internal_with_opts(
-            user_message,
-            Some(history),
-            include_tools,
-            None,
-            None,
-            false,
-            tool_choice,
-            true,
-            false,
-        )
-        .await
     }
 
     /// Same as `chat_stream_with_history` but with an explicit thinking override.
@@ -3524,28 +3452,6 @@ impl LlmInterface {
         .await
     }
 
-    /// One recovery request can use other tools without mutating the session's
-    /// registered tool set. The next ordinary request has the full set again.
-    pub(crate) async fn chat_stream_tool_followup_without_guides(
-        &self,
-        original_request: &str,
-        round_context: &str,
-        history: &[Message],
-        thinking_override: Option<bool>,
-    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
-        self.chat_stream_internal_scoped(
-            format!(
-                "Original user request:\n{original_request}\n\nTool-round context:\n{round_context}"
-            ),
-            Some(history),
-            true,
-            thinking_override,
-            Some(original_request),
-            true,
-        )
-        .await
-    }
-
     /// Lightweight summary call: no tools, no thinking.
     /// Used as fallback when the ReAct loop ends without the model producing
     /// its own summary content. Without tool definitions, the model must
@@ -3628,32 +3534,6 @@ impl LlmInterface {
         self.pin_turn_timestamp().await;
         self.chat_stream_internal_message(user_message, Some(history), true, false, false, None)
             .await
-    }
-
-    /// Multimodal turn without platform tools (used when Tool Graph T0 gate applies),
-    /// preserving the full session system prompt for KV-cache and language/policy consistency.
-    pub async fn chat_stream_multimodal_without_tools(
-        &self,
-        user_message: Message,
-        history: &[Message],
-    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
-        self.pin_turn_timestamp().await;
-        let use_tool_choice_none = self.supports_kv_preserving_summary().await
-            || self.supports_cloud_tool_choice_none().await;
-        let (include_tools, tool_choice) = if use_tool_choice_none {
-            (true, Some(neomind_core::llm::backend::ToolChoice::None))
-        } else {
-            (false, None)
-        };
-        self.chat_stream_internal_message(
-            user_message,
-            Some(history),
-            include_tools,
-            false,
-            true,
-            tool_choice,
-        )
-        .await
     }
 
     /// Internal streaming chat implementation that accepts a Message directly (for multimodal).
@@ -3769,7 +3649,8 @@ impl LlmInterface {
                 .collect();
             let mut keep = non_system.len().saturating_sub(4);
             while keep < non_system.len()
-                && non_system[keep].role == neomind_core::MessageRole::Tool
+                && (non_system[keep].role == neomind_core::MessageRole::Tool
+                    || non_system[keep].native_tool_role_name.is_some())
             {
                 keep += 1;
             }
@@ -3800,7 +3681,11 @@ impl LlmInterface {
             let last_non_sys_user = history.and_then(|h| {
                 h.iter()
                     .rev()
-                    .find(|m| m.role == neomind_core::MessageRole::User && is_msg_nonempty(m))
+                    .find(|m| {
+                        m.role == neomind_core::MessageRole::User
+                            && m.native_tool_role_name.is_none()
+                            && is_msg_nonempty(m)
+                    })
                     .cloned()
             });
             minimal_fallback_messages
@@ -4060,7 +3945,6 @@ impl LlmInterface {
                             stream_tool_tracker.lock().await.clear();
                             *finish_tracker.lock().await = None;
                             *token_tracker.lock().await = None;
-                            *token_tracker.lock().await = None;
                             let retry_kept_history = retry_messages.len().saturating_sub(2);
                             let retry_inner_dropped =
                                 initial_history_count.saturating_sub(retry_kept_history);
@@ -4143,34 +4027,13 @@ impl LlmInterface {
         thinking_override: Option<bool>,
         task_message: Option<&str>,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
-        self.chat_stream_internal_scoped(
-            user_message,
-            history,
-            include_tools,
-            thinking_override,
-            task_message,
-            false,
-        )
-        .await
-    }
-
-    /// Internal streaming chat implementation.
-    async fn chat_stream_internal_scoped(
-        &self,
-        user_message: impl Into<String>,
-        history: Option<&[Message]>,
-        include_tools: bool,
-        thinking_override: Option<bool>,
-        task_message: Option<&str>,
-        exclude_skill: bool,
-    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         self.chat_stream_internal_with_opts(
             user_message,
             history,
             include_tools,
             thinking_override,
             task_message,
-            exclude_skill,
+            false,
             None,
             false,
             false,
@@ -4301,7 +4164,7 @@ impl LlmInterface {
             "You are NeoMind IoT assistant. Summarize results concisely based on the tool results shown.".to_string(),
             history,
         );
-        let compact_fallback_messages = if let Some(hist) = history {
+        let (compact_fallback_messages, compact_has_history) = if let Some(hist) = history {
             let mut compact = vec![Message::system(&compact_fallback_system)];
             // Keep only the last few messages (most recent tool round + user message)
             let non_system: Vec<&Message> = hist
@@ -4312,21 +4175,26 @@ impl LlmInterface {
             // advancing past any leading Tool message so Stage 1 never sends an orphan tool result.
             let mut keep = non_system.len().saturating_sub(4);
             while keep < non_system.len()
-                && non_system[keep].role == neomind_core::MessageRole::Tool
+                && (non_system[keep].role == neomind_core::MessageRole::Tool
+                    || non_system[keep].native_tool_role_name.is_some())
             {
                 keep += 1;
             }
-            for msg in &non_system[keep..] {
+            let kept_slice = &non_system[keep..];
+            for msg in kept_slice {
                 compact.push((*msg).clone());
             }
             // Add current user message if not already present
             compact.push(Message::user(&user_message));
-            compact
+            (compact, !kept_slice.is_empty())
         } else {
-            vec![
-                Message::system(&compact_fallback_system),
-                Message::user(&user_message),
-            ]
+            (
+                vec![
+                    Message::system(&compact_fallback_system),
+                    Message::user(&user_message),
+                ],
+                false,
+            )
         };
         // Strategy 2: Minimal fallback
         let minimal_fallback_messages = vec![
@@ -4654,6 +4522,9 @@ impl LlmInterface {
                     }
                     Err(LlmError::ContextOverflow { prompt_tokens, max_context }) => {
                         retry_stage += 1;
+                        if retry_stage == 1 && !compact_has_history {
+                            retry_stage = 2;
+                        }
                         if retry_stage <= 2 {
                             let (retry_messages, retry_label) = if retry_stage == 1 {
                                 // Strategy 1: Compact - keep recent tool round
@@ -4780,7 +4651,9 @@ pub(crate) fn resolve_round_reasoning_budget_with_prompt_mode(
     thinking_enabled: Option<bool>,
     tool_choice_none: bool,
 ) -> Option<i32> {
-    if tool_choice_none || (!include_tools && !keep_full_prompt) {
+    if (tool_choice_none && (is_followup_round || !keep_full_prompt))
+        || (!include_tools && !keep_full_prompt)
+    {
         return parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_SUMMARY", 0);
     }
     resolve_round_reasoning_budget(true, is_followup_round, thinking_enabled)
@@ -5825,7 +5698,6 @@ mod tests {
             "SUFFIX_MARKER_TAIL_TEST",
             "SKILL_MARKER_TAIL_TEST",
             "TASK_MARKER_TAIL_TEST",
-            "## Current Task:",
         ] {
             let marker_pos = prompt
                 .find(marker)
@@ -6276,6 +6148,12 @@ mod tests {
         assert_eq!(
             resolve_round_reasoning_budget_with_prompt_mode(true, true, true, Some(true), true),
             Some(0)
+        );
+        // Initial T0 pure-advisory on KV-preserving backends keeps full prompt + initial
+        // reasoning budget even when `tool_choice: None` is used alongside static tools.
+        assert_eq!(
+            resolve_round_reasoning_budget_with_prompt_mode(true, true, false, Some(true), true),
+            Some(1536)
         );
     }
 

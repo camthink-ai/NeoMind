@@ -705,7 +705,7 @@ impl ShellTool {
 
         // Host lifecycle tokens must never reach clap (`_new_operation=true`
         // appended inside `command` was a live clap "unexpected argument").
-        let argv = normalize_leaked_shell_params_flags(strip_host_meta_from_argv(argv));
+        let argv = strip_host_meta_from_argv(argv);
 
         // Structured shell `params` → primary JSON flag as a clean argv token
         // (no model-facing quote wrapping). Host context wins when present.

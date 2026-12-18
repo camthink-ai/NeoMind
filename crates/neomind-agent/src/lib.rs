@@ -39,7 +39,6 @@ pub mod agent;
 pub mod context;
 pub mod error;
 pub mod image_utils;
-pub mod inference;
 pub mod llm;
 pub mod llm_backends; // Merged from neomind-llm crate
 pub mod memory;
@@ -47,7 +46,6 @@ pub mod prompts;
 pub mod session;
 pub mod skills;
 pub mod testing_helpers;
-pub mod tool_graph;
 pub mod toolkit;
 pub mod tools;
 

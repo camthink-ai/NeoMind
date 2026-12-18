@@ -174,16 +174,6 @@ pub(super) fn run_stream_phase<'a>(
                             continue;
                         }
 
-                        // === SAFEGUARD: Repetition detection ===
-                        rt.recent_chunks.push(text.clone());
-                        if rt.recent_chunks.len() > RECENT_CHUNK_WINDOW {
-                            rt.recent_chunks.remove(0);
-                        }
-
-                        // NOTE: Per-chunk repetition detection removed — it caused false positives
-                        // when the LLM legitimately discusses multiple devices/sensors and words
-                        // like "温度", "传感器" appear many times in a normal analysis report.
-
                         if is_thinking {
                             // Track thinking start time
                             if rt.thinking_start_time.is_none() {
@@ -450,14 +440,6 @@ pub(super) fn run_stream_phase<'a>(
                         tracing::error!("Stream error: {}", e);
                         rt.stream_aborted_on_error = true;
                         yield PhaseItem::Event(AgentEvent::error(format!("Stream error: {}", e)));
-                        // Drop any superseded transient bare-promise narration so a stream
-                        // failure never leaves discarded narration or duplicate assistant messages.
-                        {
-                            let mut state = rt.internal_state.write().await;
-                            if let Some(prev) = rt.transient_guard_assistant.take() {
-                                state.pop_trailing_transient_assistant(&prev);
-                            }
-                        }
                         // Save partial response on error to maintain conversation context
                         // This prevents the next message from having incomplete context
                         if !rt.buffer.is_empty() || !rt.content_before_tools.is_empty() || !rt.thinking_content.is_empty() {
@@ -568,19 +550,17 @@ pub(super) fn run_stream_phase<'a>(
                 truncation_retries: rt.truncation_retries,
                 max_truncation_retries: 1,
                 foreshadow_continues: rt.foreshadow_continues,
-                post_failure_foreshadow_continues: rt.post_failure_foreshadow_continues,
                 max_foreshadow_continues: FORESHADOW_CONTINUE_MAX,
-                consecutive_foreshadow_stalls: rt.consecutive_foreshadow_stalls,
                 forced_continue_max: FORCED_CONTINUE_MAX,
             };
             let trunc_policy = super::super::turn_policy::GuardPolicy {
                 guards_disabled: rt.guards_disabled,
-                no_execution_requested: rt.no_execution_requested,
-                greeting_input: rt.greeting_input,
                 native_tools: rt.llm_interface.supports_native_tools().await,
-                task_state_primary_signal: true,
             };
-            if saw_finish_length && !rt.tool_calls_detected {
+            if saw_finish_length
+                && !rt.tool_calls_detected
+                && (rt.buffer.trim().is_empty() || is_incomplete_tool_tail(&rt.buffer))
+            {
                 rt.incomplete_tool_json = true;
             }
             if let Some(super::super::turn_policy::NextAction::RecoverTruncated { directive }) =

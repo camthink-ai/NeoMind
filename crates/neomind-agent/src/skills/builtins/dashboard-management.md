@@ -72,27 +72,7 @@ Use skill(action="load", id="dashboard-management", section="<exact returned tit
 
 # Dashboard Management & Component Creation
 
-## Command Cheat-Sheet (via `shell` when mutating or inspecting live state)
-
-Ask → answer from this guide with examples (**zero shell writes**). Inspect → read (`list`/`get`, widget/device discovery). Mutate → write only on an explicit create/update/add/remove request; then report the real output. Always `dashboard get <ID>` before adding components.
-
-| Command | Purpose |
-|---|---|
-| `neomind dashboard list` | List all dashboards |
-| `neomind dashboard get <id>` | Dashboard details |
-| `neomind dashboard create --name "<NAME>"` | Create a new dashboard (ALWAYS quote multi-word `--name`; never pass `--params`) |
-| `neomind dashboard update <id>` | Update name/description/layout (--components needs --replace-all) |
-| `neomind dashboard add-components <id>` (`params: [...]` or `--components '[...]'`) | Add components (append mode) |
-| `neomind dashboard update-component <id> --component-id <cid>` (`params: {...}` or `--set '{...}'`) | **Tweak ONE component** (deep merge — preferred) |
-| `neomind dashboard remove-components <id>` (`params: ["<cid>"]` or `--ids '["<cid>"]'`) | Remove components by ID |
-| `neomind dashboard delete <id>` | Delete a dashboard |
-| `neomind dashboard share <id>` | Share a dashboard (returns `share_url` + live `snapshot_url`) |
-| `neomind dashboard snapshot <id>` | Render dashboard PNG/JPG snapshot (`--width`/`--height`/`--fit`/`--max-kb`/`--rotate`/`--share-url`) |
-| `neomind widget list` | List all ready-to-use widgets (built-in, custom/market, extension) |
-| `neomind widget get <type-or-id>` | Inspect `config_schema` & copy-ready `usage_example` for any widget |
-| `neomind widget market-list` | Browse installable marketplace widgets |
-
-Creating dashboards with data-bound components is the most complex CLI operation. Follow the workflows below exactly.
+Ask → answer from this guide with examples (**zero shell writes**). Inspect → read (`list`/`get`, widget/device discovery). Mutate → write only on an explicit create/update/add/remove request; then report the real output. Always `dashboard get <ID>` before adding components. Creating dashboards with data-bound components is the most complex CLI operation. Follow the workflows below exactly.
 
 ## CRITICAL Rules
 
@@ -587,7 +567,7 @@ Use `neomind dashboard snapshot <ID>` to capture a live PNG/JPEG of the real Web
   neomind dashboard snapshot <ID> --fit full
   # Returns `path` and `image_url` (e.g. /api/images/dashboard-....png) that you can embed as ![Dashboard](/api/images/...)
   ```
-- **EK410 7.09" Spectra 6 crisp 1600×1200 delivery** (`--image-format ek410-frame` outputs an exact 960,000-byte native 4bpp frame with `Content-Length: 960000` so EK410 `display_url`/`wakeUrl` streams it straight to the panel with zero 2MB PSRAM downsampling blur):
+- **EK410 native frame output** (`--image-format ek410-frame` outputs a 1600×1200 4bpp frame ready for EK410 `display_url`/`wakeUrl`):
   ```bash
   neomind dashboard snapshot <ID> --image-format ek410-frame --share-url
   ```

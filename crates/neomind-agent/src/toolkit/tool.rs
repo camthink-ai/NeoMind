@@ -126,7 +126,12 @@ fn is_shell_command_not_found_line(line: &str, require_shell_prefix: bool) -> bo
     if low.ends_with(": not found")
         && let Some((prefix, _)) = low.split_once(':')
     {
-        let bin = prefix.trim().rsplit('/').next().unwrap_or("");
+        let bin = prefix
+            .trim()
+            .trim_start_matches('-')
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
         return matches!(bin, "sh" | "dash" | "ash" | "ksh" | "busybox");
     }
     false
@@ -226,22 +231,14 @@ fn scan_stream_for_masked_errors(text: &str, require_shell_prefix_for_cnf: bool)
                 }
                 if saw_frame && is_python_exception_line(next_trim) {
                     i += 1;
-                    // Consume indented/field continuation lines belonging to the exception footer.
+                    // Consume indented continuation lines belonging to the exception footer.
                     while i < lines.len() {
                         let cont_raw = lines[i];
                         let cont_trim = cont_raw.trim();
                         if cont_trim.is_empty() {
-                            i += 1;
-                            continue;
+                            break;
                         }
-                        if cont_raw.starts_with(' ')
-                            || cont_raw.starts_with('\t')
-                            || cont_trim.starts_with('[')
-                            || cont_trim.contains(": ")
-                                && cont_trim
-                                    .split_once(':')
-                                    .is_some_and(|(k, _)| !k.trim().contains(' '))
-                        {
+                        if cont_raw.starts_with(' ') || cont_raw.starts_with('\t') {
                             i += 1;
                             continue;
                         }
@@ -1065,5 +1062,34 @@ mod tests {
             "shell",
             &ToolOutput::success(masked_py_multiline)
         ));
+
+        // Login shell `-sh: 1: foo: not found` must fail.
+        let masked_login_sh = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "-sh: 1: foo: not found\n",
+            "stderr": ""
+        });
+        assert!(!effective_success(
+            "shell",
+            &ToolOutput::success(masked_login_sh)
+        ));
+
+        // Traceback followed by blank line + unindented JSON array or `k: v` must NOT be masked.
+        let py_then_json = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "Traceback (most recent call last):\n  File \"a.py\", line 1\nValueError: warn\n\n[1, 2, 3]\n",
+            "stderr": ""
+        });
+        assert!(effective_success(
+            "shell",
+            &ToolOutput::success(py_then_json)
+        ));
+
+        let py_then_kv = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "Traceback (most recent call last):\n  File \"a.py\", line 1\nValueError: warn\n\nstatus: ok\n",
+            "stderr": ""
+        });
+        assert!(effective_success("shell", &ToolOutput::success(py_then_kv)));
     }
 }

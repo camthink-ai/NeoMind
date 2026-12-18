@@ -28,8 +28,6 @@
 //! Tracks goal / object / content / confirmed steps / next action from
 //! **evidence** (tool results), not from assistant self-narration. User
 //! directives (explicit control words only):
-//! - **Correct** updates goal fields; cancels Prepared ops; does **not** lift
-//!   anti-replay on executed facts.
 //! - **Cancel** stops the task; further writes are refused.
 //! - **Continue** resumes without replaying writes already recorded on the
 //!   current operation.
@@ -73,7 +71,6 @@ mod tests;
 
 pub use confirm::*;
 pub use directives::*;
-pub use evidence::*;
 pub use gate::*;
 pub use op_ledger::*;
 pub use protocol::*;
@@ -81,10 +78,3 @@ pub use receipts::*;
 pub use types::*;
 
 pub(crate) use directives::is_continuation_phrase;
-
-#[cfg(test)]
-use directives::{NOTIFY_WEBHOOK_TERMS, RoutePolarity, extract_object, route_polarity};
-#[cfg(test)]
-use evidence::{ExactDelivery, parse_exact_delivery};
-#[cfg(test)]
-use protocol::attach_shell_prepared_invoke;

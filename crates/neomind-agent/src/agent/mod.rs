@@ -19,12 +19,9 @@
 //! └─────────────────────────────────────────────────────┘
 //! ```
 
-pub mod fallback;
 pub mod history_select;
 pub mod prompt_capture;
-pub mod semantic_mapper;
 pub mod session_album;
-pub mod staged;
 pub mod streaming;
 pub mod task_continuity;
 pub mod token_calibration;
@@ -53,11 +50,9 @@ use neomind_core::{config::agent_env_vars, llm::backend::LlmRuntime};
 pub type SharedToolRegistry = Arc<crate::toolkit::ToolRegistry>;
 pub type SharedLlmInterface = Arc<LlmInterface>;
 pub type SharedSessionState = Arc<RwLock<SessionState>>;
-pub type SharedSemanticMapper = Arc<semantic_mapper::SemanticToolMapper>;
 pub type EventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
 pub type MessageStream = Pin<Box<dyn Stream<Item = (String, bool)> + Send>>;
 
-pub use fallback::{FallbackRule, default_fallback_rules, process_fallback};
 pub use streaming::{
     StreamSafeguards, process_multimodal_stream_events_with_safeguards,
     process_stream_events_with_safeguards,
@@ -183,12 +178,8 @@ pub struct Agent {
     /// Unified internal state (memory + session + llm_ready)
     /// Single lock reduces contention compared to multiple Arc<RwLock<...>>
     internal_state: Arc<tokio::sync::RwLock<AgentInternalState>>,
-    /// Fallback rules for when LLM is unavailable
-    fallback_rules: Vec<FallbackRule>,
     /// Process lock to prevent concurrent requests on the same session
     process_lock: Arc<tokio::sync::Mutex<()>>,
-    /// Semantic mapper - converts natural language to technical IDs
-    semantic_mapper: Arc<semantic_mapper::SemanticToolMapper>,
     /// Resident system capability index (CLI tree + data conventions + device-type snapshot).
     capability_index: Arc<crate::prompts::CapabilityIndex>,
     /// Tool result cache - caches recent tool executions to avoid redundant calls (test-only execute_tool)
@@ -222,15 +213,8 @@ impl Agent {
                 .with_system_prompt_suffix(config.system_prompt_suffix.clone()),
         );
 
-        // Create semantic mapper with resource index
         let resource_index = Arc::new(RwLock::new(ResourceIndex::new()));
-        let semantic_mapper = Arc::new(semantic_mapper::SemanticToolMapper::new(
-            resource_index.clone(),
-        ));
-        // Capability index shares the same ResourceIndex as the semantic mapper
-        // (zero new service wiring) — see prompts/capability_index.rs.
-        let capability_index =
-            Arc::new(crate::prompts::CapabilityIndex::new(resource_index.clone()));
+        let capability_index = Arc::new(crate::prompts::CapabilityIndex::new(resource_index));
 
         Self {
             config,
@@ -240,9 +224,7 @@ impl Agent {
             internal_state: Arc::new(tokio::sync::RwLock::new(AgentInternalState::new(
                 session_id_clone,
             ))),
-            fallback_rules: default_fallback_rules(),
             process_lock: Arc::new(tokio::sync::Mutex::new(())),
-            semantic_mapper,
             capability_index,
             #[cfg(test)]
             tool_result_cache: Arc::new(tokio::sync::RwLock::new(ToolResultCache::new())),
@@ -265,25 +247,7 @@ impl Agent {
     /// Create a new agent with empty tool registry.
     /// Tools should be configured externally through the session manager.
     pub fn new(config: AgentConfig, session_id: String) -> Self {
-        // Build tool registry - start empty, tools will be added by session manager
-        let mut registry = crate::toolkit::ToolRegistryBuilder::new().build();
-
-        // Add agent-specific tools
-        use crate::tools::{AskUserTool, ClarifyIntentTool, ConfirmActionTool};
-
-        // === 添加用户交互工具 ===
-        // ask_user: 向用户询问缺失信息
-        let ask_user_tool = AskUserTool::new();
-        registry.register(std::sync::Arc::new(ask_user_tool));
-
-        // confirm_action: 二次确认危险操作
-        let confirm_tool = ConfirmActionTool::new();
-        registry.register(std::sync::Arc::new(confirm_tool));
-
-        // clarify_intent: 澄清模糊意图
-        let clarify_tool = ClarifyIntentTool::new();
-        registry.register(std::sync::Arc::new(clarify_tool));
-
+        let registry = crate::toolkit::ToolRegistryBuilder::new().build();
         Self::with_tools(config, session_id, Arc::new(registry))
     }
 }
@@ -802,25 +766,14 @@ impl Agent {
 impl Agent {
     /// Tool definitions visible to this session's LLM: the registry's
     /// definitions (disabled tools already excluded) filtered through
-    /// `config.allowed_tools`. Empty allowlist = all tools. The
-    /// user-interaction tools (ask_user / confirm_action / clarify_intent)
-    /// are never filtered out — they are UX, not domain capability.
+    /// `config.allowed_tools`. Empty allowlist = all tools.
     fn allowed_tool_defs(&self) -> Vec<crate::toolkit::tool::ToolDefinition> {
-        // Headless VLM sessions set enable_tools=false. An empty schema is
-        // required: even the UX tools (ask_user / …) make llama.cpp render a
-        // tool block, and MiniCPM then mis-places image embeddings
-        // (`find_slot: non-consecutive token position`) and answers as if
-        // no picture was attached.
         if !self.config.enable_tools {
             return Vec::new();
         }
         let mut defs = self.tools.definitions_for_llm();
         if !self.config.allowed_tools.is_empty() {
-            const ALWAYS_KEEP: [&str; 3] = ["ask_user", "confirm_action", "clarify_intent"];
-            defs.retain(|d| {
-                ALWAYS_KEEP.contains(&d.name.as_str())
-                    || self.config.allowed_tools.iter().any(|a| a == &d.name)
-            });
+            defs.retain(|d| self.config.allowed_tools.iter().any(|a| a == &d.name));
         }
         // `_new_operation` is not injected here; the LLM request layer declares
         // it statically on mutating protocol tools so the outbound `tools`
@@ -841,14 +794,6 @@ impl Agent {
         }
         // Generate base prompt (static parts: system_prompt + tools)
         let mut prompt = self.generate_base_prompt();
-
-        // === 动态注入系统资源上下文 ===
-        // 这确保 LLM 能够感知当前系统中的实际设备、规则和工作流
-        let resource_context = self.semantic_mapper.get_semantic_context().await;
-        if !resource_context.is_empty() {
-            prompt.push_str("\n\n");
-            prompt.push_str(&resource_context);
-        }
 
         // === System capability index (command tree + data conventions + device-type snapshot) ===
         let capability = self.capability_index.build().await;

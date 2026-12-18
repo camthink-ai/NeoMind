@@ -73,23 +73,25 @@ fn is_bulk_delete_card_payload(trimmed: &str, lower: &str) -> bool {
 }
 
 /// Negation / condition / question cues that turn an affirmative-looking reply into
-/// "not yet": `确认删除之后还能恢复吗`, `继续删除前先确认一下数量`,
-/// `delete them tomorrow`. The bulk-delete gate must not unlock on any of them.
+/// "not yet" — the bulk-delete gate fails closed on any of them.
 fn has_confirmation_caveat(trimmed: &str, lower: &str) -> bool {
     const ZH: &[&str] = &[
         "不",
         "别",
+        "未",
         "莫",
         "勿",
-        "未",
-        "没",
         "先",
         "暂",
         "等",
         "之前",
-        "以后",
+        "以前",
         "之后",
-        "后",
+        "以后",
+        "删除后",
+        "删后",
+        "还没",
+        "没有",
         "再",
         "只",
         "仅",
@@ -97,28 +99,27 @@ fn has_confirmation_caveat(trimmed: &str, lower: &str) -> bool {
         "不过",
         "如果",
         "若",
-        "能否",
-        "能不能",
         "吗",
         "呢",
-        "为什么",
+        "是否",
+        "能否",
         "为何",
+        "哪个",
+        "为什么",
         "如何",
         "怎么",
         "哪些",
-        "哪个",
-        "是否",
         "的话",
     ];
-    const EN_WORDS: &[&str] = &[
-        "not", "never", "no", "only", "just", "before", "after", "later", "tomorrow", "first",
-        "wait", "unless", "if", "but", "why", "how", "what", "which", "whether", "can", "could",
-        "would", "should", "maybe", "perhaps", "instead", "except",
+    const EN: &[&str] = &[
+        "not", "never", "no", "only", "before", "after", "later", "tomorrow", "first", "wait",
+        "unless", "if", "but", "why", "how", "what", "which", "whether", "can", "could", "would",
+        "should", "maybe", "perhaps", "instead", "except",
     ];
     trimmed.contains('?')
         || trimmed.contains('？')
         || ZH.iter().any(|k| trimmed.contains(k))
-        || EN_WORDS.iter().any(|w| contains_ascii_word(lower, w))
+        || EN.iter().any(|w| contains_ascii_word(lower, w))
         || lower.contains("n't")
 }
 
@@ -126,90 +127,53 @@ impl PendingBulkDelete {
     pub fn is_cancel_message(msg: &str) -> bool {
         let trimmed = msg.trim();
         let lower = trimmed.to_ascii_lowercase();
-        // Never misclassify the structured UI card payload ("确认删除以下 N 个…：ids")
-        // as Cancel just because a listed target ID contains words like `_stop` or `停止`.
-        // Anything else that merely STARTS with a confirm prefix is NOT exempt:
-        // "确认删除 a 和 c，但是不要删 pump-2" is a refusal.
         if is_bulk_delete_card_payload(trimmed, &lower) {
             return false;
         }
-        const ZH_CANCEL: &[&str] = &[
-            "取消",
-            "算了",
-            "不要删",
-            "别删",
-            "停止",
-            "不要",
-            "不行",
-            "不用",
-            "不删",
-            "别动",
-            "暂停",
+        const ZH: &[&str] = &[
+            "取消", "算了", "不要", "别删", "不删", "停止", "暂停", "不行", "不用",
         ];
-        const EN_CANCEL_PHRASES: &[&str] = &[
-            "don't delete",
-            "do not delete",
-            "never mind",
-            "nevermind",
-            "hold on",
+        const EN_PHRASES: &[&str] = &["don't delete", "do not delete", "never mind", "hold on"];
+        const EN_WORDS: &[&str] = &[
+            "cancel", "abort", "no", "nope", "nah", "stop", "wait", "don't", "dont",
         ];
-        const EN_CANCEL_WORDS: &[&str] = &[
-            "cancel", "abort", "no", "nope", "stop", "wait", "don't", "dont", "nah",
-        ];
-        ZH_CANCEL.iter().any(|k| trimmed.contains(k))
-            || trimmed == "不"
-            || trimmed == "别"
-            || EN_CANCEL_PHRASES.iter().any(|k| lower.contains(k))
-            || EN_CANCEL_WORDS
-                .iter()
-                .any(|w| contains_ascii_word(&lower, w))
+        ZH.iter().any(|k| trimmed.contains(k))
+            || matches!(trimmed, "不" | "别")
+            || EN_PHRASES.iter().any(|k| lower.contains(k))
+            || EN_WORDS.iter().any(|w| contains_ascii_word(&lower, w))
     }
 
     pub fn is_confirm_message(msg: &str) -> bool {
+        Self::is_confirm_message_impl(msg, true)
+    }
+
+    /// True only when `msg` is a pure affirmative acknowledgement (never matching
+    /// unrelated bulk-delete phrases like `"Delete all devices"`).
+    pub fn is_ack_confirmation(msg: &str) -> bool {
+        Self::is_confirm_message_impl(msg, false)
+    }
+
+    fn is_confirm_message_impl(msg: &str, allow_bulk_phrases: bool) -> bool {
         let trimmed = msg.trim();
         if trimmed.is_empty() {
             return false;
         }
         let lower = trimmed.to_ascii_lowercase();
-        // The structured card payload is an explicit confirmation.
-        if is_bulk_delete_card_payload(trimmed, &lower) {
+        if allow_bulk_phrases && is_bulk_delete_card_payload(trimmed, &lower) {
             return true;
         }
-        // A refusal wins over an affirmative prefix: "确认删除 a 和 c，但是不要删 pump-2",
-        // "Confirm delete 5 devices? No, only the two offline ones".
-        if Self::is_cancel_message(trimmed) {
+        if Self::is_cancel_message(trimmed) || has_confirmation_caveat(trimmed, &lower) {
             return false;
         }
-        // So does a negation / condition / question anywhere in the reply:
-        // "确认删除之后还能恢复吗", "继续删除前先确认一下数量", "delete them tomorrow".
-        // Fails closed — the card simply asks again.
-        if has_confirmation_caveat(trimmed, &lower) {
-            return false;
-        }
-        if starts_with_explicit_bulk_confirm_prefix(trimmed, &lower) {
+        if allow_bulk_phrases && starts_with_explicit_bulk_confirm_prefix(trimmed, &lower) {
             return true;
         }
-        // Strip trailing punctuation for short standalone reply matching so
-        // unrelated follow-up requests like "好的，帮我查一下状态" or
-        // "可以帮我查看设备列表吗" never unlock destructive bulk deletion.
         let bare = trimmed.trim_end_matches(['。', '！', '!', '.', '，', ',', ' ', '~', '～']);
         let bare_lower = bare.to_ascii_lowercase();
-        let char_len = bare.chars().count();
-
-        const ZH_EXACT: &[&str] = &[
-            "嗯",
-            "好",
-            "行",
-            "对",
-            "是",
-            "删",
-            "确认",
-            "确定",
-            "是的",
-            "好的",
-            "可以",
-            "继续",
-            "同意",
+        const ZH_ACK: &[&str] = &[
+            "好", "行", "是", "确认", "确定", "是的", "好的", "可以", "继续", "同意",
+        ];
+        const ZH_DELETE_EXACT: &[&str] = &[
             "删吧",
             "清空吧",
             "删掉",
@@ -217,12 +181,25 @@ impl PendingBulkDelete {
             "全部删",
             "全部删除",
             "全部删掉",
-            "继续删除",
             "删除吧",
         ];
-        const ZH_DELETE_PHRASES: &[&str] = &[
+        const EN_ACK: &[&str] = &[
+            "confirm",
+            "confirmed",
+            "yes",
+            "ok",
+            "okay",
+            "sure",
+            "proceed",
+            "continue",
+            "go ahead",
+            "do it",
+            "yes please",
+            "please",
+        ];
+        const EN_DELETE_EXACT: &[&str] = &["delete them", "delete all"];
+        const ZH_PHRASES: &[&str] = &[
             "确认删除",
-            "确定删除",
             "继续删除",
             "执行删除",
             "全部删",
@@ -232,43 +209,15 @@ impl PendingBulkDelete {
             "删吧",
             "清空吧",
         ];
-        const EN_EXACT: &[&str] = &[
-            "confirm",
-            "confirmed",
-            "yes",
-            "yeah",
-            "yep",
-            "ok",
-            "okay",
-            "sure",
-            "proceed",
-            "continue",
-            "wipe",
-            "go ahead",
-            "do it",
-            "yes please",
-            "please",
-            "delete them",
+        const EN_PHRASES: &[&str] = &[
             "delete all",
-            "yes, delete",
-            "yes delete",
-        ];
-        const EN_DELETE_PHRASES: &[&str] = &[
             "delete them",
-            "delete all",
-            "deleting them",
             "deleting all",
-            "confirm delete",
-            "confirm deleting",
-            "confirm deletion",
+            "confirm delet",
             "remove all",
             "removing all",
-            "proceed with delet",
         ];
 
-        // Every clause is a standalone acknowledgement: "好的，删除吧", "行，清空吧",
-        // "Yes, please", "Ok, do it". One clause that is anything else
-        // ("好的，帮我查一下设备状态", "是的，但只删除 a 和 b") keeps it locked.
         let clauses: Vec<&str> = trimmed
             .split([',', '，', ';', '；', '\n'])
             .map(str::trim)
@@ -276,20 +225,67 @@ impl PendingBulkDelete {
             .collect();
         let all_clauses_ack = !clauses.is_empty()
             && clauses.iter().all(|c| {
-                let clause = c.trim_end_matches(['。', '！', '!', '.', ' ']);
-                let clause_lower = clause.to_ascii_lowercase();
-                ZH_EXACT.contains(&clause) || EN_EXACT.contains(&clause_lower.as_str())
+                let cl = c.trim_end_matches(['。', '！', '!', '.', ' ']);
+                let cl_low = cl.to_ascii_lowercase();
+                ZH_ACK.contains(&cl)
+                    || EN_ACK.contains(&cl_low.as_str())
+                    || (allow_bulk_phrases
+                        && (ZH_DELETE_EXACT.contains(&cl)
+                            || EN_DELETE_EXACT.contains(&cl_low.as_str())))
             });
 
-        ZH_EXACT.contains(&bare)
-            || EN_EXACT.contains(&bare_lower.as_str())
+        ZH_ACK.contains(&bare)
+            || EN_ACK.contains(&bare_lower.as_str())
+            || (allow_bulk_phrases
+                && (ZH_DELETE_EXACT.contains(&bare)
+                    || EN_DELETE_EXACT.contains(&bare_lower.as_str())))
             || all_clauses_ack
-            || (!trimmed.ends_with('?')
-                && !trimmed.ends_with('？')
-                && char_len <= 48
-                && (ZH_DELETE_PHRASES.iter().any(|k| bare.contains(k))
-                    || EN_DELETE_PHRASES.iter().any(|k| bare_lower.contains(k))))
+            || (allow_bulk_phrases
+                && bare.chars().count() <= 48
+                && (ZH_PHRASES.iter().any(|k| bare.contains(k))
+                    || EN_PHRASES.iter().any(|k| bare_lower.contains(k))))
     }
+}
+
+/// Check that a confirmation or Turn-1 bulk-delete message does not explicitly name a different domain.
+pub fn bulk_delete_message_matches_domain(msg: &str, domain: &str) -> bool {
+    const DOMAIN_HINTS: &[(&str, &[&str])] = &[
+        ("device", &["device", "devices", "设备"]),
+        ("rule", &["rule", "rules", "规则"]),
+        ("agent", &["agent", "agents", "智能体"]),
+        (
+            "dashboard",
+            &["dashboard", "dashboards", "仪表板", "仪表盘", "看板"],
+        ),
+        ("transform", &["transform", "transforms", "转换"]),
+        ("connector", &["connector", "connectors", "连接器"]),
+        ("push", &["push", "pushes", "推送"]),
+        (
+            "message",
+            &[
+                "message", "messages", "channel", "channels", "消息", "通道", "通知",
+            ],
+        ),
+        (
+            "llm",
+            &["llm", "backend", "backends", "model", "models", "模型"],
+        ),
+        ("api-key", &["api-key", "api key", "apikey", "密钥"]),
+        ("widget", &["widget", "widgets", "组件", "微件"]),
+        ("extension", &["extension", "extensions", "扩展", "插件"]),
+    ];
+    let lower = msg.to_ascii_lowercase();
+    let domain_tokens = DOMAIN_HINTS
+        .iter()
+        .find(|(d, _)| *d == domain)
+        .map(|(_, kws)| *kws)
+        .unwrap_or(&[]);
+    if domain_tokens.iter().any(|k| lower.contains(k)) {
+        return true;
+    }
+    !DOMAIN_HINTS
+        .iter()
+        .any(|(d, kws)| *d != domain && kws.iter().any(|k| lower.contains(k)))
 }
 
 impl TaskState {
@@ -339,6 +335,7 @@ impl TaskState {
             return false;
         }
         PendingBulkDelete::is_confirm_message(latest_user_msg)
+            && bulk_delete_message_matches_domain(latest_user_msg, domain)
     }
 
     /// Auto-expire stale or cancelled pending bulk-delete state so unrelated
@@ -459,7 +456,7 @@ impl TaskState {
         }
     }
 
-    /// Cancel all pending confirms (Cancel / Correct / SetGoal).
+    /// Cancel all pending confirms (Cancel / SetGoal).
     pub fn cancel_all_confirm_requests(&mut self) {
         for c in self.pending_confirm_requests.drain(..) {
             self.confirm_lifecycle_notices

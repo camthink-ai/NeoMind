@@ -150,92 +150,9 @@ fn mask_single_tool_observation(msg: &mut AgentMessage, cache: &mut LargeDataCac
 }
 
 /// Split a shell command into top-level segments separated by `;`, `&&`, `||`,
-/// or `\n`, respecting single/double quotes and backslash escapes.
+/// `&`, or `\n`, respecting quotes, escapes, and subshells.
 fn split_top_level_shell_segments(cmd: &str) -> Vec<String> {
-    let mut segments = Vec::new();
-    let mut cur = String::new();
-    let chars: Vec<char> = cmd.chars().collect();
-    let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
-    while i < chars.len() {
-        let ch = chars[i];
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            cur.push(ch);
-            i += 1;
-            continue;
-        }
-        if ch == '\\' && i + 1 < chars.len() {
-            cur.push(ch);
-            cur.push(chars[i + 1]);
-            i += 2;
-            continue;
-        }
-        if in_double {
-            if ch == '"' {
-                in_double = false;
-            }
-            cur.push(ch);
-            i += 1;
-            continue;
-        }
-        match ch {
-            '\'' => {
-                in_single = true;
-                cur.push(ch);
-                i += 1;
-            }
-            '"' => {
-                in_double = true;
-                cur.push(ch);
-                i += 1;
-            }
-            ';' | '\n' => {
-                let trimmed = cur.trim();
-                if !trimmed.is_empty() {
-                    segments.push(trimmed.to_string());
-                }
-                cur.clear();
-                i += 1;
-            }
-            '&' if i + 1 < chars.len() && chars[i + 1] == '&' => {
-                let trimmed = cur.trim();
-                if !trimmed.is_empty() {
-                    segments.push(trimmed.to_string());
-                }
-                cur.clear();
-                i += 2;
-            }
-            '&' if !cur.ends_with('>') && !cur.ends_with('<') && chars.get(i + 1) != Some(&'>') => {
-                let trimmed = cur.trim();
-                if !trimmed.is_empty() {
-                    segments.push(trimmed.to_string());
-                }
-                cur.clear();
-                i += 1;
-            }
-            '|' if i + 1 < chars.len() && chars[i + 1] == '|' => {
-                let trimmed = cur.trim();
-                if !trimmed.is_empty() {
-                    segments.push(trimmed.to_string());
-                }
-                cur.clear();
-                i += 2;
-            }
-            _ => {
-                cur.push(ch);
-                i += 1;
-            }
-        }
-    }
-    let trimmed = cur.trim();
-    if !trimmed.is_empty() {
-        segments.push(trimmed.to_string());
-    }
-    segments
+    crate::toolkit::policy::split_unquoted_top_level(cmd, false)
 }
 
 /// Return the pre-pipe head of a single shell segment, ignoring `|` inside quotes.
@@ -365,7 +282,7 @@ fn is_inline_redirect_tok(tok: &str, quoted: bool) -> bool {
 /// invocation (`--help`, or `neomind ... -h` / `neomind help ...` / `neomind <domain> help`).
 /// Compound commands like `neomind device get 9999 --help; neomind device get 9999`
 /// and human-readable `-h` flags (`df -h`, `du -h`, `free -h`) return `false`.
-fn shell_command_is_pure_help(cmd: &str) -> bool {
+pub(crate) fn shell_command_is_pure_help(cmd: &str) -> bool {
     let segments = split_top_level_shell_segments(cmd);
     if segments.is_empty() {
         return false;
@@ -2243,15 +2160,28 @@ fn estimate_message_tokens(msg: &AgentMessage) -> usize {
 fn truncate_agent_message(msg: &AgentMessage, max_len: usize) -> AgentMessage {
     let mut truncated = msg.clone();
 
-    if msg.content.len() > max_len {
-        // Truncate at character boundary
-        let prefix: String = msg.content.chars().take(max_len).collect();
-        let truncated_content = if let Some(last_space) = prefix.rfind(' ') {
-            format!("{}...", &prefix[..last_space])
+    if msg.content.chars().count() > max_len {
+        let trimmed = msg.content.trim();
+        let compacted_tool_json = if msg.role == "tool"
+            && (trimmed.starts_with('{') || trimmed.starts_with('['))
+            && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
+        {
+            Some(crate::agent::types::LargeDataCache::build_large_payload_digest(trimmed, max_len))
         } else {
-            format!("{}...", prefix)
+            None
         };
-        truncated.content = truncated_content.into();
+        if let Some(digest) = compacted_tool_json {
+            truncated.content = digest.into();
+        } else {
+            // Truncate at character boundary
+            let prefix: String = msg.content.chars().take(max_len).collect();
+            let truncated_content = if let Some(last_space) = prefix.rfind(' ') {
+                format!("{}...", &prefix[..last_space])
+            } else {
+                format!("{}...", prefix)
+            };
+            truncated.content = truncated_content.into();
+        }
     }
 
     // Also truncate thinking if present
@@ -2651,6 +2581,31 @@ mod tests {
             t.thinking
                 .as_deref()
                 .is_some_and(|s| s.chars().count() < 400)
+        );
+    }
+
+    #[test]
+    fn truncate_agent_message_compacts_large_tool_json_via_digest() {
+        let big_payload = serde_json::json!({
+            "devices": (0..30).map(|i| serde_json::json!({
+                "id": format!("dev-{i:02}"),
+                "name": format!("Device Number {i}"),
+                "status": "online"
+            })).collect::<Vec<_>>()
+        })
+        .to_string();
+        let msg = AgentMessage::tool_result("shell", &big_payload);
+        let t = truncate_agent_message(&msg, 200);
+        assert!(t.content.chars().count() <= 200);
+        assert!(
+            t.content.contains("devices=30") && t.content.contains("states=[online:30]"),
+            "structured JSON tool result must use compact digest: {}",
+            t.content
+        );
+        assert!(
+            t.content.contains("devices"),
+            "digest missing field: {}",
+            t.content
         );
     }
 

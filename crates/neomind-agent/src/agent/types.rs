@@ -563,8 +563,6 @@ pub struct AgentConfig {
     pub keep_recent_tool_results: usize,
     /// Per-session tool allowlist (empty = all available tools). Applied to
     /// both the function-calling schema and the text quick-reference prompt.
-    /// The user-interaction tools (ask_user / confirm_action / clarify_intent)
-    /// are always kept — they are UX, not domain capability.
     #[serde(default)]
     pub allowed_tools: Vec<String>,
 }
@@ -2993,6 +2991,10 @@ impl LargeDataCache {
                     "exit_code",
                     "status",
                     "error",
+                    "stderr",
+                    "suggestion",
+                    "usage_hint",
+                    "timed_out",
                     "command",
                     "total",
                     "count",
@@ -3170,7 +3172,13 @@ impl LargeDataCache {
         if max_chars == 0 {
             return String::new();
         }
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
+        let envelope_parts = Self::unwrap_shell_envelope_parts(data);
+        let effective: &str = match &envelope_parts {
+            Some((Some(stdout), _)) => stdout.as_str(),
+            Some((None, combined)) => combined.as_str(),
+            None => data,
+        };
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(effective) {
             if let Some((array_label, arr)) = Self::collect_primary_records(&json) {
                 return Self::truncate_chars(
                     &Self::build_json_array_digest(array_label, &arr),
@@ -3188,7 +3196,7 @@ impl LargeDataCache {
         let mut signal_lines: Vec<String> = Vec::new();
         let mut last_signal_line: Option<String> = None;
         let mut char_pos = 0usize;
-        for (idx, line) in data.lines().enumerate() {
+        for (idx, line) in effective.lines().enumerate() {
             total_lines += 1;
             let lower = line.to_lowercase();
             let is_signal = [
@@ -3227,7 +3235,7 @@ impl LargeDataCache {
         {
             signal_lines.push(last);
         }
-        let total_chars = data.chars().count();
+        let total_chars = effective.chars().count();
         let mut parts = vec![format!(
             "lines={}, chars={}",
             total_lines.max(1),
@@ -3236,9 +3244,9 @@ impl LargeDataCache {
         if !signal_lines.is_empty() {
             parts.push(format!("highlights=[{}]", signal_lines.join(" | ")));
         }
-        parts.push(format!("head={:?}", Self::truncate_chars(data, 180)));
+        parts.push(format!("head={:?}", Self::truncate_chars(effective, 180)));
         if total_chars > 220 {
-            parts.push(format!("tail={:?}", Self::tail_chars(data, 240)));
+            parts.push(format!("tail={:?}", Self::tail_chars(effective, 240)));
         }
         Self::truncate_chars(&parts.join("; "), max_chars)
     }
@@ -3388,6 +3396,7 @@ impl LargeDataCache {
         }
 
         // 3. Known non-empty array keys (direct or `<key>.list`) on root or `data`
+        let mut skipped_subordinate_commands = false;
         for container in [Some(obj), obj.get("data").and_then(|v| v.as_object())]
             .into_iter()
             .flatten()
@@ -3403,6 +3412,7 @@ impl LargeDataCache {
                             .is_some_and(|v| v.to_string().len() > cmd_len)
                     });
                     if sibling_larger {
+                        skipped_subordinate_commands = true;
                         continue;
                     }
                 }
@@ -3422,6 +3432,9 @@ impl LargeDataCache {
             }
         }
 
+        if skipped_subordinate_commands {
+            return None;
+        }
         // 4. Fallback: largest non-empty array recursively up to depth 3
         Self::find_largest_array(value, 0).map(|a| ("items", a.iter().collect()))
     }
@@ -3859,15 +3872,25 @@ impl LargeDataCache {
             return line_str.to_string();
         }
         let lower = line_str.to_lowercase();
-        let terms = if !query.contains('|') {
+        let terms = if query.contains('|') {
+            let mut or_terms: Vec<String> = query
+                .split('|')
+                .map(|part| part.trim().to_lowercase())
+                .filter(|part| !part.is_empty())
+                .collect();
+            if or_terms.iter().any(|t| lower.contains(t.as_str())) {
+                or_terms
+            } else {
+                or_terms.extend(Self::parse_search_terms(query));
+                or_terms
+            }
+        } else {
             let q_lower = query.to_lowercase();
             if lower.contains(&q_lower) {
                 vec![q_lower]
             } else {
                 Self::parse_search_terms(query)
             }
-        } else {
-            Self::parse_search_terms(query)
         };
         if let Some((_, snippet)) =
             Self::collect_single_line_match_spans_with_radius(line_str, &lower, &terms, 200)
@@ -4019,8 +4042,6 @@ pub struct AgentInternalState {
     pub session: SessionState,
     /// Message history for this session
     pub memory: Vec<AgentMessage>,
-    /// Recent assistant response hashes (for cross-turn repetition detection)
-    pub recent_response_hashes: Vec<u64>,
     /// Cache for large tool results (images, base64) that must not enter LLM context
     pub large_data_cache: LargeDataCache,
     /// Session-level tool result cache for deduplication across turns.
@@ -4053,8 +4074,9 @@ pub struct AgentInternalState {
     /// Optional durable sink. Production SessionManager always wires one;
     /// unit tests may leave `None` (no crash-window coverage required).
     pub op_ledger_commit: Option<std::sync::Arc<dyn super::task_continuity::OpLedgerCommit>>,
-    /// Cross-turn Semantic Action Tool Graph entity blackboard (`known` + `verified_device_ids`).
-    pub tool_graph_blackboard: crate::tool_graph::EntityBlackboard,
+    /// Turn ID when a catastrophic host-mutation confirmation was requested
+    /// (turn-scoped TTL: expires if not confirmed on the immediately following turn).
+    pub pending_host_mutation_turn: Option<u64>,
     /// Pre-accept snapshot for the latest [`Self::accept_user_message`].
     /// Cleared when turn-start history save succeeds; applied on save failure
     /// so client `rejected` ≡ server state (no duplicate user msg / auth consume).
@@ -4068,7 +4090,6 @@ impl std::fmt::Debug for AgentInternalState {
             .field("llm_ready", &self.llm_ready)
             .field("session", &self.session)
             .field("memory_len", &self.memory.len())
-            .field("recent_response_hashes", &self.recent_response_hashes)
             .field("large_data_cache", &self.large_data_cache)
             .field("compaction_cache_is_some", &self.compaction_cache.is_some())
             .field("observation_mask_up_to", &self.observation_mask_up_to)
@@ -4077,8 +4098,8 @@ impl std::fmt::Debug for AgentInternalState {
             .field("op_ledger_version", &self.op_ledger_version)
             .field("history_generation", &self.history_generation)
             .field(
-                "tool_graph_known_kinds",
-                &self.tool_graph_blackboard.known.len(),
+                "pending_host_mutation_turn",
+                &self.pending_host_mutation_turn,
             )
             .field(
                 "op_ledger_commit",
@@ -4131,7 +4152,6 @@ impl AgentInternalState {
             llm_ready: false,
             session,
             memory: Vec::new(),
-            recent_response_hashes: Vec::new(),
             large_data_cache: LargeDataCache::new(),
             tool_result_cache: std::sync::Arc::new(tokio::sync::RwLock::new(
                 super::streaming::ToolResultCache::new(std::time::Duration::from_secs(300)),
@@ -4143,7 +4163,7 @@ impl AgentInternalState {
             op_ledger_version: 0,
             history_generation: 0,
             op_ledger_commit: None,
-            tool_graph_blackboard: crate::tool_graph::EntityBlackboard::default(),
+            pending_host_mutation_turn: None,
             pending_accept_rollback: None,
         }
     }
@@ -4288,37 +4308,6 @@ impl AgentInternalState {
                 }
             }
             other => other,
-        }
-    }
-
-    /// Calculate similarity hash for a response content.
-    fn hash_response(content: &str) -> u64 {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
-        // Normalize content for hashing:
-        // - Remove extra whitespace
-        // - Convert to lowercase for case-insensitive comparison
-        // - Remove common filler phrases
-        let normalized = content
-            .to_lowercase()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        let mut h = DefaultHasher::new();
-        normalized.hash(&mut h);
-        h.finish()
-    }
-
-    /// Register a new assistant response for repetition detection.
-    pub fn register_response(&mut self, content: &str) {
-        let hash = Self::hash_response(content);
-        self.recent_response_hashes.push(hash);
-
-        // Keep only the last 10 response hashes
-        if self.recent_response_hashes.len() > 10 {
-            self.recent_response_hashes.remove(0);
         }
     }
 
@@ -4505,23 +4494,6 @@ impl AgentInternalState {
         self.session.increment_messages();
     }
 
-    /// Remove a trailing transient bare-promise assistant message pushed
-    /// before a guard nudge/redirect retry so unfulfilled promises never
-    /// accumulate as consecutive assistant turns in conversation history.
-    pub fn pop_trailing_transient_assistant(&mut self, expected_content: &str) -> bool {
-        let matches = self.memory.last().is_some_and(|m| {
-            m.role == "assistant"
-                && m.tool_calls.as_ref().is_none_or(|c| c.is_empty())
-                && m.content.as_ref() == expected_content
-        });
-        if matches {
-            self.memory.pop();
-            true
-        } else {
-            false
-        }
-    }
-
     /// Persist the final End goal snapshot onto this turn's last assistant
     /// message (after the latest user). History reload reads these fields
     /// as-is — never recomputes from live [`Self::task_state`].
@@ -4600,7 +4572,7 @@ impl AgentInternalState {
         self.op_ledger_untrusted = false;
         self.op_ledger_version = 0;
         self.large_data_cache = LargeDataCache::new();
-        self.tool_graph_blackboard = crate::tool_graph::EntityBlackboard::default();
+        self.pending_host_mutation_turn = None;
     }
 }
 
@@ -4710,8 +4682,7 @@ mod tests {
     #[test]
     fn final_end_event_carries_goal_status_and_reason() {
         use super::super::task_continuity::{
-            ExcludedRoute, ExecutionMethod, StreamEndReason, SystemGoalStatus, TaskDirective,
-            TaskState,
+            StreamEndReason, SystemGoalStatus, TaskDirective, TaskState,
         };
 
         let mut task = TaskState::default();
@@ -4719,13 +4690,6 @@ mod tests {
             goal: "update cam-1".into(),
             object: Some("cam-1".into()),
             content: None,
-        });
-        task.apply_directive(TaskDirective::Correct {
-            goal: "device-native".into(),
-            object: None,
-            content: None,
-            method: Some(ExecutionMethod::DeviceNativeCommand),
-            exclude_routes: vec![ExcludedRoute::NotificationOrWebhook],
         });
 
         let end = AgentEvent::final_end(&task, StreamEndReason::Interrupted, None);
@@ -6689,6 +6653,28 @@ mod image_reference_tests {
     }
 
     #[test]
+    fn build_large_payload_digest_unwraps_shell_envelope_json() {
+        let inner = serde_json::json!({
+            "devices": [
+                {"id": "dev-01", "name": "Camera One", "status": "online"},
+                {"id": "dev-02", "name": "Sensor Two", "status": "offline"}
+            ]
+        })
+        .to_string();
+        let envelope = serde_json::json!({
+            "command": "neomind device list",
+            "exit_code": 0,
+            "stdout": inner,
+        })
+        .to_string();
+        let digest = LargeDataCache::build_large_payload_digest(&envelope, 300);
+        assert!(
+            digest.contains("devices") && digest.contains("dev-01"),
+            "expected unwrapped inner device digest, got: {digest}"
+        );
+    }
+
+    #[test]
     fn device_get_with_commands_and_large_metrics_searches_image_url_past_offset_400() {
         let mut cache = LargeDataCache::default();
         let padding = "x".repeat(520);
@@ -6756,6 +6742,61 @@ mod image_reference_tests {
             res.total_matches >= 1 && res.matches[0].content.contains("frame_77.jpg"),
             "expected frame_77.jpg match, got: {:?}",
             res
+        );
+    }
+
+    #[test]
+    fn device_get_with_subordinate_commands_array_does_not_collapse_to_commands_in_step4() {
+        let mut cache = LargeDataCache::default();
+        // `metrics` is slightly larger than `commands`, and `commands` is the largest array in the object,
+        // so Step 3 skipping `commands` must NOT let Step 4 fall back to the same `commands` array.
+        let inner = serde_json::json!({
+            "commands": [
+                {"name": "capture", "desc": "take photo now"},
+                {"name": "reboot", "desc": "restart device"},
+                {"name": "sleep", "desc": "enter deep sleep"}
+            ],
+            "metrics": {
+                "battery": 95,
+                "rssi": -58,
+                "temperature": 23.5,
+                "latest_image_url": "/api/images/cam01/image_data/1797469999_ok.jpg",
+                "status_note": "operating normally with clear lens and steady wireless link"
+            }
+        });
+        let envelope = serde_json::json!({
+            "command": "neomind device get cam01",
+            "exit_code": 0,
+            "stdout": serde_json::to_string(&inner).unwrap(),
+            "stderr": ""
+        })
+        .to_string();
+        let ref_key = cache.store_masked_observation("shell", &envelope);
+        let res = cache
+            .search_cached(&ref_key, "capture | 1797469999_ok.jpg", None)
+            .expect("search must preserve metrics fields instead of collapsing to commands[]");
+        assert!(
+            res.matches
+                .iter()
+                .any(|m| m.content.contains("1797469999_ok.jpg")),
+            "expected latest_image_url match in metrics, got: {:?}",
+            res
+        );
+    }
+
+    #[test]
+    fn render_matched_line_snippet_handles_pipe_or_phrase_without_truncating_to_prefix() {
+        let long_line = format!(
+            "{{\"prefix\":\"{}\",\"target\":\"hello world marker\"}}",
+            "a".repeat(500)
+        );
+        let snippet = LargeDataCache::render_matched_line_snippet(
+            &long_line,
+            "nonexistent | hello world marker",
+        );
+        assert!(
+            snippet.contains("hello world marker"),
+            "pipe OR phrase must center snippet on second clause: {snippet}"
         );
     }
 }

@@ -21,8 +21,6 @@ pub(super) fn run_round_prep<'a>(
             // Calls in THIS round whose (tool + arguments) signature has
             // not been seen yet this turn — the progress signal.
             rt.round_new_calls = 0;
-            rt.guide_recovery_this_round = rt.guide_recovery_pending;
-            rt.guide_recovery_pending = false;
             if rt.tool_iteration_count > 0 {
                 tracing::debug!("Starting tool iteration round {}", rt.tool_iteration_count + 1);
 
@@ -65,11 +63,9 @@ pub(super) fn run_round_prep<'a>(
                     // Keep the per-turn skill dedupe honest: a guide whose body
                     // no longer reaches the model (compacted/evicted) must be
                     // re-served in full on the next `load`, not acked.
-                    if !rt.guide_recovery_this_round {
-                        rt.turn_loaded_skills.retain_visible(
-                            &crate::toolkit::skill_tool::TurnLoadedSkills::visible_guide_keys(&compacted),
-                        );
-                    }
+                    rt.turn_loaded_skills.retain_visible(
+                        &crate::toolkit::skill_tool::TurnLoadedSkills::visible_guide_keys(&compacted),
+                    );
                     if outer_feedback_dropped {
                         // Tool-capable request follows: feed the assemble gate so tools
                         // are refused when the newest tool feedback was evicted (the inner
@@ -83,31 +79,7 @@ pub(super) fn run_round_prep<'a>(
                             pending_budget_note = Some(note);
                         }
                     }
-                    let prepared: Vec<AgentMessage> = if !rt.guide_recovery_this_round {
-                        compacted
-                    } else {
-                        compacted
-                            .into_iter()
-                            .map(|mut clean| {
-                                if let Some(calls) = clean.tool_calls.as_mut() {
-                                    for call in calls {
-                                        if crate::tools::resolve_tool_name(&call.name) == "skill" {
-                                            call.result = None;
-                                        }
-                                    }
-                                }
-                                if clean.role == "tool"
-                                    && clean.tool_call_name.as_deref() == Some("skill")
-                                {
-                                    clean.content =
-                                        "Workflow guide already consulted; no new task evidence."
-                                            .into();
-                                }
-                                clean
-                            })
-                            .collect()
-                    };
-                    crate::agent::types::agent_messages_to_core(&prepared)
+                    crate::agent::types::agent_messages_to_core(&compacted)
                 };
 
                 // Build context for subsequent rounds - tell LLM what happened before
@@ -123,9 +95,7 @@ pub(super) fn run_round_prep<'a>(
                 rt.round_is_nudge = rt.narration_nudge_pending.is_some();
                 rt.round_forces_tool_array_guard = rt.round_is_nudge;
                 let mut is_generic_tool_followup = false;
-                let mut context_msg = if rt.guide_recovery_this_round {
-                    super::super::guard::guide_recovery_directive().to_string()
-                } else if let Some(trunc_retry) = rt.truncation_retry_pending.take() {
+                let mut context_msg = if let Some(trunc_retry) = rt.truncation_retry_pending.take() {
                     trunc_retry
                 } else if let Some(nudge) = rt.narration_nudge_pending.take() {
                     // Foreshadow-continue retry: a pointed nudge replaces the
@@ -133,9 +103,16 @@ pub(super) fn run_round_prep<'a>(
                     // its way around it.
                     nudge
                 } else if recently_executed.is_empty() {
+                    let native_tools = rt.llm_interface.supports_native_tools().await;
+                    let batch_prompt = if native_tools {
+                        "Call ALL needed tools directly in one batch. Give the final response in the user's language if no more tools are needed."
+                    } else {
+                        "Call ALL needed tools in ONE batch using JSON array format. Give the final response in the user's language if no more tools are needed."
+                    };
                     format!(
-                        "Round {} of processing. Call ALL needed tools in ONE batch using JSON array format. Give the final response in the user's language if no more tools are needed.",
-                        rt.tool_iteration_count + 1
+                        "Round {} of processing. {}",
+                        rt.tool_iteration_count + 1,
+                        batch_prompt
                     )
                 } else {
                     let executed_summary = if rt.recently_executed_commands.is_empty() {
@@ -150,44 +127,7 @@ pub(super) fn run_round_prep<'a>(
                             .join("\n")
                     };
 
-                    let goal_fact_block = {
-                        let state_guard = rt.internal_state.read().await;
-                        state_guard
-                            .task_state
-                            .build_summary_goal_status_fact_block(
-                                rt.current_turn_id,
-                                rt.has_unrecovered_tool_failure,
-                            )
-                    };
-                    let failure_guard = match goal_fact_block {
-                        Some(block) => format!("\n\n{block}"),
-                        None => String::new(),
-                    };
-                    // Round 2+ requests always pass `has_user_images = false` into
-                    // `build_request_tools_input` (`llm.rs:chat_stream_internal_with_opts`),
-                    // so match that flag here — otherwise Tool Graph thinks `vision` is
-                    // unavailable for freshly fetched `/api/images/...` camera URLs when
-                    // Round 1 had inline user images.
-                    let vision_available = rt.llm_interface
-                        .is_vision_tool_exposed(
-                            false,
-                            rt.tool_graph_bb.has_entity(crate::tool_graph::EntityKind::ImageUrl),
-                        )
-                        .await;
-
                     is_generic_tool_followup = true;
-                    let tg_frontier_hint = if crate::tool_graph::is_enabled() {
-                        crate::tool_graph::build_frontier_hint_for_turn(
-                            &rt.user_message,
-                            &mut rt.tool_graph_bb,
-                            rt.tg_prior_tools,
-                            vision_available,
-                        )
-                        .map(|h| format!("\n\n{h}"))
-                        .unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
                     let (first_bullet, third_bullet) = if running_bg.is_empty() {
                         (
                             "- If tools above already returned the data you need → give the final response NOW. Do NOT call them again.",
@@ -199,6 +139,12 @@ pub(super) fn run_round_prep<'a>(
                             "- Background task(s) finish asynchronously — do NOT stop or restart a running background task just because it has not exited yet.",
                         )
                     };
+                    let native_tools = rt.llm_interface.supports_native_tools().await;
+                    let batch_bullet = if native_tools {
+                        "- If you need different tools → call them directly in ONE batch."
+                    } else {
+                        "- If you need different tools → call them in ONE batch using JSON array: [{\"name\":\"tool\",\"arguments\":{...}}]"
+                    };
                     format!(
                         "Round {} of processing (reply in the same language as the user; answer strictly from the tool results above and never fabricate missing data).\n\n\
                         Previously executed tools (results are in context above):\n{}\n\n\
@@ -206,14 +152,13 @@ pub(super) fn run_round_prep<'a>(
                         {}\n\
                         - If information that ONLY the user can provide is missing → ask ONE concise clarifying question in your final answer; do not guess and do not keep calling tools to search for it.\n\
                         {}\n\
-                        - If you need different tools → call them in ONE batch using JSON array: [{{\"name\":\"tool\",\"arguments\":{{...}}}}]\n\
-                        - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.{}{}",
+                        {}\n\
+                        - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.",
                         rt.tool_iteration_count + 1,
                         executed_summary,
                         first_bullet,
                         third_bullet,
-                        failure_guard,
-                        tg_frontier_hint
+                        batch_bullet
                     )
                 };
 
@@ -230,51 +175,41 @@ pub(super) fn run_round_prep<'a>(
 
                 tracing::debug!("Multi-round context: {}", context_msg);
 
-                // Disable thinking for post-tool-execution rounds to preserve generation
-                // budget for content output. Small thinking models (qwen3.5:2b) often
-                // consume all num_predict tokens on thinking, leaving content=0.
-                // Skip on RKNN3 append-only endpoints where flipping `enable_thinking`
-                // alters `default_system` at token 3 and breaks KV tail reuse
-                // (`neomind-rkllm-server` already bounds thinking via `--reasoning-budget`).
-                let thinking_override = {
-                    let current_thinking = rt.llm_interface.get_thinking_enabled().await;
-                    if current_thinking == Some(true)
-                        && !rt.llm_interface.is_rknn3_append_only().await
-                    {
-                        tracing::info!(
-                            round = rt.tool_iteration_count + 1,
-                            "Disabling thinking for post-tool round to preserve content budget"
-                        );
-                        Some(false)
-                    } else {
-                        None
-                    }
-                };
-
                 let round_tool_choice = rt.forced_tool_choice_pending.take();
-                let round_stream_result = if crate::tool_graph::is_enabled()
-                    && rt.intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory
+                let force_tool_choice = matches!(
+                    round_tool_choice,
+                    Some(
+                        neomind_core::llm::backend::ToolChoice::Required
+                            | neomind_core::llm::backend::ToolChoice::Named(_)
+                    )
+                );
+                let thinking_override = if force_tool_choice
+                    && !rt.llm_interface.is_rknn3_append_only().await
+                    && !rt.llm_interface.supports_kv_preserving_summary().await
                 {
-                    rt.llm_interface
-                        .chat_stream_without_tools(&context_msg, &history_for_llm)
-                        .await
-                } else if rt.guide_recovery_this_round {
-                    // Result persistence may have reattached the last guide.
-                    // Clear it immediately before constructing this request.
-                    rt.llm_interface.clear_skill_context().await;
-                    rt.llm_interface.chat_stream_tool_followup_without_guides(
-                        rt.original_request_for_llm(), &context_msg, &history_for_llm, thinking_override,
-                    ).await
+                    tracing::info!(
+                        round = rt.tool_iteration_count + 1,
+                        force_tool_choice,
+                        "Disabling thinking for forced-tool round"
+                    );
+                    Some(false)
                 } else {
-                    rt.llm_interface.chat_stream_tool_followup_with_choice_and_mode(
+                    None
+                };
+                // Clear previous-round buffered text before starting this round's
+                // stream so backend-error fallbacks never react to stale text.
+                rt.content_before_tools.clear();
+                let round_stream_result = rt
+                    .llm_interface
+                    .chat_stream_tool_followup_with_choice_and_mode(
                         rt.original_request_for_llm(),
                         &context_msg,
                         &history_for_llm,
                         thinking_override,
                         round_tool_choice,
                         is_generic_tool_followup,
-                    ).await
-                };
+                    )
+                    .await;
 
                 let round_stream = match round_stream_result {
                     Ok(s) => s,
@@ -300,19 +235,7 @@ pub(super) fn run_round_prep<'a>(
                                 "The tool calls above completed but the LLM failed to generate a follow-up response. \
                                 Summarize the results for the user. Reply in the same language as the user. Do NOT output any tool calls."
                             };
-                            let fallback_fact_block = {
-                                let state_guard = rt.internal_state.read().await;
-                                state_guard
-                                    .task_state
-                                    .build_summary_goal_status_fact_block(
-                                        rt.current_turn_id,
-                                        has_errors,
-                                    )
-                            };
-                            let mut fallback_prompt = match fallback_fact_block {
-                                Some(block) => format!("{fallback_base}\n\n{block}"),
-                                None => fallback_base.to_string(),
-                            };
+                            let mut fallback_prompt = fallback_base.to_string();
                             if let Some(bg_note) = format_running_bg_tasks_note(&running_bg, false) {
                                 fallback_prompt.push_str(&bg_note);
                             }
@@ -372,7 +295,6 @@ pub(super) fn run_round_prep<'a>(
                                         }
                                         yield PhaseItem::Event(AgentEvent::content(cleaned.clone()));
                                         let mut state = rt.internal_state.write().await;
-                                        state.register_response(&cleaned);
                                         state.push_message(AgentMessage::assistant(&cleaned));
                                     } else {
                                         let reason =
@@ -434,9 +356,6 @@ pub(super) fn run_round_prep<'a>(
                 rt.thinking_content.clear();
                 rt.has_thinking = false;
                 rt.has_content = false;
-                // Reset repetition tracking for the new round to prevent
-                // carry-over from previous rounds causing false positives
-                rt.recent_chunks.clear();
             }
 
         yield PhaseItem::Done(RoundPrepOutcome::Proceed);

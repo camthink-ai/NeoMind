@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use futures::{Stream, StreamExt};
 
-use crate::agent::staged::{IntentCategory, IntentClassifier};
 use crate::agent::types::{AgentEvent, AgentInternalState};
 use crate::error::{NeoMindError, Result};
 use crate::llm::LlmInterface;
@@ -165,13 +164,8 @@ pub(super) fn resolve_effective_user_message(
 }
 
 pub(super) enum InitialStreamMode {
-    Text {
-        intent_event: Option<AgentEvent>,
-        plan_steps: Vec<(&'static str, &'static str)>,
-    },
-    Multimodal {
-        has_images: bool,
-    },
+    Text,
+    Multimodal { has_images: bool },
 }
 
 /// What a turn opens with.
@@ -211,7 +205,7 @@ pub async fn process_stream_events_with_safeguards(
     // On synthetic background-task auto-continuation turns, `user_message` is a
     // harness-generated English trigger ("while t2 is still running..."). Keep
     // that trigger only for the Round 1 prompt/token budget, while routing intent,
-    // Tool Graph, Gate 3, guards, and Round 2+ `Original user request:` through
+    // guards, and Round 2+ `Original user request:` through
     // the latest real user turn from memory.
     let effective_user_message = if safeguards.synthetic_continuation {
         let st = internal_state.read().await;
@@ -228,61 +222,6 @@ pub async fn process_stream_events_with_safeguards(
         call_site_turn,
     )
     .await;
-
-    // === INTENT RECOGNITION: Understand user intent before LLM call ===
-    let (intent_event, plan_steps) = if safeguards.synthetic_continuation {
-        (None, Vec::new())
-    } else {
-        let classifier = IntentClassifier::default();
-        let intent_result = classifier.classify(&effective_user_message);
-
-        tracing::info!(
-            "Intent recognized: category={:?}, confidence={:.2}, keywords={:?}",
-            intent_result.category,
-            intent_result.confidence,
-            intent_result.keywords
-        );
-
-        let intent_event = AgentEvent::intent(
-            format!("{:?}", intent_result.category),
-            intent_result.category.display_name(),
-            intent_result.confidence,
-            intent_result.keywords.clone(),
-        );
-
-        let plan_steps = match intent_result.category {
-            IntentCategory::Device => vec![
-                ("识别用户查询意图", "Intent"),
-                ("获取设备列表", "Execution"),
-                ("返回设备信息", "Response"),
-            ],
-            IntentCategory::Rule => vec![
-                ("识别规则查询意图", "Intent"),
-                ("获取规则列表", "Execution"),
-                ("返回规则信息", "Response"),
-            ],
-            IntentCategory::Data => vec![
-                ("识别数据查询意图", "Intent"),
-                ("查询设备数据", "Execution"),
-                ("返回数据结果", "Response"),
-            ],
-            IntentCategory::Alert => vec![
-                ("识别告警查询意图", "Intent"),
-                ("获取告警列表", "Execution"),
-                ("返回告警信息", "Response"),
-            ],
-            IntentCategory::System => vec![
-                ("识别系统状态意图", "Intent"),
-                ("获取系统信息", "Execution"),
-                ("返回系统状态", "Response"),
-            ],
-            IntentCategory::Help => {
-                vec![("识别帮助请求意图", "Intent"), ("提供使用说明", "Response")]
-            }
-            IntentCategory::General => vec![("理解用户问题", "Intent"), ("生成回复", "Response")],
-        };
-        (Some(intent_event), plan_steps)
-    };
 
     let PreparedTurn {
         history_for_llm,
@@ -310,29 +249,9 @@ pub async fn process_stream_events_with_safeguards(
 
     tracing::info!("Thinking control: respecting user/instance thinking_enabled setting directly");
 
-    let tool_graph_on = crate::tool_graph::is_enabled();
-    let intent_tier =
-        if safeguards.synthetic_continuation && effective_user_message.trim().is_empty() {
-            crate::tool_graph::IntentTier::T1ReadOnlyTriage
-        } else {
-            crate::tool_graph::classify_intent_tier(&effective_user_message, false)
-        };
-    let stream_result = if !safeguards.synthetic_continuation
-        && tool_graph_on
-        && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory
-    {
-        tracing::info!(
-            ?intent_tier,
-            "Tool Graph T0 gate: withholding tools per explicit user opt-out"
-        );
-        llm_interface
-            .chat_stream_without_tools(&user_message, &history_for_llm)
-            .await
-    } else {
-        llm_interface
-            .chat_stream_with_history(&user_message, &history_for_llm)
-            .await
-    };
+    let stream_result = llm_interface
+        .chat_stream_with_history(&user_message, &history_for_llm)
+        .await;
 
     let stream = stream_result.map_err(|e| NeoMindError::Llm(e.to_string()))?;
 
@@ -347,11 +266,7 @@ pub async fn process_stream_events_with_safeguards(
         effective_max,
         first_call_without_feedback,
         call_site_turn,
-        InitialStreamMode::Text {
-            intent_event,
-            plan_steps,
-        },
-        intent_tier,
+        InitialStreamMode::Text,
     ))
 }
 
@@ -369,14 +284,13 @@ pub(super) fn drive_react_stream(
     first_call_without_feedback: bool,
     call_site_turn: u64,
     mode: InitialStreamMode,
-    intent_tier: crate::tool_graph::IntentTier,
 ) -> AgentEventStream {
     Box::pin(async_stream::stream! {
         // Owner-scoped lease teardown: only THIS stream's Prepared/Running
         // ops are abandoned on interrupt/drop/timeout — never sibling turns.
         let stream_owner = crate::agent::task_continuity::new_stream_owner();
         let lease_drop_reason = match &mode {
-            InitialStreamMode::Text { .. } => "stream dropped or timed out",
+            InitialStreamMode::Text => "stream dropped or timed out",
             InitialStreamMode::Multimodal { .. } => "stream dropped or timed out (multimodal)",
         };
         let _stream_lease_guard = crate::agent::task_continuity::StreamLeaseGuard::new(
@@ -397,7 +311,6 @@ pub(super) fn drive_react_stream(
             first_call_without_feedback,
             call_site_turn,
             mode,
-            intent_tier,
             stream_owner,
         )
         .await;

@@ -1,59 +1,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-/// Progress-loop decision (Round 3) on top of identical-round counting.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProgressDecision {
-    /// New information or allowed status-poll change.
-    Allow,
-    /// Same query + same result hit the no-progress limit.
-    HaltNoProgress { identical_rounds: usize },
-    /// Write ended unknown — inquire; do not blind replay.
-    InquireUnknown { operation_id: OperationId },
-}
-
-/// Timed allowance for status-poll rounds with **changing** evidence.
-pub const STATUS_POLL_TIMED_ALLOW_ROUNDS: usize = 6;
-
-/// Decide progress vs halt vs inquire.
-///
-/// - Identical no-progress rounds ≥ `identical_limit` → halt (unless this
-///   round looks like a status poll **and** results changed — then allow
-///   while under [`STATUS_POLL_TIMED_ALLOW_ROUNDS`]).
-/// - `write_unknown_op` set → inquire, never treat as success / auto-replay.
-pub fn progress_loop_decision(
-    identical_rounds: usize,
-    identical_limit: usize,
-    call_fingerprints: &[String],
-    results_changed: bool,
-    status_poll_rounds: usize,
-    write_unknown_op: Option<&str>,
-) -> ProgressDecision {
-    if let Some(op) = write_unknown_op {
-        return ProgressDecision::InquireUnknown {
-            operation_id: op.to_string(),
-        };
-    }
-    let all_status = !call_fingerprints.is_empty()
-        && call_fingerprints
-            .iter()
-            .all(|fp| looks_like_status_poll(fp));
-    if all_status && results_changed {
-        if status_poll_rounds < STATUS_POLL_TIMED_ALLOW_ROUNDS {
-            return ProgressDecision::Allow;
-        }
-        // Timed allow exhausted — endless status polling is still a loop.
-        return ProgressDecision::HaltNoProgress {
-            identical_rounds: status_poll_rounds.max(identical_limit),
-        };
-    }
-    if let Some(halt) = loop_halt_decision(identical_rounds, identical_limit) {
-        let _ = halt;
-        return ProgressDecision::HaltNoProgress { identical_rounds };
-    }
-    ProgressDecision::Allow
-}
-
 /// Budget pressure order under assemble constraints (Round 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BudgetPressureStep {
@@ -303,14 +250,6 @@ pub fn evaluate_mutating_gate(
     stream_owner: Option<&str>,
     call_site_turn: u64,
 ) -> MutatingGateOutcome {
-    // Structured correction constraints bind before Operation lease — prompt
-    // alone is not enough when the model still reaches for excluded routes.
-    if let Some(message) = state.constraint_block_reason(tool_name, arguments) {
-        return MutatingGateOutcome::Block {
-            message,
-            confirm: None,
-        };
-    }
     match prepare_mutating_dispatch(
         state,
         tool_name,
@@ -670,7 +609,13 @@ fn extract_diagnostic_error(out: &crate::toolkit::tool::ToolOutput) -> String {
             .lines()
             .rev()
             .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with("[Hint:") && !l.starts_with("[Note:"))
+            .find(|l| {
+                !l.is_empty()
+                    && !l.starts_with("[Hint:")
+                    && !l.starts_with("[Note:")
+                    && !l.starts_with("Hint:")
+                    && !l.starts_with("Near:")
+            })
             .or_else(|| {
                 stderr_str
                     .lines()
@@ -773,6 +718,7 @@ fn text_indicates_pre_submission_rejection(text: &str) -> bool {
         || l.contains("preparedinvoke missing")
         || l.contains("preparedinvoke stale")
         || l.contains("fabricated tool output refused")
+        || l.contains("refused: do not")
     {
         return true;
     }
@@ -809,36 +755,6 @@ fn text_indicates_pre_submission_rejection(text: &str) -> bool {
         return true;
     }
     false
-}
-
-/// Apply a progress-loop stop to TaskState (all entry points: text + image).
-///
-/// Writes a halt reason so status is [`TaskStatus::Halted`] — never leaves
-/// the task [`TaskStatus::Active`] after a stop decision.
-pub fn apply_progress_stop(state: &mut TaskState, decision: &ProgressDecision) -> bool {
-    match decision {
-        ProgressDecision::HaltNoProgress { identical_rounds } => {
-            let reason =
-                format!("progress loop halt after {identical_rounds} identical no-progress rounds");
-            let _ = state.halt(reason);
-            true
-        }
-        ProgressDecision::InquireUnknown { operation_id } => {
-            // Not a success; pin Halted so Active cannot be mistaken for progress.
-            let _ = state.halt(format!(
-                "write outcome unknown on operation {operation_id} — inquire, do not auto-replay"
-            ));
-            // `halt` clears next_action; re-attach the inquire directive.
-            state.next_action = Some(NextAction {
-                description: format!(
-                    "Inquire status of operation {operation_id} (outcome unknown)"
-                ),
-                source: "progress_loop".into(),
-            });
-            true
-        }
-        ProgressDecision::Allow => false,
-    }
 }
 
 /// True when a tool outcome is timeout / indeterminate (→ Operation Unknown).
@@ -901,17 +817,6 @@ fn text_indicates_outcome_unknown(text: &str) -> bool {
         || l.contains("deadline elapsed")
 }
 
-// ─── G3: loop classification / halt honesty ───────────────────────────────
-
-/// Classification of one tool round relative to recent fingerprints.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RoundClass {
-    /// First time we see this result set, or new calls were introduced.
-    Progress,
-    /// Same calls + identical results as a recent round (no new information).
-    NoProgressRepeat { identical_rounds: usize },
-}
-
 /// Why the tool loop was force-stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LoopHaltReason {
@@ -929,106 +834,4 @@ pub struct LoopHalt {
     pub detail: String,
     /// Always false for G3 force-stops.
     pub counts_as_task_success: bool,
-}
-
-impl LoopHalt {
-    pub fn no_progress(identical_rounds: usize) -> Self {
-        Self {
-            reason: LoopHaltReason::NoProgressRepeat,
-            detail: format!("identical tool result sets for {identical_rounds} consecutive rounds"),
-            counts_as_task_success: false,
-        }
-    }
-}
-
-/// Default identical-round limit matching chat stream (`CHAT_IDENTICAL_ROUNDS_LIMIT`).
-pub const DEFAULT_IDENTICAL_ROUNDS_LIMIT: usize = 3;
-
-/// Classify a round given the consecutive identical-set counter from the
-/// existing [`ChatLoopProgress`]-style observer.
-pub fn classify_round(identical_rounds: usize) -> RoundClass {
-    if identical_rounds == 0 {
-        RoundClass::Progress
-    } else {
-        RoundClass::NoProgressRepeat { identical_rounds }
-    }
-}
-
-/// Decide whether to halt. Halt never counts as task success.
-pub fn loop_halt_decision(identical_rounds: usize, limit: usize) -> Option<LoopHalt> {
-    if identical_rounds >= limit {
-        Some(LoopHalt::no_progress(identical_rounds))
-    } else {
-        None
-    }
-}
-
-/// Status-like call signatures: repeating them with **changed** results is
-/// legitimate polling (handled upstream by resetting identical_rounds).
-/// Repeating with **identical** results is no-progress (see [`classify_round`]).
-pub fn looks_like_status_poll(call_fingerprint: &str) -> bool {
-    let f = call_fingerprint.to_lowercase();
-    let (tool, body) = f.split_once('|').unwrap_or(("", f.as_str()));
-    if matches!(
-        tool.trim(),
-        "file_write" | "file_edit" | "file_read" | "memory" | "web_search" | "web_fetch"
-    ) {
-        return false;
-    }
-    let body = body.trim();
-    if body.is_empty() {
-        return false;
-    }
-    if tool.trim() == "task" {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
-            return matches!(
-                v.get("action")
-                    .or_else(|| v.get("task_action"))
-                    .and_then(|s| s.as_str()),
-                Some("wait" | "status" | "list")
-            );
-        }
-        return body
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-            .any(|t| matches!(t, "wait" | "status" | "list"));
-    }
-    let first_word = body.split_whitespace().next().unwrap_or("");
-    if matches!(
-        first_word,
-        "python" | "python3" | "node" | "sh" | "bash" | "zsh" | "ruby" | "perl"
-    ) {
-        return false;
-    }
-    let tokens: Vec<&str> = body
-        .split_whitespace()
-        .filter(|w| !w.contains('/') && !w.contains('.'))
-        .flat_map(|w| w.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_'))
-        .filter(|t| !t.is_empty())
-        .collect();
-    if tokens.iter().any(|t| {
-        matches!(
-            *t,
-            "create"
-                | "delete"
-                | "remove"
-                | "update"
-                | "set"
-                | "control"
-                | "invoke"
-                | "send"
-                | "write"
-                | "edit"
-        )
-    }) {
-        return false;
-    }
-    if body == "get" || body.starts_with("get ") || body.starts_with("get|") {
-        return true;
-    }
-    tokens.iter().any(|t| {
-        matches!(
-            *t,
-            "status" | "list" | "sysinfo" | "health" | "system-info" | "get"
-        )
-    })
 }

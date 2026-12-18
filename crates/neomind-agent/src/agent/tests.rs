@@ -53,18 +53,6 @@ fn create_test_agent_with_mocks(session_id: String) -> Agent {
     registry.register(std::sync::Arc::new(MockShellTool));
     registry.register(std::sync::Arc::new(MockListRulesTool));
 
-    // Add default agent tools
-    use crate::tools::{AskUserTool, ClarifyIntentTool, ConfirmActionTool};
-
-    let ask_user_tool = AskUserTool::new();
-    registry.register(std::sync::Arc::new(ask_user_tool));
-
-    let confirm_tool = ConfirmActionTool::new();
-    registry.register(std::sync::Arc::new(confirm_tool));
-
-    let clarify_tool = ClarifyIntentTool::new();
-    registry.register(std::sync::Arc::new(clarify_tool));
-
     Agent::with_tools(
         AgentConfig::default(),
         session_id,
@@ -82,19 +70,11 @@ async fn test_agent_creation() {
 }
 
 #[tokio::test]
-async fn allowed_tools_filters_definitions_but_keeps_interaction_tools() {
-    // A per-session allowlist trims domain tools from BOTH the
-    // function-calling schema and the text quick-reference prompt, while
-    // the user-interaction tools always survive (they are UX, not domain
-    // capability).
+async fn allowed_tools_filters_definitions() {
     use crate::toolkit::ToolRegistryBuilder;
     let mut registry = ToolRegistryBuilder::new().build();
     registry.register(std::sync::Arc::new(MockShellTool));
     registry.register(std::sync::Arc::new(MockListRulesTool));
-    use crate::tools::{AskUserTool, ClarifyIntentTool, ConfirmActionTool};
-    registry.register(std::sync::Arc::new(AskUserTool::new()));
-    registry.register(std::sync::Arc::new(ConfirmActionTool::new()));
-    registry.register(std::sync::Arc::new(ClarifyIntentTool::new()));
 
     let config = AgentConfig {
         allowed_tools: vec!["shell".to_string()],
@@ -110,12 +90,6 @@ async fn allowed_tools_filters_definitions_but_keeps_interaction_tools() {
     let defs = agent.llm_interface().get_tool_definitions().await;
     let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
     assert!(names.contains(&"shell"), "allowlisted tool must be kept");
-    for ux in ["ask_user", "confirm_action", "clarify_intent"] {
-        assert!(
-            names.contains(&ux),
-            "interaction tool {ux} must survive allowlisting"
-        );
-    }
     assert!(
         !names.contains(&"list_rules"),
         "out-of-profile tool must be filtered"
@@ -142,10 +116,6 @@ async fn enable_tools_false_drops_tools_and_keeps_session_prompt() {
     use crate::toolkit::ToolRegistryBuilder;
     let mut registry = ToolRegistryBuilder::new().build();
     registry.register(std::sync::Arc::new(MockShellTool));
-    use crate::tools::{AskUserTool, ClarifyIntentTool, ConfirmActionTool};
-    registry.register(std::sync::Arc::new(AskUserTool::new()));
-    registry.register(std::sync::Arc::new(ConfirmActionTool::new()));
-    registry.register(std::sync::Arc::new(ClarifyIntentTool::new()));
 
     let config = AgentConfig {
         enable_tools: false,
@@ -203,30 +173,12 @@ async fn test_agent_history() {
 }
 
 #[tokio::test]
-async fn test_process_fallback() {
+async fn test_process_without_llm_returns_honest_message() {
     let agent = create_test_agent_with_mocks("test_session".to_string());
     let response = agent.process("列出所有设备").await.unwrap();
 
-    assert!(response.message.content.contains("设备"));
-    assert!(response.tools_used.contains(&"shell".to_string()));
-}
-
-#[tokio::test]
-async fn test_process_list_rules() {
-    let agent = create_test_agent_with_mocks("test_session".to_string());
-    let response = agent.process("列出规则").await.unwrap();
-
-    assert!(response.message.content.contains("规则"));
-    assert!(response.tools_used.contains(&"shell".to_string()));
-}
-
-#[tokio::test]
-async fn test_process_query_data() {
-    let agent = create_test_agent_with_mocks("test_session".to_string());
-    let response = agent.process("查询温度数据").await.unwrap();
-
-    assert!(response.message.content.contains("数据"));
-    assert!(response.tools_used.contains(&"shell".to_string()));
+    assert!(response.message.content.contains("语言模型"));
+    assert!(response.tools_used.is_empty());
 }
 
 #[tokio::test]

@@ -8,7 +8,6 @@ use super::*;
 ///   (only proven query variants are read-only).
 /// - Compound / non-CLI / unparseable: [`ToolCapability::mutating_unknown_sensitive`]
 ///   — absence of a write keyword is **not** proof of read-only.
-#[cfg(test)]
 pub(crate) fn classify_shell_capability(
     cmd: &str,
 ) -> crate::agent::task_continuity::ToolCapability {
@@ -24,25 +23,7 @@ pub(crate) fn classify_shell_capability_with_args(
     cmd: &str,
     args: &Value,
 ) -> crate::agent::task_continuity::ToolCapability {
-    let mut owned_args;
-    let mut sanitized_cmd = cmd;
-    let mut eff_args = args;
-    if contains_leaked_xml_tool_fragment(cmd) {
-        owned_args = args.clone();
-        if !owned_args.is_object() {
-            owned_args = serde_json::json!({});
-        }
-        if let Some(obj) = owned_args.as_object_mut() {
-            obj.insert("command".to_string(), Value::String(cmd.to_string()));
-        }
-        sanitize_leaked_xml_tool_fragments(&mut owned_args);
-        sanitized_cmd = owned_args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or(cmd);
-        eff_args = &owned_args;
-    }
-    classify_shell_capability_with_args_inner(sanitized_cmd, eff_args)
+    classify_shell_capability_with_args_inner(cmd, args)
 }
 
 fn classify_shell_capability_with_args_inner(
@@ -103,10 +84,17 @@ fn classify_shell_capability_with_args_inner(
         };
     }
 
+    let has_structured_params = args
+        .get("params")
+        .is_some_and(|v| v.is_object() || v.is_array());
+
     // Peel safe truncation pipelines (`… 2>&1 | head -N`) before CLI parse.
     let base = match split_truncation_pipeline(trimmed) {
         Some((b, _, _)) => b,
         None => {
+            if !has_structured_params && is_proven_readonly_host_shell(trimmed) {
+                return ToolCapability::read_query();
+            }
             // Unsupported pipe/redir → unknown side-effects (not keyword RO).
             return ToolCapability::mutating_unknown_sensitive();
         }
@@ -114,6 +102,9 @@ fn classify_shell_capability_with_args_inner(
 
     let base_trim = base.trim();
     if !(base_trim == "neomind" || base_trim.starts_with("neomind ")) {
+        if !has_structured_params && is_proven_readonly_host_shell(base_trim) {
+            return ToolCapability::read_query();
+        }
         return ToolCapability::mutating_unknown_sensitive();
     }
 
@@ -122,9 +113,9 @@ fn classify_shell_capability_with_args_inner(
         Err(_) => return ToolCapability::mutating_unknown_sensitive(),
     };
     // Strip leaked host-meta tokens (`_new_operation=true`, `--_new_operation`,
-    // `--prepared-operation-id`) and leaked edge-LLM `--params` flags before clap
-    // classification so a read-only query is never downgraded to `mutating_unknown_sensitive`.
-    let mut argv = normalize_leaked_shell_params_flags(strip_host_meta_from_argv(argv));
+    // `--prepared-operation-id`) before clap classification so a read-only query is
+    // never downgraded to `mutating_unknown_sensitive`.
+    let mut argv = strip_host_meta_from_argv(argv);
 
     // Any `neomind ... --help` / `-h` / `neomind help ...` invocation only prints
     // CLI help text and never mutates platform state (even on write verbs like
@@ -620,11 +611,94 @@ fn is_readonly_host_words(words: &[String]) -> bool {
     match bin {
         "ls" | "pwd" | "whoami" | "id" | "uname" | "uptime" | "df" | "du" | "free" | "stat"
         | "file" | "wc" | "cat" | "head" | "tail" | "grep" | "egrep" | "fgrep" | "cut" | "tr"
-        | "basename" | "dirname" | "realpath" | "readlink" | "which" | "ps" | "printenv"
-        | "hostname" | "ss" | "netstat" | "arp" | "ping" | "ping6" | "traceroute" | "tracepath"
-        | "nslookup" | "dig" | "host" | "lscpu" | "lsblk" | "lsusb" | "lspci" | "vmstat"
-        | "iostat" | "mpstat" | "env" | "echo" | "printf" | "true" | "false" | "test" | "["
-        | "awk" | "jq" | "bc" | "rev" | "seq" => true,
+        | "basename" | "dirname" | "realpath" | "readlink" | "which" | "ps" | "printenv" | "ss"
+        | "netstat" | "ping" | "ping6" | "traceroute" | "tracepath" | "nslookup" | "dig"
+        | "host" | "lscpu" | "lsblk" | "lsusb" | "lspci" | "vmstat" | "iostat" | "mpstat"
+        | "echo" | "printf" | "true" | "false" | "test" | "[" | "jq" | "bc" | "rev" | "seq"
+        | "vm_stat" | "sw_vers" | "system_profiler" | "lsof" | "getent" => true,
+        "hostname" => args.iter().all(|w| {
+            matches!(
+                w.as_str(),
+                "-f" | "-s"
+                    | "-d"
+                    | "-i"
+                    | "-I"
+                    | "-A"
+                    | "-a"
+                    | "-y"
+                    | "-V"
+                    | "-h"
+                    | "--fqdn"
+                    | "--long"
+                    | "--short"
+                    | "--domain"
+                    | "--ip-address"
+                    | "--all-ip-addresses"
+                    | "--all-fqdns"
+                    | "--nis"
+                    | "--yp"
+                    | "--version"
+                    | "--help"
+            )
+        }),
+        "arp" => !args.iter().any(|w| {
+            let s = w.as_str();
+            s.starts_with("--delete")
+                || s.starts_with("--set")
+                || s.starts_with("--file")
+                || (s.starts_with('-')
+                    && !s.starts_with("--")
+                    && s[1..].chars().any(|c| matches!(c, 'd' | 's' | 'S' | 'f')))
+        }),
+        "env" => {
+            let mut idx = 0usize;
+            while idx < args.len() {
+                let w = args[idx].as_str();
+                if w == "--" {
+                    idx += 1;
+                    break;
+                }
+                if matches!(w, "-" | "--ignore-environment" | "--null" | "--debug")
+                    || w.starts_with("--unset=")
+                    || w.starts_with("--chdir=")
+                {
+                    idx += 1;
+                    continue;
+                }
+                if matches!(w, "--unset" | "--chdir") {
+                    idx += 2;
+                    continue;
+                }
+                if w.starts_with('-') && !w.starts_with("--") {
+                    let rest_chars = &w[1..];
+                    let mut takes_next = false;
+                    for (pos, ch) in rest_chars.char_indices() {
+                        match ch {
+                            'i' | '0' | 'v' => {}
+                            'u' | 'C' => {
+                                takes_next = pos + ch.len_utf8() == rest_chars.len();
+                                break;
+                            }
+                            _ => return false,
+                        }
+                    }
+                    idx += if takes_next { 2 } else { 1 };
+                    continue;
+                }
+                if w.starts_with("--") {
+                    return false;
+                }
+                if w.contains('=') {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            match args.get(idx..) {
+                None | Some([]) => true,
+                Some(inner) => is_readonly_host_words(inner),
+            }
+        }
         "rg" => !args.iter().any(|w| {
             w == "--pre"
                 || w.starts_with("--pre=")
@@ -654,8 +728,7 @@ fn is_readonly_host_words(words: &[String]) -> bool {
         }),
         "unzip" => is_readonly_unzip_args(args),
         "neomind" => {
-            let argv =
-                normalize_leaked_shell_params_flags(strip_host_meta_from_argv(words.to_vec()));
+            let argv = strip_host_meta_from_argv(words.to_vec());
             matches!(
                 neomind_cli_ops::dispatch::classify_argv(&argv),
                 Ok(neomind_cli_ops::dispatch::CliSideEffect::ProvenReadOnly)

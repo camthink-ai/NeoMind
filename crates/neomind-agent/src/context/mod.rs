@@ -1,7 +1,7 @@
-//! Resource registry for semantic mapping.
+//! Resource registry for resource indexing.
 //!
-//! Provides resource indexing for natural-language → technical ID resolution
-//! (e.g., "客厅灯" → device_id). Used by `SemanticMapper` in the agent crate.
+//! Provides indexing for natural-language / alias → technical ID resolution
+//! (e.g., "客厅灯" → device_id).
 
 mod resource_index;
 

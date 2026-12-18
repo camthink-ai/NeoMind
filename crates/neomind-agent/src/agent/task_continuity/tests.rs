@@ -19,29 +19,6 @@ fn extract_domain_action_skips_global_cli_flags() {
 }
 
 #[test]
-fn correct_overwrites_goal_and_clears_next() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "写天气到墨水屏".into(),
-        object: Some("screen-a".into()),
-        content: Some("晴".into()),
-    });
-    s.set_next_action("call render_text", "planner");
-    s.apply_directive(TaskDirective::Correct {
-        goal: "写到 eink EK410".into(),
-        object: Some("EK410".into()),
-        content: None,
-        method: None,
-        exclude_routes: vec![],
-    });
-    assert_eq!(s.goal.as_deref(), Some("写到 eink EK410"));
-    assert_eq!(s.object.as_deref(), Some("EK410"));
-    assert_eq!(s.content.as_deref(), Some("晴")); // content kept when correction omits it
-    assert!(s.next_action.is_none());
-    assert_eq!(s.status, TaskStatus::Active);
-}
-
-#[test]
 fn cancel_stops_and_blocks_writes() {
     let mut s = TaskState::default();
     s.apply_directive(TaskDirective::SetGoal {
@@ -129,7 +106,7 @@ fn complete_requires_evidence_id_not_narration() {
 }
 
 #[test]
-fn parse_continue_correct_cancel_zh_en() {
+fn parse_continue_and_cancel_zh_en() {
     assert_eq!(parse_user_directive("继续"), Some(TaskDirective::Continue));
     assert_eq!(
         parse_user_directive("continue"),
@@ -137,18 +114,15 @@ fn parse_continue_correct_cancel_zh_en() {
     );
     assert_eq!(parse_user_directive("取消"), Some(TaskDirective::Cancel));
     assert_eq!(parse_user_directive("cancel"), Some(TaskDirective::Cancel));
-    match parse_user_directive("改成 eink 屏 EK410") {
-        Some(TaskDirective::Correct { goal, object, .. }) => {
-            assert!(goal.contains("eink"));
-            assert_eq!(object.as_deref(), Some("EK410"));
-        }
-        other => panic!("expected Correct, got {other:?}"),
-    }
-    // Round 1: ordinary / re-send phrases are Turns, not directives.
+    // Ordinary / NL statements remain plain Turns, not directives.
+    assert!(parse_user_directive("改成 eink 屏 EK410").is_none());
     assert!(parse_user_directive("把天气写到屏幕").is_none());
     assert!(parse_user_directive("再发送一次").is_none());
     assert!(parse_user_directive("好的").is_none());
     assert!(parse_user_directive("你好").is_none());
+    assert!(parse_user_directive("not webhook, use device-native command").is_none());
+    assert!(parse_user_directive("不是 webhook，用设备原生命令").is_none());
+    assert!(parse_user_directive("don't use device, use webhook").is_none());
     // Confirm phrases are not directives — request consumption is required.
     assert!(parse_user_directive("确认重跑").is_none());
     assert!(parse_user_directive("confirm re-run").is_none());
@@ -157,359 +131,19 @@ fn parse_continue_correct_cancel_zh_en() {
 }
 
 #[test]
-fn route_polarity_chinese_prefix_before_webhook_is_char_boundary_safe() {
-    // 10 CJK chars = 30 bytes before "webhook". A raw `idx - 28` byte
-    // window lands mid-char and used to panic on slice.
-    let padded = "一二三四五六七八九十webhook";
-    assert_eq!(
-        route_polarity(&padded.to_lowercase(), NOTIFY_WEBHOOK_TERMS),
-        RoutePolarity::Neutral
-    );
-    let rejected = "一二三四五六七八九十不要用webhook";
-    assert_eq!(
-        route_polarity(&rejected.to_lowercase(), NOTIFY_WEBHOOK_TERMS),
-        RoutePolarity::Rejected
-    );
-    // Full directive path must also survive the same UTF-8 lookback.
-    match parse_user_directive("一二三四五六七八九十不是 webhook，用设备原生命令")
-    {
-        Some(TaskDirective::Correct {
-            method,
-            exclude_routes,
-            ..
-        }) => {
-            assert_eq!(method, Some(ExecutionMethod::DeviceNativeCommand));
-            assert!(exclude_routes.contains(&ExcludedRoute::NotificationOrWebhook));
-        }
-        other => panic!("expected zh padded route Correct, got {other:?}"),
-    }
-}
-
-#[test]
-fn correction_binds_device_method_and_excludes_webhook_push() {
-    // Acceptance: after “not webhook, use device-native command”,
-    // constraints bind (no eink/weather keyword branch).
-    match parse_user_directive("not webhook, use device-native command") {
-        Some(TaskDirective::Correct {
-            method,
-            exclude_routes,
-            ..
-        }) => {
-            assert_eq!(method, Some(ExecutionMethod::DeviceNativeCommand));
-            assert!(exclude_routes.contains(&ExcludedRoute::NotificationOrWebhook));
-            assert!(!exclude_routes.contains(&ExcludedRoute::DeviceNativeCommand));
-        }
-        other => panic!("expected route Correct, got {other:?}"),
-    }
-    match parse_user_directive("不是 webhook，用设备原生命令") {
-        Some(TaskDirective::Correct {
-            method,
-            exclude_routes,
-            ..
-        }) => {
-            assert_eq!(method, Some(ExecutionMethod::DeviceNativeCommand));
-            assert!(exclude_routes.contains(&ExcludedRoute::NotificationOrWebhook));
-            assert!(!exclude_routes.contains(&ExcludedRoute::DeviceNativeCommand));
-        }
-        other => panic!("expected zh route Correct, got {other:?}"),
-    }
-    // Ordinary goal statements stay Turns (no reject cue).
-    assert!(parse_user_directive("把天气写到屏幕").is_none());
-    assert!(parse_user_directive("configure the webhook for weather").is_none());
-}
-
-#[test]
-fn correction_opposite_does_not_ban_preferred_webhook() {
-    // EN: reject device, prefer webhook — must NOT exclude webhook.
-    match parse_user_directive("don't use device, use webhook") {
-        Some(TaskDirective::Correct {
-            method,
-            exclude_routes,
-            ..
-        }) => {
-            assert!(
-                exclude_routes.contains(&ExcludedRoute::DeviceNativeCommand),
-                "device path must be excluded: {exclude_routes:?}"
-            );
-            assert!(
-                !exclude_routes.contains(&ExcludedRoute::NotificationOrWebhook),
-                "preferred webhook must not be banned: {exclude_routes:?}"
-            );
-            assert!(
-                method.is_none(),
-                "must not force device-native method when device was rejected"
-            );
-        }
-        other => panic!("expected opposite Correct, got {other:?}"),
-    }
-    // ZH opposite.
-    match parse_user_directive("不要用设备，用 webhook") {
-        Some(TaskDirective::Correct {
-            method,
-            exclude_routes,
-            ..
-        }) => {
-            assert!(exclude_routes.contains(&ExcludedRoute::DeviceNativeCommand));
-            assert!(!exclude_routes.contains(&ExcludedRoute::NotificationOrWebhook));
-            assert!(method.is_none());
-        }
-        other => panic!("expected zh opposite Correct, got {other:?}"),
-    }
-
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::Correct {
-        goal: "don't use device, use webhook".into(),
-        object: None,
-        content: None,
-        method: None,
-        exclude_routes: vec![ExcludedRoute::DeviceNativeCommand],
-    });
-    let call_site = s.note_user_turn();
-    let dc_args = serde_json::json!({
-        "device": "cam-1",
-        "command": "render_text",
-        "params": {"text": "x"}
-    });
-    let fp = crate::agent::streaming::mutating_write_fingerprint("device_command", &dc_args)
-        .expect("device_command write");
-    match evaluate_mutating_gate(&mut s, "device_command", &dc_args, &fp, None, call_site) {
-        MutatingGateOutcome::Block { message, .. } => {
-            assert!(
-                message.contains("device-native") || message.contains("excluded"),
-                "{message}"
-            );
-        }
-        other => {
-            panic!("device_command must be blocked after opposite correction, got {other:?}")
-        }
-    }
-    let push_args = serde_json::json!({
-        "command": "neomind push start weather-screen"
-    });
-    let fp_push = crate::agent::streaming::mutating_write_fingerprint("shell", &push_args)
-        .expect("push write");
-    match evaluate_mutating_gate(&mut s, "shell", &push_args, &fp_push, None, call_site) {
-        MutatingGateOutcome::Proceed { .. } => {}
-        other => panic!("preferred webhook/push must proceed, got {other:?}"),
-    }
-}
-
-#[test]
-fn extract_object_prefix_offsets_stay_on_original_text() {
-    // Lowercasing K (U+212A, 3 bytes) → "k" (1 byte) shortens the
-    // string; searching a lowercased copy then slicing the original
-    // used to panic mid-char. Ids stay short so the digit+alpha token
-    // loop does not short-circuit before the prefix path.
-    assert_eq!(extract_object("Kdevice:xy"), Some("xy".into()));
-    assert_eq!(extract_object("K@device:ab"), Some("ab".into()));
-    // İ (U+0130) expands under to_lowercase; ASCII-CI on original is safe.
-    assert_eq!(extract_object("İdevice:zz"), Some("zz".into()));
-    assert_eq!(extract_object("DEVICE:EK410"), Some("EK410".into()));
-}
-
-#[test]
-fn goal_object_name_id_at_same_device_same_verdict() {
-    assert!(goal_objects_equivalent("cam-1", "device:cam-1"));
-    assert!(goal_objects_equivalent("cam-1", "@device:cam-1"));
-    assert!(goal_objects_equivalent("device:cam-1", "CAM-1"));
-    assert!(!goal_objects_equivalent("cam-1", "cam-2"));
-
-    let mut s = TaskState::default();
-    // Object as display-ish id form from @ / device: prefix — same device.
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update screen".into(),
-        object: Some("device:cam-1".into()),
-        content: None,
-    });
-    s.method = Some(ExecutionMethod::DeviceNativeCommand);
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "cam-1", "command": "render_text"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "render_text",
-            "delivery": "adapter_accepted"
-        }),
-        Some("op-at"),
-    );
-    assert!(s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_ok());
-
-    // Bare id object vs same evidence.
-    let mut s2 = TaskState::default();
-    s2.apply_directive(TaskDirective::SetGoal {
-        goal: "update screen".into(),
-        object: Some("cam-1".into()),
-        content: None,
-    });
-    s2.method = Some(ExecutionMethod::DeviceNativeCommand);
-    s2.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "cam-1", "command": "render_text"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "render_text",
-            "delivery": "adapter_accepted"
-        }),
-        Some("op-bare"),
-    );
-    assert_eq!(
-        s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_ok(),
-        s2.evaluate_goal_claim(GoalClaimKind::CommandSent).is_ok()
-    );
-    match (s.system_goal_status(), s2.system_goal_status()) {
-        (
-            SystemGoalStatus::CompleteEligible {
-                task_complete_ok: true,
-                ..
-            },
-            SystemGoalStatus::CompleteEligible {
-                task_complete_ok: true,
-                ..
-            },
-        ) => {}
-        (a, b) => panic!("name/id/@ must yield same verdict: {a:?} vs {b:?}"),
-    }
-}
-
-#[test]
-fn ordinary_device_command_without_set_goal_yields_useful_goal_status() {
-    // NL → tools → End: no prefilled TaskState / SetGoal.
-    let mut s = TaskState::default();
-    assert!(matches!(
-        s.system_goal_status(),
-        SystemGoalStatus::NotApplicable
-    ));
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "cam-1", "command": "reboot"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "reboot",
-            "delivery": "adapter_accepted"
-        }),
-        Some("op-nl-1"),
-    );
-    assert!(s.goal.is_some(), "auto-bind goal from device_command");
-    assert_eq!(s.object.as_deref(), Some("cam-1"));
-    assert_eq!(s.method, Some(ExecutionMethod::DeviceNativeCommand));
-    let status = s.system_goal_status();
-    match &status {
-        SystemGoalStatus::CompleteEligible {
-            task_complete_ok: true,
-            level: GoalEvidenceLevel::CommandDispatched,
-            operation_id: Some(op),
-            ..
-        } => assert_eq!(op, "op-nl-1"),
-        other => panic!("expected useful CompleteEligible from device_command, got {other:?}"),
-    }
-    // Later unrelated current_operation_id must not hide the goal set.
-    s.current_operation_id = "op-other".into();
-    match s.system_goal_status() {
-        SystemGoalStatus::CompleteEligible {
-            operation_id: Some(op),
-            ..
-        } => assert_eq!(op, "op-nl-1"),
-        other => panic!("goal-set status must ignore stray current op, got {other:?}"),
-    }
-
-    // End → stamp → reload: history keeps goalStatus without TaskState.
-    let mut agent = crate::agent::types::AgentInternalState::new("nl-goal".into());
-    agent.push_message(crate::agent::types::AgentMessage::user(
-        "reboot cam-1 please",
-    ));
-    agent.push_message(crate::agent::types::AgentMessage::assistant(
-        "command dispatched",
-    ));
-    agent.task_state = s;
-    let stamped = agent.task_state.system_goal_status();
-    agent.stamp_final_goal_on_last_assistant(stamped.clone(), StreamEndReason::Normal);
-    let snap = agent.memory.clone();
-    // Simulate reload: restore messages only — no TaskState / SetGoal seed.
-    let mut reloaded = crate::agent::types::AgentInternalState::new("nl-goal".into());
-    reloaded.restore_memory(snap);
-    assert!(
-        matches!(
-            reloaded.task_state.system_goal_status(),
-            SystemGoalStatus::NotApplicable
-        ),
-        "reload must not recompute from empty TaskState"
-    );
-    let last = reloaded
-        .memory
-        .iter()
-        .rev()
-        .find(|m| m.role == "assistant")
-        .expect("assistant");
-    assert_eq!(last.goal_status.as_ref(), Some(&stamped));
-    assert_eq!(last.end_reason, Some(StreamEndReason::Normal));
-    match last.goal_status.as_ref().unwrap() {
-        SystemGoalStatus::CompleteEligible {
-            task_complete_ok: true,
-            level: GoalEvidenceLevel::CommandDispatched,
-            operation_id: Some(op),
-            ..
-        } => assert_eq!(op, "op-nl-1"),
-        other => panic!("reloaded history goalStatus must stay useful, got {other:?}"),
-    }
-}
-
-#[test]
-fn continue_keeps_corrected_constraints_and_blocks_push() {
+fn continue_preserves_state_and_allows_device_command() {
     let mut s = TaskState::default();
     s.apply_directive(TaskDirective::SetGoal {
         goal: "update the screen".into(),
         object: Some("cam-1".into()),
         content: Some("晴".into()),
     });
-    // User was on a push path; corrects to device-native.
-    s.apply_directive(TaskDirective::Correct {
-        goal: "not webhook, use device-native command on cam-1".into(),
-        object: Some("cam-1".into()),
-        content: None, // keep prior content
-        method: Some(ExecutionMethod::DeviceNativeCommand),
-        exclude_routes: vec![ExcludedRoute::NotificationOrWebhook],
-    });
-    assert_eq!(s.content.as_deref(), Some("晴"));
-    assert_eq!(s.method, Some(ExecutionMethod::DeviceNativeCommand));
-    assert!(
-        s.excluded_routes
-            .contains(&ExcludedRoute::NotificationOrWebhook)
-    );
-
     s.note_user_turn();
     s.apply_directive(TaskDirective::Continue);
-    assert!(s.goal.as_deref().unwrap().contains("device-native"));
     assert_eq!(s.object.as_deref(), Some("cam-1"));
     assert_eq!(s.content.as_deref(), Some("晴"));
-    assert_eq!(s.method, Some(ExecutionMethod::DeviceNativeCommand));
-    assert!(
-        s.excluded_routes
-            .contains(&ExcludedRoute::NotificationOrWebhook)
-    );
-
-    let prompt = s.to_prompt_section().expect("prompt");
-    assert!(prompt.contains("Constraints"));
-    assert!(prompt.contains("device_native_command"));
-    assert!(prompt.contains("notification_or_webhook"));
 
     let call_site = s.turn_count;
-    let push_args = serde_json::json!({
-        "command": "neomind push start weather-screen"
-    });
-    let fp = crate::agent::streaming::mutating_write_fingerprint("shell", &push_args)
-        .expect("push start is a write");
-    match evaluate_mutating_gate(&mut s, "shell", &push_args, &fp, None, call_site) {
-        MutatingGateOutcome::Block { message, confirm } => {
-            assert!(message.contains("excluded"), "{message}");
-            assert!(confirm.is_none());
-        }
-        other => panic!("push must be blocked by correction constraints, got {other:?}"),
-    }
-
-    // Device-native path remains allowed.
     let dc_args = serde_json::json!({
         "device": "cam-1",
         "command": "render_text",
@@ -524,7 +158,7 @@ fn continue_keeps_corrected_constraints_and_blocks_push() {
 }
 
 #[test]
-fn followup_correct_do_not_lift_anti_replay_reexecute_advances_operation() {
+fn followup_set_goal_do_not_lift_anti_replay_reexecute_advances_operation() {
     let mut s = TaskState::default();
     s.apply_directive(TaskDirective::SetGoal {
         goal: "写天气到 EK410".into(),
@@ -560,14 +194,12 @@ fn followup_correct_do_not_lift_anti_replay_reexecute_advances_operation() {
     assert!(!s.may_execute_write(&fp));
     assert_eq!(s.write_ledger.len(), 1);
 
-    // Correct: goal updates; anti-replay stays; steps kept.
+    // SetGoal: goal updates; anti-replay stays; steps kept.
     s.note_user_turn();
-    s.apply_directive(TaskDirective::Correct {
+    s.apply_directive(TaskDirective::SetGoal {
         goal: "写到 eink EK410 更大字号".into(),
         object: Some("EK410".into()),
         content: None,
-        method: None,
-        exclude_routes: vec![],
     });
     assert!(!s.may_execute_write(&fp));
     assert_eq!(s.confirmed_steps.len(), 1);
@@ -782,56 +414,17 @@ fn ordinary_user_message_is_turn_not_set_goal() {
 
 #[test]
 fn g3_identical_rounds_halt_is_not_success() {
-    assert_eq!(classify_round(0), RoundClass::Progress);
-    assert_eq!(
-        classify_round(2),
-        RoundClass::NoProgressRepeat {
-            identical_rounds: 2
-        }
-    );
-    assert!(loop_halt_decision(2, 3).is_none());
-    let halt = loop_halt_decision(3, 3).expect("halt");
-    assert!(!halt.counts_as_task_success);
-    assert_eq!(halt.reason, LoopHaltReason::NoProgressRepeat);
-
     let mut s = TaskState::default();
     s.apply_directive(TaskDirective::SetGoal {
         goal: "poll".into(),
         object: None,
         content: None,
     });
-    let h = s.halt(halt.detail.clone());
+    let h = s.halt("progress loop halt after 3 identical no-progress rounds");
     assert!(!h.counts_as_task_success);
+    assert_eq!(h.reason, LoopHaltReason::NoProgressRepeat);
     assert!(matches!(s.status, TaskStatus::Halted { .. }));
-    // Halted task is not Completed — stop-loop ≠ success.
     assert!(!matches!(s.status, TaskStatus::Completed { .. }));
-}
-
-#[test]
-fn status_poll_helper_recognizes_common_signatures() {
-    assert!(looks_like_status_poll("shell|neomind device status"));
-    assert!(looks_like_status_poll("shell|list"));
-    assert!(looks_like_status_poll("device|get"));
-    assert!(!looks_like_status_poll("shell|render_text --device EK410"));
-    assert!(!looks_like_status_poll(
-        "file_write|/Users/foo/Library/Application Support/com.neomind.neomind/data/port22_listener.py"
-    ));
-    assert!(!looks_like_status_poll(
-        "shell|python3 \"$NEOMIND_DATA_DIR/port22_listener.py\" --listen 22 --check"
-    ));
-    assert!(!looks_like_status_poll(
-        "shell|neomind transform create --name list"
-    ));
-    assert!(looks_like_status_poll(
-        r#"task|{"action":"wait","task_id":"t1","until":"127.0.0.1:8080"}"#
-    ));
-    assert!(looks_like_status_poll(
-        r#"task|{"action":"status","task_id":"t1"}"#
-    ));
-    assert!(looks_like_status_poll(r#"task|{"action":"list"}"#));
-    assert!(!looks_like_status_poll(
-        r#"task|{"action":"stop","task_id":"t1"}"#
-    ));
 }
 
 #[test]
@@ -932,584 +525,6 @@ fn unknown_receipt_does_not_complete() {
         s.operation(&op).unwrap().evidence,
         vec!["queued-only".to_string()]
     );
-}
-
-#[test]
-fn config_success_cannot_claim_sent_or_complete_device_goal() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update target device display".into(),
-        object: Some("cam-1".into()),
-        content: Some("hello".into()),
-    });
-    s.apply_directive(TaskDirective::Correct {
-        goal: "not webhook, use device-native command".into(),
-        object: None,
-        content: None,
-        method: Some(ExecutionMethod::DeviceNativeCommand),
-        exclude_routes: vec![ExcludedRoute::NotificationOrWebhook],
-    });
-    s.current_operation_id = "op-config".into();
-
-    // Push/config path "succeeds" — config only.
-    s.observe_tool_result_for_goal(
-        "shell",
-        &serde_json::json!({"command": "neomind push start weather-screen"}),
-        &serde_json::json!({"exit_code": 0, "stdout": "started"}),
-        Some("op-config"),
-    );
-    assert_eq!(
-        s.current_goal_evidence().map(|e| e.level),
-        Some(GoalEvidenceLevel::ConfigSuccess)
-    );
-    assert!(s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_err());
-    assert!(s.evaluate_goal_claim(GoalClaimKind::TaskComplete).is_err());
-    assert!(!s.complete_with_evidence("push:weather-screen:ok"));
-    assert_eq!(s.status, TaskStatus::Active);
-    assert!(!s.structured_completion_allowed());
-    match s.system_goal_status() {
-        SystemGoalStatus::Incomplete {
-            task_complete_ok: false,
-            level: GoalEvidenceLevel::ConfigSuccess,
-            ..
-        } => {}
-        other => panic!("expected Incomplete(config), got {other:?}"),
-    }
-
-    let prompt = s.to_prompt_section().unwrap();
-    assert!(prompt.contains("Goal verification"));
-    assert!(prompt.contains("CommandSent NOT allowed"));
-    assert!(prompt.contains("system-judged"));
-}
-
-#[test]
-fn queued_dispatch_allows_sent_not_physical_or_screen_claim() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "show text on device".into(),
-        object: Some("cam-1".into()),
-        content: Some("晴".into()),
-    });
-    s.method = Some(ExecutionMethod::DeviceNativeCommand);
-    s.current_operation_id = "op-dispatch-1".into();
-
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({
-            "device": "cam-1",
-            "command": "render_text",
-            "params": {"text": "晴"}
-        }),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "render_text",
-            "delivery": "adapter_accepted",
-            "delivery_note": "delivered to 1 adapter(s) (broker publish); device acknowledgment: none; physical effect unverified"
-        }),
-        Some("op-dispatch-1"),
-    );
-    assert_eq!(
-        s.current_goal_evidence()
-            .and_then(|e| e.operation_id.as_deref()),
-        Some("op-dispatch-1")
-    );
-    assert_eq!(
-        s.current_goal_evidence().map(|e| e.level),
-        Some(GoalEvidenceLevel::CommandDispatched)
-    );
-    assert!(s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_ok());
-    assert!(
-        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-            .is_err()
-    );
-    // Completing as "screen refreshed" must fail; completing after dispatch OK.
-    assert!(!s.complete_with_evidence("screen-refreshed"));
-    assert_eq!(s.status, TaskStatus::Active);
-    assert!(s.complete_with_evidence("op:dispatched"));
-    assert!(matches!(s.status, TaskStatus::Completed { .. }));
-    assert!(matches!(
-        s.system_goal_status(),
-        SystemGoalStatus::Completed { .. }
-    ));
-}
-
-#[test]
-fn wrong_device_command_does_not_satisfy_goal_object() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update cam-1".into(),
-        object: Some("cam-1".into()),
-        content: None,
-    });
-    s.current_operation_id = "op-wrong-dev".into();
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "other-9", "command": "reboot"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "other-9",
-            "command": "reboot",
-            "delivery": "adapter_accepted",
-            "delivery_note": "physical effect unverified"
-        }),
-        Some("op-wrong-dev"),
-    );
-    assert!(s.current_goal_evidence().is_none());
-    assert!(s.goal_evidences.is_empty());
-    assert!(s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_err());
-}
-
-#[test]
-fn physical_effect_level_allows_physical_claim() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update cam-1".into(),
-        object: Some("cam-1".into()),
-        content: None,
-    });
-    s.current_operation_id = "op-phys-1".into();
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "cam-1", "command": "render_text"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "render_text",
-            "delivery": "physical_effect_verified",
-            "delivery_note": "physical effect verified via state feedback"
-        }),
-        Some("op-phys-1"),
-    );
-    assert_eq!(
-        s.current_goal_evidence().map(|e| e.level),
-        Some(GoalEvidenceLevel::PhysicalEffectVerified)
-    );
-    assert_eq!(
-        s.current_goal_evidence()
-            .and_then(|e| e.operation_id.as_deref()),
-        Some("op-phys-1")
-    );
-    assert!(s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect).is_ok());
-    assert!(s.complete_with_evidence("screen-refreshed"));
-}
-
-#[test]
-fn delivery_note_negation_text_does_not_raise_physical() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update cam-1".into(),
-        object: Some("cam-1".into()),
-        content: None,
-    });
-    s.current_operation_id = "op-neg".into();
-    // Note contains both "physical effect verified" and negation — display only.
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "cam-1", "command": "render_text"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "render_text",
-            "delivery": "adapter_accepted",
-            "delivery_note": "NOT physical effect verified; device acknowledged nothing"
-        }),
-        Some("op-neg"),
-    );
-    assert_eq!(
-        s.current_goal_evidence().map(|e| e.level),
-        Some(GoalEvidenceLevel::CommandDispatched)
-    );
-    assert!(
-        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-            .is_err()
-    );
-}
-
-#[test]
-fn echo_content_prose_does_not_raise_delivery_level() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update cam-1".into(),
-        object: Some("cam-1".into()),
-        content: None,
-    });
-    s.current_operation_id = "op-echo".into();
-    // Params / stdout echo the magic phrase; no exact delivery enum.
-    s.observe_tool_result_for_goal(
-        "shell",
-        &serde_json::json!({
-            "command": "neomind device control cam-1 render_text --text x"
-        }),
-        &serde_json::json!({
-            "exit_code": 0,
-            "stdout": "physical effect verified via state feedback; device acknowledged"
-        }),
-        Some("op-echo"),
-    );
-    // exit 0 + bound device/command → dispatched only; prose ignored.
-    assert_eq!(
-        s.current_goal_evidence().map(|e| e.level),
-        Some(GoalEvidenceLevel::CommandDispatched)
-    );
-    assert_ne!(
-        s.current_goal_evidence()
-            .and_then(|e| e.delivery.as_deref()),
-        Some("physical_effect_verified")
-    );
-    assert!(
-        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-            .is_err()
-    );
-}
-
-#[test]
-fn unknown_delivery_enum_physical_effect_unverified_stays_lower() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update cam-1".into(),
-        object: Some("cam-1".into()),
-        content: None,
-    });
-    s.current_operation_id = "op-unknown-enum".into();
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "cam-1", "command": "render_text"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "render_text",
-            "delivery": "physical_effect_unverified",
-            "delivery_note": "physical effect verified" // display bait
-        }),
-        Some("op-unknown-enum"),
-    );
-    assert_eq!(
-        s.current_goal_evidence().map(|e| e.level),
-        Some(GoalEvidenceLevel::CommandDispatched)
-    );
-    assert_eq!(
-        s.current_goal_evidence()
-            .and_then(|e| e.delivery.as_deref()),
-        Some("physical_effect_unverified")
-    );
-    assert!(
-        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-            .is_err()
-    );
-    assert!(s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_ok());
-}
-
-#[test]
-fn later_queued_op_does_not_inherit_prior_physical_evidence() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update cam-1".into(),
-        object: Some("cam-1".into()),
-        content: None,
-    });
-    s.method = Some(ExecutionMethod::DeviceNativeCommand);
-
-    // Op A — physical verified.
-    s.current_operation_id = "op-A".into();
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "cam-1", "command": "render_text"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "render_text",
-            "delivery": "physical_effect_verified"
-        }),
-        Some("op-A"),
-    );
-    assert!(
-        s.evaluate_goal_claim_for(GoalClaimKind::PhysicalEffect, Some("op-A"))
-            .is_ok()
-    );
-
-    // Op B — only queued / adapter_accepted. Must NOT inherit A's physical.
-    s.current_operation_id = "op-B".into();
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "cam-1", "command": "render_text"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "render_text",
-            "delivery": "adapter_accepted",
-            "delivery_note": "queued"
-        }),
-        Some("op-B"),
-    );
-    assert_eq!(s.goal_evidences.len(), 2);
-    assert_eq!(
-        s.goal_evidence_for(Some("op-A")).map(|e| e.level),
-        Some(GoalEvidenceLevel::PhysicalEffectVerified)
-    );
-    assert_eq!(
-        s.current_goal_evidence().map(|e| e.level),
-        Some(GoalEvidenceLevel::CommandDispatched)
-    );
-    // Goal-set claim: op-A physical counts for the goal device set
-    // (not keyed off last current_operation_id = op-B).
-    assert!(s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect).is_ok());
-    assert!(s.evaluate_goal_claim(GoalClaimKind::CommandSent).is_ok());
-    // Per-op: op-B alone still must not look physically verified.
-    assert!(
-        s.evaluate_goal_claim_for(GoalClaimKind::PhysicalEffect, Some("op-B"))
-            .is_err()
-    );
-    assert!(
-        s.evaluate_goal_claim_for(GoalClaimKind::PhysicalEffect, Some("op-A"))
-            .is_ok()
-    );
-    match s.system_goal_status() {
-        SystemGoalStatus::CompleteEligible {
-            physical_ok: true,
-            task_complete_ok: true,
-            level: GoalEvidenceLevel::PhysicalEffectVerified,
-            operation_id: Some(op),
-            ..
-        } => assert_eq!(op, "op-A"),
-        other => {
-            panic!("expected CompleteEligible(physical,op-A) from goal op set, got {other:?}")
-        }
-    }
-    assert!(s.complete_with_evidence("screen-refreshed"));
-}
-
-#[test]
-fn observe_without_explicit_op_id_does_not_raise_write_op_evidence() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "update cam-1".into(),
-        object: Some("cam-1".into()),
-        content: None,
-    });
-    s.method = Some(ExecutionMethod::DeviceNativeCommand);
-    s.current_operation_id = "op-current".into();
-
-    // No explicit Operation id — must NOT bind to / upgrade current write op.
-    s.observe_tool_result_for_goal(
-        "device_command",
-        &serde_json::json!({"device": "cam-1", "command": "render_text"}),
-        &serde_json::json!({
-            "sent": true,
-            "device_id": "cam-1",
-            "command": "render_text",
-            "delivery": "physical_effect_verified"
-        }),
-        None,
-    );
-    assert!(
-        s.goal_evidence_for(Some("op-current")).is_none(),
-        "implicit current-op fallback must not raise write-op evidence"
-    );
-    assert!(s.goal_evidences.is_empty());
-    assert!(
-        s.evaluate_goal_claim(GoalClaimKind::PhysicalEffect)
-            .is_err()
-    );
-}
-
-#[test]
-fn config_only_success_is_not_structured_complete_for_device_native_goal() {
-    // Production completion gate: system status — not model NL / "成功".
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "put weather on cam-1".into(),
-        object: Some("cam-1".into()),
-        content: Some("晴".into()),
-    });
-    s.apply_directive(TaskDirective::Correct {
-        goal: "device-native only".into(),
-        object: None,
-        content: None,
-        method: Some(ExecutionMethod::DeviceNativeCommand),
-        exclude_routes: vec![ExcludedRoute::NotificationOrWebhook],
-    });
-    s.current_operation_id = "op-push".into();
-    s.observe_tool_result_for_goal(
-        "shell",
-        &serde_json::json!({"command": "neomind push start weather-screen"}),
-        &serde_json::json!({"exit_code": 0, "stdout": "started successfully 成功"}),
-        Some("op-push"),
-    );
-    assert!(!s.structured_completion_allowed());
-    assert!(!s.complete_with_evidence("model said 成功"));
-    let status = s.system_goal_status();
-    assert!(
-        matches!(
-            status,
-            SystemGoalStatus::Incomplete {
-                task_complete_ok: false,
-                ..
-            }
-        ),
-        "config-only must not be structured-complete: {status:?}"
-    );
-    // Serialize shape carried on final response — no reply-text scan.
-    let json = serde_json::to_value(&status).unwrap();
-    assert_eq!(json["status"], "incomplete");
-    assert_eq!(json["task_complete_ok"], false);
-}
-
-/// NM-245: validation / send failures must not raise delivery evidence or
-/// flip structured goal status to complete. PreferKnown resume of a failed
-/// device-control op stays `success: false` (product wiring already correct;
-/// unevidenced "成功" claims are model wording only).
-#[test]
-fn nm245_device_control_failures_keep_incomplete_without_delivery_evidence() {
-    let mut s = TaskState::default();
-    s.apply_directive(TaskDirective::SetGoal {
-        goal: "show text on EK410".into(),
-        object: Some("EK410".into()),
-        content: Some("你好".into()),
-    });
-    s.method = Some(ExecutionMethod::DeviceNativeCommand);
-
-    let args = serde_json::json!({
-        "command": "neomind device control EK410 render_text --params '{\"cmd\":\"render_text\",\"params\":{\"text\":\"你好\"}}'"
-    });
-    let fp = write_fingerprint("shell", &serde_json::to_string(&args).unwrap());
-    let call_site_turn = s.turn_count;
-    let MutatingGateOutcome::Proceed { operation_id } =
-        evaluate_mutating_gate(&mut s, "shell", &args, &fp, None, call_site_turn)
-    else {
-        panic!("first control attempt must Proceed");
-    };
-    s.mark_operation_running(&operation_id);
-    s.complete_operation_failed(
-        &operation_id,
-        StructuredResult::with_body(
-            false,
-            "NOT sent: missing required top-level params: text",
-            r#"{"success":false,"summary":"Command 'render_text' was NOT sent"}"#,
-            None,
-        ),
-    );
-    // Validation failure tool result: exit 1, no delivery → no CommandDispatched.
-    s.observe_tool_result_for_goal(
-        "shell",
-        &args,
-        &serde_json::json!({
-            "exit_code": 1,
-            "stdout": "",
-            "stderr": "Failed to send command: Command 'render_text' was NOT sent: missing required top-level params: text. Example: {\"text\":\"Hello\"}."
-        }),
-        Some(&operation_id),
-    );
-    assert!(
-        s.goal_evidences
-            .iter()
-            .all(|e| e.level < GoalEvidenceLevel::CommandDispatched),
-        "validation fail must not raise delivery evidence: {:?}",
-        s.goal_evidences
-    );
-    assert!(!s.structured_completion_allowed());
-    match s.system_goal_status() {
-        SystemGoalStatus::Incomplete {
-            task_complete_ok: false,
-            ..
-        } => {}
-        other => panic!("expected Incomplete after validation fail, got {other:?}"),
-    }
-
-    // PreferKnown resume of the failed op must stay non-success.
-    match evaluate_mutating_gate(&mut s, "shell", &args, &fp, None, call_site_turn) {
-        MutatingGateOutcome::ResumeKnown { output, .. } => {
-            assert!(
-                !output.success,
-                "failed PreferKnown resume must not look successful"
-            );
-            assert!(!crate::toolkit::tool::effective_success("shell", &output));
-        }
-        other => panic!("failed control must PreferKnown/ResumeKnown, got {other:?}"),
-    }
-
-    // Honest adapter-less send failure on a distinct op also stays Incomplete.
-    let send_args = serde_json::json!({
-        "command": "neomind device control EK410 render_text --params '{\"text\":\"你好\"}'",
-        "_new_operation": true
-    });
-    let send_fp = write_fingerprint("shell", &serde_json::to_string(&send_args).unwrap());
-    let MutatingGateOutcome::Proceed {
-        operation_id: op_send,
-    } = evaluate_mutating_gate(
-        &mut s,
-        "shell",
-        &send_args,
-        &send_fp,
-        None,
-        call_site_turn + 1,
-    )
-    else {
-        panic!("send-fail attempt must Proceed under _new_operation");
-    };
-    s.observe_tool_result_for_goal(
-        "shell",
-        &send_args,
-        &serde_json::json!({
-            "exit_code": 1,
-            "stdout": "",
-            "stderr": "Failed to send command: no adapter connected"
-        }),
-        Some(&op_send),
-    );
-    match s.system_goal_status() {
-        SystemGoalStatus::Incomplete {
-            task_complete_ok: false,
-            ..
-        } => {}
-        other => panic!("all-send-fail must stay Incomplete, got {other:?}"),
-    }
-    let _ = send_args;
-    assert!(
-        matches!(
-            s.system_goal_status(),
-            SystemGoalStatus::Incomplete {
-                task_complete_ok: false,
-                ..
-            }
-        ),
-        "final structured status must stay incomplete for the model"
-    );
-}
-
-#[test]
-fn delivery_without_bound_device_or_command_is_ignored() {
-    let ev = classify_goal_evidence(
-        "device_command",
-        &serde_json::json!({}),
-        &serde_json::json!({
-            "sent": true,
-            "delivery": "physical_effect_verified",
-            "delivery_note": "physical effect verified"
-        }),
-    );
-    assert!(ev.is_none(), "unbound physical delivery must not count");
-}
-
-#[test]
-fn parse_exact_delivery_rejects_substring_lookalikes() {
-    assert_eq!(
-        parse_exact_delivery(Some(&serde_json::json!("physical_effect_verified"))),
-        ExactDelivery::PhysicalEffectVerified
-    );
-    assert_eq!(
-        parse_exact_delivery(Some(&serde_json::json!("physical_effect_unverified"))),
-        ExactDelivery::Unknown("physical_effect_unverified".into())
-    );
-    assert_eq!(
-        parse_exact_delivery(Some(&serde_json::json!("device acknowledged"))),
-        ExactDelivery::Unknown("device acknowledged".into())
-    );
-    assert_eq!(
-        parse_exact_delivery(Some(&serde_json::json!({"physical_effect_verified": null}))),
-        ExactDelivery::PhysicalEffectVerified
-    );
-    assert_eq!(parse_exact_delivery(None), ExactDelivery::Missing);
 }
 
 #[test]
@@ -1618,13 +633,7 @@ fn correct_cancels_prepared_keeps_executed_facts() {
         s.operation(&pending).unwrap().status,
         OperationStatus::Prepared
     );
-    s.apply_directive(TaskDirective::Correct {
-        goal: "写到更大字号".into(),
-        object: Some("EK410".into()),
-        content: None,
-        method: None,
-        exclude_routes: vec![],
-    });
+    s.apply_directive(TaskDirective::Cancel);
     assert_eq!(
         s.operation(&pending).unwrap().status,
         OperationStatus::Cancelled
@@ -2206,10 +1215,6 @@ fn write_failure_retry_policy_and_unknown_inquire() {
         s.write_failure_may_retry(&fp),
         "OnFailure policy allows one retry after first fail"
     );
-    assert!(matches!(
-        progress_loop_decision(0, 3, &[], false, 0, Some(&op)),
-        ProgressDecision::InquireUnknown { .. }
-    ));
     // Unknown blocks blind replay regardless of retry policy.
     let op_u = s.begin_new_operation(
         "shell",
@@ -2232,34 +1237,6 @@ fn write_failure_retry_policy_and_unknown_inquire() {
         s.dispatch_mutating_write(&fp),
         WriteDispatch::InquireStatus { .. }
     ));
-}
-
-#[test]
-fn progress_status_poll_changing_evidence_timed_allow() {
-    let poll = write_fingerprint("shell", "neomind device status EK410");
-    assert!(looks_like_status_poll(&poll));
-    // Changing evidence under timed allow → Allow even if identical_rounds
-    // would otherwise look scary (caller passes results_changed=true).
-    assert_eq!(
-        progress_loop_decision(0, 3, std::slice::from_ref(&poll), true, 2, None),
-        ProgressDecision::Allow
-    );
-    // Same query same result hits limit → Halt.
-    assert_eq!(
-        progress_loop_decision(3, 3, std::slice::from_ref(&poll), false, 0, None),
-        ProgressDecision::HaltNoProgress {
-            identical_rounds: 3
-        }
-    );
-    // Cross-business write fingerprint is not a status poll.
-    let write_fp = write_fingerprint("shell", "neomind transform create --name t1");
-    assert!(!looks_like_status_poll(&write_fp));
-    assert_eq!(
-        progress_loop_decision(3, 3, &[write_fp], false, 0, None),
-        ProgressDecision::HaltNoProgress {
-            identical_rounds: 3
-        }
-    );
 }
 
 #[test]
@@ -2331,32 +1308,6 @@ async fn continue_after_write_clears_skills_keeps_write_gate() {
         !state.task_state.may_execute_write(&fp),
         "Continue must still refuse replaying the successful write"
     );
-}
-
-#[tokio::test]
-async fn correct_clears_skills_and_overwrites_goal() {
-    use crate::agent::types::{AgentInternalState, AgentMessage};
-    use crate::llm::{ChatConfig, LlmInterface};
-
-    let llm = LlmInterface::new(ChatConfig::default());
-    let mut state = AgentInternalState::new("s-correct-skill".into());
-    state.task_state.apply_directive(TaskDirective::SetGoal {
-        goal: "写到墨水屏".into(),
-        object: Some("screen-a".into()),
-        content: Some("晴".into()),
-    });
-    state.task_state.set_next_action("render old", "planner");
-    llm.set_skill_context("eink-old".into(), "OLD SCREEN SKILL".into())
-        .await;
-
-    begin_user_turn_clear_transient_skills(&llm).await;
-    state.push_message(AgentMessage::user("改成 eink 屏 EK410"));
-
-    assert!(llm.get_skill_context().await.is_none());
-    assert!(state.task_state.goal.as_deref().unwrap().contains("eink"));
-    assert_eq!(state.task_state.object.as_deref(), Some("EK410"));
-    assert!(state.task_state.next_action.is_none());
-    assert_eq!(state.task_state.status, TaskStatus::Active);
 }
 
 #[tokio::test]
@@ -2640,46 +1591,6 @@ fn prod_long_history_polling_stop_paths_consistent() {
         joined.contains(details),
         "packer must keep critical details_ref feedback intact: {joined}"
     );
-
-    // Status-poll changing evidence allowed; identical → halt writes Halted.
-    let poll = write_fingerprint("shell", "neomind device status EK410");
-    assert_eq!(
-        progress_loop_decision(0, 3, std::slice::from_ref(&poll), true, 1, None),
-        ProgressDecision::Allow
-    );
-    let halt_dec = progress_loop_decision(3, 3, &[poll], false, 0, None);
-    assert!(matches!(
-        halt_dec,
-        ProgressDecision::HaltNoProgress {
-            identical_rounds: 3
-        }
-    ));
-    let mut text_state = TaskState {
-        status: TaskStatus::Active,
-        ..TaskState::default()
-    };
-    assert!(apply_progress_stop(&mut text_state, &halt_dec));
-    assert!(matches!(text_state.status, TaskStatus::Halted { .. }));
-
-    // Image/text stop paths share apply_progress_stop — unknown write → Halted.
-    let mut image_state = TaskState {
-        status: TaskStatus::Active,
-        ..TaskState::default()
-    };
-    let inquire = ProgressDecision::InquireUnknown {
-        operation_id: "op-unknown-1".into(),
-    };
-    assert!(apply_progress_stop(&mut image_state, &inquire));
-    assert!(matches!(image_state.status, TaskStatus::Halted { .. }));
-    assert!(
-        image_state
-            .next_action
-            .as_ref()
-            .map(|a| a.description.contains("Inquire"))
-            .unwrap_or(false),
-        "inquire directive retained after halt"
-    );
-    assert!(!matches!(image_state.status, TaskStatus::Active));
 }
 
 // ── GPT review blockers (fcdff59b) ──────────────────────────────────
@@ -3493,24 +2404,6 @@ fn gpt_unknown_auth_cancel_and_target_change_invalidate() {
 
     let fp = write_fingerprint("run_now", r#"{"agent_id":"A"}"#);
     let op = unknown_op_with_fp(&mut s, "run_now", r#"{"agent_id":"A"}"#, &fp);
-
-    s.apply_directive(TaskDirective::AuthorizeNewOperation {
-        prior_operation_id: Some(op.clone()),
-        write_fingerprint: Some(fp.clone()),
-    });
-    assert!(s.user_authorized_new_op.is_some());
-    s.apply_directive(TaskDirective::Correct {
-        goal: "do something else".into(),
-        object: Some("other".into()),
-        content: None,
-        method: None,
-        exclude_routes: vec![],
-    });
-    assert!(
-        s.user_authorized_new_op.is_none(),
-        "Correct must invalidate grant"
-    );
-    assert!(!s.take_user_authorized_new_op(&op, &fp, call_site_turn));
 
     s.apply_directive(TaskDirective::AuthorizeNewOperation {
         prior_operation_id: Some(op.clone()),
@@ -4926,312 +3819,6 @@ fn operation_get_reconciles_unknown_operation_to_succeeded_and_failed() {
     assert!(!s.write_ledger.iter().any(|w| w.operation_id == op_fail));
 }
 
-/// E4: multi-target per-item receipts aggregate by `(target, operation_id)`
-/// and inject a compact `SystemGoalStatus` hard-fact block whenever any
-/// target fails, is unknown, or the goal is incomplete (while staying silent
-/// on clean turns).
-#[test]
-fn multi_target_receipts_and_system_goal_status_fact_block() {
-    let mut s = TaskState {
-        turn_count: 3,
-        ..Default::default()
-    };
-
-    // Target A succeeds with `adapter_accepted`.
-    let args_a = serde_json::json!({
-        "command": "neomind device control device_a render_text",
-        "params": {"text": "26C"}
-    });
-    let fp_a = crate::agent::streaming::mutating_write_fingerprint("shell", &args_a).unwrap();
-    let MutatingGateOutcome::Proceed { operation_id: op_a } =
-        evaluate_mutating_gate(&mut s, "shell", &args_a, &fp_a, None, 3)
-    else {
-        panic!("must Proceed");
-    };
-    let body_a = serde_json::json!({
-        "exit_code": 0,
-        "stdout": serde_json::json!({
-            "success": true,
-            "data": {"device_id": "device_a", "command": "render_text", "delivery": "adapter_accepted"}
-        }).to_string(),
-        "stderr": ""
-    });
-    s.complete_operation_succeeded(
-        &op_a,
-        StructuredResult::with_body(true, "adapter_accepted", body_a.to_string(), None),
-        None::<String>,
-    );
-    s.observe_tool_result_for_goal("shell", &args_a, &body_a, Some(&op_a));
-
-    // Clean single-target turn with no failures returns None (zero prompt noise).
-    assert!(s.build_summary_goal_status_fact_block(3, false).is_none());
-
-    // Target B fails with `offline`.
-    let args_b = serde_json::json!({
-        "command": "neomind device control device_b render_text",
-        "params": {"text": "26C"}
-    });
-    let fp_b = crate::agent::streaming::mutating_write_fingerprint("shell", &args_b).unwrap();
-    let MutatingGateOutcome::Proceed { operation_id: op_b } =
-        evaluate_mutating_gate(&mut s, "shell", &args_b, &fp_b, None, 3)
-    else {
-        panic!("must Proceed");
-    };
-    let body_b = serde_json::json!({
-        "exit_code": 1,
-        "stdout": serde_json::json!({
-            "success": false,
-            "error": "offline"
-        }).to_string(),
-        "stderr": "Error: offline"
-    });
-    s.complete_operation_failed(
-        &op_b,
-        StructuredResult::with_body(false, "offline", body_b.to_string(), None),
-    );
-
-    let line = s
-        .format_per_target_receipts_line(3)
-        .expect("per-target receipt line");
-    assert_eq!(
-        line,
-        "device_a: adapter_accepted; device_b: failed(offline)"
-    );
-
-    let block = s
-        .build_summary_goal_status_fact_block(3, true)
-        .expect("partial failure must emit SystemGoalStatus fact block");
-    assert!(block.contains("[SystemGoalStatus — Authoritative Execution Facts"));
-    assert!(block.contains("- status: partial_failure"));
-    assert!(block.contains("device_a: adapter_accepted; device_b: failed(offline)"));
-    assert!(block.contains("NEVER claim \"all succeeded\""));
-}
-
-/// E4 (L3 Spark): preflight `Rejected` must not survive in receipts after a
-/// lock-free retry reaches Succeeded/Failed for the same target — otherwise
-/// summary prompts report a false `partial_failure` and confuse small models.
-#[test]
-fn rejected_preflight_receipts_fold_when_same_target_reaches_terminal() {
-    let mut s = TaskState {
-        turn_count: 1,
-        ..Default::default()
-    };
-
-    // display-a: clap syntax Rejected, then lock-free retry Succeeded.
-    let args_a_bad = serde_json::json!({
-        "command": "neomind device control display-a display_text --param text=System Ready"
-    });
-    let fp_a_bad =
-        crate::agent::streaming::mutating_write_fingerprint("shell", &args_a_bad).unwrap();
-    let MutatingGateOutcome::Proceed {
-        operation_id: op_a_rej,
-    } = evaluate_mutating_gate(&mut s, "shell", &args_a_bad, &fp_a_bad, None, 1)
-    else {
-        panic!("must Proceed");
-    };
-    s.complete_operation_rejected(
-        &op_a_rej,
-        StructuredResult::with_body(
-            false,
-            "unexpected argument 'Ready'",
-            serde_json::json!({
-                "exit_code": 2,
-                "stdout": "",
-                "stderr": "error: unexpected argument 'Ready' found"
-            })
-            .to_string(),
-            None,
-        ),
-    );
-
-    let args_a_ok = serde_json::json!({
-        "command": "neomind device control display-a display_text",
-        "params": {"text": "System Ready", "brightness": 80}
-    });
-    let fp_a_ok = crate::agent::streaming::mutating_write_fingerprint("shell", &args_a_ok).unwrap();
-    let MutatingGateOutcome::Proceed {
-        operation_id: op_a_ok,
-    } = evaluate_mutating_gate(&mut s, "shell", &args_a_ok, &fp_a_ok, None, 1)
-    else {
-        panic!("retry must Proceed (Rejected is lock-free)");
-    };
-    let body_a = serde_json::json!({
-        "exit_code": 0,
-        "stdout": serde_json::json!({
-            "success": true,
-            "data": {"device_id": "display-a", "command": "display_text", "delivery": "adapter_accepted"}
-        }).to_string(),
-        "stderr": ""
-    });
-    s.complete_operation_succeeded(
-        &op_a_ok,
-        StructuredResult::with_body(true, "adapter_accepted", body_a.to_string(), None),
-        None::<String>,
-    );
-    s.observe_tool_result_for_goal("shell", &args_a_ok, &body_a, Some(&op_a_ok));
-
-    // display-b: Rejected then real Failed (not found).
-    let args_b_bad = serde_json::json!({
-        "command": "neomind device control display-b display_text --param text=System Ready"
-    });
-    let fp_b_bad =
-        crate::agent::streaming::mutating_write_fingerprint("shell", &args_b_bad).unwrap();
-    let MutatingGateOutcome::Proceed {
-        operation_id: op_b_rej,
-    } = evaluate_mutating_gate(&mut s, "shell", &args_b_bad, &fp_b_bad, None, 1)
-    else {
-        panic!("must Proceed");
-    };
-    s.complete_operation_rejected(
-        &op_b_rej,
-        StructuredResult::with_body(
-            false,
-            "unexpected argument 'Ready'",
-            serde_json::json!({
-                "exit_code": 2,
-                "stdout": "",
-                "stderr": "error: unexpected argument 'Ready' found"
-            })
-            .to_string(),
-            None,
-        ),
-    );
-
-    let args_b_fail = serde_json::json!({
-        "command": "neomind device control display-b display_text",
-        "params": {"text": "System Ready", "brightness": 80}
-    });
-    let fp_b_fail =
-        crate::agent::streaming::mutating_write_fingerprint("shell", &args_b_fail).unwrap();
-    let MutatingGateOutcome::Proceed {
-        operation_id: op_b_fail,
-    } = evaluate_mutating_gate(&mut s, "shell", &args_b_fail, &fp_b_fail, None, 1)
-    else {
-        panic!("must Proceed");
-    };
-    let body_b = serde_json::json!({
-        "exit_code": 1,
-        "stdout": "",
-        "stderr": "API error (400 Bad Request): Failed to send command: NotFoundStr(\"display-b\")"
-    });
-    s.complete_operation_failed(
-        &op_b_fail,
-        StructuredResult::with_body(false, "not found", body_b.to_string(), None),
-    );
-
-    let line = s
-        .format_per_target_receipts_line(1)
-        .expect("receipts after fold");
-    assert!(
-        !line.contains("rejected"),
-        "superseded Rejected must be folded out: {line}"
-    );
-    assert!(
-        line.contains("display-a: adapter_accepted"),
-        "expected display-a success: {line}"
-    );
-    assert!(
-        line.contains("display-b: failed"),
-        "expected display-b failure: {line}"
-    );
-
-    let block = s
-        .build_summary_goal_status_fact_block(1, true)
-        .expect("true partial failure must still emit fact block");
-    assert!(
-        block.contains("- status: partial_failure"),
-        "status must stay partial_failure for a/b split: {block}"
-    );
-    let receipts_line = block
-        .lines()
-        .find(|l| l.starts_with("- receipts:"))
-        .expect("fact block must include receipts");
-    assert!(
-        !receipts_line.contains("rejected"),
-        "receipts line must not keep folded Rejected: {receipts_line}"
-    );
-
-    // Dashboard-style fallback target (`domain:action`) Rejected must also
-    // fold when a later Succeeded uses the concrete dashboard id.
-    let mut dash = TaskState {
-        turn_count: 2,
-        ..Default::default()
-    };
-    let args_missing_id = serde_json::json!({
-        "command": "neomind dashboard update-component --component-id widget-temp --set '{\"position\":{\"w\":2,\"h\":2}}'"
-    });
-    let fp_missing =
-        crate::agent::streaming::mutating_write_fingerprint("shell", &args_missing_id).unwrap();
-    let MutatingGateOutcome::Proceed {
-        operation_id: op_miss,
-    } = evaluate_mutating_gate(&mut dash, "shell", &args_missing_id, &fp_missing, None, 2)
-    else {
-        panic!("must Proceed");
-    };
-    // Force domain/action + fallback target the way clap-miss paths do.
-    if let Some(op) = dash.operation_mut(&op_miss) {
-        op.domain = Some("dashboard".into());
-        op.action = Some("update-component".into());
-        op.target = Some("dashboard:update-component".into());
-    }
-    dash.complete_operation_rejected(
-        &op_miss,
-        StructuredResult::with_body(
-            false,
-            "required arguments were not provided",
-            serde_json::json!({
-                "exit_code": 2,
-                "stdout": "",
-                "stderr": "error: the following required arguments were not provided:\n  <ID>"
-            })
-            .to_string(),
-            None,
-        ),
-    );
-
-    let args_ok = serde_json::json!({
-        "command": "neomind dashboard update-component dash-1 --component-id widget-temp",
-        "params": {"position": {"w": 2, "h": 2}}
-    });
-    let fp_ok = crate::agent::streaming::mutating_write_fingerprint("shell", &args_ok).unwrap();
-    let MutatingGateOutcome::Proceed {
-        operation_id: op_ok,
-    } = evaluate_mutating_gate(&mut dash, "shell", &args_ok, &fp_ok, None, 2)
-    else {
-        panic!("must Proceed");
-    };
-    if let Some(op) = dash.operation_mut(&op_ok) {
-        op.domain = Some("dashboard".into());
-        op.action = Some("update-component".into());
-        op.target = Some("dash-1".into());
-    }
-    dash.complete_operation_succeeded(
-        &op_ok,
-        StructuredResult::with_body(
-            true,
-            "updated",
-            serde_json::json!({
-                "exit_code": 0,
-                "stdout": "{\"success\":true}",
-                "stderr": ""
-            })
-            .to_string(),
-            None,
-        ),
-        None::<String>,
-    );
-
-    let dash_line = dash
-        .format_per_target_receipts_line(2)
-        .expect("dashboard receipts");
-    assert_eq!(dash_line, "dash-1: succeeded");
-    assert!(
-        dash.build_summary_goal_status_fact_block(2, false)
-            .is_none(),
-        "clean folded success must stay silent (zero prompt noise)"
-    );
-}
-
 #[test]
 fn new_ordinary_user_turn_exits_cancelled_so_future_writes_proceed() {
     use crate::agent::types::{AgentInternalState, AgentMessage};
@@ -5453,9 +4040,33 @@ fn bulk_delete_confirmation_rejects_refusals_and_accepts_natural_acks() {
         "确认删除之后还能恢复吗？",
         "Confirm delete — can this be undone?",
         "算了，取消全部删除",
+        "仅删掉 dev-1",
+        "晚点再删掉",
+        "是否全部删除",
+        "能否全部删除",
+        "maybe delete all",
+        "should we delete all",
+        "delete all instead",
+        "nah",
     ] {
         assert!(!P::is_confirm_message(no), "must NOT confirm: {no}");
     }
+    assert!(P::is_cancel_message("nah"));
+    assert!(P::is_confirm_message("确认删除当前全部设备"));
+    assert!(P::is_confirm_message("没问题，全部删除"));
+    assert!(P::is_confirm_message("Yes, just delete all of them"));
+    assert!(!P::is_ack_confirmation("Delete all devices"));
+    assert!(P::is_ack_confirmation("Yes, confirmed"));
+
+    let mut ts = TaskState::default();
+    let _ = ts.record_pending_bulk_delete(
+        "device".to_string(),
+        vec!["d1".to_string(), "d2".to_string()],
+        1,
+    );
+    assert!(!ts.is_bulk_delete_confirmed("device", 2, "Actually, delete all rules"));
+    assert!(!ts.is_bulk_delete_confirmed("device", 2, "把所有规则全部删除"));
+    assert!(ts.is_bulk_delete_confirmed("device", 2, "好的，全部删掉"));
 }
 
 /// The gate for a multi-target delete batch on the confirmation turn is the armed
@@ -5517,7 +4128,7 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
         parse_user_directive("确认删除以下 2 个规则：emergency_stop_rule, sensor_no_1").is_none()
     );
 
-    // Real control phrases and structural corrections still parse cleanly.
+    // Real control phrases parse cleanly.
     assert_eq!(
         parse_user_directive("取消删除"),
         Some(TaskDirective::Cancel)
@@ -5526,14 +4137,6 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
         parse_user_directive("Cancel deletion"),
         Some(TaskDirective::Cancel)
     );
-    assert!(matches!(
-        parse_user_directive("不是这台设备，是客厅温湿度计"),
-        Some(TaskDirective::Correct { .. })
-    ));
-    assert!(matches!(
-        parse_user_directive("不要发 webhook 通知，直接走设备原生命令"),
-        Some(TaskDirective::Correct { .. })
-    ));
 
     // Explicit UI confirm button payload must unlock bulk delete even when target IDs
     // contain `_stop` / `_no_`, while conversational pivots must NOT unlock bulk delete.
@@ -5567,20 +4170,14 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
     assert!(ts.pending_bulk_delete.is_none());
 
     // On Halted, resume_from_cancelled_for_new_turn transitions to Active and preserves
-    // binding route constraints + goal/next_action; on Completed/Cancelled, it clears them.
+    // binding method + goal/next_action; on Completed/Cancelled, it clears them.
     ts.status = TaskStatus::Halted {
         reason: "prior halt".into(),
     };
     ts.method = Some(ExecutionMethod::DeviceNativeCommand);
-    ts.excluded_routes
-        .push(ExcludedRoute::NotificationOrWebhook);
     ts.resume_from_cancelled_for_new_turn();
     assert_eq!(ts.status, TaskStatus::Active);
     assert_eq!(ts.method, Some(ExecutionMethod::DeviceNativeCommand));
-    assert_eq!(
-        ts.excluded_routes,
-        vec![ExcludedRoute::NotificationOrWebhook]
-    );
 
     ts.status = TaskStatus::Completed {
         evidence_id: "op_1".into(),
@@ -5588,7 +4185,6 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
     ts.resume_from_cancelled_for_new_turn();
     assert_eq!(ts.status, TaskStatus::Idle);
     assert!(ts.method.is_none());
-    assert!(ts.excluded_routes.is_empty());
 }
 
 #[test]
@@ -6033,6 +4629,40 @@ fn finalize_operation_skips_trailing_hint_line_in_stderr_when_real_error_precede
         summary2.contains("[Hint: fallback hint line]"),
         "expected fallback to hint line when no other stderr exists, got: {summary2}"
     );
+
+    let fp3 = "shell|neomind device control d1 render_text --params bad";
+    let op3 = match evaluate_mutating_gate(
+        &mut ts,
+        "shell",
+        &serde_json::json!({ "command": "neomind device control d1 render_text --params bad" }),
+        fp3,
+        Some("s1"),
+        1,
+    ) {
+        MutatingGateOutcome::Proceed { operation_id } => operation_id,
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+    let out3 = crate::toolkit::tool::ToolOutput {
+        success: true,
+        data: serde_json::json!({
+            "exit_code": 2,
+            "stdout": "",
+            "stderr": "invalid JSON: expected value at line 1 column 1\nNear: >>>bad\nHint: Ensure --params is valid JSON.",
+            "timed_out": false
+        }),
+        error: None,
+        metadata: None,
+    };
+    finalize_operation_from_tool_result(&mut ts, &mut cache, &op3, "shell", &Ok(out3));
+    let summary3 = &ts.operation(&op3).unwrap().result.as_ref().unwrap().summary;
+    assert!(
+        summary3.contains("invalid JSON: expected value at line 1 column 1"),
+        "expected primary JSON error rather than Near:/Hint:, got: {summary3}"
+    );
+    assert!(
+        !summary3.contains("Hint:") && !summary3.contains("Near:"),
+        "unexpected Hint:/Near: in {summary3}"
+    );
 }
 
 #[test]
@@ -6043,8 +4673,20 @@ fn shell_cmd_is_extension_invoke_and_attach_hygiene() {
     assert!(!super::protocol::shell_cmd_is_extension_invoke(
         "echo neomind extension invoke ext cmd"
     ));
+    assert!(!super::protocol::shell_cmd_is_extension_invoke(
+        r#"echo "neomind extension invoke ext cmd""#
+    ));
     assert!(super::protocol::shell_cmd_is_extension_invoke(
         "/usr/local/bin/neomind --json --format json extension invoke ext cmd"
+    ));
+    assert!(super::protocol::shell_cmd_is_extension_invoke(
+        "neomind --json extension invoke ext cmd"
+    ));
+    assert!(super::protocol::shell_cmd_is_extension_invoke(
+        "neomind extension --format json invoke ext cmd"
+    ));
+    assert!(super::protocol::shell_cmd_is_extension_invoke(
+        "neomind device list && neomind extension invoke ext cmd"
     ));
 
     let mut help_args = serde_json::json!({
@@ -6121,15 +4763,33 @@ fn shell_cmd_is_extension_invoke_and_attach_hygiene() {
         "spoofed ticket must be stripped from shell args"
     );
 
-    // Chained `--help && neomind device delete d1` must NOT be classified read-only.
-    let mut chained_help_args = serde_json::json!({
-        "command": "neomind extension invoke --help && neomind device delete d1"
+    // Chained `--help && neomind device delete d1` and newline/bg/redirect/substitution
+    // injection forms must NOT be classified read-only.
+    for injected_help in [
+        "neomind extension invoke --help && neomind device delete d1",
+        "neomind extension invoke --help\nneomind device delete d1",
+        "neomind extension invoke --help & neomind device delete d1",
+        "neomind extension invoke --help > /tmp/out",
+        "neomind extension invoke --help $(neomind device delete d1)",
+        "neomind extension invoke --help `neomind device delete d1`",
+    ] {
+        let mut chained_help_args = serde_json::json!({ "command": injected_help });
+        let chained_help_cap =
+            super::protocol::attach_chat_prepared_invoke("shell", &mut chained_help_args);
+        assert!(
+            !chained_help_cap.read_only,
+            "injected command with --help must not classify as read_query: {injected_help}"
+        );
+    }
+
+    // Bare `neomind extension invoke --help` IS read-only discovery.
+    let mut bare_help_args = serde_json::json!({
+        "command": "neomind extension invoke --help"
     });
-    let chained_help_cap =
-        super::protocol::attach_chat_prepared_invoke("shell", &mut chained_help_args);
+    let bare_help_cap = super::protocol::attach_chat_prepared_invoke("shell", &mut bare_help_args);
     assert!(
-        !chained_help_cap.read_only,
-        "chained command with --help must not classify as read_query"
+        bare_help_cap.read_only,
+        "bare `neomind extension invoke --help` should classify as read_query"
     );
 
     // Extension tool cross-command ticket spoofing must also re-mint/re-classify cleanly.

@@ -3,7 +3,7 @@
 //! This module was decomposed from a single 2495-line file into focused sub-modules:
 //! - `stream_core`: text-only streaming with multi-round ReAct loop
 //! - `stream_multimodal`: multimodal (text + images) streaming
-//! - `intent`: user intent detection (list-only dead end)
+//! - `intent`: user intent helpers (clarification, task confirmation)
 //! - `guard`: turn-guard decision table + per-turn guard ledger
 //! - `cache`: tool result caching
 //! - `thinking`: thinking content cleanup
@@ -40,9 +40,6 @@ pub use context::{
     PostSummaryContextUsage, RECENT_PROTECTED_USER_MSGS, align_end_to_tool_group_boundary,
     covered_protected_user_token_cap, estimate_post_summary_context_usage, partition_agent_groups,
     protected_user_indices,
-};
-pub use intent::{
-    extract_receipt_device_id, extract_send_destinations, extract_user_device_targets,
 };
 pub use result_format::format_tool_results;
 pub use stream_core::{StreamSafeguards, process_stream_events_with_safeguards};

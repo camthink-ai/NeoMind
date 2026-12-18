@@ -637,13 +637,25 @@ impl ShellTool {
                     ) {
                         stderr.push_str(&hint);
                     }
-                } else if !masked_not_found
-                    && status.code() == Some(0)
-                    && stderr.is_empty()
-                    && command.contains('|')
-                    && let Some(hint) = subprocess_split_path_hint(command, &stdout)
-                {
-                    stdout.push_str(hint);
+                } else if !masked_not_found && status.code() == Some(0) {
+                    if !stderr.is_empty() {
+                        if let Some(hint) = subprocess_split_path_hint(command, &stderr) {
+                            stderr.push_str(hint);
+                        }
+                    } else if (command.contains('|')
+                        || command.contains("2>/dev/null")
+                        || command.contains("2> /dev/null"))
+                        && let Some(hint) = subprocess_split_path_hint(command, &stdout)
+                    {
+                        stdout.push_str(hint);
+                    }
+                }
+                if let Some(hint) = subprocess_redb_binary_read_hint(command) {
+                    if !stderr.is_empty() || status.code().is_some_and(|c| c != 0) {
+                        stderr.push_str(hint);
+                    } else {
+                        stdout.push_str(hint);
+                    }
                 }
                 // Append the wrapped-neomind hint (if any) on successful runs so
                 // failed commands surface the real exit/stderr error cleanly.
@@ -791,6 +803,19 @@ impl ShellTool {
             neomind_cli_ops::json_arg::find_domain_command_contract(domain, action)
                 .map(|c| c.format_hint())
         };
+
+        let is_quote_syntax_error = combined.contains("unmatched '")
+            || combined.contains("unmatched \"")
+            || combined.contains("unexpected eof while looking for matching")
+            || combined.contains("unterminated quoted string")
+            || combined.contains("syntax error: unexpected end of file");
+        if is_quote_syntax_error {
+            let base = "Shell quote syntax error while parsing `command`: do NOT hand-quote long or multi-line JSON after `--params` / `--data` inside `command`. Pass the JSON object/array via the shell tool's structured `params` argument instead (for example: command=`neomind <domain> <action> ...`, params={...}).";
+            return Some(match contract_hint() {
+                Some(contract) => format!("{base}\n{contract}"),
+                None => base.to_string(),
+            });
+        }
 
         // Targeted syntax hints only — never blindly tell the model "ID is
         // positional" on unrelated flag errors, and avoid fighting with
@@ -1115,16 +1140,12 @@ pub(crate) fn has_unquoted_shell_chain_or_redirect(cmd: &str) -> bool {
             i += 1;
             continue;
         }
-        if !in_single && !in_double {
-            if b == b'|' || b == b';' {
-                return true;
-            }
-            if b == b'&' && bytes.get(i + 1) == Some(&b'&') {
-                return true;
-            }
-            if bytes[i..].starts_with(b"2>/dev/null") || bytes[i..].starts_with(b"2> /dev/null") {
-                return true;
-            }
+        if !in_single && (b == b'`' || (b == b'$' && bytes.get(i + 1) == Some(&b'('))) {
+            return true;
+        }
+        if !in_single && !in_double && matches!(b, b'|' | b';' | b'\n' | b'\r' | b'&' | b'>' | b'<')
+        {
+            return true;
         }
         i += 1;
     }
@@ -1354,6 +1375,7 @@ fn is_redirect_operator_requiring_target(tok: &str) -> bool {
 fn sanitize_loop_neomind_tokens(
     after_neomind: &[ShellTok],
     reject_non_null_redirect: bool,
+    substitute_vars: bool,
 ) -> Option<(Vec<String>, bool)> {
     // Trim trailing shell loop/block closer tokens (`done`, `done)`, `)`, `}`, `fi`).
     let mut end = after_neomind.len();
@@ -1424,12 +1446,19 @@ fn sanitize_loop_neomind_tokens(
             {
                 return None;
             }
-            if let Some((flag, val)) = text.split_once('=')
+            if substitute_vars
+                && let Some((flag, val)) = text.split_once('=')
                 && flag.starts_with('-')
                 && is_pure_shell_var_token(val)
             {
                 let replacement = if is_shell_known_bool_flag(flag) {
                     "true"
+                } else if matches!(flag, "--format" | "-f") {
+                    "json"
+                } else if flag == "--theme" {
+                    "light"
+                } else if flag == "--fit" {
+                    "clip"
                 } else {
                     "1"
                 };
@@ -1438,8 +1467,18 @@ fn sanitize_loop_neomind_tokens(
                 continue;
             }
         }
-        if is_pure_shell_var_token(text) {
-            argv.push("1".to_string());
+        if substitute_vars && is_pure_shell_var_token(text) {
+            let prev = argv.last().map(String::as_str);
+            let replacement = if !seen_double_dash && matches!(prev, Some("--format" | "-f")) {
+                "json"
+            } else if !seen_double_dash && prev == Some("--theme") {
+                "light"
+            } else if !seen_double_dash && prev == Some("--fit") {
+                "clip"
+            } else {
+                "1"
+            };
+            argv.push(replacement.to_string());
         } else {
             argv.push(text.to_string());
         }
@@ -1448,9 +1487,24 @@ fn sanitize_loop_neomind_tokens(
     Some((argv, has_help))
 }
 
+fn is_flag_sensitive_readonly_argv(argv: &[String]) -> bool {
+    use clap::CommandFactory;
+    if let Ok(matches) =
+        neomind_cli_ops::dispatch::commands::Args::command().try_get_matches_from(argv.iter())
+        && let Some((domain, sub)) = matches.subcommand()
+        && let Some((action, _)) = sub.subcommand()
+    {
+        return matches!(
+            (domain, action),
+            ("extension", "config") | ("dashboard", "snapshot")
+        );
+    }
+    false
+}
+
 fn is_loop_neomind_invocation_proven_readonly(after_neomind: &[ShellTok]) -> bool {
     use neomind_cli_ops::dispatch::{CliSideEffect, classify_argv};
-    let Some((argv, has_help)) = sanitize_loop_neomind_tokens(after_neomind, true) else {
+    let Some((argv, has_help)) = sanitize_loop_neomind_tokens(after_neomind, true, true) else {
         return false;
     };
     if has_help {
@@ -1459,7 +1513,19 @@ fn is_loop_neomind_invocation_proven_readonly(after_neomind: &[ShellTok]) -> boo
     if argv.len() < 2 {
         return false;
     }
-    matches!(classify_argv(&argv), Ok(CliSideEffect::ProvenReadOnly))
+    if !matches!(classify_argv(&argv), Ok(CliSideEffect::ProvenReadOnly)) {
+        return false;
+    }
+    // `extension config` and `dashboard snapshot` flip from read-only to mutating
+    // if an unquoted `$args` expands to `--set`, `-o`, `--out`, or `--share-url`.
+    if is_flag_sensitive_readonly_argv(&argv)
+        && after_neomind
+            .iter()
+            .any(|t| !t.quoted && t.text.contains('$'))
+    {
+        return false;
+    }
+    true
 }
 
 fn is_env_assignment_tok(tok: &ShellTok) -> bool {
@@ -1474,8 +1540,8 @@ fn is_env_assignment_tok(tok: &ShellTok) -> bool {
         && !name.chars().next().unwrap().is_ascii_digit()
 }
 
-/// Skip leading control-flow prefixes (`do`/`then`/`else`/`elif`), `(`, `$(`,
-/// `VAR=val` assignments, `env`, `timeout <dur>`, `nohup`, `nice`, `command`, `exec`.
+/// Skip leading control-flow prefixes (`do`/`then`/`else`/`elif`/`if`/`!`/`while`/`until`/`time`),
+/// `(`, `$(`, `VAR=val` assignments, `env`, `timeout <dur>`, `nohup`, `nice`, `command`, `exec`.
 fn skip_leading_shell_wrappers(toks: &[ShellTok]) -> usize {
     let mut i = 0usize;
     while i < toks.len() {
@@ -1483,16 +1549,23 @@ fn skip_leading_shell_wrappers(toks: &[ShellTok]) -> usize {
         if !tok.quoted
             && (matches!(
                 tok.text.as_str(),
-                "do" | "then" | "else" | "elif" | "{" | "(" | "$("
+                "do" | "then"
+                    | "else"
+                    | "elif"
+                    | "if"
+                    | "!"
+                    | "while"
+                    | "until"
+                    | "time"
+                    | "{"
+                    | "("
+                    | "$("
             ) || is_env_assignment_tok(tok))
         {
             i += 1;
             continue;
         }
-        if tok.quoted {
-            break;
-        }
-        let raw = tok.text.trim_start_matches('(');
+        let raw = tok.text.trim_start_matches("$(").trim_start_matches('(');
         let bin = raw.rsplit('/').next().unwrap_or(raw);
         match bin {
             "command" | "exec" | "nohup" => {
@@ -1502,7 +1575,7 @@ fn skip_leading_shell_wrappers(toks: &[ShellTok]) -> usize {
                 i += 1;
                 while i < toks.len() {
                     let arg = &toks[i];
-                    if !arg.quoted && arg.text == "--" {
+                    if arg.text == "--" {
                         i += 1;
                         break;
                     }
@@ -1510,7 +1583,7 @@ fn skip_leading_shell_wrappers(toks: &[ShellTok]) -> usize {
                         i += 1;
                         continue;
                     }
-                    if !arg.quoted && arg.text.starts_with('-') {
+                    if arg.text.starts_with('-') {
                         let takes_val = matches!(
                             arg.text.as_str(),
                             "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
@@ -1525,11 +1598,11 @@ fn skip_leading_shell_wrappers(toks: &[ShellTok]) -> usize {
                 i += 1;
                 while i < toks.len() {
                     let arg = &toks[i];
-                    if !arg.quoted && arg.text == "--" {
+                    if arg.text == "--" {
                         i += 1;
                         break;
                     }
-                    if !arg.quoted && arg.text.starts_with('-') {
+                    if arg.text.starts_with('-') {
                         let takes_val =
                             matches!(arg.text.as_str(), "-k" | "--kill-after" | "-s" | "--signal");
                         i += if takes_val { 2 } else { 1 };
@@ -1544,7 +1617,7 @@ fn skip_leading_shell_wrappers(toks: &[ShellTok]) -> usize {
             }
             "nice" => {
                 i += 1;
-                if i < toks.len() && !toks[i].quoted {
+                if i < toks.len() {
                     let arg = toks[i].text.as_str();
                     if matches!(arg, "-n" | "--adjustment") {
                         i += 2;
@@ -1568,7 +1641,12 @@ fn statement_starts_xargs(toks: &[ShellTok]) -> bool {
     let Some(tok) = toks.get(i) else {
         return false;
     };
-    !tok.quoted && tok.text.trim_start_matches('(').rsplit('/').next() == Some("xargs")
+    tok.text
+        .trim_start_matches("$(")
+        .trim_start_matches('(')
+        .rsplit('/')
+        .next()
+        == Some("xargs")
 }
 
 fn skip_xargs_and_flags(toks: &[ShellTok], mut i: usize) -> usize {
@@ -1590,21 +1668,19 @@ fn skip_xargs_and_flags(toks: &[ShellTok], mut i: usize) -> usize {
                 arg,
                 "-I" | "-n"
                     | "-P"
+                    | "-R"
+                    | "-S"
                     | "-d"
                     | "-L"
                     | "-s"
                     | "-E"
                     | "-a"
-                    | "-i"
-                    | "-l"
                     | "--max-args"
                     | "--max-procs"
                     | "--delimiter"
                     | "--max-lines"
                     | "--max-chars"
-                    | "--eof"
                     | "--arg-file"
-                    | "--replace"
                     | "--process-slot-var"
             );
             i += if takes_val { 2 } else { 1 };
@@ -1618,8 +1694,13 @@ fn skip_xargs_and_flags(toks: &[ShellTok], mut i: usize) -> usize {
 fn find_neomind_after_prefix(toks: &[ShellTok]) -> Option<&[ShellTok]> {
     let mut i = skip_leading_shell_wrappers(toks);
     if let Some(tok) = toks.get(i)
-        && !tok.quoted
-        && tok.text.trim_start_matches('(').rsplit('/').next() == Some("xargs")
+        && tok
+            .text
+            .trim_start_matches("$(")
+            .trim_start_matches('(')
+            .rsplit('/')
+            .next()
+            == Some("xargs")
     {
         i = skip_xargs_and_flags(toks, i);
         i += skip_leading_shell_wrappers(&toks[i..]);
@@ -1628,6 +1709,7 @@ fn find_neomind_after_prefix(toks: &[ShellTok]) -> Option<&[ShellTok]> {
     if !tok.text.chars().any(char::is_whitespace) {
         let bin = tok
             .text
+            .trim_start_matches("$(")
             .trim_start_matches('(')
             .rsplit('/')
             .next()
@@ -1642,8 +1724,13 @@ fn find_neomind_after_prefix(toks: &[ShellTok]) -> Option<&[ShellTok]> {
 fn extract_inline_shell_script(toks: &[ShellTok]) -> Option<String> {
     let mut i = skip_leading_shell_wrappers(toks);
     if let Some(tok) = toks.get(i)
-        && !tok.quoted
-        && tok.text.trim_start_matches('(').rsplit('/').next() == Some("xargs")
+        && tok
+            .text
+            .trim_start_matches("$(")
+            .trim_start_matches('(')
+            .rsplit('/')
+            .next()
+            == Some("xargs")
     {
         i = skip_xargs_and_flags(toks, i);
         i += skip_leading_shell_wrappers(&toks[i..]);
@@ -1654,6 +1741,7 @@ fn extract_inline_shell_script(toks: &[ShellTok]) -> Option<String> {
     }
     let bin = bin_tok
         .text
+        .trim_start_matches("$(")
         .trim_start_matches('(')
         .rsplit('/')
         .next()
@@ -1662,24 +1750,29 @@ fn extract_inline_shell_script(toks: &[ShellTok]) -> Option<String> {
         return None;
     }
     let mut j = i + 1;
+    let mut saw_c = false;
     while j < toks.len() {
         let flag = toks[j].text.as_str();
-        if flag == "--" || !flag.starts_with('-') {
+        if flag == "--" {
+            j += 1;
             break;
         }
-        if flag == "-c"
-            || (!toks[j].quoted
-                && flag.starts_with('-')
-                && !flag.starts_with("--")
-                && flag[1..].contains('c'))
-        {
-            return toks.get(j + 1).map(|t| t.text.clone());
+        if !flag.starts_with('-') && !flag.starts_with('+') {
+            break;
         }
-        if !toks[j].quoted && flag == "-o" {
+        if matches!(flag, "-o" | "+o" | "--rcfile" | "--init-file") {
             j += 2;
-        } else {
-            j += 1;
+            continue;
         }
+        if flag == "-c"
+            || (flag.starts_with('-') && !flag.starts_with("--") && flag[1..].contains('c'))
+        {
+            saw_c = true;
+        }
+        j += 1;
+    }
+    if saw_c {
+        return toks.get(j).map(|t| t.text.clone());
     }
     None
 }
@@ -1788,6 +1881,7 @@ fn normalize_leading_neomind_argv(raw: &str) -> Option<Vec<String>> {
     }
     let bin = bin_tok
         .text
+        .trim_start_matches("$(")
         .trim_start_matches('(')
         .rsplit('/')
         .next()
@@ -1795,7 +1889,7 @@ fn normalize_leading_neomind_argv(raw: &str) -> Option<Vec<String>> {
     if !bin.eq_ignore_ascii_case("neomind") {
         return None;
     }
-    let (argv, _) = sanitize_loop_neomind_tokens(&tok_list[idx + 1..], false)?;
+    let (argv, _) = sanitize_loop_neomind_tokens(&tok_list[idx + 1..], false, false)?;
     Some(argv)
 }
 
@@ -1913,6 +2007,13 @@ fn wrapped_mutating_neomind_refusal_inner(
     if trimmed.is_empty() {
         return None;
     }
+    for sub in extract_embedded_substitutions(trimmed) {
+        if let Some(refusal) =
+            wrapped_mutating_neomind_refusal_inner(&sub, depth + 1, in_enclosing_loop)
+        {
+            return Some(refusal);
+        }
+    }
     let statements = split_shell_statements_with_quotes(trimmed);
     if statements.is_empty() {
         return None;
@@ -1933,6 +2034,7 @@ fn wrapped_mutating_neomind_refusal_inner(
             }
             let norm = tok
                 .text
+                .trim_start_matches("$(")
                 .trim_start_matches('(')
                 .rsplit('/')
                 .next()
@@ -1953,15 +2055,14 @@ fn wrapped_mutating_neomind_refusal_inner(
 
         let head_unquoted = toks.get(head_idx).filter(|t| !t.quoted).map(|t| {
             t.text
+                .trim_start_matches("$(")
                 .trim_start_matches('(')
                 .rsplit('/')
                 .next()
                 .unwrap_or(t.text.as_str())
         });
 
-        if matches!(head_unquoted, Some("done" | "done)" | "}" | "})"))
-            && (head_unquoted.is_some_and(|w| w.starts_with("done")))
-        {
+        if matches!(head_unquoted, Some("done" | "done)")) {
             if active_loop_depth > 0 {
                 active_loop_depth -= 1;
             } else {
@@ -1988,10 +2089,6 @@ fn wrapped_mutating_neomind_refusal_inner(
             starts_loop_body = true;
         }
 
-        let stmt_has_done_tail = toks
-            .last()
-            .is_some_and(|t| !t.quoted && matches!(t.text.as_str(), "done" | "done)"));
-
         let stmt_is_xargs = statement_starts_xargs(toks);
         let in_loop_scope = in_enclosing_loop
             || active_loop_depth > 0
@@ -2006,32 +2103,26 @@ fn wrapped_mutating_neomind_refusal_inner(
             return Some(refusal);
         }
 
-        if in_loop_scope {
-            for sub in extract_embedded_substitutions(raw_stmt) {
-                if let Some(refusal) = wrapped_mutating_neomind_refusal_inner(&sub, depth + 1, true)
-                {
-                    return Some(refusal);
-                }
-            }
-            if let Some(after_neomind) = find_neomind_after_prefix(toks)
-                && !is_loop_neomind_invocation_proven_readonly(after_neomind)
+        for sub in extract_embedded_substitutions(raw_stmt) {
+            if let Some(refusal) =
+                wrapped_mutating_neomind_refusal_inner(&sub, depth + 1, in_loop_scope)
             {
-                return Some(
-                    "REFUSED: do not execute mutating or variable-action `neomind` commands inside a shell loop (for/while/until/xargs). Issue each intended `neomind <domain> <action> ...` as its own direct bare shell tool call so schema validation, write gates, and real exit codes apply, and execute only the specific action requested.".to_string(),
-                );
+                return Some(refusal);
             }
+        }
+
+        if in_loop_scope
+            && let Some(after_neomind) = find_neomind_after_prefix(toks)
+            && !is_loop_neomind_invocation_proven_readonly(after_neomind)
+        {
+            return Some(
+                "REFUSED: do not execute mutating or variable-action `neomind` commands inside a shell loop (for/while/until/xargs). Issue each intended `neomind <domain> <action> ...` as its own direct bare shell tool call so schema validation, write gates, and real exit codes apply, and execute only the specific action requested.".to_string(),
+            );
         }
 
         if starts_loop_body && matches!(head_unquoted, Some("for" | "while" | "until")) {
             pending_loops = pending_loops.saturating_sub(1);
             active_loop_depth += 1;
-        }
-        if stmt_has_done_tail {
-            if active_loop_depth > 0 {
-                active_loop_depth -= 1;
-            } else {
-                pending_loops = pending_loops.saturating_sub(1);
-            }
         }
     }
 

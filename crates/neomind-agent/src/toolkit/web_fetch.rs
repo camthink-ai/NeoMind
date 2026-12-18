@@ -599,7 +599,7 @@ pub(crate) fn extract_query_focused_chunks(
             if low.len() >= 2 && !stop.contains(&low.as_str()) && !terms.contains(&low) {
                 terms.push(low);
             }
-        } else if !contains_cjk_char(&low) {
+        } else if !crate::toolkit::web_search::contains_cjk(&low) {
             if low.chars().count() >= 2 && !terms.contains(&low) {
                 terms.push(low);
             }
@@ -734,19 +734,6 @@ pub(crate) fn extract_query_focused_chunks(
     } else {
         (String::new(), false)
     }
-}
-
-fn contains_cjk_char(s: &str) -> bool {
-    s.chars().any(|c| {
-        matches!(
-            c,
-            '\u{3400}'..='\u{4DBF}'
-                | '\u{4E00}'..='\u{9FFF}'
-                | '\u{F900}'..='\u{FAFF}'
-                | '\u{3040}'..='\u{30FF}'
-                | '\u{AC00}'..='\u{D7AF}'
-        )
-    })
 }
 
 fn slice_chars_around_match(p: &str, terms: &[String], max_chars: usize) -> String {

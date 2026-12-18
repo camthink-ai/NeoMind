@@ -1,10 +1,9 @@
 use super::loop_guards::{
-    ChatLoopProgress, FAMILY_LOOP_BREAK_AFTER_FAILURES, LOOP_BREAK_AFTER_FAILURES,
-    LOOP_FINGERPRINT_RING, ThrashGuard, failing_or_similar_shell_streak, image_failure_progress,
+    FAMILY_LOOP_BREAK_AFTER_FAILURES, LOOP_BREAK_AFTER_FAILURES, LOOP_FINGERPRINT_RING, LoopGuard,
     loop_break_message, loop_break_message_with_limit, resolve_session_prefers_chinese,
-    shell_loop_hint, shell_loop_hint_for_command, tool_round_fingerprint,
+    tool_round_fingerprint,
 };
-use super::turn_prep::{RESERVE_FOR_RESPONSE, continuation_source_turn_id};
+use super::turn_prep::RESERVE_FOR_RESPONSE;
 use super::*;
 
 #[cfg(test)]
@@ -13,24 +12,66 @@ mod history_budget_tests {
 
     #[test]
     fn thrash_guard_breaks_script_rewrite_failure_cycles_and_resets_on_success() {
-        let mut g = ThrashGuard::default();
+        let mut g = LoopGuard::default();
         // Alternating file_write (no error, unverified) and shell (error) must trip at 6 failures.
         for _ in 0..5 {
-            assert!(!g.observe_round(true, false));
-            assert!(!g.observe_round(false, false));
+            assert!(!g.observe_round_failures(true, false));
+            assert!(!g.observe_round_failures(false, false));
         }
-        assert!(g.observe_round(true, false));
+        assert!(g.observe_round_failures(true, false));
 
         // Any verified success resets the guard completely.
-        assert!(!g.observe_round(false, true));
+        assert!(!g.observe_round_failures(false, true));
         assert_eq!(g.consecutive_failed_rounds, 0);
         assert_eq!(g.unverified_failure_streak, 0);
 
         // 5 consecutive failed rounds trip immediately.
         for _ in 0..4 {
-            assert!(!g.observe_round(true, false));
+            assert!(!g.observe_round_failures(true, false));
         }
-        assert!(g.observe_round(true, false));
+        assert!(g.observe_round_failures(true, false));
+
+        // TDD progress: editing a file and hitting a different error does not advance
+        // `unverified_failure_streak`, while repeating the same error after an edit does.
+        let mut tdd = LoopGuard::default();
+        for idx in 0..6 {
+            let err = format!("compile error #{idx}");
+            assert!(!tdd.observe_failures(true, false, false, Some(&err)));
+            assert!(!tdd.observe_failures(false, false, true, None));
+        }
+        assert_eq!(tdd.unverified_failure_streak, 1);
+
+        let mut same_err = LoopGuard::default();
+        for _ in 0..5 {
+            assert!(!same_err.observe_failures(true, false, false, Some("same error")));
+            assert!(!same_err.observe_failures(false, false, true, None));
+        }
+        assert!(same_err.observe_failures(true, false, false, Some("same error")));
+    }
+
+    #[test]
+    fn thrash_guard_does_not_reset_on_pure_help_or_non_edit_no_progress_rounds() {
+        let mut g = LoopGuard::default();
+        // Two failing rounds, then a pure `--help` / no-progress round (no error, no edit, no
+        // verified recovery success) — must NOT clear `consecutive_failed_rounds` or streaks.
+        assert!(!g.observe_failures(true, false, false, Some("err-1")));
+        assert!(!g.observe_failures(true, false, false, Some("err-2")));
+        assert!(!g.observe_failures(false, false, false, None));
+        assert_eq!(g.consecutive_failed_rounds, 2);
+        assert_eq!(g.unverified_failure_streak, 2);
+
+        // Three more failing rounds reach `THRASH_CONSECUTIVE_FAILED_LIMIT` (5) and halt.
+        assert!(!g.observe_failures(true, false, false, Some("err-3")));
+        assert!(!g.observe_failures(true, false, false, Some("err-4")));
+        assert!(g.observe_failures(true, false, false, Some("err-5")));
+        assert_eq!(g.consecutive_failed_rounds, 5);
+
+        // By contrast, a real file edit round still breaks `consecutive_failed_rounds` for TDD.
+        let mut tdd = LoopGuard::default();
+        assert!(!tdd.observe_failures(true, false, false, Some("compile-1")));
+        assert!(!tdd.observe_failures(true, false, false, Some("compile-2")));
+        assert!(!tdd.observe_failures(false, false, true, None));
+        assert_eq!(tdd.consecutive_failed_rounds, 0);
     }
 
     #[test]
@@ -39,14 +80,14 @@ mod history_budget_tests {
         // recently-seen value still counts toward the loop budget — an
         // endless ping-pong poll is also a loop the model must exit by
         // acting or answering. A FIRST change still resets (see below).
-        let mut progress = ChatLoopProgress::default();
+        let mut progress = LoopGuard::default();
         let pending = vec![("shell|status".into(), "pending".into())];
         let ready = vec![("shell|status".into(), "ready".into())];
-        assert_eq!(progress.observe(1, &pending), 0);
-        assert_eq!(progress.observe(0, &pending), 1);
-        assert_eq!(progress.observe(0, &ready), 0); // first change = progress
-        assert_eq!(progress.observe(0, &ready), 1);
-        assert_eq!(progress.observe(0, &pending), 2); // flip-back: cycling
+        assert_eq!(progress.observe_progress(1, &pending), 0);
+        assert_eq!(progress.observe_progress(0, &pending), 1);
+        assert_eq!(progress.observe_progress(0, &ready), 0); // first change = progress
+        assert_eq!(progress.observe_progress(0, &ready), 1);
+        assert_eq!(progress.observe_progress(0, &pending), 2); // flip-back: cycling
     }
 
     #[test]
@@ -55,7 +96,7 @@ mod history_budget_tests {
         // re-cycled COMBINATIONS of the same read-only calls — never one
         // byte-identical sequence, so the old consecutive-hash breaker
         // never fired. Set-hashing + the ring must catch the cycle.
-        let mut progress = ChatLoopProgress::default();
+        let mut progress = LoopGuard::default();
         let abc = vec![
             ("shell|sysinfo".into(), "info".into()),
             ("shell|types".into(), "types".into()),
@@ -70,38 +111,38 @@ mod history_budget_tests {
             ("skill|load".into(), "guide".into()),
             ("shell|sysinfo".into(), "info".into()),
         ];
-        assert_eq!(progress.observe(1, &abc), 0);
-        assert_eq!(progress.observe(0, &ab), 0); // new combo, unseen set
-        assert_eq!(progress.observe(0, &abl), 0);
-        assert_eq!(progress.observe(0, &ab), 1); // ab seen within the ring
-        assert_eq!(progress.observe(0, &abc), 2); // abc cycles back
-        assert_eq!(progress.observe(0, &abl), 3); // abl cycles back → break
+        assert_eq!(progress.observe_progress(1, &abc), 0);
+        assert_eq!(progress.observe_progress(0, &ab), 0); // new combo, unseen set
+        assert_eq!(progress.observe_progress(0, &abl), 0);
+        assert_eq!(progress.observe_progress(0, &ab), 1); // ab seen within the ring
+        assert_eq!(progress.observe_progress(0, &abc), 2); // abc cycles back
+        assert_eq!(progress.observe_progress(0, &abl), 3); // abl cycles back → break
     }
 
     #[test]
     fn ring_forgets_old_rounds() {
         // Outside the ring window an old fingerprint no longer counts —
         // long-running verification work isn't punished for history.
-        let mut progress = ChatLoopProgress::default();
+        let mut progress = LoopGuard::default();
         let a = vec![("shell|x".into(), "1".into())];
         let mut expected = 0;
         for i in 0..(LOOP_FINGERPRINT_RING + 2) {
             let v = vec![("shell|filler".into(), format!("f{i}"))];
-            expected = progress.observe(1, &v);
+            expected = progress.observe_progress(1, &v);
         }
         assert_eq!(expected, 0);
-        assert_eq!(progress.observe(0, &a), 0); // a fell out of the ring
+        assert_eq!(progress.observe_progress(0, &a), 0); // a fell out of the ring
     }
 
     #[test]
     fn repeated_unchanged_rounds_stop_but_new_calls_reset_progress() {
-        let mut progress = ChatLoopProgress::default();
+        let mut progress = LoopGuard::default();
         let results = vec![("shell|status".into(), "pending".into())];
-        assert_eq!(progress.observe(1, &results), 0);
-        assert_eq!(progress.observe(0, &results), 1);
-        assert_eq!(progress.observe(0, &results), 2);
-        assert_eq!(progress.observe(0, &results), 3);
-        assert_eq!(progress.observe(1, &results), 0);
+        assert_eq!(progress.observe_progress(1, &results), 0);
+        assert_eq!(progress.observe_progress(0, &results), 1);
+        assert_eq!(progress.observe_progress(0, &results), 2);
+        assert_eq!(progress.observe_progress(0, &results), 3);
+        assert_eq!(progress.observe_progress(1, &results), 0);
     }
 
     /// The shell tool reports success=true with the exit code in DATA —
@@ -173,71 +214,6 @@ mod history_budget_tests {
         )];
         assert_eq!(tool_round_fingerprint(&a), tool_round_fingerprint(&b));
         assert_ne!(tool_round_fingerprint(&a), tool_round_fingerprint(&changed));
-    }
-
-    /// Loop-break state machine: one failure never breaks; the refusal
-    /// carries the previous error and the shell/CLI redirect.
-    #[test]
-    fn rotating_image_tools_with_repeated_errors_eventually_stop() {
-        let mut guard = ChatLoopProgress::default();
-        for i in 0..6 {
-            let name = ["vision", "ocr", "detect"][i % 3];
-            let args = serde_json::json!({"image_base64":format!("/tmp/retry-{i}.jpg")});
-            let result = Err(crate::toolkit::ToolError::InvalidArguments(
-                "missing image".into(),
-            ));
-            let entry = image_failure_progress(name, &args, &result).unwrap();
-            let repeats = guard.observe(0, &[entry]);
-            assert_eq!(repeats, if i < 3 { 0 } else { i - 2 });
-        }
-    }
-
-    #[test]
-    fn repeated_image_failures_ignore_path_churn_but_success_recovers() {
-        use crate::toolkit::{ToolError, ToolOutput};
-        let failure = Err(ToolError::PermissionDenied("system path".into()));
-        let first = image_failure_progress(
-            "vision",
-            &serde_json::json!({"image":"/tmp/one.jpg"}),
-            &failure,
-        )
-        .expect("image failure must have a stable progress key");
-        let second = image_failure_progress(
-            "vision",
-            &serde_json::json!({"image":"/tmp/two.jpg"}),
-            &failure,
-        )
-        .unwrap();
-        assert_eq!(first, second);
-        let mut guard = ChatLoopProgress::default();
-        assert_eq!(guard.observe(0, std::slice::from_ref(&first)), 0);
-        assert_eq!(guard.observe(0, std::slice::from_ref(&second)), 1);
-        assert_eq!(guard.observe(0, std::slice::from_ref(&first)), 2);
-        assert_eq!(guard.observe(0, std::slice::from_ref(&second)), 3);
-        let ok = Ok(ToolOutput::success(
-            serde_json::json!({"analysis":"visible scene"}),
-        ));
-        assert!(
-            image_failure_progress(
-                "vision",
-                &serde_json::json!({"image":"/api/images/device/image/good.jpg"}),
-                &ok
-            )
-            .is_none()
-        );
-        assert_eq!(
-            guard.observe(1, &[("vision".into(), "visible scene".into())]),
-            0
-        );
-        assert!(
-            image_failure_progress("shell", &serde_json::json!({"command":"probe"}), &failure)
-                .is_none()
-        );
-        let corrected_error = Err(ToolError::InvalidArguments("invalid format".into()));
-        assert_ne!(
-            image_failure_progress("vision", &serde_json::json!({}), &corrected_error).unwrap(),
-            first
-        );
     }
 
     #[test]
@@ -356,7 +332,7 @@ mod history_budget_tests {
 
     #[test]
     fn clap_exit_2_usage_errors_do_not_advance_halt_no_progress() {
-        let mut progress = ChatLoopProgress::default();
+        let mut progress = LoopGuard::default();
         let clap_err_1 = vec![(
             "shell:bad1".to_string(),
             serde_json::json!({
@@ -374,66 +350,21 @@ mod history_budget_tests {
             .to_string(),
         )];
         // Distinct clap exit-2 flag retries (active syntax exploration) do not advance the streak
-        assert_eq!(progress.observe(1, &clap_err_1), 0);
-        assert_eq!(progress.observe(1, &clap_err_2), 0);
+        assert_eq!(progress.observe_progress(1, &clap_err_1), 0);
+        assert_eq!(progress.observe_progress(1, &clap_err_2), 0);
 
         // Repeating the IDENTICAL clap exit-2 call with zero new calls DOES advance the streak
-        assert_eq!(progress.observe(0, &clap_err_2), 1);
-        assert_eq!(progress.observe(0, &clap_err_2), 2);
+        assert_eq!(progress.observe_progress(0, &clap_err_2), 1);
+        assert_eq!(progress.observe_progress(0, &clap_err_2), 2);
 
         // Non-clap identical results still count normally
         let ok_same = vec![(
             "shell:ok".to_string(),
             serde_json::json!({"exit_code": 0, "stdout": "[]"}).to_string(),
         )];
-        assert_eq!(progress.observe(1, &ok_same), 0);
-        assert_eq!(progress.observe(0, &ok_same), 1);
-        assert_eq!(progress.observe(0, &ok_same), 2);
-    }
-
-    #[test]
-    fn shell_loop_hint_fires_early_on_failing_streaks() {
-        let mut cmds = std::collections::VecDeque::from([
-            "neomind dashboard remove-components --id d1".to_string(),
-            "neomind dashboard remove-components --ids d1".to_string(),
-        ]);
-        // Failing round triggers sharper syntax hint right at streak == 2
-        let (key, streak) = failing_or_similar_shell_streak(&cmds, true).unwrap();
-        assert_eq!(key, "dashboard remove-components");
-        assert_eq!(streak, 2);
-        let hint = shell_loop_hint(&key, streak, true).unwrap();
-        assert!(hint.contains("neomind dashboard remove-components --help"));
-        assert!(hint.contains("params"));
-
-        // Non-failing round still waits for LOOP_STREAK_THRESHOLD (4)
-        assert!(failing_or_similar_shell_streak(&cmds, false).is_none());
-        cmds.push_back("neomind dashboard remove-components d1".to_string());
-        assert!(shell_loop_hint(&key, 3, true).is_none());
-        assert!(shell_loop_hint(&key, 3, false).is_none());
-        cmds.push_back("neomind dashboard remove-components d1 --ids a".to_string());
-        let (_, streak4) = failing_or_similar_shell_streak(&cmds, false).unwrap();
-        assert_eq!(streak4, 4);
-        assert!(shell_loop_hint(&key, streak4, false).is_some());
-
-        // Host shell command streaks must NOT tell the model to run `neomind <host_cmd> --help`.
-        let host_hint =
-            shell_loop_hint_for_command("bash /Users/x/Library/Application", 2, true, false)
-                .expect("host hint at streak 2");
-        assert!(!host_hint.contains("neomind bash"));
-        assert!(host_hint.contains("$NEOMIND_DATA_DIR"));
-    }
-
-    #[test]
-    fn continuation_source_turn_id_handles_user_message_and_inline_resume() {
-        // Normal user "continue" turn: the user message was appended and
-        // `call_site_turn` was incremented, so prior work lives on turn - 1.
-        assert_eq!(continuation_source_turn_id(5, true), 4);
-        assert_eq!(continuation_source_turn_id(0, true), 0);
-
-        // Same-turn auto-resume after inline compaction: no synthetic user
-        // message is appended and `turn_count` stays at `call_site_turn`.
-        assert_eq!(continuation_source_turn_id(5, false), 5);
-        assert_eq!(continuation_source_turn_id(1, false), 1);
+        assert_eq!(progress.observe_progress(1, &ok_same), 0);
+        assert_eq!(progress.observe_progress(0, &ok_same), 1);
+        assert_eq!(progress.observe_progress(0, &ok_same), 2);
     }
 
     #[test]
@@ -746,6 +677,8 @@ mod history_budget_tests {
         assert!(!should_defer_after_file_mutation(0, "file_write", Some(0)));
         assert!(should_defer_after_file_mutation(1, "file_read", Some(0)));
         assert!(should_defer_after_file_mutation(2, "task", Some(0)));
+        assert!(should_defer_after_file_mutation(3, "file_write", Some(0)));
+        assert!(should_defer_after_file_mutation(4, "file_edit", Some(0)));
 
         // [shell, file_write] -> leading shell idx=0 is NOT deferred behind idx=1 file_write
         assert!(!should_defer_after_file_mutation(0, "shell", Some(1)));
@@ -838,31 +771,48 @@ mod history_budget_tests {
     }
 
     #[test]
-    fn host_shell_loop_hint_omits_neomind_cli_help() {
-        let hint = shell_loop_hint_for_command("python3 timer.py", 4, false, false)
-            .expect("host streak hint at threshold");
-        assert!(hint.contains("host shell"));
-        assert!(!hint.contains("neomind <domain> --help"));
-        assert!(!hint.contains("Domain index"));
-
-        let cli_hint = shell_loop_hint_for_command("device list", 4, false, true)
-            .expect("cli streak hint at threshold");
-        assert!(cli_hint.contains("neomind <domain> --help"));
-    }
-
-    #[test]
     fn no_tool_reply_only_treats_bg_tasks_active_when_turn_has_context_or_continuation() {
         use super::no_tool_reply::should_treat_bg_tasks_as_active_for_no_tool_turn as active;
 
         // Fresh user turn with zero tools (e.g. "stop t1" or "create alert rule") must NOT short-circuit.
-        assert!(!active(true, false, 0, true, false));
-        // Undelivered platform action must NOT short-circuit even if a sibling daemon is running.
-        assert!(!active(true, true, 1, false, false));
+        assert!(!active(true, 0, true, false));
         // Current turn handed off a task or consumed injected bg results or is synthetic continuation.
-        assert!(active(true, false, 1, false, false));
-        assert!(active(true, false, 0, false, false));
-        assert!(active(true, false, 0, true, true));
-        assert!(!active(false, false, 1, false, true));
+        assert!(active(true, 1, false, false));
+        assert!(active(true, 0, false, false));
+        assert!(active(true, 0, true, true));
+        assert!(!active(false, 1, false, true));
+    }
+
+    #[test]
+    fn inquire_unknown_preserves_next_action_after_halt_and_file_write_resets_loop_guard() {
+        use super::loop_guards::{LoopDecision, LoopGuard, is_bulk_shell_list_command};
+        use crate::agent::task_continuity::{NextAction, TaskState, TaskStatus};
+
+        let mut ts = TaskState::default();
+        ts.halt("write outcome unknown");
+        // Verify direct next_action preservation on Halted state (as done in tool_commit InquireUnknown).
+        ts.next_action = Some(NextAction {
+            description: "Inquire status of operation op-1 (outcome unknown)".to_string(),
+            source: "progress_loop".to_string(),
+        });
+        assert!(matches!(ts.status, TaskStatus::Halted { .. }));
+        assert!(ts.next_action.is_some());
+
+        // file_write (had_file_edit=true) resets consecutive failure streak in LoopGuard.
+        let mut guard = LoopGuard::default();
+        let (_, d1) = guard.observe_round(1, &[], 3, true, false, false, Some("err"), None);
+        assert_eq!(d1, LoopDecision::Allow);
+        assert_eq!(guard.consecutive_failed_rounds, 1);
+        let (_, d2) = guard.observe_round(1, &[], 3, false, false, true, None, None);
+        assert_eq!(d2, LoopDecision::Allow);
+        assert_eq!(guard.consecutive_failed_rounds, 0);
+        assert!(guard.had_edit_since_last_error);
+
+        assert!(is_bulk_shell_list_command("neomind device list"));
+        assert!(is_bulk_shell_list_command("neomind device types list"));
+        assert!(!is_bulk_shell_list_command(
+            "neomind device types create --name foo"
+        ));
     }
 
     #[test]
@@ -877,24 +827,5 @@ mod history_budget_tests {
 
         let effective = super::resolve_effective_user_message(true, synthetic_prompt, &memory);
         assert_eq!(effective, "帮我编写 timer.py 并运行后总结");
-
-        let mut bb = crate::tool_graph::EntityBlackboard::default();
-        // Simulating empty CLI list failing to trigger memory note heuristic from "progress note".
-        bb.observe_tool_result(
-            "shell",
-            &serde_json::json!({"command": "neomind device list"}),
-            true,
-            "[]",
-        );
-        let hint =
-            crate::tool_graph::build_frontier_hint_for_turn(&effective, &mut bb, true, false);
-        assert!(
-            !hint
-                .as_deref()
-                .unwrap_or("")
-                .contains("memory(action=\"read\""),
-            "must not infer memory note from synthetic prompt: {:?}",
-            hint
-        );
     }
 }

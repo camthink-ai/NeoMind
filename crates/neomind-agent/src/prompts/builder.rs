@@ -81,19 +81,6 @@ impl PromptBuilder {
         prompt = prompt.replace("{{HOST_FACTS}}", &neomind_core::host::host_summary());
         prompt
     }
-
-    /// Get intent-specific system prompt addon.
-    pub fn get_intent_prompt_addon(&self, intent: &str) -> String {
-        match intent {
-            "device" => "\n\n## Current Task: Device Management\nFocus on device queries and control operations.".to_string(),
-            "data" => "\n\n## Current Task: Data Analysis\nGather real data via tools, then provide insights, root-cause analysis, and actionable recommendations.\n\nUse `neomind device history <id> --metric <name>` for time-series data — never fabricate values.".to_string(),
-            "rule" => "\n\n## Current Task: Rule Management\nFocus on creating and modifying automation rules.".to_string(),
-            "alert" | "message" => "\n\n## Current Task: Message Management\nFocus on message queries, sending, and status updates.".to_string(),
-            "system" => "\n\n## Current Task: System Status\nFocus on system health checks and status queries.".to_string(),
-            "help" => "\n\n## Current Task: Help & Documentation\nProvide clear usage instructions and feature overview without calling tools.".to_string(),
-            _ => String::new(),
-        }
-    }
 }
 
 impl Default for PromptBuilder {
@@ -160,13 +147,6 @@ mod tests {
         let prompt = builder.build_system_prompt();
         assert!(prompt.contains("Task and execution"));
         assert!(!prompt.contains("Thinking Mode"));
-    }
-
-    #[test]
-    fn test_intent_addon() {
-        let builder = PromptBuilder::new();
-        let addon = builder.get_intent_prompt_addon("data");
-        assert!(addon.contains("Data Analysis"));
     }
 
     #[test]
