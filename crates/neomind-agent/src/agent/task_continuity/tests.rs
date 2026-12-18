@@ -4956,4 +4956,83 @@ fn system_goal_status_ignores_recovered_same_turn_and_prior_turn_failures_while_
             operation_id: Some(op_prep),
         }
     );
+
+    // 11. Same-turn file_write denied on disallowed root path recovered by
+    // later succeeded file_write on sandbox path with same filename -> NotApplicable.
+    let mut ts11 = TaskState::default();
+    ts11.note_user_turn();
+    let op_fw_fail = ts11.begin_new_operation(
+        "file_write",
+        Some("/reports/out.md".into()),
+        r#"{"path":"/reports/out.md"}"#,
+        None,
+    );
+    ts11.complete_operation_failed(
+        &op_fw_fail,
+        StructuredResult::with_body(
+            false,
+            "permission denied",
+            "",
+            Some("/reports/out.md".into()),
+        ),
+    );
+    let op_fe_fail = ts11.begin_new_operation(
+        "file_edit",
+        Some("/reports/out.md".into()),
+        r#"{"path":"/reports/out.md"}"#,
+        None,
+    );
+    ts11.complete_operation_failed(
+        &op_fe_fail,
+        StructuredResult::with_body(
+            false,
+            "permission denied",
+            "",
+            Some("/reports/out.md".into()),
+        ),
+    );
+    let op_fw_ok = ts11.begin_new_operation(
+        "file_write",
+        Some("/sandbox/reports/out.md".into()),
+        r#"{"path":"/sandbox/reports/out.md"}"#,
+        None,
+    );
+    ts11.complete_operation_succeeded(
+        &op_fw_ok,
+        StructuredResult::with_body(true, "written", "", Some("/sandbox/reports/out.md".into())),
+        [],
+    );
+    assert_eq!(ts11.system_goal_status(), SystemGoalStatus::NotApplicable);
+
+    // 12. Same-turn file_write failed on a.md followed by succeeded file_write on b.md -> stays Incomplete.
+    let mut ts12 = TaskState::default();
+    ts12.note_user_turn();
+    let op_fw_a = ts12.begin_new_operation(
+        "file_write",
+        Some("/reports/a.md".into()),
+        r#"{"path":"/reports/a.md"}"#,
+        None,
+    );
+    ts12.complete_operation_failed(
+        &op_fw_a,
+        StructuredResult::with_body(false, "permission denied", "", Some("/reports/a.md".into())),
+    );
+    let op_fw_b = ts12.begin_new_operation(
+        "file_write",
+        Some("/sandbox/reports/b.md".into()),
+        r#"{"path":"/sandbox/reports/b.md"}"#,
+        None,
+    );
+    ts12.complete_operation_succeeded(
+        &op_fw_b,
+        StructuredResult::with_body(true, "written", "", Some("/sandbox/reports/b.md".into())),
+        [],
+    );
+    assert_eq!(
+        ts12.system_goal_status(),
+        SystemGoalStatus::Incomplete {
+            reason: "operation_failed".into(),
+            operation_id: Some(op_fw_a),
+        }
+    );
 }

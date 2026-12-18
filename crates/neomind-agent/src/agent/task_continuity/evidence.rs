@@ -7,23 +7,50 @@ fn targets_compatible(a: Option<&str>, b: Option<&str>) -> bool {
     }
 }
 
+fn is_file_mutation_tool(tool_name: &str) -> bool {
+    matches!(tool_name, "file_write" | "file_edit")
+}
+
+fn file_targets_compatible(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            if x == y {
+                return true;
+            }
+            let fa = std::path::Path::new(x).file_name().and_then(|s| s.to_str());
+            let fb = std::path::Path::new(y).file_name().and_then(|s| s.to_str());
+            matches!((fa, fb), (Some(a_name), Some(b_name)) if !a_name.is_empty() && a_name == b_name)
+        }
+        _ => true,
+    }
+}
+
 fn is_recovered_by_later_success(op: &OperationRecord, later_ops: &[OperationRecord]) -> bool {
     later_ops.iter().any(|later| {
-        if later.origin_turn_id != op.origin_turn_id
-            || later.status != OperationStatus::Succeeded
-            || later.tool_name != op.tool_name
-        {
+        if later.origin_turn_id != op.origin_turn_id || later.status != OperationStatus::Succeeded {
             return false;
         }
-        if !targets_compatible(op.target.as_deref(), later.target.as_deref()) {
+        let is_file_recovery = is_file_mutation_tool(&op.tool_name)
+            && (later.tool_name == op.tool_name
+                || (op.tool_name == "file_edit" && later.tool_name == "file_write"));
+        if is_file_recovery {
+            if !file_targets_compatible(op.target.as_deref(), later.target.as_deref()) {
+                return false;
+            }
+        } else if later.tool_name != op.tool_name
+            || !targets_compatible(op.target.as_deref(), later.target.as_deref())
+        {
             return false;
         }
         match op.status {
             OperationStatus::Failed => {
-                op.replay_invalidated || (op.domain == later.domain && op.action == later.action)
+                op.replay_invalidated
+                    || is_file_recovery
+                    || (op.domain == later.domain && op.action == later.action)
             }
             OperationStatus::Rejected => {
-                (op.domain == later.domain && op.action == later.action)
+                is_file_recovery
+                    || (op.domain == later.domain && op.action == later.action)
                     || (op.tool_name == "shell" && op.domain.as_deref() == Some("shell"))
             }
             _ => false,
