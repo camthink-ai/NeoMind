@@ -1162,7 +1162,45 @@ pub(super) fn is_wrapped_or_piped_neomind(trimmed_cmd: &str) -> bool {
         first_bin,
         "sh" | "bash" | "zsh" | "dash" | "python" | "python3" | "perl" | "ruby" | "node" | "env"
     ) || first_bin.starts_with("python3.");
-    is_script_wrapper && (trimmed_cmd.contains("neomind ") || trimmed_cmd.contains("neomind\t"))
+    if !is_script_wrapper {
+        return false;
+    }
+    contains_neomind_cli_invocation(trimmed_cmd)
+}
+
+/// True when a script/wrapper command actually invokes `neomind` as a CLI binary
+/// rather than mentioning a directory path such as `.../neomind Application Support/...`.
+fn contains_neomind_cli_invocation(cmd: &str) -> bool {
+    let bytes = cmd.as_bytes();
+    for (idx, _) in cmd.match_indices("neomind") {
+        let before_ok = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t' | b'\n' | b'"' | b'\'' | b'/' | b';' | b'&' | b'|' | b'(' | b'['
+            );
+        if !before_ok {
+            continue;
+        }
+        let after = &cmd[idx + "neomind".len()..];
+        let trimmed_after = after.trim_start_matches([' ', '\t']);
+        // Quoted array element in python/node/ruby (`['neomind', 'device', ...]`)
+        if matches!(after.as_bytes().first(), Some(b'"' | b'\'')) {
+            let rest = after[1..].trim_start_matches([' ', '\t', ',']);
+            if matches!(rest.as_bytes().first(), Some(b'"' | b'\'')) {
+                return true;
+            }
+            continue;
+        }
+        // Must have whitespace separator before subcommand or `--flag`, and the
+        // following token must look like a CLI subcommand (lowercase ASCII or `-`).
+        if trimmed_after.len() < after.len()
+            && let Some(first_ch) = trimmed_after.chars().next()
+            && (first_ch.is_ascii_lowercase() || first_ch == '-')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone)]

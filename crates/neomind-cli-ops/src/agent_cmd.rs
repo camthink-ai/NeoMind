@@ -1409,6 +1409,34 @@ pub async fn update_agent(
     // them on the wire (deny_unknown_fields is off; they would vanish silently).
     let _ = (memory_mode, max_chain_depth, priority, context_window_size);
 
+    let has_any_update_flag = name.is_some()
+        || description.is_some()
+        || llm_backend.is_some()
+        || system_prompt.is_some()
+        || user_prompt.is_some()
+        || schedule_type.is_some()
+        || schedule_config.is_some()
+        || event_filter.is_some()
+        || timezone.is_some()
+        || execution_mode.is_some()
+        || output_schema.is_some()
+        || notify.is_some()
+        || no_tools
+        || allowed_tools.is_some()
+        || device_ids.is_some()
+        || resources.is_some()
+        || metrics.is_some()
+        || commands.is_some()
+        || tool_policy.is_some()
+        || input.is_some();
+    if !has_any_update_flag {
+        return Ok(CliResponse::error_with_suggestion(
+            "No fields specified to update",
+            "NO_UPDATE_FIELDS",
+            "Pass at least one update flag (e.g. --prompt, --schedule-type/--every, --output-schema, --notify, or --name).",
+        ));
+    }
+
     let id = resolve_agent_id(client, id).await?;
     let mut body = json!({});
     if let Some(n) = name {
@@ -1901,6 +1929,14 @@ pub async fn update_agent(
     {
         existing_out["publish"] = json!(em == "structured");
         patch["output"] = existing_out;
+    }
+
+    if patch.as_object().is_some_and(|m| m.is_empty()) {
+        return Ok(CliResponse::error_with_suggestion(
+            "No fields specified to update",
+            "NO_UPDATE_FIELDS",
+            "Pass at least one update flag (e.g. --prompt, --schedule-type/--every, --output-schema, --notify, or --name).",
+        ));
     }
 
     let data = client.put(&format!("/agents/{}", id), &patch).await?;
@@ -2660,5 +2696,18 @@ mod invoke_outcome_tests {
                 ("greenhouse-01", "humidity")
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn update_agent_rejects_empty_no_flag_patch_without_http_call() {
+        let client = crate::ApiClient::with_base_url("http://127.0.0.1:9/api");
+        let resp = super::update_agent(
+            &client, "agt_123", None, None, None, None, None, None, None, None, None, None, None,
+            None, None, false, None, None, None, None, None, None, None, None, None, None,
+        )
+        .await
+        .expect("0-flag update must return structured CliResponse error");
+        assert!(!resp.success);
+        assert_eq!(resp.code.as_deref(), Some("NO_UPDATE_FIELDS"));
     }
 }

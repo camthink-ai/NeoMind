@@ -234,25 +234,10 @@ impl ApiClient {
                 self.refresh_api_key();
                 continue;
             }
-            let body: serde_json::Value = resp.json().await.unwrap_or_default();
-            if !status.is_success() {
-                anyhow::bail!(
-                    "API error ({}): {}{}",
-                    status,
-                    extract_error_message(&body),
-                    if status == reqwest::StatusCode::UNAUTHORIZED {
-                        self.unauthorized_hint_for_client()
-                    } else if status == reqwest::StatusCode::NOT_FOUND {
-                        // The server ANSWERED — a 404 is not a connectivity
-                        // problem. The old "is the server running?" hint here
-                        // sent users and LLM agents on wasted health checks.
-                        "\nHint: not found — check the exact ID using this resource's list command"
-                    } else {
-                        ""
-                    }
-                );
+            match self.handle_response(resp).await {
+                Ok(v) => return Ok(v),
+                Err(e) => return Err(e),
             }
-            return unwrap_api_envelope(body);
         }
         anyhow::bail!("API request failed after retry — is the server running? Try: neomind health")
     }
@@ -273,25 +258,7 @@ impl ApiClient {
                 self.refresh_api_key();
                 continue;
             }
-            let resp_body: serde_json::Value = resp.json().await.unwrap_or_default();
-            if !status.is_success() {
-                anyhow::bail!(
-                    "API error ({}): {}{}",
-                    status,
-                    extract_error_message(&resp_body),
-                    if status == reqwest::StatusCode::UNAUTHORIZED {
-                        self.unauthorized_hint_for_client()
-                    } else if status == reqwest::StatusCode::NOT_FOUND {
-                        // The server ANSWERED — a 404 is not a connectivity
-                        // problem. The old "is the server running?" hint here
-                        // sent users and LLM agents on wasted health checks.
-                        "\nHint: not found — check the exact ID using this resource's list command"
-                    } else {
-                        ""
-                    }
-                );
-            }
-            return unwrap_api_envelope(resp_body);
+            return self.handle_response(resp).await;
         }
         anyhow::bail!("API request failed after retry — is the server running? Try: neomind health")
     }
@@ -328,22 +295,7 @@ impl ApiClient {
                 self.refresh_api_key();
                 continue;
             }
-            let resp_body: serde_json::Value = resp.json().await.unwrap_or_default();
-            if !status.is_success() {
-                anyhow::bail!(
-                    "API error ({}): {}{}",
-                    status,
-                    extract_error_message(&resp_body),
-                    if status == reqwest::StatusCode::UNAUTHORIZED {
-                        self.unauthorized_hint_for_client()
-                    } else if status == reqwest::StatusCode::NOT_FOUND {
-                        "\nHint: not found — check the exact ID using this resource's list command"
-                    } else {
-                        ""
-                    }
-                );
-            }
-            return unwrap_api_envelope(resp_body);
+            return self.handle_response(resp).await;
         }
         anyhow::bail!("API request failed after retry — is the server running? Try: neomind health")
     }
@@ -364,25 +316,7 @@ impl ApiClient {
                 self.refresh_api_key();
                 continue;
             }
-            let resp_body: serde_json::Value = resp.json().await.unwrap_or_default();
-            if !status.is_success() {
-                anyhow::bail!(
-                    "API error ({}): {}{}",
-                    status,
-                    extract_error_message(&resp_body),
-                    if status == reqwest::StatusCode::UNAUTHORIZED {
-                        self.unauthorized_hint_for_client()
-                    } else if status == reqwest::StatusCode::NOT_FOUND {
-                        // The server ANSWERED — a 404 is not a connectivity
-                        // problem. The old "is the server running?" hint here
-                        // sent users and LLM agents on wasted health checks.
-                        "\nHint: not found — check the exact ID using this resource's list command"
-                    } else {
-                        ""
-                    }
-                );
-            }
-            return unwrap_api_envelope(resp_body);
+            return self.handle_response(resp).await;
         }
         anyhow::bail!("API request failed after retry — is the server running? Try: neomind health")
     }
@@ -403,25 +337,7 @@ impl ApiClient {
                 self.refresh_api_key();
                 continue;
             }
-            let resp_body: serde_json::Value = resp.json().await.unwrap_or_default();
-            if !status.is_success() {
-                anyhow::bail!(
-                    "API error ({}): {}{}",
-                    status,
-                    extract_error_message(&resp_body),
-                    if status == reqwest::StatusCode::UNAUTHORIZED {
-                        self.unauthorized_hint_for_client()
-                    } else if status == reqwest::StatusCode::NOT_FOUND {
-                        // The server ANSWERED — a 404 is not a connectivity
-                        // problem. The old "is the server running?" hint here
-                        // sent users and LLM agents on wasted health checks.
-                        "\nHint: not found — check the exact ID using this resource's list command"
-                    } else {
-                        ""
-                    }
-                );
-            }
-            return unwrap_api_envelope(resp_body);
+            return self.handle_response(resp).await;
         }
         anyhow::bail!("API request failed after retry — is the server running? Try: neomind health")
     }
@@ -442,25 +358,7 @@ impl ApiClient {
                 self.refresh_api_key();
                 continue;
             }
-            let resp_body: serde_json::Value = resp.json().await.unwrap_or_default();
-            if !status.is_success() {
-                anyhow::bail!(
-                    "API error ({}): {}{}",
-                    status,
-                    extract_error_message(&resp_body),
-                    if status == reqwest::StatusCode::UNAUTHORIZED {
-                        self.unauthorized_hint_for_client()
-                    } else if status == reqwest::StatusCode::NOT_FOUND {
-                        // The server ANSWERED — a 404 is not a connectivity
-                        // problem. The old "is the server running?" hint here
-                        // sent users and LLM agents on wasted health checks.
-                        "\nHint: not found — check the exact ID using this resource's list command"
-                    } else {
-                        ""
-                    }
-                );
-            }
-            return unwrap_api_envelope(resp_body);
+            return self.handle_response(resp).await;
         }
         anyhow::bail!("API request failed after retry — is the server running? Try: neomind health")
     }
@@ -481,25 +379,7 @@ impl ApiClient {
                 self.refresh_api_key();
                 continue;
             }
-            let resp_body: serde_json::Value = resp.json().await.unwrap_or_default();
-            if !status.is_success() {
-                anyhow::bail!(
-                    "API error ({}): {}{}",
-                    status,
-                    extract_error_message(&resp_body),
-                    if status == reqwest::StatusCode::UNAUTHORIZED {
-                        self.unauthorized_hint_for_client()
-                    } else if status == reqwest::StatusCode::NOT_FOUND {
-                        // The server ANSWERED — a 404 is not a connectivity
-                        // problem. The old "is the server running?" hint here
-                        // sent users and LLM agents on wasted health checks.
-                        "\nHint: not found — check the exact ID using this resource's list command"
-                    } else {
-                        ""
-                    }
-                );
-            }
-            return unwrap_api_envelope(resp_body);
+            return self.handle_response(resp).await;
         }
         anyhow::bail!("API request failed after retry — is the server running? Try: neomind health")
     }
@@ -524,27 +404,33 @@ impl ApiClient {
                 self.refresh_api_key();
                 continue;
             }
-            let resp_body: serde_json::Value = resp.json().await.unwrap_or_default();
-            if !status.is_success() {
-                anyhow::bail!(
-                    "API error ({}): {}{}",
-                    status,
-                    extract_error_message(&resp_body),
-                    if status == reqwest::StatusCode::UNAUTHORIZED {
-                        self.unauthorized_hint_for_client()
-                    } else if status == reqwest::StatusCode::NOT_FOUND {
-                        // The server ANSWERED — a 404 is not a connectivity
-                        // problem. The old "is the server running?" hint here
-                        // sent users and LLM agents on wasted health checks.
-                        "\nHint: not found — check the exact ID using this resource's list command"
-                    } else {
-                        ""
-                    }
-                );
-            }
-            return unwrap_api_envelope(resp_body);
+            return self.handle_response(resp).await;
         }
         anyhow::bail!("API request failed after retry — is the server running? Try: neomind health")
+    }
+
+    /// Decode an API response, preserving plain-text error bodies (e.g. Axum 422
+    /// deserialization rejections) instead of collapsing non-JSON to `"Unknown error"`.
+    async fn handle_response(&self, resp: reqwest::Response) -> Result<serde_json::Value> {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let msg = format_api_error_body(&text);
+            anyhow::bail!(
+                "API error ({}): {}{}",
+                status,
+                msg,
+                if status == reqwest::StatusCode::UNAUTHORIZED {
+                    self.unauthorized_hint_for_client()
+                } else if status == reqwest::StatusCode::NOT_FOUND {
+                    "\nHint: not found — check the exact ID using this resource's list command"
+                } else {
+                    ""
+                }
+            );
+        }
+        let body: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        unwrap_api_envelope(body)
     }
 
     /// Upload a single file as multipart with the specified field name.
@@ -762,6 +648,17 @@ pub fn extract_inner_data(resp: serde_json::Value) -> serde_json::Value {
 /// Dropping it left agents with bare serde errors and burned rounds guessing
 /// required fields (live: four attempts at the component schema, each one
 /// field further). Every CLI-surfaced error now keeps the hint.
+fn format_api_error_body(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "Unknown error".to_string();
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return extract_error_message(&v);
+    }
+    trimmed.chars().take(500).collect()
+}
+
 fn extract_error_message(body: &serde_json::Value) -> String {
     let non_empty = |s: &str| !s.trim().is_empty();
     let message = body
@@ -879,6 +776,11 @@ mod tests {
         // No hint → message unchanged, no dangling "Hint:".
         let bare = serde_json::json!({"error": {"message": "boom"}});
         assert_eq!(extract_error_message(&bare), "boom");
+
+        // Plain-text 422 bodies (Axum Json rejection) must survive instead of `"Unknown error"`.
+        let plain_422 = "Failed to deserialize the JSON body into the target type: input: invalid type: sequence, expected struct InputContract";
+        assert!(format_api_error_body(plain_422).contains("Failed to deserialize"));
+        assert_eq!(format_api_error_body("   "), "Unknown error");
     }
 
     use super::*;

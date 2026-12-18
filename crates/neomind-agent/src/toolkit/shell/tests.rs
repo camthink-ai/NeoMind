@@ -5045,4 +5045,50 @@ mod p0_2_envelope_help_session_tests {
             .expect("ordinary HTML echo must still run");
         assert_eq!(ok_echo.data["exit_code"], 0);
     }
+
+    #[test]
+    fn wrapped_neomind_hint_ignores_sandbox_directory_paths_in_python() {
+        assert!(!super::exec::is_wrapped_or_piped_neomind(
+            r#"python3 -c "p='/content/sandboxes/w2/neomind Application Support/ops_policy.yaml'; print(open(p).read())""#
+        ));
+        assert!(super::exec::is_wrapped_or_piped_neomind(
+            r#"python3 -c "import subprocess; subprocess.run(['neomind', 'device', 'list'])""#
+        ));
+        assert!(super::exec::is_wrapped_or_piped_neomind(
+            r#"sh -c "neomind device list""#
+        ));
+    }
+
+    #[test]
+    fn in_process_output_format_honors_explicit_text_and_defaults_to_json() {
+        use neomind_cli_ops::types::OutputFormat;
+        assert_eq!(
+            super::dispatch::in_process_output_format(&[
+                "neomind".into(),
+                "device".into(),
+                "list".into()
+            ]),
+            OutputFormat::Json
+        );
+        assert_eq!(
+            super::dispatch::in_process_output_format(&[
+                "neomind".into(),
+                "device".into(),
+                "get".into(),
+                "coldroom-02".into(),
+                "--format".into(),
+                "text".into(),
+            ]),
+            OutputFormat::Human
+        );
+        assert_eq!(
+            super::dispatch::in_process_output_format(&[
+                "neomind".into(),
+                "device".into(),
+                "list".into(),
+                "--format=human".into(),
+            ]),
+            OutputFormat::Human
+        );
+    }
 }

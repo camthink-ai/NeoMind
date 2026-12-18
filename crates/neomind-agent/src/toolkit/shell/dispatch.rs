@@ -44,6 +44,22 @@ fn looks_like_bare_neomind_placeholder(cmd: &str) -> bool {
     false
 }
 
+/// Default to JSON output in-process unless the caller explicitly asked for
+/// `--format text` or `--format human`.
+pub(super) fn in_process_output_format(argv: &[String]) -> neomind_cli_ops::types::OutputFormat {
+    let explicit_text = argv
+        .windows(2)
+        .any(|w| w[0] == "--format" && matches!(w[1].as_str(), "text" | "human"))
+        || argv
+            .iter()
+            .any(|a| matches!(a.as_str(), "--format=text" | "--format=human"));
+    if explicit_text {
+        neomind_cli_ops::types::OutputFormat::Human
+    } else {
+        neomind_cli_ops::types::OutputFormat::Json
+    }
+}
+
 impl ShellTool {
     /// Render compact in-process `--help` directly from clap's
     /// `Args::command()` tree (zero subprocess spawn, no `current_exe()`
@@ -726,13 +742,13 @@ impl ShellTool {
             }
         };
 
-        // Pass auth + JSON output explicitly via DispatchContext — never mutate
-        // process-global environment variables (`std::env::set_var`) on an
-        // async multi-threaded hot path.
+        // Pass auth + effective output format explicitly via DispatchContext —
+        // default to JSON in-process unless the caller explicitly passed `--format text` / `human`.
+        let out_format = in_process_output_format(&argv);
         let dispatch_ctx = neomind_cli_ops::dispatch::DispatchContext {
             api_base: std::env::var("NEOMIND_API_BASE").ok(),
             api_key: Self::resolve_api_key(),
-            output_format: Some(neomind_cli_ops::types::OutputFormat::Json),
+            output_format: Some(out_format),
         };
 
         tracing::debug!(
@@ -754,12 +770,16 @@ impl ShellTool {
         {
             Ok(Ok(resp)) => {
                 let exit_code = if resp.success { 0 } else { 1 };
-                let stdout = serde_json::to_string_pretty(&resp).unwrap_or_else(|e| {
-                    format!(
-                        "{{\"success\":false,\"error\":\"serialize failed: {}\"}}",
-                        e
-                    )
-                });
+                let stdout = if out_format == neomind_cli_ops::types::OutputFormat::Human {
+                    neomind_cli_ops::output::format_output(&resp, out_format)
+                } else {
+                    serde_json::to_string_pretty(&resp).unwrap_or_else(|e| {
+                        format!(
+                            "{{\"success\":false,\"error\":\"serialize failed: {}\"}}",
+                            e
+                        )
+                    })
+                };
                 // Keep `stdout` 100% valid JSON: deliver the session-scoped
                 // cross-domain index card in its own `domain_index` field once
                 // per session, and never attach `--help` on successful runs or

@@ -335,6 +335,19 @@ fn check_cli_drift(body: &str) -> Vec<String> {
                 if head.rsplit('/').next().unwrap_or(head.as_str()) != "neomind" {
                     continue;
                 }
+                // Only treat path-prefixed `.../neomind` as the CLI binary when the
+                // prefix looks like an executable location; sandbox directories like
+                // `/.../neomind Application Support/...` tokenize `neomind` followed
+                // by `Application` and must not false-trigger CLI_DRIFT.
+                let is_cli_head = head == "neomind"
+                    || head == "./neomind"
+                    || head.ends_with("/bin/neomind")
+                    || head.ends_with("/sbin/neomind")
+                    || head.ends_with("/release/neomind")
+                    || head.ends_with("/debug/neomind");
+                if !is_cli_head {
+                    continue;
+                }
 
                 let mut j = start + 1;
                 while j < tokens_owned.len() {
@@ -360,6 +373,7 @@ fn check_cli_drift(body: &str) -> Vec<String> {
                     || is_placeholder(domain)
                     || domain.starts_with('-')
                     || !domain.is_ascii()
+                    || domain.starts_with(|c: char| c.is_ascii_uppercase())
                     || matches!(domain, "|" | "&&" | ";" | "||" | "&")
                 {
                     continue;
@@ -985,6 +999,26 @@ triggers: [device, webhook]
         assert!(
             issues.iter().any(|i| i.code == "CLI_DRIFT"),
             "invalid command inside ## Steps must still trigger CLI_DRIFT"
+        );
+
+        let sandbox_path = parse_skill(
+            r#"---
+id: p3
+name: P3
+description: References sandbox directory containing neomind Application Support.
+triggers: [coldroom]
+---
+## Steps
+1. Read policy from `/content/sandboxes/w1/neomind Application Support/ops_policy.yaml`.
+2. Run `neomind device list`.
+"#,
+        )
+        .unwrap();
+        assert!(
+            !validate_user_skill(&sandbox_path)
+                .iter()
+                .any(|i| i.code == "CLI_DRIFT"),
+            "directory path `.../neomind Application Support` must not trigger CLI_DRIFT"
         );
     }
 }
