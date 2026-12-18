@@ -53,11 +53,12 @@ pub(super) fn starts_with_explicit_bulk_confirm_prefix(trimmed: &str, lower: &st
     if trimmed.contains('吗') {
         return false;
     }
-    trimmed.starts_with("确认删除")
-        || trimmed.starts_with("确认执行批量删除")
-        || lower.starts_with("confirm delete")
-        || lower.starts_with("confirm deletion")
-        || lower.starts_with("confirm bulk deletion")
+    let zh_head: String = trimmed.chars().take(8).collect();
+    let en_head: String = lower.chars().take(28).collect();
+    ((trimmed.starts_with("确认") || trimmed.starts_with("确定"))
+        && (zh_head.contains('删') || zh_head.contains("清空")))
+        || (lower.starts_with("confirm")
+            && (en_head.contains("delet") || en_head.contains("remov")))
 }
 
 /// The structured UI card button payload (`确认删除以下 N 个…：ids` /

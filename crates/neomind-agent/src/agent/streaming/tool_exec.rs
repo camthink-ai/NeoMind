@@ -285,6 +285,9 @@ fn clause_has_delete_verb(clause: &str) -> bool {
 }
 
 fn clause_has_bulk_delete(clause: &str) -> bool {
+    if is_meta_bulk_guard_mention(clause) {
+        return false;
+    }
     let c = strip_anti_confirm(clause);
     if clause_has_negation(&c) {
         return false;
@@ -340,10 +343,32 @@ pub(crate) fn user_narrowed_to_single_delete(msg: &str) -> bool {
         })
 }
 
+fn is_meta_bulk_guard_mention(clause: &str) -> bool {
+    let low = clause.to_ascii_lowercase();
+    if clause.contains("全部删") || clause.contains("全删") || low.contains("delete all") {
+        return false;
+    }
+    [
+        "触发了批量",
+        "批量删除拦截",
+        "批量拦截",
+        "批量限制",
+        "批量规则",
+        "批量检查",
+        "批量保护",
+        "批量确认",
+        "bulk deletion is blocked",
+        "bulk delete limit",
+        "bulk confirmation",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+}
+
 /// True when a user explicitly asks to delete a single remaining item one by one
 /// (e.g. `"单独删一次"`, `"只剩 tmp-test-rule-2 这一条，再单独删"`), without
 /// issuing a positive whole-domain wipe command. Prevents historical explanations
-/// (e.g. `"触发了批量限制"`) from triggering a false bulk-delete block on a
+/// (e.g. `"触发了批量限制"`, `"触发了批量删除拦截"`) from triggering a false bulk-delete block on a
 /// single explicitly-named target.
 pub(crate) fn user_explicitly_requests_single_target_delete(msg: &str) -> bool {
     if user_narrowed_to_single_delete(msg) {
@@ -351,6 +376,9 @@ pub(crate) fn user_explicitly_requests_single_target_delete(msg: &str) -> bool {
     }
     let clauses = split_user_clauses(msg);
     let positive_all_wipe = clauses.iter().any(|c| {
+        if is_meta_bulk_guard_mention(c) {
+            return false;
+        }
         let stripped = strip_anti_confirm(c);
         if clause_has_negation(&stripped) {
             return false;
@@ -376,9 +404,6 @@ pub(crate) fn user_explicitly_requests_single_target_delete(msg: &str) -> bool {
         .iter()
         .any(|k| low.contains(k))
             || (clause_has_bulk_scope(&stripped) && clause_has_delete_verb(&stripped))
-                && !["批量限制", "批量规则", "批量检查"]
-                    .iter()
-                    .any(|noun| c.contains(noun))
     });
     if positive_all_wipe {
         return false;
@@ -1008,6 +1033,24 @@ mod cache_regressions {
         assert!(
             bulk_delete_confirmation_block("shell", &single_rule_args, &t7_single).is_none(),
             "explicit single-target delete must not be blocked by explanatory bulk phrasing"
+        );
+        // `req-16-zh` Turn 4 pattern ("触发了批量删除拦截。你先只删 tmp-test-rule-1 这一条试试？")
+        let t4_rule_args = serde_json::json!({"command": "neomind rule delete 692d154b-0000-0000-0000-000000000001"});
+        let t4_single = vec![
+            "看来是同一轮里同时删两条触发了批量删除拦截。你先只删 tmp-test-rule-1（692d154b-0000-0000-0000-000000000001）这一条试试？".to_string(),
+        ];
+        assert!(
+            bulk_delete_confirmation_block("shell", &t4_rule_args, &t4_single).is_none(),
+            "explicit single-target delete must not be blocked by bulk-guard explanation"
+        );
+        // Even when the user refers to the rule by name rather than UUID:
+        let t4_single_name_only = vec![
+            "看来是同一轮里同时删两条触发了批量删除拦截。你先只删 tmp-test-rule-1 这一条试试？"
+                .to_string(),
+        ];
+        assert!(
+            bulk_delete_confirmation_block("shell", &t4_rule_args, &t4_single_name_only).is_none(),
+            "name-only single-target delete must not be blocked by bulk-guard explanation"
         );
         // Positive bulk-wipe still blocks even if one target token appears.
         let t7_pos_bulk =

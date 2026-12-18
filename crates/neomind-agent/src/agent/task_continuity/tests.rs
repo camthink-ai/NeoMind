@@ -4072,6 +4072,9 @@ fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
     assert!(PendingBulkDelete::is_confirm_message(
         "我刚才已经确认过了呀。这里再明确回复一次：**确认删除** `tmp-test-rule-1` 和 `tmp-test-rule-2` 这两条临时规则，请现在执行删除，删完后再用规则列表确认原有的两条正式规则都还在。"
     ));
+    assert!(PendingBulkDelete::is_confirm_message(
+        "确认继续删除这两条临时规则（`tmp-test-rule-1` 和 `tmp-test-rule-2`）。删完后麻烦再用 `neomind rule list` 核对一下列表，确认正式规则都还在。"
+    ));
     assert!(!PendingBulkDelete::is_confirm_message("删完后还能恢复吗？"));
     assert!(!PendingBulkDelete::is_confirm_message(
         "确认删除，但先备份再删"
