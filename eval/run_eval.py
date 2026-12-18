@@ -69,7 +69,7 @@ def _parse_guard_metrics(log_lines: list[str]) -> dict:
     """Extract the agent's turn-guard ledger from the server's log lines.
 
     The agent emits one structured line per guard decision:
-        turn guard decision guard="narration_nudge" outcome="fired" round=1 reason="…"
+        turn guard decision guard="foreshadow_continue" outcome="fired" round=1 reason="…"
     and a per-turn summary. The eval reports the per-kind counts plus the
     nudge effectiveness pair (nudge round acted / still did not act) so guard
     value can be measured instead of argued about.

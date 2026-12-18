@@ -24,7 +24,7 @@ import hard_signal as hs  # noqa: E402
 def test_timeout_record_preserves_turns_status_and_attachments():
     turns = [{"user": "first", "tool_calls": [{"name": "shell"}]}]
     salvaged = [{"role": "user", "tools": [], "content": "partial"}]
-    guards = {"fired": {"narration_nudge": 1}}
+    guards = {"fired": {"foreshadow_continue": 1}}
     rec = run_eval._timeout_record({"id": "x", "lang": "en"}, turns,
                                    "please create a rule", salvaged, guards)
     assert rec["status"] == "timeout"

@@ -43,27 +43,27 @@ def _line(ts: str, guard: str, outcome: str, round_no: int, reason: str) -> str:
 
 def test_parses_ansi_coloured_decisions():
     lines = [
-        "[server:err] " + _line("t1", "narration_nudge", "fired", 1, "promise_without_action"),
+        "[server:err] " + _line("t1", "foreshadow_continue", "fired", 1, "promise_without_action"),
         "unrelated log line",
         _line("t2", "narration_nudge_outcome", "fired", 2, "tool_call_in_nudge_round"),
     ]
     g = parse(lines)
     assert len(g["events"]) == 2, g
-    assert g["fired"] == {"narration_nudge": 1, "narration_nudge_outcome": 1}, g
+    assert g["fired"] == {"foreshadow_continue": 1, "narration_nudge_outcome": 1}, g
     assert g["nudge_rounds_observed"] == 1, g
     assert g["nudge_recovered"] == 1, g
 
 
 def test_counts_suppressed_and_failed_nudges():
     lines = [
-        _line("t1", "plan_only_suppression", "suppressed", 0, "user asked for a plan"),
-        _line("t2", "narration_nudge", "suppressed", 1, "plan_only"),
+        _line("t1", "guards_disabled", "suppressed", 0, "user asked for a plan"),
+        _line("t2", "foreshadow_continue", "suppressed", 1, "plan_only"),
         _line("t3", "narration_nudge_outcome", "skipped", 2, "no_tool_call_in_nudge_round"),
     ]
     g = parse(lines)
     assert g["suppressed"] == {
-        "plan_only_suppression": 1,
-        "narration_nudge": 1,
+        "guards_disabled": 1,
+        "foreshadow_continue": 1,
     }, g
     assert g["nudge_rounds_observed"] == 1, g
     assert g["nudge_recovered"] == 0, g
@@ -84,8 +84,8 @@ def test_report_aggregates_guard_counts_and_ratio():
             "category": "smoke",
             "hard": {},
             "guards": {
-                "fired": {"narration_nudge": 1},
-                "suppressed": {"narration_label": 1},
+                "fired": {"foreshadow_continue": 1},
+                "suppressed": {"guards_disabled": 1},
                 "nudge_rounds_observed": 1,
                 "nudge_recovered": 1,
             },
@@ -96,7 +96,7 @@ def test_report_aggregates_guard_counts_and_ratio():
             "category": "smoke",
             "hard": {},
             "guards": {
-                "fired": {"narration_nudge": 1},
+                "fired": {"foreshadow_continue": 1},
                 "suppressed": {},
                 "nudge_rounds_observed": 1,
                 "nudge_recovered": 0,
@@ -105,8 +105,8 @@ def test_report_aggregates_guard_counts_and_ratio():
     ]
     scores = "\n".join(json.dumps(r) for r in rows) + "\n"
     agg = report.aggregate(scores)
-    assert agg["guard_fired"]["narration_nudge"] == 2, dict(agg["guard_fired"])
-    assert agg["guard_suppressed"]["narration_label"] == 1, dict(agg["guard_suppressed"])
+    assert agg["guard_fired"]["foreshadow_continue"] == 2, dict(agg["guard_fired"])
+    assert agg["guard_suppressed"]["guards_disabled"] == 1, dict(agg["guard_suppressed"])
     assert agg["nudge_rounds_observed"] == 2, agg
     assert agg["nudge_recovered"] == 1, agg
 
@@ -115,7 +115,7 @@ def test_report_aggregates_guard_counts_and_ratio():
         report.write_grade_card(agg, out)
         md = out.read_text()
     assert "## Turn Guards" in md, md
-    assert "narration_nudge" in md, md
+    assert "foreshadow_continue" in md, md
     assert "1/2 (50%)" in md, md
 
 

@@ -22,7 +22,6 @@
   "sdk_version_unchanged": "neomind-extension-sdk@0.8.1",
   "evidence_index": [
     "eval/manifests/1.3.0-iter-a-foundation.json",
-    "eval/manifests/1.3.0-iter-b-inline-at.json",
     "eval/manifests/1.3.0-iter-c-content-nodes.json",
     "eval/manifests/1.3.0-iter-c-mentions-search.json",
     "eval/manifests/1.3.0-iter-c-mention-a11y.json",
