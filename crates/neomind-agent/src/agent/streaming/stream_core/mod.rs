@@ -407,6 +407,7 @@ pub(super) fn drive_react_stream(
                 match no_tool_outcome {
                     no_tool_reply::NoToolOutcome::ContinueLoop => continue 'multi_round_loop,
                     no_tool_reply::NoToolOutcome::BreakLoop => break 'multi_round_loop,
+                    no_tool_reply::NoToolOutcome::ReturnEarly => return,
                 }
             }
         }

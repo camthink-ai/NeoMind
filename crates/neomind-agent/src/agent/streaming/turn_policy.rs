@@ -167,14 +167,13 @@ fn shell_cmd_reads_file(cmd: &str, norm_rel: &str) -> bool {
     if !lower.contains(norm_rel) && !lower.contains(basename) {
         return false;
     }
-    let has_content_reader = [
-        "cat", "head", "tail", "sed", "awk", "grep", "rg", "python", "python3", "jq", "yq",
-        "less", "more", "nl",
+    [
+        "cat", "head", "tail", "sed", "awk", "grep", "rg", "python", "python3", "jq", "yq", "less",
+        "more", "nl",
     ]
     .iter()
     .any(|reader| contains_ascii_word(&lower, reader))
-        || lower.contains(" < ");
-    has_content_reader
+        || lower.contains(" < ")
 }
 
 pub(crate) fn extract_unread_requested_files(
@@ -193,9 +192,11 @@ pub(crate) fn extract_unread_requested_files(
     let has_read_verb = ["读", "读取", "查看", "检查", "核对", "对照", "打开", "参考"]
         .iter()
         .any(|kw| user_message.contains(kw))
-        || ["read", "check", "inspect", "verify", "compare", "open", "cat", "view"]
-            .iter()
-            .any(|kw| contains_ascii_word(&msg_lower, kw));
+        || [
+            "read", "check", "inspect", "verify", "compare", "open", "cat", "view",
+        ]
+        .iter()
+        .any(|kw| contains_ascii_word(&msg_lower, kw));
     if !has_read_verb {
         return Vec::new();
     }
@@ -375,7 +376,11 @@ Label: DONE";
 
 pub(crate) fn format_semantic_stop_gate_input(user_message: &str, reply: &str) -> String {
     let user_clipped: String = user_message.chars().take(400).collect();
-    format!("User: {}\nReply: {}\nLabel:", user_clipped.trim(), reply.trim())
+    format!(
+        "User: {}\nReply: {}\nLabel:",
+        user_clipped.trim(),
+        reply.trim()
+    )
 }
 
 /// Parse the 1-token Semantic Stop Gate verdict. Fails open (`false` = `DONE`)
@@ -747,7 +752,11 @@ mod tests {
     #[test]
     fn semantic_stop_gate_precheck_parsing_and_policy() {
         assert_eq!(
-            precheck_semantic_stop_gate("我先查一下。", "<tool_call>{\"name\":\"shell\"}</tool_call>", true),
+            precheck_semantic_stop_gate(
+                "我先查一下。",
+                "<tool_call>{\"name\":\"shell\"}</tool_call>",
+                true
+            ),
             StopGatePrecheck::ImmediateStub
         );
         assert_eq!(
@@ -795,7 +804,9 @@ mod tests {
 
         assert!(parse_semantic_stop_gate_verdict("STUB"));
         assert!(parse_semantic_stop_gate_verdict("  stub.\n"));
-        assert!(parse_semantic_stop_gate_verdict("<think>brief</think>\nSTUB"));
+        assert!(parse_semantic_stop_gate_verdict(
+            "<think>brief</think>\nSTUB"
+        ));
         assert!(!parse_semantic_stop_gate_verdict("DONE"));
         assert!(!parse_semantic_stop_gate_verdict("<think>unclosed"));
         assert!(!parse_semantic_stop_gate_verdict("unclear"));
@@ -856,7 +867,8 @@ mod tests {
         ));
         let mut text_tools_policy = default_policy();
         text_tools_policy.native_tools = false;
-        let d_cont_text = decide_no_tool(&stub_obs, &default_budget(), &cont_task, &text_tools_policy);
+        let d_cont_text =
+            decide_no_tool(&stub_obs, &default_budget(), &cont_task, &text_tools_policy);
         assert!(matches!(
             d_cont_text.action,
             NextAction::ForceToolRound {
@@ -954,7 +966,11 @@ mod tests {
     #[test]
     fn fix_c_unread_requested_files_detection_and_midturn_policy() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("ops_policy.yaml"), "coldroom_max_temp_c: 4.0\n").unwrap();
+        std::fs::write(
+            dir.path().join("ops_policy.yaml"),
+            "coldroom_max_temp_c: 4.0\n",
+        )
+        .unwrap();
         std::fs::write(dir.path().join("KNOWLEDGE.md"), "stale\n").unwrap();
         let docs = dir.path().join("Site Docs");
         std::fs::create_dir_all(&docs).unwrap();
@@ -1012,7 +1028,12 @@ mod tests {
 
         let mut iter1 = default_budget();
         iter1.iteration = 1;
-        let d1 = decide_no_tool(&unread_obs, &iter1, &TaskStateView::default(), &default_policy());
+        let d1 = decide_no_tool(
+            &unread_obs,
+            &iter1,
+            &TaskStateView::default(),
+            &default_policy(),
+        );
         assert!(matches!(
             d1.action,
             NextAction::ForceToolRound {

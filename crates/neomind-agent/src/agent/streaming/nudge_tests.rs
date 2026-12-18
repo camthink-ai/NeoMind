@@ -1844,7 +1844,7 @@ async fn mid_stream_aborted_hesitation_loop_recovers_via_foreshadow_continue() {
 
 #[tokio::test]
 async fn semantic_stop_gate_recovers_two_distinct_stalls_and_requires_tool_on_midturn_and_continuation()
-{
+ {
     use neomind_core::llm::backend::ToolChoice;
 
     // Part 1: Two distinct mid-turn narration stalls separated by real tool calls
@@ -1991,5 +1991,105 @@ async fn pure_chat_continuation_does_not_force_tool_choice_required() {
     assert!(
         joined_content(&events).contains("你最近工作压力大吗？"),
         "pure chat continuation must finish with normal reply: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn no_tool_reply_interrupt_skips_sorry_fallback_and_persistence() {
+    use neomind_core::llm::backend::{
+        BackendCapabilities, BackendId, LlmError, LlmInput, LlmOutput, StreamChunk,
+    };
+
+    struct InterruptOnRetryLlm {
+        inner: MockLlmRuntime,
+        tx: tokio::sync::watch::Sender<bool>,
+    }
+
+    #[async_trait]
+    impl LlmRuntime for InterruptOnRetryLlm {
+        fn backend_id(&self) -> BackendId {
+            self.inner.backend_id()
+        }
+        fn model_name(&self) -> &str {
+            self.inner.model_name()
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            self.inner.capabilities()
+        }
+        async fn generate(&self, input: LlmInput) -> Result<LlmOutput, LlmError> {
+            self.inner.generate(input).await
+        }
+        async fn generate_stream(
+            &self,
+            input: LlmInput,
+        ) -> Result<std::pin::Pin<Box<dyn futures::Stream<Item = StreamChunk> + Send>>, LlmError>
+        {
+            if self.inner.call_count() >= 1 {
+                let _ = self.tx.send(true);
+            }
+            self.inner.generate_stream(input).await
+        }
+        fn max_context_length(&self) -> usize {
+            self.inner.max_context_length()
+        }
+    }
+
+    let rt = MockLlmRuntime::new(vec![
+        // Round 1 returns empty text, triggering tool-free empty-reply recovery.
+        MockResponse::text(""),
+        // Round 2 (retry) triggers interrupt_signal -> no fallback error should be emitted or persisted.
+        MockResponse::text(""),
+    ]);
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let iface = Arc::new(crate::llm::LlmInterface::default());
+    let wrapped: Arc<dyn LlmRuntime> = Arc::new(InterruptOnRetryLlm { inner: rt, tx });
+    iface.set_llm(wrapped).await;
+
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(EchoTool));
+    let registry = Arc::new(registry);
+    let state = Arc::new(tokio::sync::RwLock::new(AgentInternalState::new(
+        "nudge-interrupt-test".to_string(),
+    )));
+
+    let safeguards = super::StreamSafeguards::default().with_interrupt_signal(rx);
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state.clone(),
+            registry,
+            "你好",
+            safeguards,
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    let content = joined_content(&events);
+    assert!(
+        !content.contains("Sorry, the model could not produce a response"),
+        "interrupted recovery must not emit empty-retry apology fallback: {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::End {
+                end_reason: Some(crate::agent::task_continuity::StreamEndReason::Interrupted),
+                ..
+            }
+        )),
+        "expected StreamEndReason::Interrupted on End event: {events:?}"
+    );
+
+    let st = state.read().await;
+    assert!(
+        !st.memory.iter().any(|m| m.role == "assistant"
+            && m.content
+                .contains("Sorry, the model could not produce a response")),
+        "interrupted recovery must not persist fallback error in session history"
     );
 }

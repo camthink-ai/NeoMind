@@ -13,6 +13,29 @@ use super::*;
 pub(super) enum NoToolOutcome {
     ContinueLoop,
     BreakLoop,
+    ReturnEarly,
+}
+
+fn is_interrupted(rt: &ReactTurnState) -> bool {
+    rt.safeguards
+        .interrupt_signal
+        .as_ref()
+        .is_some_and(|rx| *rx.borrow())
+}
+
+async fn build_interrupt_end_event(
+    internal_state: &Arc<tokio::sync::RwLock<AgentInternalState>>,
+    stream_owner: &str,
+    reason_label: &str,
+) -> AgentEvent {
+    let mut state = internal_state.write().await;
+    state
+        .task_state
+        .abandon_owned_operations_on_interrupt(stream_owner, reason_label);
+    let reason = crate::agent::task_continuity::StreamEndReason::Interrupted;
+    let goal = state.task_state.system_goal_status();
+    state.stamp_final_goal_on_last_assistant(goal, reason);
+    AgentEvent::final_end(&state.task_state, reason, None)
 }
 
 pub(super) fn should_treat_bg_tasks_as_active_for_no_tool_turn(
@@ -384,6 +407,7 @@ pub(super) fn run_no_tool_reply<'a>(
                                 needs_transient_reset,
                                 summary_label,
                             );
+                            let mut summary_interrupted = false;
                             while let Some(item) = futures::StreamExt::next(&mut stream).await {
                                 match item {
                                     PhaseItem::Event(ev) => yield PhaseItem::Event(ev),
@@ -391,8 +415,24 @@ pub(super) fn run_no_tool_reply<'a>(
                                         summary_content = out.raw_content;
                                         emitted_transient_reset = out.emitted_any;
                                         summary_loop_aborted = out.loop_aborted;
+                                        summary_interrupted = out.interrupted;
                                     }
                                 }
+                            }
+                            if summary_interrupted || is_interrupted(rt) {
+                                tracing::info!(
+                                    "Stream interrupted during no-tool recovery summary"
+                                );
+                                yield PhaseItem::Event(
+                                    build_interrupt_end_event(
+                                        &rt.internal_state,
+                                        &rt.stream_owner,
+                                        "user interrupt during summary recovery",
+                                    )
+                                    .await,
+                                );
+                                yield PhaseItem::Done(NoToolOutcome::ReturnEarly);
+                                return;
                             }
                             if !summary_content.trim().is_empty() {
                                 let cleaned_raw = remove_tool_calls_from_response(&summary_content);
@@ -540,6 +580,21 @@ pub(super) fn run_no_tool_reply<'a>(
                     yield PhaseItem::Event(AgentEvent::content(finished_note));
                     recovered_foreshadow_via_summary = true;
                     rt.stream_loop_aborted = false;
+                } else if (is_degenerate_final_output(&raw_response)
+                    || crate::agent::tool_parser::contains_pseudo_tool_call_leak(&raw_response))
+                    && is_interrupted(rt)
+                {
+                    tracing::info!("Stream interrupted before tool-free empty-reply retry");
+                    yield PhaseItem::Event(
+                        build_interrupt_end_event(
+                            &rt.internal_state,
+                            &rt.stream_owner,
+                            "user interrupt before empty-reply retry",
+                        )
+                        .await,
+                    );
+                    yield PhaseItem::Done(NoToolOutcome::ReturnEarly);
+                    return;
                 } else if is_degenerate_final_output(&raw_response)
                     || crate::agent::tool_parser::contains_pseudo_tool_call_leak(&raw_response)
                 {
@@ -583,6 +638,21 @@ pub(super) fn run_no_tool_reply<'a>(
                     .await
                     {
                         Ok((cleaned, retry_content)) => {
+                            if is_interrupted(rt) {
+                                tracing::info!(
+                                    "Stream interrupted during tool-free no-thinking retry"
+                                );
+                                yield PhaseItem::Event(
+                                    build_interrupt_end_event(
+                                        &rt.internal_state,
+                                        &rt.stream_owner,
+                                        "user interrupt during tool-free retry",
+                                    )
+                                    .await,
+                                );
+                                yield PhaseItem::Done(NoToolOutcome::ReturnEarly);
+                                return;
+                            }
                             let needs_transient_reset = orig_len > 0 || rt.yielded_up_to > 0;
                             if !cleaned.trim().is_empty()
                                 && !is_degenerate_final_output(&cleaned)
@@ -603,13 +673,7 @@ pub(super) fn run_no_tool_reply<'a>(
                                     content_len = raw_response.len(),
                                     "Tool-free no-thinking recovery succeeded"
                                 );
-                            } else if !rt.all_round_tool_results.is_empty()
-                            && !rt
-                                .safeguards
-                                .interrupt_signal
-                                .as_ref()
-                                .is_some_and(|rx| *rx.borrow())
-                        {
+                            } else if !rt.all_round_tool_results.is_empty() {
                                 if needs_transient_reset {
                                     yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
                                 }
@@ -652,6 +716,21 @@ pub(super) fn run_no_tool_reply<'a>(
                             }
                         }
                         Err(e) => {
+                            if is_interrupted(rt) {
+                                tracing::info!(
+                                    "Stream interrupted while tool-free no-thinking retry failed"
+                                );
+                                yield PhaseItem::Event(
+                                    build_interrupt_end_event(
+                                        &rt.internal_state,
+                                        &rt.stream_owner,
+                                        "user interrupt during tool-free retry",
+                                    )
+                                    .await,
+                                );
+                                yield PhaseItem::Done(NoToolOutcome::ReturnEarly);
+                                return;
+                            }
                             tracing::error!("Retry LLM call failed: {}", e);
                             if orig_len > 0 || rt.yielded_up_to > 0 {
                                 yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
@@ -672,6 +751,20 @@ pub(super) fn run_no_tool_reply<'a>(
                             rt.stream_loop_aborted = false;
                         }
                     }
+                }
+
+                if is_interrupted(rt) {
+                    tracing::info!("Stream interrupted before persisting no-tool reply");
+                    yield PhaseItem::Event(
+                        build_interrupt_end_event(
+                            &rt.internal_state,
+                            &rt.stream_owner,
+                            "user interrupt before persist",
+                        )
+                        .await,
+                    );
+                    yield PhaseItem::Done(NoToolOutcome::ReturnEarly);
+                    return;
                 }
 
                 // Clean any embedded tool call JSON and truncate repetitive loop poison before saving

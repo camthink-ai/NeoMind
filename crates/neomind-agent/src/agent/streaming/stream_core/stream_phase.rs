@@ -409,6 +409,7 @@ pub(super) fn run_stream_phase<'a>(
                                 } else if rt.yielded_up_to < rt.buffer.len() {
                                     // Safe to yield all un-yielded bytes — no JSON/XML pattern detected
                                     let safe_content = &rt.buffer[rt.yielded_up_to..];
+                                    rt.content_before_tools.push_str(safe_content);
                                     yield PhaseItem::Event(AgentEvent::content(safe_content));
                                     rt.yielded_up_to = rt.buffer.len();
                                 }

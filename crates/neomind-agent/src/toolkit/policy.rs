@@ -16,11 +16,19 @@
 /// If `command` matches a catastrophic pattern, return the human-readable
 /// reason it was blocked. Returns `None` when the command is permitted.
 pub fn deny_reason(command: &str) -> Option<String> {
-    let lower = command.to_lowercase();
+    deny_reason_depth(command, 0)
+}
+
+fn deny_reason_depth(command: &str, depth: usize) -> Option<String> {
+    if depth > 4 {
+        return None;
+    }
+    let (stripped, heredocs) = strip_heredoc_bodies(command);
+    let lower = stripped.to_ascii_lowercase();
 
     // 1. Catastrophic `rm -rf` targeting a system-critical path (precise —
     //    `rm -rf /tmp/old` is allowed; `rm -rf /` or `/usr` is not).
-    if let Some(reason) = catastrophic_rm(&lower) {
+    if let Some(reason) = catastrophic_rm(&stripped) {
         return Some(reason);
     }
     // 2. Block-device destruction (dd/mkfs/shred writing to /dev/).
@@ -42,15 +50,65 @@ pub fn deny_reason(command: &str) -> Option<String> {
     if pipes_to_shell {
         return Some("pipe-to-shell remote execution".into());
     }
-    // 5. Destructive neomind CLI (bulk delete / system reset), token-aware.
-    if destructive_neomind_cli(&lower) {
+    // 5. Destructive neomind CLI (bulk delete / system reset), AST-parsed.
+    if destructive_neomind_cli(&stripped) {
         return Some("destructive neomind CLI command".into());
     }
     // 6. `neomind dashboard snapshot --out <path>`: an arbitrary-path file write that
     //    the write ledger classifies as read-only. The agent gets the image through
     //    the default output (`path` / `image_url`) and can `cp` it like any other file.
-    if let Some(reason) = snapshot_out_write(&lower) {
+    if let Some(reason) = snapshot_out_write(&stripped) {
         return Some(reason);
+    }
+
+    // 7. Recursively inspect shell wrappers (`sh -c`, `bash -c`, `su -c`,
+    //    `env -S`, `eval`), stdin shell heredocs, and pipe-to-shell payloads.
+    for segment in split_shell_segments_stripped(&stripped) {
+        let tokens = split_shell_tokens(&segment);
+        let i = skip_wrapper_prefixes(&tokens);
+        let Some(cmd_tok) = tokens.get(i) else {
+            continue;
+        };
+        let bin = cmd_tok
+            .rsplit('/')
+            .next()
+            .unwrap_or(cmd_tok.as_str())
+            .to_ascii_lowercase();
+        let rest = &tokens[i + 1..];
+        let nested = match bin.as_str() {
+            "env" => extract_env_s_script(&tokens, i).map(str::to_string),
+            "eval" => {
+                let inner_tokens = if rest.first().is_some_and(|t| t == "--") {
+                    &rest[1..]
+                } else {
+                    rest
+                };
+                let joined = inner_tokens.join(" ");
+                (!joined.trim().is_empty()).then_some(joined)
+            }
+            "su" | "runuser" => extract_su_c_script(rest).map(str::to_string),
+            b if is_shell_binary(b) => extract_shell_c_script(rest)
+                .or_else(|| extract_herestring_script(rest))
+                .map(str::to_string),
+            _ => None,
+        };
+        if let Some(inner) = nested
+            && let Some(reason) = deny_reason_depth(&inner, depth + 1)
+        {
+            return Some(reason);
+        }
+    }
+    for (header, body) in heredocs {
+        if heredoc_header_feeds_stdin_shell(&header)
+            && let Some(reason) = deny_reason_depth(&body, depth + 1)
+        {
+            return Some(reason);
+        }
+    }
+    for payload in extract_pipe_to_shell_payloads(&stripped) {
+        if let Some(reason) = deny_reason_depth(&payload, depth + 1) {
+            return Some(reason);
+        }
     }
     None
 }
@@ -68,50 +126,14 @@ pub(crate) const GLOBAL_VALUE_FLAGS: &[&str] = &[
     "--timeout",
 ];
 
-fn neomind_tokens_after_global_flags<'a>(tokens: &'a [&'a str], start: usize) -> Vec<&'a str> {
-    let mut i = start + 1;
-    let mut positionals = Vec::new();
-    while i < tokens.len() {
-        let tok = tokens[i].trim_matches(|c| c == '"' || c == '\'');
-        if tok == "--" {
-            positionals.extend(
-                tokens[i + 1..]
-                    .iter()
-                    .map(|t| t.trim_matches(|c| c == '"' || c == '\'')),
-            );
-            break;
-        }
-        if tok.starts_with('-') && positionals.len() < 2 {
-            let flag = tok.split('=').next().unwrap_or(tok);
-            i += 1;
-            if !tok.contains('=') && GLOBAL_VALUE_FLAGS.contains(&flag) && i < tokens.len() {
-                i += 1;
-            }
-            continue;
-        }
-        positionals.push(tok);
-        i += 1;
-    }
-    positionals
-}
-
-fn destructive_neomind_cli(lower: &str) -> bool {
-    for segment in lower.split([';', '&', '|', '\n']) {
-        let tokens: Vec<&str> = segment.split_whitespace().collect();
-        let Some(start) = tokens.iter().position(|t| {
-            let unquoted = t.trim_matches(|c| c == '"' || c == '\'' || c == '(');
-            unquoted.rsplit('/').next().unwrap_or(unquoted) == "neomind"
-        }) else {
-            continue;
-        };
-        let pos = neomind_tokens_after_global_flags(&tokens, start);
-        if pos.len() >= 2 && pos[0] == "system" && pos[1] == "reset" {
+fn destructive_neomind_cli(stripped: &str) -> bool {
+    for action in crate::toolkit::shell::parse::parse_all_neomind_actions(stripped) {
+        if action.domain == "system" && action.subcmd == "reset" {
             return true;
         }
-        if pos.len() >= 2
-            && matches!(pos[0], "agent" | "device" | "rule")
-            && pos[1] == "delete"
-            && pos.iter().skip(2).any(|t| *t == "--all")
+        if matches!(action.domain.as_str(), "agent" | "device" | "rule")
+            && action.subcmd == "delete"
+            && action.rest.iter().any(|t| t.eq_ignore_ascii_case("--all"))
         {
             return true;
         }
@@ -120,25 +142,18 @@ fn destructive_neomind_cli(lower: &str) -> bool {
 }
 
 /// Detect `neomind dashboard snapshot … --out <path>` (also `-o` / `-o/path` / `--out=<path>`),
-/// checking each `;` / `&&` / `||` / `|` segment of the command separately.
-fn snapshot_out_write(lower: &str) -> Option<String> {
-    for segment in lower.split([';', '&', '|', '\n']) {
-        let tokens: Vec<&str> = segment.split_whitespace().collect();
-        let Some(start) = tokens.iter().position(|t| {
-            let unquoted = t.trim_matches(|c| c == '"' || c == '\'' || c == '(');
-            unquoted.rsplit('/').next().unwrap_or(unquoted) == "neomind"
-        }) else {
-            continue;
-        };
-        let pos = neomind_tokens_after_global_flags(&tokens, start);
-        if !(pos.first() == Some(&"dashboard") && pos.get(1) == Some(&"snapshot")) {
+/// checked per AST-parsed `neomind` invocation.
+fn snapshot_out_write(stripped: &str) -> Option<String> {
+    for action in crate::toolkit::shell::parse::parse_all_neomind_actions(stripped) {
+        if action.domain != "dashboard" || action.subcmd != "snapshot" {
             continue;
         }
-        if pos[2..].iter().any(|t| {
-            *t == "--out"
-                || *t == "-o"
-                || (t.starts_with("-o") && t.len() > 2 && !t.starts_with("--"))
-                || t.starts_with("--out=")
+        if action.rest.iter().any(|t| {
+            let lower = t.to_ascii_lowercase();
+            lower == "--out"
+                || lower == "-o"
+                || (lower.starts_with("-o") && lower.len() > 2 && !lower.starts_with("--"))
+                || lower.starts_with("--out=")
         }) {
             return Some(
                 "dashboard snapshot --out is not available to the agent — omit --out (the image is saved under the data images directory and returned as `path` / `image_url`); `cp` that path instead".into(),
@@ -149,40 +164,54 @@ fn snapshot_out_write(lower: &str) -> Option<String> {
 }
 
 /// Detect `rm -rf`-style commands targeting a catastrophic path per shell segment.
-fn catastrophic_rm(lower: &str) -> Option<String> {
+fn catastrophic_rm(stripped: &str) -> Option<String> {
     const SYS_ROOTS: &[&str] = &[
         "/", "/*", "~", "$home", "${home}", "/home", "/users", "/usr", "/etc", "/boot", "/sys",
         "/proc", "/lib", "/bin", "/sbin", "/root",
     ];
     let dangerous = |t: &str| -> bool {
-        let t = t.trim_matches(|c| c == '"' || c == '\'');
+        let lower = t
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_ascii_lowercase();
         SYS_ROOTS.iter().any(|&r| {
-            if t == r {
+            if lower == r {
                 return true;
             }
             let mut prefix = r.to_string();
             prefix.push('/');
-            t.starts_with(prefix.as_str())
+            lower.starts_with(prefix.as_str())
         })
     };
 
-    for segment in lower.split([';', '&', '|', '\n']) {
-        let tokens: Vec<&str> = segment.split_whitespace().collect();
-        let Some(rm_idx) = tokens.iter().position(|t| {
-            let u = t.trim_matches(|c| c == '"' || c == '\'' || c == '(');
-            u == "rm" || u.ends_with("/rm")
-        }) else {
+    for segment in split_shell_segments_stripped(stripped) {
+        let tokens = split_shell_tokens(&segment);
+        let start = skip_wrapper_prefixes(&tokens);
+        let Some(rm_tok) = tokens.get(start) else {
             continue;
         };
+        let rm_bin = rm_tok
+            .rsplit('/')
+            .next()
+            .unwrap_or(rm_tok.as_str())
+            .to_ascii_lowercase();
+        if rm_bin != "rm" {
+            continue;
+        }
         let mut recursive = false;
         let mut force = false;
+        let mut end_of_flags = false;
         let mut targets: Vec<&str> = Vec::new();
-        for &a in &tokens[rm_idx + 1..] {
-            if a == "--recursive" {
+        for tok in &tokens[start + 1..] {
+            let a = tok.as_str();
+            if !end_of_flags && a == "--" {
+                end_of_flags = true;
+                continue;
+            }
+            if !end_of_flags && a == "--recursive" {
                 recursive = true;
-            } else if a == "--force" {
+            } else if !end_of_flags && a == "--force" {
                 force = true;
-            } else if a.starts_with('-') && a.len() > 1 && !a.starts_with("--") {
+            } else if !end_of_flags && a.starts_with('-') && a.len() > 1 && !a.starts_with("--") {
                 for c in a[1..].chars() {
                     match c {
                         'r' | 'R' => recursive = true,
@@ -848,9 +877,24 @@ mod tests {
     #[test]
     fn allows_normal_commands() {
         assert!(deny_reason("neomind device get abc123").is_none());
+        assert!(deny_reason("neomind device delete dev-1").is_none());
         assert!(deny_reason("ls -la /tmp").is_none());
         assert!(deny_reason("neomind rule list").is_none());
         assert!(deny_reason("cat data/memory/USER.md").is_none());
         assert!(deny_reason("find / -maxdepth 2 -type f").is_none());
+    }
+
+    #[test]
+    fn denies_quoted_subshell_and_heredoc_bypasses_without_heredoc_false_positives() {
+        assert!(deny_reason("bash -c 'neomind system reset'").is_some());
+        assert!(deny_reason("bash -c 'neomind device delete --all'").is_some());
+        assert!(deny_reason("sh -c 'neomind dashboard snapshot d1 -o /tmp/x.png'").is_some());
+        assert!(deny_reason("sh <<EOF\nneomind system reset\nEOF").is_some());
+        assert!(deny_reason("echo 'rm -rf /' | sh").is_some());
+        assert!(deny_reason("rm -rf -- /").is_some());
+        assert!(
+            deny_reason("cat <<'EOF'\nrm -rf /\nneomind system reset\nEOF").is_none(),
+            "quoted non-shell heredoc prose must not false-positive"
+        );
     }
 }
