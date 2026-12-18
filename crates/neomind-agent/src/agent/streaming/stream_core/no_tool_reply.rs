@@ -230,13 +230,24 @@ pub(super) fn run_no_tool_reply<'a>(
                             .await
                             {
                                 Ok(Ok(raw_label)) => {
-                                    let is_stub =
+                                    let classifier_stub =
                                         super::super::turn_policy::parse_semantic_stop_gate_verdict(
                                             &raw_label,
                                         );
+                                    let overridden = !classifier_stub
+                                        && super::super::turn_policy::is_clear_prospective_action_stub(
+                                            &raw_response,
+                                        );
+                                    let is_stub = classifier_stub || overridden;
                                     tracing::info!(
                                         round = rt.tool_iteration_count + 1,
-                                        verdict = if is_stub { "STUB" } else { "DONE" },
+                                        verdict = if overridden {
+                                            "STUB(prospective_override)"
+                                        } else if is_stub {
+                                            "STUB"
+                                        } else {
+                                            "DONE"
+                                        },
                                         raw = %raw_label.trim(),
                                         elapsed_ms = gate_started.elapsed().as_millis() as u64,
                                         "Semantic stop gate verdict"
@@ -244,19 +255,23 @@ pub(super) fn run_no_tool_reply<'a>(
                                     is_stub
                                 }
                                 Ok(Err(e)) => {
+                                    let fallback_stub = super::super::turn_policy::is_clear_prospective_action_stub(&raw_response);
                                     tracing::warn!(
                                         round = rt.tool_iteration_count + 1,
                                         error = %e,
-                                        "Semantic stop gate classifier failed — failing open as DONE"
+                                        fallback_stub,
+                                        "Semantic stop gate classifier failed — applying prospective-stub fallback"
                                     );
-                                    false
+                                    fallback_stub
                                 }
                                 Err(_) => {
+                                    let fallback_stub = super::super::turn_policy::is_clear_prospective_action_stub(&raw_response);
                                     tracing::warn!(
                                         round = rt.tool_iteration_count + 1,
-                                        "Semantic stop gate classifier timed out — failing open as DONE"
+                                        fallback_stub,
+                                        "Semantic stop gate classifier timed out — applying prospective-stub fallback"
                                     );
-                                    false
+                                    fallback_stub
                                 }
                             }
                         }

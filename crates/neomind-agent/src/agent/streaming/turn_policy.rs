@@ -421,9 +421,121 @@ pub(crate) fn precheck_semantic_stop_gate_with_context(
     StopGatePrecheck::Skip
 }
 
+pub(crate) fn is_clear_prospective_action_stub(reply: &str) -> bool {
+    let trimmed = reply.trim();
+    if trimmed.is_empty() || trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return false;
+    }
+    let char_count = trimmed.chars().count();
+    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+    if char_count > 140 || non_empty_lines > 2 {
+        return false;
+    }
+    let has_markdown_structure = trimmed.contains("```")
+        || trimmed.contains("\n| ")
+        || trimmed.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with("- ")
+                || t.starts_with("* ")
+                || t.starts_with("• ")
+                || t.starts_with("1. ")
+                || t.starts_with("## ")
+                || t.starts_with("### ")
+        });
+    if has_markdown_structure {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let zh_blocked = [
+        "已完成",
+        "已发送",
+        "已创建",
+        "已删除",
+        "已更新",
+        "已修改",
+        "已写入",
+        "已保存",
+        "已执行",
+        "成功",
+        "无法",
+        "不能",
+        "没有",
+        "失败",
+        "请确认",
+        "请告诉",
+        "吗",
+        "解释",
+        "说明",
+        "介绍",
+        "总结",
+    ]
+    .iter()
+    .any(|k| trimmed.contains(k));
+    if zh_blocked {
+        return false;
+    }
+    let en_blocked = [
+        "completed",
+        "finished",
+        "successfully",
+        "already ",
+        "has been ",
+        "have been ",
+        "was sent",
+        "is done",
+        "are done",
+        "cannot",
+        "can't",
+        "unable",
+        "failed",
+        "please confirm",
+        "let me know",
+        "explain",
+        "describe",
+        "summarize",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+    if en_blocked {
+        return false;
+    }
+    let zh_leads = [
+        "我来",
+        "我将",
+        "我先",
+        "我现在",
+        "我这就",
+        "我马上",
+        "我立刻",
+        "我重新",
+        "让我",
+        "下面我",
+        "接下来我",
+        "好的，我来",
+        "好的，我先",
+        "好的，我现在",
+        "好，我来",
+        "好，我先",
+    ];
+    let en_leads = [
+        "i'll ",
+        "i will ",
+        "let me ",
+        "i am going to ",
+        "i'm going to ",
+        "now i'll ",
+        "now i will ",
+        "checking ",
+        "fetching ",
+        "sending ",
+        "retrying ",
+    ];
+    zh_leads.iter().any(|p| trimmed.starts_with(p)) || en_leads.iter().any(|p| lower.starts_with(p))
+}
+
 pub(crate) const SEMANTIC_STOP_GATE_SYSTEM_PROMPT: &str = "\
 Classify an AI assistant's Reply when NO tool call was executed this round. Output ONLY one word: STUB or DONE.
-- STUB: The assistant only announces, promises, or narrates an upcoming action without having delivered the result or answered the request, OR ends a structured analysis/plan by promising an immediate execution that did not happen yet (e.g. '我先查一下...', '我现在执行修正。', 'I'll check...', 'Checking now...', 'Now I'll enable it.').
+- STUB: The assistant only announces, promises, or narrates an upcoming action without having delivered the result or answered the request, OR ends a structured analysis/plan by promising an immediate execution that did not happen yet (e.g. '我先查一下...', '我来重新发送...', '我现在执行修正。', 'I'll check...', 'Checking now...', 'Now I'll enable it.').
 - DONE: A complete final answer, explanation, translation, greeting, conversational reply, refusal/clarification, closing offer, or explicit text-only plan/checklist that does not require a tool execution.
 
 Examples:
@@ -435,8 +547,16 @@ User: 重新用工具拉取 coldroom-02 最新温度
 Reply: 我重新查询 `coldroom-02` 的最新实时温度。
 Label: STUB
 
+User: 发送图片到墨水屏
+Reply: 我来重新发送，使用正确的 9375 端口 URL。
+Label: STUB
+
 User: Check chiller-01 temperature
 Reply: I'll check chiller-01 right now.
+Label: STUB
+
+User: Write the audit report
+Reply: I'll write the report inside an allowed directory. Let me first try reading the policy files.
 Label: STUB
 
 User: 核对并当场修改报告，改完重读确认
@@ -451,17 +571,8 @@ User: 把下面英文翻译成中文
 Reply: 新增遥测面板时不要覆盖已有组件。
 Label: DONE
 
-User: 不用执行工具，只给个排查方案
-Reply: 可以按设备状态、MQTT 接入和告警规则三步排查。
-Label: DONE
-
-User: 核对并告诉我结果
-Reply: ...
-以上为全部核对结果，如需进一步调整请告诉我。
-Label: DONE
-
-User: 你好
-Reply: 你好！请问有什么可以帮您？
+User: 发送图片到墨水屏
+Reply: 已完成，已通过 9375 端口重新发送。
 Label: DONE";
 
 pub(crate) fn format_semantic_stop_gate_input(user_message: &str, reply: &str) -> String {
@@ -1294,5 +1405,33 @@ mod tests {
         let formatted = format_semantic_stop_gate_input("请核实并修改", &long_reply);
         assert!(formatted.contains("Reply: ...\n"), "got: {formatted}");
         assert!(formatted.contains("我现在执行修正。"), "got: {formatted}");
+    }
+
+    #[test]
+    fn clear_prospective_action_stub_catches_short_narrations_without_false_positives() {
+        for s in [
+            "我来重新发送，使用正确的 9375 端口 URL。",
+            "I'll send the updated URL now.",
+            "Let me check the device metrics first.",
+            "好的，我现在重新查询。",
+        ] {
+            assert!(
+                is_clear_prospective_action_stub(s),
+                "expected prospective stub for {s:?}"
+            );
+        }
+        for s in [
+            "已完成，已通过 9375 端口重新发送。",
+            "我来解释一下什么是 MQTT。",
+            "我无法发送，权限不足。",
+            "All three steps completed.",
+            "已重新发送。",
+            "我先查一下好吗？",
+        ] {
+            assert!(
+                !is_clear_prospective_action_stub(s),
+                "expected non-stub for {s:?}"
+            );
+        }
     }
 }
