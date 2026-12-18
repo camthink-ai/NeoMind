@@ -56,6 +56,51 @@ fn reject_ephemeral_static_fields(c: &serde_json::Value, index: usize) -> Result
     ))
 }
 
+/// Reject any unknown top-level component keys after normalization so serde
+/// never silently drops wrong-level fields (for example `content`, `url`,
+/// `min`, or orphan `metric`) while returning HTTP 200.
+fn reject_unknown_component_fields(val: &serde_json::Value, index: usize) -> Result<(), String> {
+    const ALLOWED: &[&str] = &[
+        "id",
+        "type",
+        "position",
+        "title",
+        "data_source",
+        "display",
+        "config",
+        "actions",
+    ];
+    let Some(obj) = val.as_object() else {
+        return Ok(());
+    };
+    let mut unknown: Vec<&str> = obj
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !ALLOWED.contains(k))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    unknown.sort_unstable();
+    let formatted = unknown
+        .iter()
+        .map(|k| format!("`{k}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let widget_type = obj
+        .get("type")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("<type>");
+    Err(format!(
+        "component[{index}] has unknown top-level field(s) {formatted} — serde would silently drop them. \
+         Only `id`, `type`, `position`, `title`, `data_source`, `display`, `config`, `actions` are accepted at the top level; \
+         put widget-specific options inside `\"config\": {{ ... }}` (or bind live telemetry via `\"data_source\"`). \
+         Run `neomind widget get {widget_type}` to inspect its config_schema and usage_example."
+    ))
+}
+
 /// Sorted, pipe-joined known types for error hints. The hardcoded hint list
 /// drifted from the registry and recommended `gauge` — a type the dynamic
 /// validation itself rejects. Hints must come from the same source of truth
@@ -853,12 +898,11 @@ fn normalize_component_json(val: &mut serde_json::Value) {
         .unwrap_or("")
         .to_string();
 
-    // Hoist camelCase/lowercase dataSource keys at top level
+    // Hoist camelCase/lowercase dataSource keys at top level and clear alias keys cleanly.
+    let camel_ds = obj.remove("dataSource").filter(|v| !v.is_null());
+    let lower_ds = obj.remove("datasource").filter(|v| !v.is_null());
     if !obj.contains_key("data_source")
-        && let Some(ds) = obj
-            .remove("dataSource")
-            .or_else(|| obj.remove("datasource"))
-        && !ds.is_null()
+        && let Some(ds) = camel_ds.or(lower_ds)
     {
         obj.insert("data_source".to_string(), ds);
     }
@@ -897,6 +941,16 @@ fn normalize_component_json(val: &mut serde_json::Value) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            for key in ["device_id", "deviceId", "sourceId", "source_id"] {
+                if obj.get(key).is_some_and(|v| v.is_string() || v.is_null()) {
+                    obj.remove(key);
+                }
+            }
+            for key in ["metric", "property", "metricId", "metric_id"] {
+                if obj.get(key).is_some_and(|v| v.is_string() || v.is_null()) {
+                    obj.remove(key);
+                }
+            }
             let mut ds = serde_json::Map::new();
             ds.insert("sourceId".to_string(), serde_json::Value::String(source_id));
             if let Some(m) = metric {
@@ -1399,6 +1453,7 @@ pub async fn create_dashboard_handler(
                 reject_ephemeral_static_fields(c, i)?;
                 let mut value = c.clone();
                 normalize_component_json(&mut value);
+                reject_unknown_component_fields(&value, i)?;
                 serde_json::from_value::<CreateDashboardComponent>(value)
                     .map_err(|e| format!("component[{i}]: {e}"))
             })
@@ -1486,6 +1541,7 @@ pub async fn update_dashboard_handler(
                 reject_ephemeral_static_fields(c, i)?;
                 let mut value = c.clone();
                 normalize_component_json(&mut value);
+                reject_unknown_component_fields(&value, i)?;
                 serde_json::from_value::<StoredComponent>(value)
                     .map_err(|e| format!("component[{}]: {}", i, e))
             })
@@ -1596,6 +1652,7 @@ pub async fn add_components_handler(
             reject_ephemeral_static_fields(c, i)?;
             let mut value = c.clone();
             normalize_component_json(&mut value);
+            reject_unknown_component_fields(&value, i)?;
             let mut has_explicit_position = false;
             if let Some(obj) = value.as_object_mut() {
                 // Auto-generate an id if omitted so small models don't fail on missing `id`.
@@ -4077,6 +4134,113 @@ mod dto_contract_tests {
         assert_eq!(ds3["source"], "device");
         assert_eq!(ds3["metricId"], "values.image");
         assert_eq!(ds3["field"], "values.image");
+        assert!(comp.get("dataSource").is_none());
+        assert!(shorthand.get("deviceId").is_none());
+        assert!(shorthand.get("metric").is_none());
+    }
+
+    #[test]
+    fn reject_unknown_component_fields_fails_loud_and_accepts_canonical_shapes() {
+        for (bad, expected_type) in [
+            (
+                serde_json::json!({
+                    "id": "plan",
+                    "type": "markdown-display",
+                    "title": "Plan",
+                    "content": "## hello"
+                }),
+                "markdown-display",
+            ),
+            (
+                serde_json::json!({
+                    "id": "frame",
+                    "type": "web-display",
+                    "url": "https://example.com"
+                }),
+                "web-display",
+            ),
+            (
+                serde_json::json!({
+                    "id": "card",
+                    "type": "value-card",
+                    "min": 0,
+                    "unit": "C"
+                }),
+                "value-card",
+            ),
+            (
+                serde_json::json!({
+                    "id": "orphan",
+                    "type": "value-card",
+                    "metric": "temperature"
+                }),
+                "value-card",
+            ),
+            (
+                serde_json::json!({
+                    "id": "missing-type",
+                    "content": "## hello"
+                }),
+                "<type>",
+            ),
+        ] {
+            let mut v = bad.clone();
+            normalize_component_json(&mut v);
+            let err = reject_unknown_component_fields(&v, 0)
+                .expect_err(&format!("expected unknown field error for {bad}"));
+            assert!(
+                err.contains("config"),
+                "error should direct caller to config: {err}"
+            );
+            let expected_cmd = format!("neomind widget get {expected_type}");
+            assert!(
+                err.contains(&expected_cmd),
+                "error should suggest `{expected_cmd}`: {err}"
+            );
+        }
+
+        // All 8 allowed keys pass
+        let full = serde_json::json!({
+            "id": "ok-1",
+            "type": "value-card",
+            "position": {"x": 0, "y": 0, "w": 4, "h": 2},
+            "title": "Temp",
+            "data_source": {"type": "telemetry", "sourceId": "d1", "property": "temp"},
+            "display": {"unit": "°C"},
+            "config": {"showTrend": true},
+            "actions": [{"type": "navigate", "path": "/devices/d1"}]
+        });
+        reject_unknown_component_fields(&full, 0).expect("canonical 8 keys pass");
+
+        // Shorthand deviceId + metric and camelCase dataSource pass after normalization
+        for ok_case in [
+            serde_json::json!({
+                "id": "ok-ds",
+                "type": "line-chart",
+                "dataSource": {"device_id": "d1", "metric": "temp"}
+            }),
+            serde_json::json!({
+                "id": "ok-short",
+                "type": "value-card",
+                "deviceId": "d1",
+                "metric": "humidity"
+            }),
+        ] {
+            let mut v = ok_case;
+            normalize_component_json(&mut v);
+            reject_unknown_component_fields(&v, 0).expect("normalized shape passes");
+        }
+
+        // Every built-in dashboard template component passes normalization + field check
+        for tpl in neomind_storage::dashboards::default_templates() {
+            for (idx, comp) in tpl.components.iter().enumerate() {
+                let mut v = comp.clone();
+                normalize_component_json(&mut v);
+                reject_unknown_component_fields(&v, idx).unwrap_or_else(|e| {
+                    panic!("template '{}' component[{idx}] failed: {e}", tpl.id)
+                });
+            }
+        }
     }
 
     #[test]
