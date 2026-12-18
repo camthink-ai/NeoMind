@@ -1841,3 +1841,155 @@ async fn mid_stream_aborted_hesitation_loop_recovers_via_foreshadow_continue() {
         rt.call_count()
     );
 }
+
+#[tokio::test]
+async fn semantic_stop_gate_recovers_two_distinct_stalls_and_requires_tool_on_midturn_and_continuation()
+{
+    use neomind_core::llm::backend::ToolChoice;
+
+    // Part 1: Two distinct mid-turn narration stalls separated by real tool calls
+    // must BOTH recover (FORESHADOW_CONTINUE_MAX == 2) with ToolChoice::Required.
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "step1"})),
+        MockResponse::text("I'll run step 2 now."),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "step2"})),
+        MockResponse::text("I'll run step 3 now."),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "step3"})),
+        MockResponse::text("All three steps completed."),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "STUB", "DONE"]);
+    let (iface, state, registry) = harness(&rt);
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state.clone(),
+            registry.clone(),
+            "Run three echo steps.",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    assert!(
+        joined_content(&events).contains("All three steps completed."),
+        "must finish with final answer after two mid-turn rescues: {events:?}"
+    );
+    assert_eq!(rt.call_count(), 6);
+    let choices = rt.captured_tool_choices();
+    assert_eq!(choices.len(), 6);
+    assert_eq!(choices[2], Some(ToolChoice::Required));
+    assert_eq!(choices[4], Some(ToolChoice::Required));
+
+    // Part 2: Explicit continuation turn ("继续吧") with an initial stub must
+    // also enforce ToolChoice::Required on the forced retry round.
+    let turn_id = {
+        let mut st = state.write().await;
+        st.accept_user_message(
+            crate::agent::types::AgentMessage::user("继续吧"),
+            None,
+            None,
+        )
+        .call_site_turn
+    };
+    let rt2 = MockLlmRuntime::new(vec![
+        MockResponse::text("I'll render the plan now."),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "rendered"})),
+        MockResponse::text("已重新发送。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "DONE"]);
+    let (iface2, _, _) = harness(&rt2);
+
+    let events2 = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface2,
+            state,
+            registry,
+            "继续吧",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            turn_id,
+        )
+        .await
+        .expect("continuation stream"),
+    )
+    .await;
+
+    assert_eq!(rt2.call_count(), 3);
+    assert_eq!(
+        rt2.captured_tool_choices().get(1).cloned().flatten(),
+        Some(ToolChoice::Required),
+        "continuation stub rescue must enforce ToolChoice::Required"
+    );
+    assert!(
+        joined_content(&events2).contains("已重新发送。"),
+        "continuation turn must complete after tool execution: {events2:?}"
+    );
+}
+
+#[tokio::test]
+async fn pure_chat_continuation_does_not_force_tool_choice_required() {
+    use neomind_core::llm::backend::ToolChoice;
+
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::text("好，我们接着聊。"),
+        MockResponse::text("你最近工作压力大吗？"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "DONE"]);
+    let (iface, state, registry) = harness(&rt);
+
+    let turn_id = {
+        let mut st = state.write().await;
+        st.push_message(crate::agent::types::AgentMessage::user("今天有点累"));
+        st.push_message(crate::agent::types::AgentMessage::assistant(
+            "辛苦了，先休息一下。",
+        ));
+        st.accept_user_message(
+            crate::agent::types::AgentMessage::user("继续吧"),
+            None,
+            None,
+        )
+        .call_site_turn
+    };
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            registry,
+            "继续吧",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            turn_id,
+        )
+        .await
+        .expect("pure chat continuation stream"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 2);
+    assert_eq!(
+        rt.captured_tool_choices().get(1).cloned().flatten(),
+        None,
+        "pure-chat continuation must NEVER force ToolChoice::Required (got {:?})",
+        rt.captured_tool_choices()
+    );
+    assert_ne!(
+        rt.captured_tool_choices().get(1).cloned().flatten(),
+        Some(ToolChoice::Required),
+    );
+    assert!(
+        joined_content(&events).contains("你最近工作压力大吗？"),
+        "pure chat continuation must finish with normal reply: {events:?}"
+    );
+}

@@ -249,6 +249,10 @@ pub mod mock_llm {
         captured_tools: Vec<Vec<String>>,
         /// `LlmInput::tool_choice` recorded on each call, in call order.
         captured_tool_choices: Vec<Option<ToolChoice>>,
+        /// Scripted verdicts for internal Semantic Stop Gate classifier calls
+        /// (`classify_plain_short`); defaults to `"DONE"` once exhausted so main
+        /// ReAct turn counts and scripted responses stay unaffected.
+        stop_gate_verdicts: VecDeque<String>,
     }
 
     impl MockLlmRuntime {
@@ -271,6 +275,7 @@ pub mod mock_llm {
                     captured_tools: Vec::new(),
                     captured_tool_choices: Vec::new(),
                     max_context: 4096,
+                    stop_gate_verdicts: VecDeque::new(),
                 })),
                 function_calling: false,
                 supports_images: false,
@@ -297,6 +302,18 @@ pub mod mock_llm {
         /// 4096 default sends history assembly down its aggressive path).
         pub fn with_max_context(self, max_context: usize) -> Self {
             self.state.lock().unwrap().max_context = max_context;
+            self
+        }
+
+        /// Queue explicit verdicts (`"STUB"` / `"DONE"`) for internal Semantic Stop Gate
+        /// calls (`classify_plain_short`); defaults to `"DONE"` when exhausted.
+        pub fn with_stop_gate_verdicts<I, S>(self, verdicts: I) -> Self
+        where
+            I: IntoIterator<Item = S>,
+            S: Into<String>,
+        {
+            self.state.lock().unwrap().stop_gate_verdicts =
+                verdicts.into_iter().map(Into::into).collect();
             self
         }
 
@@ -395,6 +412,23 @@ pub mod mock_llm {
         }
 
         async fn generate(&self, input: LlmInput) -> Result<LlmOutput, LlmError> {
+            let is_stop_gate = input.tools.is_none()
+                && input.params.cache_prompt == Some(false)
+                && input.params.max_tokens == Some(8)
+                && input
+                    .messages
+                    .first()
+                    .is_some_and(|m| m.text().contains("Output ONLY one word: STUB or DONE."));
+            if is_stop_gate {
+                let verdict = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .stop_gate_verdicts
+                    .pop_front()
+                    .unwrap_or_else(|| "DONE".to_string());
+                return Ok(Self::to_output(MockResponse::text(verdict)));
+            }
             let msg_count = input.messages.len();
             {
                 let mut st = self.state.lock().unwrap();

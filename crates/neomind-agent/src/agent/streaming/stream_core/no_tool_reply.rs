@@ -58,7 +58,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     native_tools,
                 };
                 let trimmed_reply = raw_response.trim();
-                let (ts_active_unfinished, clear_stale_progress_loop) = {
+                let (ts_active_unfinished, clear_stale_progress_loop, is_continuation) = {
                     let st = rt.internal_state.read().await;
                     let has_active_op_in_turn = st.task_state.operations.iter().any(|op| {
                         op.origin_turn_id == rt.current_turn_id
@@ -85,7 +85,17 @@ pub(super) fn run_no_tool_reply<'a>(
                     });
                     let active = st.task_state.status == crate::agent::task_continuity::TaskStatus::Active
                         && (next_action_unfinished || has_active_op_in_turn);
-                    (active, stale)
+                    let has_prior_tool_activity = !st.task_state.operations.is_empty()
+                        || st.memory.iter().any(|m| {
+                            m.role == "tool"
+                                || m.tool_calls
+                                    .as_ref()
+                                    .is_some_and(|calls| !calls.is_empty())
+                        });
+                    let is_cont =
+                        crate::agent::task_continuity::is_continuation_phrase(&rt.user_message)
+                            && has_prior_tool_activity;
+                    (active, stale, is_cont)
                 };
                 if clear_stale_progress_loop {
                     let mut st = rt.internal_state.write().await;
@@ -118,6 +128,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     has_active_unfinished_op: !is_clarifying_q && ts_active_unfinished,
                     has_successful_mutations: !rt.successful_mutations.is_empty(),
                     has_running_bg_tasks,
+                    is_continuation,
                 };
                 let registered_tools = rt.tools.list();
                 let data_dir = rt
@@ -148,6 +159,7 @@ pub(super) fn run_no_tool_reply<'a>(
 
                 let can_trigger_stub_gate = !policy_cfg.guards_disabled
                     && !rt.round_is_nudge
+                    && !rt.incomplete_tool_json
                     && !is_degenerate
                     && !is_repetitive
                     && !task_view.has_running_bg_tasks

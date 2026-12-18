@@ -33,6 +33,7 @@ pub(crate) struct TaskStateView {
     pub has_active_unfinished_op: bool,
     pub has_successful_mutations: bool,
     pub has_running_bg_tasks: bool,
+    pub is_continuation: bool,
 }
 
 /// Behavioral and backend policy configuration for the current turn.
@@ -586,7 +587,7 @@ pub(crate) fn decide_no_tool(
             (
                 "unexecuted_action_stub",
                 crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
-                false,
+                policy.native_tools && (budget.iteration > 0 || task.is_continuation),
             )
         };
         ledger_events.push((GuardKind::ForeshadowContinue, GuardOutcome::Fired, reason));
@@ -802,9 +803,10 @@ mod tests {
         let prompt_in = format_semantic_stop_gate_input("查询温度", "我重新查询 `coldroom-02`。");
         assert!(prompt_in.contains("User: 查询温度\nReply: 我重新查询 `coldroom-02`。"));
 
-        // Policy gating: fires once on Round 0 AND intermediate rounds (including after
-        // successful mutations) with tool_choice: None, never when foreshadow budget spent,
-        // and never on nudge round.
+        // Policy gating: Round 0 non-continuation keeps tool_choice: None, whereas
+        // mid-turn stubs (iteration > 0) and explicit continuation turns require a tool
+        // call when native_tools is true; never fires when foreshadow budget is spent
+        // or inside a nudge round.
         let mut stub_obs = no_tool_obs();
         stub_obs.is_unexecuted_action_stub = true;
 
@@ -832,6 +834,31 @@ mod tests {
         let d_mid = decide_no_tool(&stub_obs, &iter1, &mutated_task, &default_policy());
         assert!(matches!(
             d_mid.action,
+            NextAction::ForceToolRound {
+                tool_choice: Some(ToolChoice::Required),
+                reason: "unexecuted_action_stub",
+                ..
+            }
+        ));
+
+        let cont_task = TaskStateView {
+            is_continuation: true,
+            ..Default::default()
+        };
+        let d_cont = decide_no_tool(&stub_obs, &default_budget(), &cont_task, &default_policy());
+        assert!(matches!(
+            d_cont.action,
+            NextAction::ForceToolRound {
+                tool_choice: Some(ToolChoice::Required),
+                reason: "unexecuted_action_stub",
+                ..
+            }
+        ));
+        let mut text_tools_policy = default_policy();
+        text_tools_policy.native_tools = false;
+        let d_cont_text = decide_no_tool(&stub_obs, &default_budget(), &cont_task, &text_tools_policy);
+        assert!(matches!(
+            d_cont_text.action,
             NextAction::ForceToolRound {
                 tool_choice: None,
                 reason: "unexecuted_action_stub",

@@ -751,9 +751,10 @@ pub(super) fn run_tool_commit<'a>(
                 let response_to_save = if rt.content_before_tools.is_empty() {
                     String::new()
                 } else {
-                    neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                    let trimmed = neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
                         &remove_tool_calls_from_response(&rt.content_before_tools),
-                    )
+                    );
+                    sanitize_intermediate_tool_narration(&trimmed)
                 };
                 let initial_msg = if !rt.thinking_content.is_empty() {
                     let cleaned_thinking = cleanup_thinking_content(&rt.thinking_content);
@@ -807,9 +808,12 @@ pub(super) fn run_tool_commit<'a>(
                             .trim_start_matches("```json").trim_start_matches("```")
                             .trim();
                         if !cleaned.is_empty() {
-                            let is_loop = neomind_llm_loop::narration_guard::is_repetitive_output_loop(cleaned);
-                            let sanitized = neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(cleaned);
-                            if is_loop && sanitized != cleaned {
+                            let loop_trimmed =
+                                neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                                    cleaned,
+                                );
+                            let sanitized = sanitize_intermediate_tool_narration(&loop_trimmed);
+                            if sanitized != cleaned {
                                 yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
                                 if !sanitized.trim().is_empty() {
                                     yield PhaseItem::Event(AgentEvent::content(sanitized.clone()));
@@ -836,4 +840,64 @@ pub(super) fn run_tool_commit<'a>(
             round_has_errors,
         }));
     })
+}
+
+const MAX_INTERMEDIATE_NARRATION_CHARS: usize = 600;
+const TAIL_KEEP_CHARS: usize = 400;
+
+/// Bound abnormally verbose pre-tool assistant prose (for example when internal
+/// reasoning overflows into the content channel before emitting a tool call) so
+/// saved `state.memory` does not bloat every subsequent prompt. Applied only to
+/// intermediate tool-calling messages, never final user replies.
+fn sanitize_intermediate_tool_narration(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= MAX_INTERMEDIATE_NARRATION_CHARS {
+        return trimmed.to_string();
+    }
+    if let Some(last_para) = trimmed
+        .rsplit("\n\n")
+        .map(str::trim)
+        .find(|p| !p.is_empty())
+        && last_para.chars().count() <= TAIL_KEEP_CHARS
+    {
+        return last_para.to_string();
+    }
+    let tail: String = trimmed
+        .chars()
+        .rev()
+        .take(TAIL_KEEP_CHARS)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("...{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_intermediate_tool_narration_keeps_short_and_bounds_thinking_spill() {
+        let short = "I'll check the device commands first.";
+        assert_eq!(sanitize_intermediate_tool_narration(short), short);
+
+        let boundary = "x".repeat(600);
+        assert_eq!(sanitize_intermediate_tool_narration(&boundary), boundary);
+
+        let leaked = format!(
+            "{}\n\nLet me proceed with a call.I'll retry rendering cleanly.",
+            "Internal reasoning paragraph. ".repeat(350)
+        );
+        assert_eq!(
+            sanitize_intermediate_tool_narration(&leaked),
+            "Let me proceed with a call.I'll retry rendering cleanly."
+        );
+
+        let unbroken = "测试思考溢出片段abc".repeat(120);
+        let bounded = sanitize_intermediate_tool_narration(&unbroken);
+        assert!(bounded.starts_with("..."));
+        assert!(bounded.chars().count() <= TAIL_KEEP_CHARS + 3);
+        assert!(bounded.is_char_boundary(bounded.len()));
+    }
 }
