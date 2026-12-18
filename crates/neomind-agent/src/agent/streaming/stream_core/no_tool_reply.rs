@@ -119,12 +119,21 @@ pub(super) fn run_no_tool_reply<'a>(
                     has_successful_mutations: !rt.successful_mutations.is_empty(),
                     has_running_bg_tasks,
                 };
+                let registered_tools = rt.tools.list();
+                let is_unexecuted_action_stub = !registered_tools.is_empty()
+                    && super::super::turn_policy::is_unexecuted_action_stub(
+                        &raw_response,
+                        &rt.thinking_content,
+                        &rt.user_message,
+                        &registered_tools,
+                    );
                 let no_tool_obs = super::super::turn_policy::NoToolObservation {
                     is_degenerate_output: is_degenerate_final_output(&raw_response),
                     is_repetitive_loop: rt.stream_loop_aborted
                         || neomind_llm_loop::narration_guard::is_repetitive_output_loop(
                             &raw_response,
                         ),
+                    is_unexecuted_action_stub,
                     round_is_nudge: rt.round_is_nudge,
                     search_breaker_tripped: rt.web_search_tracker.lock().unwrap().tripped,
                 };
@@ -133,7 +142,6 @@ pub(super) fn run_no_tool_reply<'a>(
                     &turn_budget,
                     &task_view,
                     &policy_cfg,
-                    &rt.user_message,
                 );
                 for (kind, outcome, reason) in &decision.ledger_events {
                     rt.guard_ledger.record(*kind, *outcome, rt.tool_iteration_count + 1, reason);
@@ -167,6 +175,10 @@ pub(super) fn run_no_tool_reply<'a>(
                     yield PhaseItem::Done(NoToolOutcome::ContinueLoop);
                     return;
                 }
+                let finalize_via_summary = matches!(
+                    decision.action,
+                    super::super::turn_policy::NextAction::FinalizeWithSummary { .. }
+                );
                 let mut recovered_foreshadow_via_summary = false;
                 // Defer `no-result` note until after incomplete_tool_json / empty recovery blocks.
                 // `buffer` holds *every* streamed chunk for this round and is the
@@ -182,14 +194,23 @@ pub(super) fn run_no_tool_reply<'a>(
                 // full buffer. Any residual tool-call JSON is stripped below by
                 // remove_tool_calls_from_response.
 
-                // === RECOVERY: Incomplete tool call JSON ===
-                // LLM stopped mid-tool-call (e.g. backend token limit).
-                // Use summary call to explain the situation and guide the user.
-                if rt.incomplete_tool_json {
-                    tracing::info!(
-                        round = rt.tool_iteration_count + 1,
-                        "Triggering summary for incomplete tool call JSON"
-                    );
+                // === RECOVERY: Incomplete tool call JSON or post-breaker stub ===
+                // LLM stopped mid-tool-call (e.g. backend token limit) or emitted a
+                // short continuation stub after the web_search breaker already tripped.
+                // Use a tool-free summary call to answer honestly and wipe the stub.
+                if rt.incomplete_tool_json || finalize_via_summary {
+                    let is_search_breaker_stub = !rt.incomplete_tool_json && finalize_via_summary;
+                    if is_search_breaker_stub {
+                        tracing::info!(
+                            round = rt.tool_iteration_count + 1,
+                            "Triggering tool-free summary for search-breaker narration stub"
+                        );
+                    } else {
+                        tracing::info!(
+                            round = rt.tool_iteration_count + 1,
+                            "Triggering summary for incomplete tool call JSON"
+                        );
+                    }
                     yield PhaseItem::Event(AgentEvent::progress(
                         "Generating response from partial results...".to_string(),
                         "summarizing",
@@ -203,7 +224,13 @@ pub(super) fn run_no_tool_reply<'a>(
                     };
 
                     let deduped_results = deduplicate_tool_results(&rt.all_round_tool_results);
-                    let summary_base = if deduped_results.is_empty() {
+                    let summary_base = if is_search_breaker_stub {
+                            "Additional web searches are blocked for this turn — do NOT attempt or announce another search. \
+                             Based on the tool results gathered so far, give the user a direct, honest final answer in the user's language: \
+                             report what was found, clearly state any missing information or search limitations, and suggest concrete next steps. \
+                             Do NOT output any tool calls or JSON. \
+                             Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
+                    } else if deduped_results.is_empty() {
                             "The previous attempt did not complete a tool call. \
                              Answer the user's latest request directly and completely in plain text \
                              in the same language as the user (never claim you already answered it earlier \
@@ -239,6 +266,11 @@ pub(super) fn run_no_tool_reply<'a>(
                             let mut summary_content = String::new();
                             let mut emitted_transient_reset = false;
                             let mut summary_loop_aborted = false;
+                            let summary_label = if is_search_breaker_stub {
+                                "search_breaker_stub summary"
+                            } else {
+                                "incomplete_tool_json summary"
+                            };
                             let mut stream = super::final_reply::stream_filtered_summary(
                                 Box::pin(sum_stream),
                                 rt.safeguards.max_stream_duration,
@@ -246,7 +278,7 @@ pub(super) fn run_no_tool_reply<'a>(
                                 true,
                                 true,
                                 needs_transient_reset,
-                                "incomplete_tool_json summary",
+                                summary_label,
                             );
                             while let Some(item) = futures::StreamExt::next(&mut stream).await {
                                 match item {

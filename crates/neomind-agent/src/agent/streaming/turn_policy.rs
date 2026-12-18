@@ -47,8 +47,114 @@ pub(crate) struct GuardPolicy {
 pub(crate) struct NoToolObservation {
     pub is_degenerate_output: bool,
     pub is_repetitive_loop: bool,
+    pub is_unexecuted_action_stub: bool,
     pub round_is_nudge: bool,
     pub search_breaker_tripped: bool,
+}
+
+fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let before_ok = idx == 0 || !is_word(bytes[idx - 1]);
+        let after = idx + needle.len();
+        let after_ok = after >= bytes.len() || !is_word(bytes[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + needle.len();
+    }
+    false
+}
+
+/// Pure structural detection of Round-0 "narration stub without tool call":
+/// short non-question prose (e.g. `"I'll search for..."` / `"我先查一下..."`)
+/// where thinking named an executable tool, the model drifted into short
+/// English on a Chinese turn, or it opened with a first-person intent stub.
+pub(crate) fn is_unexecuted_action_stub(
+    reply: &str,
+    thinking: &str,
+    user_message: &str,
+    registered_tools: &[String],
+) -> bool {
+    let trimmed = reply.trim();
+    if registered_tools.is_empty() || trimmed.is_empty() {
+        return false;
+    }
+    let char_len = trimmed.chars().count();
+    if char_len > 180
+        || trimmed.lines().filter(|l| !l.trim().is_empty()).count() > 2
+        || trimmed.ends_with('?')
+        || trimmed.ends_with('？')
+        || trimmed.contains("```")
+        || trimmed.contains("\n- ")
+        || trimmed.contains("\n1.")
+    {
+        return false;
+    }
+
+    // Signal 1: Thinking explicitly planned a tool/CLI invocation that never reached `tool_calls`.
+    if thinking.contains("<tool_call>")
+        || thinking.contains("neomind ")
+        || registered_tools
+            .iter()
+            .any(|name| name.contains('_') && contains_ascii_word(thinking, name))
+    {
+        return true;
+    }
+
+    // Signal 2: Cross-language short EN stub emitted for a Chinese user message.
+    if neomind_llm_loop::narration_guard::text_prefers_chinese(user_message)
+        && !neomind_llm_loop::narration_guard::text_prefers_chinese(trimmed)
+        && char_len >= 15
+        && trimmed.chars().any(|c| c.is_ascii_alphabetic())
+    {
+        return true;
+    }
+
+    // Signal 3: Minimal first-person intent-only opener (zero domain words).
+    let lower = trimmed.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    for ack in [
+        "sure, ",
+        "ok, ",
+        "okay, ",
+        "alright, ",
+        "好的，",
+        "好的,",
+        "明白，",
+        "明白,",
+        "收到，",
+        "收到,",
+    ] {
+        if let Some(stripped) = rest.strip_prefix(ack) {
+            rest = stripped.trim_start();
+            break;
+        }
+    }
+    [
+        "i'll ",
+        "i will ",
+        "let me ",
+        "i am going to ",
+        "i'm going to ",
+        "我先",
+        "我来",
+        "我去",
+        "我将",
+        "让我先",
+        "让我来",
+        "正在为您",
+        "正在帮你",
+        "这就",
+    ]
+    .iter()
+    .any(|prefix| rest.starts_with(prefix))
 }
 
 /// Round-end observation right after executing tool calls.
@@ -151,7 +257,6 @@ pub(crate) fn decide_no_tool(
     budget: &TurnBudget,
     task: &TaskStateView,
     policy: &GuardPolicy,
-    user_lang_hint: &str,
 ) -> PolicyDecision {
     let mut ledger_events = Vec::new();
     if task.has_running_bg_tasks && !obs.is_degenerate_output && !obs.is_repetitive_loop {
@@ -176,9 +281,15 @@ pub(crate) fn decide_no_tool(
         && !obs.round_is_nudge
         && !obs.is_degenerate_output
         && !task.has_successful_mutations;
+    let unexecuted_stub_recovery = budget.iteration == 0
+        && obs.is_unexecuted_action_stub
+        && !obs.round_is_nudge
+        && !obs.is_degenerate_output
+        && !task.has_successful_mutations;
     let unfinished_signal =
         (task.has_active_unfinished_op && !obs.round_is_nudge && !obs.is_degenerate_output)
-            || loop_abort_recovery;
+            || loop_abort_recovery
+            || unexecuted_stub_recovery;
 
     let foreshadow_continue_allowed = !policy.guards_disabled
         && !obs.search_breaker_tripped
@@ -210,13 +321,14 @@ pub(crate) fn decide_no_tool(
     if foreshadow_continue_allowed {
         let reason = if loop_abort_recovery {
             "repetitive_loop_abort"
-        } else {
+        } else if task.has_active_unfinished_op {
             "active_task_unfinished_op"
+        } else {
+            "unexecuted_action_stub"
         };
         ledger_events.push((GuardKind::ForeshadowContinue, GuardOutcome::Fired, reason));
         let directive =
-            crate::agent::narration_nudge_prompt_for_mode(user_lang_hint, policy.native_tools)
-                .to_string();
+            crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string();
         let tool_choice = if !policy.guards_disabled && task.has_active_unfinished_op {
             Some(ToolChoice::Required)
         } else {
@@ -228,6 +340,25 @@ pub(crate) fn decide_no_tool(
                 tool_choice,
                 directive,
                 reason,
+            },
+            ledger_events,
+        };
+    }
+
+    if !policy.guards_disabled
+        && budget.iteration > 0
+        && obs.search_breaker_tripped
+        && obs.is_unexecuted_action_stub
+        && !obs.is_degenerate_output
+    {
+        ledger_events.push((
+            GuardKind::ForeshadowContinue,
+            GuardOutcome::Suppressed,
+            "search_breaker_stub_finalize",
+        ));
+        return PolicyDecision {
+            action: NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::RepeatedNoProgress,
             },
             ledger_events,
         };
@@ -267,6 +398,7 @@ mod tests {
         NoToolObservation {
             is_degenerate_output: false,
             is_repetitive_loop: false,
+            is_unexecuted_action_stub: false,
             round_is_nudge: false,
             search_breaker_tripped: false,
         }
@@ -307,18 +439,12 @@ mod tests {
             ..Default::default()
         };
 
-        let d1 = decide_no_tool(
-            &no_tool_obs(),
-            &default_budget(),
-            &task,
-            &default_policy(),
-            "你好",
-        );
+        let d1 = decide_no_tool(&no_tool_obs(), &default_budget(), &task, &default_policy());
         assert!(matches!(d1.action, NextAction::ForceToolRound { .. }));
 
         let mut spent = default_budget();
         spent.foreshadow_continues = 1;
-        let d2 = decide_no_tool(&no_tool_obs(), &spent, &task, &default_policy(), "你好");
+        let d2 = decide_no_tool(&no_tool_obs(), &spent, &task, &default_policy());
         assert_eq!(d2.action, NextAction::Complete);
     }
 
@@ -334,7 +460,7 @@ mod tests {
         };
         let mut obs = no_tool_obs();
         obs.search_breaker_tripped = true;
-        let blocked = decide_no_tool(&obs, &default_budget(), &task, &default_policy(), "en");
+        let blocked = decide_no_tool(&obs, &default_budget(), &task, &default_policy());
         assert_eq!(blocked.action, NextAction::Complete);
 
         // Prose loop-abort recovery should not coerce ToolChoice::Required when there is no active unfinished op.
@@ -345,7 +471,6 @@ mod tests {
             &default_budget(),
             &TaskStateView::default(),
             &default_policy(),
-            "zh",
         );
         assert!(matches!(
             loop_dec.action,
@@ -354,5 +479,210 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn round0_unexecuted_action_stub_detection_and_policy() {
+        let tools = vec![
+            "shell".to_string(),
+            "web_search".to_string(),
+            "web_fetch".to_string(),
+        ];
+
+        // Live 09:45 #1, 09:45 #2, 09:53 #3 failures
+        assert!(is_unexecuted_action_stub(
+            "I'll search for relevant hospital information for depression treatment in Xiamen.",
+            "The user wants me to search for hospitals near Xiamen. I should do a web search and then fetch relevant pages. Let me do that.",
+            "帮我搜索下厦门附近可以治疗抑郁症的医院",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "I'll search for hospitals in Xiamen that treat depression, then fetch the relevant results.",
+            "Let me use web_search and then web_fetch the relevant URLs.",
+            "继续",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "I'll resend with a larger, more detailed version of the plan on the ink screen.",
+            "The user wants larger text on the eink device.",
+            "文字调整大一些 重新发送",
+            &tools,
+        ));
+
+        // Same-language short intent stubs (EN->EN and ZH->ZH)
+        assert!(is_unexecuted_action_stub(
+            "I'll search for hospitals in Xiamen.",
+            "",
+            "Search for hospitals in Xiamen",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "我先查一下设备状态。",
+            "",
+            "查一下设备状态",
+            &tools,
+        ));
+        assert!(is_unexecuted_action_stub(
+            "好的，我来为您查询当前设备。",
+            "",
+            "帮我查下设备",
+            &tools,
+        ));
+
+        // Casual chat, clarifying questions, short acks, and multi-line plans must NOT fire
+        assert!(!is_unexecuted_action_stub(
+            "好的，感觉不错，今天保持这样的状态就好。",
+            "",
+            "我还行",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "好啊，咱们随便聊聊，不用赶时间。",
+            "",
+            "跟我闲聊呗",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "我会一直在这里陪着你，给你提供支持的方向。",
+            "",
+            "我有抑郁症",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "你好！有什么我可以帮您的？",
+            "",
+            "你好",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub(
+            "I'll search — which district in Xiamen?",
+            "",
+            "Search hospitals",
+            &tools,
+        ));
+        assert!(!is_unexecuted_action_stub("OK", "", "收到", &tools));
+        assert!(!is_unexecuted_action_stub(
+            "好的，下面是排查方案：\n1. 检查设备状态。\n2. 我将在后续步骤中检查日志。",
+            "",
+            "只给方案不执行，告诉我怎么排查设备离线",
+            &tools,
+        ));
+
+        // Policy gating: fires once on Round 0 with tool_choice: None, never on iteration > 0,
+        // never when foreshadow budget spent, and never on nudge round.
+        let mut stub_obs = no_tool_obs();
+        stub_obs.is_unexecuted_action_stub = true;
+
+        let d0 = decide_no_tool(
+            &stub_obs,
+            &default_budget(),
+            &TaskStateView::default(),
+            &default_policy(),
+        );
+        assert!(matches!(
+            d0.action,
+            NextAction::ForceToolRound {
+                tool_choice: None,
+                reason: "unexecuted_action_stub",
+                ..
+            }
+        ));
+
+        let mut iter1 = default_budget();
+        iter1.iteration = 1;
+        assert_eq!(
+            decide_no_tool(
+                &stub_obs,
+                &iter1,
+                &TaskStateView::default(),
+                &default_policy(),
+            )
+            .action,
+            NextAction::Complete
+        );
+
+        let mut spent = default_budget();
+        spent.foreshadow_continues = 1;
+        assert_eq!(
+            decide_no_tool(
+                &stub_obs,
+                &spent,
+                &TaskStateView::default(),
+                &default_policy(),
+            )
+            .action,
+            NextAction::Complete
+        );
+
+        let mut nudge_obs = stub_obs;
+        nudge_obs.round_is_nudge = true;
+        assert_eq!(
+            decide_no_tool(
+                &nudge_obs,
+                &default_budget(),
+                &TaskStateView::default(),
+                &default_policy(),
+            )
+            .action,
+            NextAction::Complete
+        );
+    }
+
+    #[test]
+    fn post_tool_search_breaker_stub_finalizes_with_summary() {
+        let mut iter2 = default_budget();
+        iter2.iteration = 2;
+
+        let mut stub_breaker_obs = no_tool_obs();
+        stub_breaker_obs.search_breaker_tripped = true;
+        stub_breaker_obs.is_unexecuted_action_stub = true;
+
+        let dec = decide_no_tool(
+            &stub_breaker_obs,
+            &iter2,
+            &TaskStateView::default(),
+            &default_policy(),
+        );
+        assert_eq!(
+            dec.action,
+            NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::RepeatedNoProgress
+            }
+        );
+        assert_eq!(
+            dec.ledger_events,
+            vec![(
+                GuardKind::ForeshadowContinue,
+                GuardOutcome::Suppressed,
+                "search_breaker_stub_finalize",
+            )]
+        );
+
+        let mut guards_off = default_policy();
+        guards_off.guards_disabled = true;
+        assert_eq!(
+            decide_no_tool(
+                &stub_breaker_obs,
+                &iter2,
+                &TaskStateView::default(),
+                &guards_off,
+            )
+            .action,
+            NextAction::Complete
+        );
+
+        let mut real_summary_obs = no_tool_obs();
+        real_summary_obs.search_breaker_tripped = true;
+        real_summary_obs.is_unexecuted_action_stub = false;
+        assert_eq!(
+            decide_no_tool(
+                &real_summary_obs,
+                &iter2,
+                &TaskStateView::default(),
+                &default_policy(),
+            )
+            .action,
+            NextAction::Complete
+        );
     }
 }

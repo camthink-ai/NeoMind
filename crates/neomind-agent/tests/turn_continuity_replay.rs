@@ -221,7 +221,12 @@ async fn matrix_02_truncated_length_retries_once_without_executing_tools() {
 #[cfg(feature = "llamacpp")]
 #[tokio::test]
 async fn matrix_03_and_12_llamacpp_malformed_args_and_http_retry_policy() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use neomind_agent::llm_backends::backends::llamacpp::{LlamaCppConfig, LlamaCppRuntime};
+    use neomind_core::llm::backend::ToolDefinition;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     // 3a. Malformed JSON arguments in SSE tool_calls must NOT default to `{}`
     {
@@ -470,7 +475,6 @@ async fn matrix_07_forced_round_tool_call_goes_through_operation_tracking() {
         st.memory.push(AgentMessage::user("更新设备 dev-1 的名称"));
         st.memory.push(AgentMessage::assistant("先确认设备信息。"));
         st.task_state = TaskState {
-            goal: Some("更新设备 dev-1 的名称".to_string()),
             status: TaskStatus::Active,
             next_action: Some(NextAction {
                 description: "Run neomind device update dev-1 --name x".to_string(),
@@ -581,7 +585,6 @@ async fn matrix_09_continuation_advances_pending_goal_without_replaying_complete
         st.memory
             .push(AgentMessage::assistant("已创建规则，准备继续验证。"));
         let mut ts = TaskState {
-            goal: Some("创建并验证规则".to_string()),
             status: TaskStatus::Active,
             ..Default::default()
         };
@@ -654,7 +657,6 @@ async fn matrix_11_native_nudge_omits_text_json_and_restores_on_empty_array() {
         st.memory.push(AgentMessage::user("读取 dev-1 详情"));
         st.memory.push(AgentMessage::assistant("先定位设备。"));
         st.task_state = TaskState {
-            goal: Some("读取 dev-1 详情".to_string()),
             status: TaskStatus::Active,
             next_action: Some(NextAction {
                 description: "Run neomind device get dev-1".to_string(),
@@ -963,7 +965,6 @@ async fn restore_degenerate_nudge_yields_content_matching_persisted_history() {
         st.memory.push(AgentMessage::user("读取 dev-1 详情"));
         st.memory.push(AgentMessage::assistant("先确认设备 ID。"));
         st.task_state = TaskState {
-            goal: Some("读取 dev-1 详情".to_string()),
             status: TaskStatus::Active,
             next_action: Some(NextAction {
                 description: "Run neomind device get dev-1".to_string(),
@@ -996,6 +997,64 @@ async fn restore_degenerate_nudge_yields_content_matching_persisted_history() {
     );
 }
 
+/// Matrix #12: Round-0 narration stub ("I'll search for...") with 0 tool calls
+/// retries once with Auto `ToolChoice` (never `Required`), wipes the transient
+/// stub via `TransientIntermediateEnd`, executes the real tool call, and never
+/// pollutes persisted assistant history with the stub.
+#[tokio::test]
+async fn matrix_12_round0_narration_stub_retries_once_without_polluting_history() {
+    let rt = Arc::new(
+        MockLlmRuntime::new(vec![
+            MockResponse::text(
+                "I'll search for relevant hospital information for depression treatment in Xiamen.",
+            ),
+            MockResponse::tool_call(
+                "shell",
+                serde_json::json!({ "command": "neomind device list" }),
+            ),
+            MockResponse::text("已完成核查并整理如下建议。"),
+        ])
+        .with_function_calling(),
+    );
+    let (iface, state, registry, calls) = setup_harness(rt.clone(), true);
+    let events = run_turn(
+        iface,
+        state.clone(),
+        registry,
+        "帮我搜索下厦门附近可以治疗抑郁症的医院",
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 3);
+    assert!(
+        rt.captured_tool_choices().iter().all(|c| c.is_none()),
+        "Round-0 stub retry must keep tool_choice Auto (None), got: {:?}",
+        rt.captured_tool_choices()
+    );
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        &["neomind device list".to_string()]
+    );
+    let last_transient_idx = events
+        .iter()
+        .rposition(|e| matches!(e, AgentEvent::TransientIntermediateEnd))
+        .expect("Round-0 stub retry must emit TransientIntermediateEnd");
+    let post_transient_content: String = events[last_transient_idx + 1..]
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Content { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(post_transient_content.contains("已完成核查并整理如下建议"));
+    let persisted = last_assistant_memory(&state);
+    assert!(persisted.contains("已完成核查并整理如下建议"));
+    assert!(
+        !persisted.contains("I'll search for relevant hospital information"),
+        "persisted assistant history must not retain the transient stub: {persisted}"
+    );
+}
+
 /// Live smoke test (#13 & #14) against bundled llama-server on `http://127.0.0.1:29375`.
 /// Skipped by default; run with `-- --ignored`.
 #[cfg(feature = "llamacpp")]
@@ -1003,6 +1062,8 @@ async fn restore_degenerate_nudge_yields_content_matching_persisted_history() {
 #[tokio::test]
 async fn matrix_13_and_14_live_llamacpp_tool_choice_required_and_named_smoke() {
     use neomind_agent::llm_backends::backends::llamacpp::{LlamaCppConfig, LlamaCppRuntime};
+    use neomind_core::Message;
+    use neomind_core::llm::backend::{ToolChoice, ToolDefinition};
 
     let rt = LlamaCppRuntime::new(
         LlamaCppConfig::new("sparkx2.6-1.7b").with_endpoint("http://127.0.0.1:29375"),
