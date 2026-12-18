@@ -77,44 +77,45 @@ pub struct SetRuleStatusRequest {
     pub enabled: bool,
 }
 
-/// Extract a numeric test value from the `rule test --input` JSON body.
-///
-/// Accepted shapes (in priority order):
-/// 1. `{"value": <number>}` — canonical CLI shape
-/// 2. `{"input": <number>}` — common alternative key
-/// 3. `<number>` — bare number body
-///
-/// Returns `None` for non-numeric bodies so the handler can fall back to
-/// live/historical data.
-fn extract_input_number(body: &serde_json::Value) -> Option<f64> {
-    if let Some(obj) = body.as_object() {
-        for key in ["value", "input"] {
-            if let Some(v) = obj.get(key)
-                && let Some(n) = v.as_f64()
-            {
-                return Some(n);
-            }
+fn lookup_input_field<'a>(
+    obj: &'a serde_json::Map<String, serde_json::Value>,
+    metric: &str,
+) -> Option<&'a serde_json::Value> {
+    for key in ["value", "input"] {
+        if let Some(v) = obj.get(key) {
+            return Some(v);
         }
+    }
+    if !metric.is_empty() {
+        if let Some(v) = obj.get(metric) {
+            return Some(v);
+        }
+        if let Some(tail) = metric.rsplit('.').next()
+            && tail != metric
+            && let Some(v) = obj.get(tail)
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn extract_input_number_for_metric(body: &serde_json::Value, metric: &str) -> Option<f64> {
+    if let Some(obj) = body.as_object()
+        && let Some(v) = lookup_input_field(obj, metric)
+    {
+        return v.as_f64();
     }
     body.as_f64()
 }
 
-/// Extract a text test value from the `rule test --input` JSON body.
-///
-/// Accepted shapes: `{"value": "<string>"}`, `{"input": "<string>"}`,
-/// or a bare JSON string. Returns `None` for non-string bodies so the
-/// handler can fall back to numeric extraction / live data.
-fn extract_input_text(body: &serde_json::Value) -> Option<String> {
-    if let Some(obj) = body.as_object() {
-        for key in ["value", "input"] {
-            if let Some(v) = obj.get(key)
-                && let Some(s) = v.as_str()
-            {
-                return Some(s.to_string());
-            }
-        }
+fn extract_input_text_for_metric(body: &serde_json::Value, metric: &str) -> Option<String> {
+    if let Some(obj) = body.as_object()
+        && let Some(v) = lookup_input_field(obj, metric)
+    {
+        return v.as_str().map(str::to_string);
     }
-    body.as_str().map(|s| s.to_string())
+    body.as_str().map(str::to_string)
 }
 
 /// Convert ComparisonOperator to symbol string for frontend
@@ -1001,14 +1002,6 @@ pub async fn test_rule_handler(
         .map(|v| v == "true" || v == "1")
         .unwrap_or(false);
 
-    // Parse user-provided test value from request body. The CLI sends
-    // `--input '{"value": <num>}'` (or a raw number) as JSON body. Without
-    // this, the handler silently dropped the body and always fell back to
-    // historical telemetry — making `rule test` useless for what-if testing.
-    let input_value: Option<f64> = body.as_ref().and_then(|b| extract_input_number(&b.0));
-
-    let input_text: Option<String> = body.as_ref().and_then(|b| extract_input_text(&b.0));
-
     let rule_id = RuleId::from_string(&id)
         .map_err(|_| ErrorResponse::bad_request(format!("Invalid rule ID: {}", id)))?;
 
@@ -1058,6 +1051,29 @@ pub async fn test_rule_handler(
     };
 
     let metric = source.field_path.clone();
+
+    let input_value: Option<f64> = body
+        .as_ref()
+        .and_then(|b| extract_input_number_for_metric(&b.0, &metric));
+    let input_text: Option<String> = body
+        .as_ref()
+        .and_then(|b| extract_input_text_for_metric(&b.0, &metric));
+    if input_value.is_none()
+        && input_text.is_none()
+        && let Some(b) = body.as_ref()
+        && let Some(obj) = b.0.as_object()
+        && !obj.is_empty()
+    {
+        let keys: Vec<&String> = obj.keys().collect();
+        return Err(ErrorResponse::bad_request(format!(
+            "Test input keys {:?} did not match rule metric '{}' (or 'value'/'input') with a valid numeric/string test value.",
+            keys, metric
+        ))
+        .with_hint(format!(
+            "Pass `{{\"{}\": <value>}}` or `{{\"value\": <value>}}` to `--input` (pass `{{}}` to test against live telemetry).",
+            metric
+        )));
+    }
 
     tracing::debug!(
         source = %source.storage_key(),
@@ -2894,5 +2910,111 @@ mod online_virtual_metric_tests {
             Some(neomind_rules::RuleValue::Number(1.0)),
             "suppressed ExtensionLifecycle must still hydrate value_provider"
         );
+    }
+
+    #[tokio::test]
+    async fn test_rule_handler_resolves_metric_key_and_rejects_unmatched_keys() {
+        let state = ServerState::new_for_testing().await;
+        let source =
+            neomind_core::datasource::DataSourceId::device("coldroom-01", "values.temp_cal");
+        let mut rule = CompiledRule::new("Metric Key Test");
+        rule.cooldown = Duration::from_secs(0);
+        rule.condition = Some(RuleCondition::Comparison {
+            source: source.clone(),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 4.0,
+            threshold_value: None,
+        });
+        rule.trigger = neomind_rules::RuleTrigger::from_condition(&rule.condition);
+        rule.actions = vec![neomind_rules::RuleAction::Notify {
+            message: "Hot".to_string(),
+            severity: neomind_rules::NotifySeverity::Warning,
+        }];
+        rule.finalize();
+        let rule_id = rule.id.clone();
+        state
+            .automation
+            .value_provider
+            .update_from_data_source_id(&source, 3.5)
+            .await;
+        state
+            .automation
+            .rule_engine
+            .add_rule(rule)
+            .await
+            .expect("add rule");
+
+        // 1. Leaf metric name (`{"temp_cal": 29.5}`) matches `values.temp_cal`.
+        let resp1 = test_rule_handler(
+            State(state.clone()),
+            Path(rule_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(serde_json::json!({ "temp_cal": 29.5 }))),
+        )
+        .await
+        .expect("leaf metric name should succeed")
+        .0
+        .data
+        .expect("data payload");
+        assert_eq!(resp1["value_source"], json!("input"));
+        assert_eq!(resp1["value_used"], json!(29.5));
+        assert_eq!(resp1["condition_met"], true);
+
+        // 2. Full field path (`{"values.temp_cal": 2.0}`) matches `values.temp_cal`.
+        let resp2 = test_rule_handler(
+            State(state.clone()),
+            Path(rule_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(serde_json::json!({ "values.temp_cal": 2.0 }))),
+        )
+        .await
+        .expect("full metric path should succeed")
+        .0
+        .data
+        .expect("data payload");
+        assert_eq!(resp2["value_source"], json!("input"));
+        assert_eq!(resp2["value_used"], json!(2.0));
+        assert_eq!(resp2["condition_met"], false);
+
+        // 3. Canonical `{"value": 12.0}` continues to work.
+        let resp3 = test_rule_handler(
+            State(state.clone()),
+            Path(rule_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(serde_json::json!({ "value": 12.0 }))),
+        )
+        .await
+        .expect("canonical value key should succeed")
+        .0
+        .data
+        .expect("data payload");
+        assert_eq!(resp3["value_source"], json!("input"));
+        assert_eq!(resp3["value_used"], json!(12.0));
+
+        // 4. Empty `{}` falls back to live/historical lookup rather than erroring.
+        let resp4 = test_rule_handler(
+            State(state.clone()),
+            Path(rule_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(serde_json::json!({}))),
+        )
+        .await
+        .expect("empty object should fall back cleanly")
+        .0
+        .data
+        .expect("data payload");
+        assert_eq!(resp4["value_source"], json!("current"));
+        assert_eq!(resp4["value_used"], json!(3.5));
+
+        // 5. Unmatched keys (`{"unrelated": 1}`) must fail cleanly (400), never silently falling back.
+        let err5 = test_rule_handler(
+            State(state),
+            Path(rule_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(serde_json::json!({ "unrelated": 1 }))),
+        )
+        .await
+        .expect_err("unmatched key must return bad_request");
+        assert_eq!(err5.status, axum::http::StatusCode::BAD_REQUEST);
     }
 }

@@ -1727,7 +1727,8 @@ pub enum TransformCommand {
     /// Passive formula triggered automatically only when matching devices report
     /// new telemetry — NOT for simulating/backfilling device data (use
     /// `neomind device write-metric <id> --data '<JSON>' [--timestamp <unix_ms>]`).
-    /// Code receives `input` object with metric data, must return transformed value.
+    /// Code receives `input`: single-key metric objects auto-unwrap to the scalar value
+    /// (multi-key objects keep named fields; full object is always on `input_raw`).
     /// Example: --code 'return input * 1.8 + 32' (Celsius to Fahrenheit).
     Create {
         /// Transform name.

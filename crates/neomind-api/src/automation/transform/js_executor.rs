@@ -197,6 +197,7 @@ pub(crate) fn parse_extensions_invoke_args(
 pub struct JsTransformOutput {
     pub metrics: Vec<TransformedMetric>,
     pub extension_invoke_blocked: bool,
+    pub dropped_null_keys: Vec<String>,
 }
 
 impl JsTransformExecutor {
@@ -809,6 +810,7 @@ impl JsTransformExecutor {
         );
 
         // Convert result to metrics
+        let dropped_null_keys = collect_dropped_null_keys(&result_value);
         let metrics =
             executor.json_to_metrics(&result_value, output_prefix, device_id, timestamp)?;
         tracing::info!(
@@ -819,6 +821,7 @@ impl JsTransformExecutor {
         Ok(JsTransformOutput {
             metrics,
             extension_invoke_blocked: extension_invoke_blocked.load(Ordering::SeqCst),
+            dropped_null_keys,
         })
     }
 }
@@ -998,6 +1001,21 @@ impl JsTransformExecutor {
         Ok(metrics)
     }
 }
+
+/// Keys (or root return sentinel) whose JSON value was `null` (including JS
+/// `NaN`/`undefined`), which `json_to_metrics` omits from emitted metrics.
+fn collect_dropped_null_keys(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(obj) => obj
+            .iter()
+            .filter(|(_, v)| v.is_null())
+            .map(|(k, _)| k.clone())
+            .collect(),
+        Value::Null => vec!["<return value>".to_string()],
+        _ => Vec::new(),
+    }
+}
+
 impl Default for JsTransformExecutor {
     fn default() -> Self {
         Self::new()

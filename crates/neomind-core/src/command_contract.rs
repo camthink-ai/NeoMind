@@ -381,7 +381,7 @@ pub const CORE_DOMAIN_CONTRACTS: &[DomainCommandContract] = &[
     DomainCommandContract {
         domain: "rule",
         action: "test",
-        side_effect: DomainCommandSideEffect::Mutating,
+        side_effect: DomainCommandSideEffect::ReadOnly,
         primary_json: Some(PrimaryJsonSpec {
             flag: "--input",
             kind: ExpectedJsonKind::Object,
@@ -715,7 +715,7 @@ pub const CORE_DOMAIN_CONTRACTS: &[DomainCommandContract] = &[
     DomainCommandContract {
         domain: "agent",
         action: "test",
-        side_effect: DomainCommandSideEffect::Mutating,
+        side_effect: DomainCommandSideEffect::ReadOnly,
         primary_json: None,
         key_params: &[DomainParamSummary {
             name: "<id>",
@@ -1036,7 +1036,7 @@ pub const CORE_DOMAIN_CONTRACTS: &[DomainCommandContract] = &[
             DomainParamSummary {
                 name: "--code",
                 required: true,
-                summary: "JavaScript body; value bound to `input` (e.g. `return input.battery * 100`)",
+                summary: "JavaScript body; single-key inputs auto-unwrap to scalar `input` (full object on `input_raw`)",
             },
             DomainParamSummary {
                 name: "--output-prefix",
@@ -1045,15 +1045,15 @@ pub const CORE_DOMAIN_CONTRACTS: &[DomainCommandContract] = &[
             },
         ],
         shell_example: DomainShellExample {
-            command: "neomind transform create --name batt100 --scope device:sensor-001 --code \"return input.battery * 100\" --output-prefix thousands",
+            command: "neomind transform create --name batt100 --scope global --code \"return input * 100\" --output-prefix thousands",
             params_json: None,
         },
-        guidance: "Required `--name`, `--scope` (`global` / `device:<id>` / `device_type:<type>` — never bare `device`), and `--code`. Fix scope before rewriting code.",
+        guidance: "Required `--name`, `--scope` (`global` / `device:<id>` / `device_type:<type>` — never bare `device`), and `--code`. Single-key input objects auto-unwrap so `input` is the scalar value (use `input_raw` for the full object).",
     },
     DomainCommandContract {
         domain: "transform",
         action: "test-code",
-        side_effect: DomainCommandSideEffect::Mutating,
+        side_effect: DomainCommandSideEffect::ReadOnly,
         primary_json: Some(PrimaryJsonSpec {
             flag: "--input",
             kind: ExpectedJsonKind::Object,
@@ -1067,14 +1067,14 @@ pub const CORE_DOMAIN_CONTRACTS: &[DomainCommandContract] = &[
             DomainParamSummary {
                 name: "--input",
                 required: true,
-                summary: "Sample input object (prefer shell `params: {...}`)",
+                summary: "Sample input object (single-key unwraps to `input`; prefer shell `params: {...}`)",
             },
         ],
         shell_example: DomainShellExample {
-            command: "neomind transform test-code --code \"return input.battery * 100\"",
+            command: "neomind transform test-code --code \"return input * 100\"",
             params_json: Some(r#"{"battery":75}"#),
         },
-        guidance: "Requires `--code` and `--input` (shell `params` maps to `--input`). Do not pass a transform ID as a positional — `test-code` is offline against sample input.",
+        guidance: "Requires `--code` and `--input` (shell `params` maps to `--input`). Single-key `params` objects unwrap to scalar `input`; multi-key objects keep named fields (`input.field`), and `input_raw` always holds the full object. Do not pass a transform ID as a positional — `test-code` is offline against sample input.",
     },
 ];
 
@@ -1210,7 +1210,6 @@ mod tests {
             ("device", "control"),
             ("rule", "create"),
             ("rule", "update"),
-            ("rule", "test"),
             ("dashboard", "create"),
             ("dashboard", "update"),
             ("dashboard", "add-components"),
@@ -1219,7 +1218,6 @@ mod tests {
             ("agent", "create"),
             ("agent", "update"),
             ("agent", "invoke"),
-            ("agent", "test"),
             ("agent", "delete"),
             ("widget", "create"),
             ("widget", "install"),
@@ -1230,13 +1228,15 @@ mod tests {
             ("connector", "enable"),
             ("message", "channel-create"),
             ("transform", "create"),
-            ("transform", "test-code"),
         ];
         let required_readonly = [
             ("extension", "status"),
             ("extension", "logs"),
             ("settings", "retention"),
             ("agent", "plan-preview"),
+            ("agent", "test"),
+            ("rule", "test"),
+            ("transform", "test-code"),
         ];
         for (domain, action) in required_mutating {
             let c = find_domain_command_contract(domain, action)

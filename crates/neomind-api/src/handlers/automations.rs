@@ -1309,11 +1309,29 @@ pub async fn test_transform_code_handler(
                 Vec::new()
             };
 
+            let mut warnings: Vec<String> = Vec::new();
+            if !js_out.dropped_null_keys.is_empty() {
+                warnings.push(format!(
+                    "Field(s) [{}] evaluated to null/undefined/NaN and were omitted from output.",
+                    js_out.dropped_null_keys.join(", ")
+                ));
+            }
+            if metrics.is_empty() && warnings.is_empty() {
+                warnings.push("Transform produced no output metrics.".to_string());
+            }
+            if !warnings.is_empty() && req.input_data.as_object().is_some_and(|m| m.len() == 1) {
+                warnings.push(
+                    "Note: single-key input objects are auto-unwrapped so `input` holds the scalar value (not an object); use `input_raw.<field>` if you need the full object."
+                        .to_string(),
+                );
+            }
+
             ok(json!({
                 "output": result_obj,
                 "metrics": metrics,
                 "count": metrics.len(),
                 "unverified": unverified,
+                "warnings": warnings,
                 "output_with_prefix": serde_json::to_value(&result_obj).unwrap_or_else(|_| json!({}))
             }))
         }
@@ -1413,5 +1431,24 @@ mod test_code_dry_run_tests {
             !err.is_dry_run_extension_blocked(),
             "echoed marker without invoke must not be DryRunExtensionBlocked: {err}"
         );
+    }
+
+    #[test]
+    fn test_code_single_key_nan_records_dropped_null_keys() {
+        let executor = JsTransformExecutor::new();
+        let code = "return { temp_f: input.temp_cal * 1.8 + 32 };";
+        let out = executor
+            .execute(
+                code,
+                &json!({ "temp_cal": 20.5 }),
+                "transform",
+                "test_device",
+                0,
+                None,
+                TransformExecutionMode::DryRun,
+            )
+            .expect("NaN returns Ok with dropped_null_keys");
+        assert!(out.metrics.is_empty());
+        assert_eq!(out.dropped_null_keys, vec!["temp_f".to_string()]);
     }
 }

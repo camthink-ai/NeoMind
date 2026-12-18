@@ -132,6 +132,7 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
         Command::Rule { rule_cmd } => match rule_cmd {
             RuleCommand::List
             | RuleCommand::Get { .. }
+            | RuleCommand::Test { .. }
             | RuleCommand::History { .. }
             | RuleCommand::Explain { .. } => ProvenReadOnly,
             _ => Mutating,
@@ -141,7 +142,8 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
             | TransformCommand::Get { .. }
             | TransformCommand::Executions { .. }
             | TransformCommand::Metrics
-            | TransformCommand::DataSources => ProvenReadOnly,
+            | TransformCommand::DataSources
+            | TransformCommand::TestCode { .. } => ProvenReadOnly,
             _ => Mutating,
         },
         Command::Agent { agent_cmd } => match agent_cmd {
@@ -151,7 +153,8 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
             | AgentCommand::LatestExecution { .. }
             | AgentCommand::Conversation { .. }
             | AgentCommand::Memory { .. }
-            | AgentCommand::PlanPreview { .. } => ProvenReadOnly,
+            | AgentCommand::PlanPreview { .. }
+            | AgentCommand::Test { .. } => ProvenReadOnly,
             _ => Mutating,
         },
         Command::Message { message_cmd } => match message_cmd {
@@ -333,7 +336,15 @@ mod tests {
         );
         assert_eq!(
             classify_line("transform test-code --code return1 --input {}"),
-            CliSideEffect::Mutating
+            CliSideEffect::ProvenReadOnly
+        );
+        assert_eq!(
+            classify_line("rule test r-1 --input {}"),
+            CliSideEffect::ProvenReadOnly
+        );
+        assert_eq!(
+            classify_line("agent test agt-1"),
+            CliSideEffect::ProvenReadOnly
         );
     }
 
