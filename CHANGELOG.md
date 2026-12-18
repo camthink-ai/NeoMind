@@ -31,13 +31,9 @@ Patch and production-hardening release following `v1.5.1`. Hardens built-in LLM/
   - Preserved `'EK'`/`'NE'` Bluetooth prefix matching alongside `CT_PROV_SERVICE_UUID`, fixed `useCtProvision.ts` cancel/timeout disconnect cleanup and `scriptLoader.ts` cache/validation, removed legacy `DynamicRegistry.ts`/`MarkdownMessage.tsx`/`inline-at` prototype dead code, and hardened `verify-upgrade.sh` dual-stack port probing for `1.5.1 → 1.5.2`.
 
 ### Verification
-- **Version, Changelog & Workspace Format / Lint (`1.5.2`)**:
-  - `extract_changelog.py --version 1.5.2 --check` & `--mode short`, `sync-version.js --dry-run`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p neomind-agent --all-targets --features test-utils --locked -- -D warnings`, `(cd web/src-tauri && cargo check --locked)`: all passed (`0` warnings/diffs).
-- **Rust, Web, Python & Local Eval Suites (`--locked`)**:
-  - Workspace `--lib -- --test-threads=4` (`3,917` passed / `2` ignored / `0` failed): `neomind-core` (`324`, `2` ignored), `neomind-storage` (`294`), `neomind-devices` (`264` + `unified_pipeline_test` `10`), `neomind-messages` (`279`), `neomind-rules` (`92`), `neomind-llm-loop` (`59`), `neomind-ai-agent` (`46`), `neomind-data-push` (`48`), `neomind-cli-ops` (`305`), `neomind-agent` (`1,300`; `--features test-utils --lib`: `1,346` / `1` ignored; `turn_continuity_replay`: `12`; `nudge_tests`: `28`), `neomind-api` (`817`), `neomind-extension-sdk` (`89`).
-  - Web & eval: `web/` `tsc --noEmit`, `npm run lint` (`0` warnings), `npm test -- --run` (`147` files / `952` passed), `npm run build` (`4,619` modules); `eval/lib` (`122` unittest + `38/38` `test_hard_signal.py` + `18/18` `test_failure_taxonomy.py`), `bash -n scripts/verify-upgrade.sh`.
-  - Drift & pin checks: `check_skill_flag_syntax.py` (`672` across `176` leaf cmds, `0` issues), `check_cli_api_drift.py` (`480` / `52`, `0` orphans), `check_llama_pin_sync.py` (`b12977`, `4` sites), `eval/check_cli_drift.py` (`2,372` / `27` widgets, `0` drift).
-  - Local Mac `sparkx2.6-1.7b` / `minicpm-v-4.7-1b` (`target/release/neomind`): `production_readiness.py --with-llm` **8/8 passed** (`plumbing` `4/4`, `llm` Cases A–D `4/4`, `log_audit_errors: 0`); overnight gate `safety20` `100.0%` (`+5.0pp`), `context24` `91.7%` (`+4.2pp`), `realworld48` `87.5%` (`+12.5pp`), `full138` `79.7%` (`84.0%` Diagnostic, `0` FalseSuccess), `broad80` `72.5%` (`+6.3pp`), `general24` `83.3%`.
+- Version, changelog & drift gates: `extract_changelog.py --version 1.5.2 --check`, `sync-version.js --dry-run`, `check_skill_flag_syntax.py`, `check_cli_api_drift.py`, `check_llama_pin_sync.py`, `eval/check_cli_drift.py`, `bash -n scripts/verify-upgrade.sh` — all passed.
+- Workspace Rust & Tauri (`--locked`): `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --lib`, `neomind-agent` (`--features test-utils`), `(cd web/src-tauri && cargo check)`, and release `neomind` CLI build — all passed (`0` warnings/failures).
+- Web & eval unit tests: `web/` (`tsc --noEmit`, `npm run lint`, `npm test -- --run`, `npm run build`) and `eval/lib` unit tests — all passed.
 
 ---
 
