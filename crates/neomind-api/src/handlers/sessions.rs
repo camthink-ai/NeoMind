@@ -537,7 +537,7 @@ async fn process_stream_to_channel(
                             if let Some((cancel_guard, mut cancel_rx)) = state
                                 .agents
                                 .session_manager
-                                .arm_stream_cancel(&session_id)
+                                .arm_stream_cancel_with_kind(&session_id, is_auto_continue)
                                 .await
                             {
                                 inline_compaction_attempted = true;

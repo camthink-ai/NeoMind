@@ -393,7 +393,13 @@ pub struct SessionInfo {
 /// owner-checked so a timed-out clear's zombie cleanup can never evict a
 /// NEWER stream's registration (remove by identity, never by bare session
 /// key — the same class of bug the stream-lease owner token fixed).
-type CancelSenderMap = Arc<RwLock<HashMap<String, (u64, tokio::sync::watch::Sender<bool>)>>>;
+struct ActiveStreamEntry {
+    token: u64,
+    sender: tokio::sync::watch::Sender<bool>,
+    is_auto_continue: bool,
+}
+
+type CancelSenderMap = Arc<RwLock<HashMap<String, ActiveStreamEntry>>>;
 
 /// Monotonic identity tokens for cancel-sender registrations.
 static CANCEL_SENDER_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -411,6 +417,7 @@ static CANCEL_SENDER_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// avoids holding the runtime's worker threads.
 pub struct CancelSenderGuard {
     senders: CancelSenderMap,
+    cancel_notify: Arc<tokio::sync::Notify>,
     session_id: String,
     /// Registration identity captured at sign-up; `Drop` removes only when
     /// the map still holds THIS token.
@@ -421,9 +428,15 @@ pub struct CancelSenderGuard {
 }
 
 impl CancelSenderGuard {
-    fn new(senders: CancelSenderMap, session_id: String, token: u64) -> Self {
+    fn new(
+        senders: CancelSenderMap,
+        cancel_notify: Arc<tokio::sync::Notify>,
+        session_id: String,
+        token: u64,
+    ) -> Self {
         Self {
             senders,
+            cancel_notify,
             session_id,
             token,
             cleaned_up: false,
@@ -448,10 +461,17 @@ impl Drop for CancelSenderGuard {
             return;
         }
         let senders = self.senders.clone();
+        let cancel_notify = self.cancel_notify.clone();
         let session_id = std::mem::take(&mut self.session_id);
         let token = self.token;
         tokio::spawn(async move {
-            SessionManager::remove_cancel_sender_if_token(&senders, &session_id, token).await;
+            SessionManager::remove_cancel_sender_if_token(
+                &senders,
+                Some(&cancel_notify),
+                &session_id,
+                token,
+            )
+            .await;
         });
     }
 }
@@ -478,8 +498,10 @@ pub struct SessionManager {
     /// Skill registry for scenario-driven prompt injection
     skill_registry: crate::skills::SharedSkillRegistry,
     /// Cancel signal senders for active streaming sessions
-    /// (session_id → (identity token, watch::Sender))
+    /// (session_id → active stream entry)
     cancel_senders: CancelSenderMap,
+    /// Notifier woken whenever an active stream registration is removed.
+    cancel_notify: Arc<tokio::sync::Notify>,
     /// Sessions mid-`clear_history`: new turns are refused until clear finishes
     /// (cancel + await stream → memory wipe → durable deletes).
     ///
@@ -787,6 +809,7 @@ impl SessionManager {
             tool_registry: Arc::new(RwLock::new(None)),
             skill_registry: crate::skills::create_shared_registry(None),
             cancel_senders: Arc::new(RwLock::new(HashMap::new())),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
             clearing_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             compacting_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             history_io: Arc::new(tokio::sync::Mutex::new(())),
@@ -812,6 +835,7 @@ impl SessionManager {
             tool_registry: Arc::new(RwLock::new(None)),
             skill_registry: crate::skills::create_shared_registry(Some(data_dir)),
             cancel_senders: Arc::new(RwLock::new(HashMap::new())),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
             clearing_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             compacting_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             history_io: Arc::new(tokio::sync::Mutex::new(())),
@@ -1486,13 +1510,90 @@ impl SessionManager {
         session_id: &str,
         sender: tokio::sync::watch::Sender<bool>,
     ) -> Option<u64> {
+        self.register_cancel_sender_with_kind(session_id, sender, false)
+            .await
+    }
+
+    /// Register a cancel signal sender tagged with whether this turn is a
+    /// background `auto_continue` wake so real user messages can preempt it.
+    pub async fn register_cancel_sender_with_kind(
+        &self,
+        session_id: &str,
+        sender: tokio::sync::watch::Sender<bool>,
+        is_auto_continue: bool,
+    ) -> Option<u64> {
         let mut map = self.cancel_senders.write().await;
         if map.contains_key(session_id) {
             return None;
         }
         let token = CANCEL_SENDER_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        map.insert(session_id.to_string(), (token, sender));
+        map.insert(
+            session_id.to_string(),
+            ActiveStreamEntry {
+                token,
+                sender,
+                is_auto_continue,
+            },
+        );
         Some(token)
+    }
+
+    /// Maximum time an incoming real user message waits for a preempted
+    /// background `auto_continue` stream to release the session generation slot.
+    const AUTO_CONTINUE_PREEMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+    /// Register a cancel sender for a real user turn, automatically cancelling
+    /// and briefly awaiting any in-flight background `auto_continue` stream on
+    /// the same session (while still rejecting overlapping user-initiated turns).
+    async fn acquire_user_stream_cancel_sender(
+        &self,
+        session_id: &str,
+        sender: tokio::sync::watch::Sender<bool>,
+    ) -> Option<u64> {
+        let deadline = tokio::time::Instant::now() + Self::AUTO_CONTINUE_PREEMPT_WAIT;
+        let mut logged_preempt = false;
+        loop {
+            let notified = self.cancel_notify.notified();
+            {
+                let mut map = self.cancel_senders.write().await;
+                match map.get(session_id) {
+                    None => {
+                        let token =
+                            CANCEL_SENDER_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        map.insert(
+                            session_id.to_string(),
+                            ActiveStreamEntry {
+                                token,
+                                sender,
+                                is_auto_continue: false,
+                            },
+                        );
+                        return Some(token);
+                    }
+                    Some(entry) if !entry.is_auto_continue => {
+                        return None;
+                    }
+                    Some(entry) => {
+                        let _ = entry.sender.send(true);
+                        if !logged_preempt {
+                            logged_preempt = true;
+                            tracing::info!(
+                                session_id = %session_id,
+                                "Preempting active background auto-continue stream for incoming user message"
+                            );
+                        }
+                    }
+                }
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let remaining = deadline - now;
+            if tokio::time::timeout(remaining, notified).await.is_err() {
+                return None;
+            }
+        }
     }
 
     /// Remove the session's cancel sender only when `token` still identifies
@@ -1501,19 +1602,37 @@ impl SessionManager {
     /// newer stream's registration.
     async fn remove_cancel_sender_if_token(
         senders: &CancelSenderMap,
+        cancel_notify: Option<&tokio::sync::Notify>,
         session_id: &str,
         token: u64,
     ) {
-        let mut map = senders.write().await;
-        if map.get(session_id).is_some_and(|(t, _)| *t == token) {
-            map.remove(session_id);
+        let removed = {
+            let mut map = senders.write().await;
+            if map
+                .get(session_id)
+                .is_some_and(|entry| entry.token == token)
+            {
+                map.remove(session_id);
+                true
+            } else {
+                false
+            }
+        };
+        if removed && let Some(notify) = cancel_notify {
+            notify.notify_waiters();
         }
     }
 
     /// Remove a cancel sender (called when streaming ends naturally).
     /// Identity-checked: only removes when `token` matches the registration.
     pub async fn remove_cancel_sender(&self, session_id: &str, token: u64) {
-        Self::remove_cancel_sender_if_token(&self.cancel_senders, session_id, token).await;
+        Self::remove_cancel_sender_if_token(
+            &self.cancel_senders,
+            Some(&self.cancel_notify),
+            session_id,
+            token,
+        )
+        .await;
     }
 
     // ---- Direct event subscribers (Phase 2: ChatSession direct routing) ----
@@ -1586,9 +1705,9 @@ impl SessionManager {
     pub async fn cancel_session(&self, session_id: &str) -> bool {
         self.task_manager.suppress_auto_wake_for_session(session_id);
         let senders = self.cancel_senders.read().await;
-        if let Some((_, sender)) = senders.get(session_id) {
-            let already_cancelled = *sender.borrow();
-            let _ = sender.send(true);
+        if let Some(entry) = senders.get(session_id) {
+            let already_cancelled = *entry.sender.borrow();
+            let _ = entry.sender.send(true);
             if !already_cancelled {
                 tracing::info!(session_id = %session_id, "Sent interrupt signal to streaming session");
             }
@@ -2693,7 +2812,10 @@ Assistant: {ar}\n"
 
         // Create a cancel signal channel so the stream can be interrupted
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        let Some(cancel_token) = self.register_cancel_sender(session_id, cancel_tx).await else {
+        let Some(cancel_token) = self
+            .acquire_user_stream_cancel_sender(session_id, cancel_tx)
+            .await
+        else {
             return Err(NeoMindError::validation(
                 "A response is already being generated for this session — wait for it to finish or cancel it first",
             ));
@@ -2703,11 +2825,13 @@ Assistant: {ar}\n"
 
         let session_id_owned = session_id.to_string();
         let cancel_senders = self.cancel_senders.clone();
+        let cancel_notify = self.cancel_notify.clone();
 
         // Guard immediately after registration so any early `?` error below
         // (or stream drop) automatically removes `cancel_token`.
         let mut guard = CancelSenderGuard::new(
             cancel_senders.clone(),
+            cancel_notify.clone(),
             session_id_owned.clone(),
             cancel_token,
         );
@@ -2715,7 +2839,13 @@ Assistant: {ar}\n"
         // Close TOCTOU window: re-check after acquiring the session busy slot
         // in case clear_history or compaction began concurrently.
         if let Err(e) = self.refuse_if_clearing(session_id).await {
-            Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token).await;
+            Self::remove_cancel_sender_if_token(
+                &cancel_senders,
+                Some(&cancel_notify),
+                session_id,
+                cancel_token,
+            )
+            .await;
             guard.mark_cleaned_up();
             return Err(e);
         }
@@ -2770,8 +2900,13 @@ Assistant: {ar}\n"
                 if let Some(prev) = prev_pinned {
                     agent.set_pinned_skills(prev).await;
                 }
-                Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token)
-                    .await;
+                Self::remove_cancel_sender_if_token(
+                    &cancel_senders,
+                    Some(&cancel_notify),
+                    session_id,
+                    cancel_token,
+                )
+                .await;
                 guard.mark_cleaned_up();
                 return Err(e);
             }
@@ -2797,7 +2932,13 @@ Assistant: {ar}\n"
                 error = %e,
                 "turn-start save failed; rolled back accept"
             );
-            Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token).await;
+            Self::remove_cancel_sender_if_token(
+                &cancel_senders,
+                Some(&cancel_notify),
+                session_id,
+                cancel_token,
+            )
+            .await;
             guard.mark_cleaned_up();
             return Err(e);
         }
@@ -2821,8 +2962,13 @@ Assistant: {ar}\n"
             }
             // Stream ended naturally — remove the cancel sender inline
             // (identity-checked: a newer registration is left alone).
-            Self::remove_cancel_sender_if_token(&cancel_senders, &session_id_owned, cancel_token)
-                .await;
+            Self::remove_cancel_sender_if_token(
+                &cancel_senders,
+                Some(&cancel_notify),
+                &session_id_owned,
+                cancel_token,
+            )
+            .await;
             guard.mark_cleaned_up();
         });
 
@@ -2836,10 +2982,25 @@ Assistant: {ar}\n"
         &self,
         session_id: &str,
     ) -> Option<(CancelSenderGuard, tokio::sync::watch::Receiver<bool>)> {
+        self.arm_stream_cancel_with_kind(session_id, false).await
+    }
+
+    /// Register a cancel watch channel and guard tagged with `is_auto_continue`.
+    pub async fn arm_stream_cancel_with_kind(
+        &self,
+        session_id: &str,
+        is_auto_continue: bool,
+    ) -> Option<(CancelSenderGuard, tokio::sync::watch::Receiver<bool>)> {
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        let token = self.register_cancel_sender(session_id, cancel_tx).await?;
-        let guard =
-            CancelSenderGuard::new(self.cancel_senders.clone(), session_id.to_string(), token);
+        let token = self
+            .register_cancel_sender_with_kind(session_id, cancel_tx, is_auto_continue)
+            .await?;
+        let guard = CancelSenderGuard::new(
+            self.cancel_senders.clone(),
+            self.cancel_notify.clone(),
+            session_id.to_string(),
+            token,
+        );
         Some((guard, cancel_rx))
     }
 
@@ -2871,6 +3032,7 @@ Assistant: {ar}\n"
 
         let session_id_owned = session_id.to_string();
         let cancel_senders = self.cancel_senders.clone();
+        let cancel_notify = self.cancel_notify.clone();
         let cancel_token = cancel_guard.token();
 
         let cleanup_stream = Box::pin(async_stream::stream! {
@@ -2879,8 +3041,13 @@ Assistant: {ar}\n"
             while let Some(event) = stream.next().await {
                 yield event;
             }
-            Self::remove_cancel_sender_if_token(&cancel_senders, &session_id_owned, cancel_token)
-                .await;
+            Self::remove_cancel_sender_if_token(
+                &cancel_senders,
+                Some(&cancel_notify),
+                &session_id_owned,
+                cancel_token,
+            )
+            .await;
             cancel_guard.mark_cleaned_up();
         });
 
@@ -2903,11 +3070,14 @@ Assistant: {ar}\n"
         self.refuse_if_clearing(session_id).await?;
         let agent = self.get_session(session_id).await?;
 
-        let (cancel_guard, cancel_rx) = self.arm_stream_cancel(session_id).await.ok_or_else(|| {
-            NeoMindError::validation(
-                "A response is already being generated for this session — wait for it to finish or cancel it first",
-            )
-        })?;
+        let (cancel_guard, cancel_rx) =
+            self.arm_stream_cancel_with_kind(session_id, true)
+                .await
+                .ok_or_else(|| {
+                    NeoMindError::validation(
+                        "A response is already being generated for this session — wait for it to finish or cancel it first",
+                    )
+                })?;
 
         if !self.task_manager.has_unconsumed_completions(session_id) {
             return Ok(None);
@@ -2942,10 +3112,12 @@ Assistant: {ar}\n"
 
         // Persist an initial pending snapshot BEFORE awaiting LLM connect/prefill
         // so reconnect polling immediately sees an active auto-continuation turn.
+        let provisional_turn_id = uuid::Uuid::new_v4().to_string();
         let created_pending = if matches!(self.store.get_pending_stream(session_id), Ok(None)) {
-            let pending =
+            let mut pending =
                 neomind_storage::PendingStreamState::new(session_id.to_string(), String::new())
                     .with_auto_continue(true);
+            pending.turn_id = Some(provisional_turn_id.clone());
             self.store.save_pending_stream(&pending).is_ok()
         } else {
             false
@@ -2967,7 +3139,9 @@ Assistant: {ar}\n"
                 if *cancel_check.borrow() {
                     drop(s);
                     if created_pending {
-                        let _ = self.store.delete_pending_stream(session_id);
+                        let _ = self
+                            .store
+                            .delete_pending_stream_if_turn(session_id, &provisional_turn_id);
                     }
                     let _ = self.persist_history(session_id).await;
                     return Ok(None);
@@ -2976,7 +3150,9 @@ Assistant: {ar}\n"
             }
             Err(e) => {
                 if created_pending {
-                    let _ = self.store.delete_pending_stream(session_id);
+                    let _ = self
+                        .store
+                        .delete_pending_stream_if_turn(session_id, &provisional_turn_id);
                 }
                 self.task_manager.refund_auto_wake_budget(session_id);
                 self.task_manager
@@ -2987,6 +3163,7 @@ Assistant: {ar}\n"
 
         let session_id_owned = session_id.to_string();
         let cancel_senders = self.cancel_senders.clone();
+        let cancel_notify = self.cancel_notify.clone();
         let cancel_token = cancel_guard.token();
 
         let cleanup_stream = Box::pin(async_stream::stream! {
@@ -2995,8 +3172,13 @@ Assistant: {ar}\n"
             while let Some(event) = stream.next().await {
                 yield event;
             }
-            Self::remove_cancel_sender_if_token(&cancel_senders, &session_id_owned, cancel_token)
-                .await;
+            Self::remove_cancel_sender_if_token(
+                &cancel_senders,
+                Some(&cancel_notify),
+                &session_id_owned,
+                cancel_token,
+            )
+            .await;
             cancel_guard.mark_cleaned_up();
         });
 
@@ -3255,7 +3437,10 @@ Assistant: {ar}\n"
         // Create a cancel signal channel BEFORE backend switch / companion delegation /
         // skill pinning so rejected busy requests cannot mutate in-flight session state.
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        let Some(cancel_token) = self.register_cancel_sender(session_id, cancel_tx).await else {
+        let Some(cancel_token) = self
+            .acquire_user_stream_cancel_sender(session_id, cancel_tx)
+            .await
+        else {
             return Err(NeoMindError::validation(
                 "A response is already being generated for this session — wait for it to finish or cancel it first",
             ));
@@ -3266,8 +3451,10 @@ Assistant: {ar}\n"
         // (or stream drop) automatically removes `cancel_token`.
         let session_id_owned = session_id.to_string();
         let cancel_senders = self.cancel_senders.clone();
+        let cancel_notify = self.cancel_notify.clone();
         let mut guard = CancelSenderGuard::new(
             cancel_senders.clone(),
+            cancel_notify.clone(),
             session_id_owned.clone(),
             cancel_token,
         );
@@ -3275,7 +3462,13 @@ Assistant: {ar}\n"
         // Close TOCTOU window: re-check after acquiring the session busy slot
         // in case clear_history or compaction began concurrently.
         if let Err(e) = self.refuse_if_clearing(session_id).await {
-            Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token).await;
+            Self::remove_cancel_sender_if_token(
+                &cancel_senders,
+                Some(&cancel_notify),
+                session_id,
+                cancel_token,
+            )
+            .await;
             guard.mark_cleaned_up();
             return Err(e);
         }
@@ -3286,7 +3479,13 @@ Assistant: {ar}\n"
                 .await
         {
             tracing::error!(backend_id = %backend, error = ?e, "Failed to configure agent with backend");
-            Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token).await;
+            Self::remove_cancel_sender_if_token(
+                &cancel_senders,
+                Some(&cancel_notify),
+                session_id,
+                cancel_token,
+            )
+            .await;
             guard.mark_cleaned_up();
             return Err(e);
         }
@@ -3298,8 +3497,13 @@ Assistant: {ar}\n"
                     apply_image_delegation(agent.llm_interface(), delegation).await;
                 }
                 None => {
-                    Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token)
-                        .await;
+                    Self::remove_cancel_sender_if_token(
+                        &cancel_senders,
+                        Some(&cancel_notify),
+                        session_id,
+                        cancel_token,
+                    )
+                    .await;
                     guard.mark_cleaned_up();
                     return Err(super::error::NeoMindError::Validation(
                         "Current model does not support image input. Please select a vision-capable model or remove images before retrying."
@@ -3343,8 +3547,13 @@ Assistant: {ar}\n"
                 if let Some(prev) = prev_pinned {
                     agent.set_pinned_skills(prev).await;
                 }
-                Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token)
-                    .await;
+                Self::remove_cancel_sender_if_token(
+                    &cancel_senders,
+                    Some(&cancel_notify),
+                    session_id,
+                    cancel_token,
+                )
+                .await;
                 guard.mark_cleaned_up();
                 return Err(e);
             }
@@ -3366,7 +3575,13 @@ Assistant: {ar}\n"
                 error = %e,
                 "multimodal turn-start save failed; rolled back accept"
             );
-            Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token).await;
+            Self::remove_cancel_sender_if_token(
+                &cancel_senders,
+                Some(&cancel_notify),
+                session_id,
+                cancel_token,
+            )
+            .await;
             guard.mark_cleaned_up();
             return Err(e);
         }
@@ -3388,8 +3603,13 @@ Assistant: {ar}\n"
             while let Some(event) = stream.next().await {
                 yield event;
             }
-            Self::remove_cancel_sender_if_token(&cancel_senders, &session_id_owned, cancel_token)
-                .await;
+            Self::remove_cancel_sender_if_token(
+                &cancel_senders,
+                Some(&cancel_notify),
+                &session_id_owned,
+                cancel_token,
+            )
+            .await;
             guard.mark_cleaned_up();
         });
 
@@ -3590,6 +3810,7 @@ Assistant: {ar}\n"
                 // later cleanup (old token) can never evict whatever newer
                 // stream registers here.
                 self.cancel_senders.write().await.remove(session_id);
+                self.cancel_notify.notify_waiters();
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -3996,6 +4217,7 @@ impl Default for SessionManager {
                 tool_registry: Arc::new(RwLock::new(None)),
                 skill_registry: crate::skills::create_shared_registry(None),
                 cancel_senders: Arc::new(RwLock::new(HashMap::new())),
+                cancel_notify: Arc::new(tokio::sync::Notify::new()),
                 clearing_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
                 compacting_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
                 history_io: Arc::new(tokio::sync::Mutex::new(())),
@@ -4231,6 +4453,7 @@ mod tests {
             tool_registry: Arc::new(RwLock::new(None)),
             skill_registry: crate::skills::create_shared_registry(None),
             cancel_senders: Arc::new(RwLock::new(HashMap::new())),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
             clearing_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             compacting_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             history_io: Arc::new(tokio::sync::Mutex::new(())),
@@ -4675,6 +4898,7 @@ mod tests {
         {
             let _guard = CancelSenderGuard::new(
                 manager.cancel_senders.clone(),
+                manager.cancel_notify.clone(),
                 "dropped-session".to_string(),
                 token,
             );
@@ -4722,6 +4946,7 @@ mod tests {
         // the STALE token. It must leave stream 2's registration alone.
         SessionManager::remove_cancel_sender_if_token(
             &manager.cancel_senders,
+            Some(&manager.cancel_notify),
             "race-session",
             stale_token,
         )
@@ -4767,6 +4992,7 @@ mod tests {
         {
             let mut guard = CancelSenderGuard::new(
                 manager.cancel_senders.clone(),
+                manager.cancel_notify.clone(),
                 "clean-session".to_string(),
                 token,
             );
@@ -5159,6 +5385,7 @@ mod tests {
             tool_registry: manager.tool_registry.clone(),
             skill_registry: manager.skill_registry.clone(),
             cancel_senders: manager.cancel_senders.clone(),
+            cancel_notify: manager.cancel_notify.clone(),
             clearing_sessions: manager.clearing_sessions.clone(),
             compacting_sessions: manager.compacting_sessions.clone(),
             history_io: manager.history_io.clone(),
@@ -5242,6 +5469,7 @@ mod tests {
             tool_registry: manager.tool_registry.clone(),
             skill_registry: manager.skill_registry.clone(),
             cancel_senders: manager.cancel_senders.clone(),
+            cancel_notify: manager.cancel_notify.clone(),
             clearing_sessions: manager.clearing_sessions.clone(),
             compacting_sessions: manager.compacting_sessions.clone(),
             history_io: manager.history_io.clone(),
@@ -5296,6 +5524,7 @@ mod tests {
             tool_registry: manager.tool_registry.clone(),
             skill_registry: manager.skill_registry.clone(),
             cancel_senders: manager.cancel_senders.clone(),
+            cancel_notify: manager.cancel_notify.clone(),
             clearing_sessions: manager.clearing_sessions.clone(),
             compacting_sessions: manager.compacting_sessions.clone(),
             history_io: manager.history_io.clone(),
@@ -6622,5 +6851,88 @@ mod on_demand_memory_tests {
         let drained = tm.drain_unconsumed_completions(&session_id);
         assert_eq!(drained.len(), 1);
         assert!(drained[0].stdout.contains("auto-wake-ok"));
+    }
+
+    #[tokio::test]
+    async fn user_stream_preempts_active_auto_continue_stream() {
+        let manager = SessionManager::memory();
+        let sid = manager.create_session().await.unwrap();
+
+        let (guard, mut auto_rx) = manager
+            .arm_stream_cancel_with_kind(&sid, true)
+            .await
+            .expect("arm auto_continue cancel");
+        let releaser = tokio::spawn(async move {
+            let _guard = guard;
+            tokio::time::timeout(std::time::Duration::from_secs(2), auto_rx.changed())
+                .await
+                .expect("auto_continue must receive preempt interrupt")
+                .expect("watch open");
+            assert!(*auto_rx.borrow(), "preempt signal must set rx=true");
+            // Explicitly drop guard (its Drop removes cancel_senders and notifies waiters).
+        });
+
+        let (user_tx, _user_rx) = tokio::sync::watch::channel(false);
+        let user_token = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            manager.acquire_user_stream_cancel_sender(&sid, user_tx),
+        )
+        .await
+        .expect("acquire_user_stream_cancel_sender must not hang")
+        .expect("user turn must preempt active auto_continue stream");
+
+        releaser.await.expect("releaser join");
+        assert!(
+            !manager.task_manager().is_auto_wake_suppressed(&sid),
+            "preempting auto_continue for a new user turn must NOT suppress future auto-wake"
+        );
+        manager.remove_cancel_sender(&sid, user_token).await;
+    }
+
+    #[tokio::test]
+    async fn user_stream_does_not_preempt_another_user_stream() {
+        let manager = SessionManager::memory();
+        let sid = manager.create_session().await.unwrap();
+
+        let (tx1, rx1) = tokio::sync::watch::channel(false);
+        let token1 = manager
+            .register_cancel_sender(&sid, tx1)
+            .await
+            .expect("register first user stream");
+
+        let (tx2, _rx2) = tokio::sync::watch::channel(false);
+        let acquired = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            manager.acquire_user_stream_cancel_sender(&sid, tx2),
+        )
+        .await
+        .expect("must return immediately without waiting for preempt timeout");
+
+        assert!(acquired.is_none(), "concurrent user turn must be rejected");
+        assert!(
+            !*rx1.borrow(),
+            "in-flight user turn must NOT receive an interrupt from a concurrent user request"
+        );
+        manager.remove_cancel_sender(&sid, token1).await;
+    }
+
+    #[tokio::test]
+    async fn auto_continue_does_not_preempt_user_stream() {
+        let manager = SessionManager::memory();
+        let sid = manager.create_session().await.unwrap();
+
+        let (tx1, rx1) = tokio::sync::watch::channel(false);
+        let token1 = manager
+            .register_cancel_sender(&sid, tx1)
+            .await
+            .expect("register user stream");
+
+        let auto_arm = manager.arm_stream_cancel_with_kind(&sid, true).await;
+        assert!(
+            auto_arm.is_none(),
+            "background auto_continue must not preempt active user stream"
+        );
+        assert!(!*rx1.borrow());
+        manager.remove_cancel_sender(&sid, token1).await;
     }
 }
