@@ -496,6 +496,9 @@ fn short_divider_sections_similar(a: &SectionFingerprint, b: &SectionFingerprint
     (overlap_sh as f64 / min_sh as f64) >= 0.35
 }
 
+const MAX_SECTION_TAIL: usize = 64;
+const MAX_PARAPHRASE_TAIL_PARAS: usize = 24;
+
 fn find_short_divider_closing_loop_cut_line(
     lines: &[&str],
     divider_ranges: &[(usize, usize)],
@@ -503,9 +506,20 @@ fn find_short_divider_closing_loop_cut_line(
     if divider_ranges.len() < 5 {
         return None;
     }
-    let short_secs: Vec<SectionFingerprint> = divider_ranges[1..]
+    let tail_ranges = &divider_ranges[1..];
+    let tail_ranges = &tail_ranges[tail_ranges.len().saturating_sub(MAX_SECTION_TAIL)..];
+    let short_secs: Vec<SectionFingerprint> = tail_ranges
         .iter()
         .filter_map(|&(s, e)| {
+            // Skip obviously oversized sections before allocating normalized text and shingles.
+            let raw_alnum: usize = lines[s..e]
+                .iter()
+                .flat_map(|l| l.chars())
+                .filter(|c| c.is_alphanumeric())
+                .count();
+            if raw_alnum > 140 {
+                return None;
+            }
             let fp = build_section_fingerprint_with_min(lines, s, e, 2)?;
             (fp.compact_text.chars().count() <= 110 && fp.numeric_tokens.len() <= 1).then_some(fp)
         })
@@ -514,32 +528,34 @@ fn find_short_divider_closing_loop_cut_line(
         return None;
     }
     for i in 0..short_secs.len() {
-        let mut matches = Vec::new();
+        let mut match_count = 0usize;
         for j in (i + 1)..short_secs.len() {
             if short_divider_sections_similar(&short_secs[i], &short_secs[j]) {
-                matches.push(short_secs[j].start_line);
+                match_count += 1;
+                if match_count >= 2 {
+                    return Some(short_secs[i].start_line);
+                }
             }
-        }
-        if matches.len() >= 2 {
-            return Some(short_secs[i].start_line);
         }
     }
     None
 }
 
 fn first_loop_cut_in_sections(sections: &[SectionFingerprint]) -> Option<usize> {
+    let sections = &sections[sections.len().saturating_sub(MAX_SECTION_TAIL)..];
     if sections.len() < 3 {
         return None;
     }
     for i in 0..sections.len() {
-        let mut matches = Vec::new();
+        let mut first_match: Option<usize> = None;
         for j in (i + 1)..sections.len() {
             if sections_are_near_duplicates(&sections[i], &sections[j]) {
-                matches.push(sections[j].start_line);
+                if let Some(first_line) = first_match {
+                    let _ = first_line;
+                    return Some(first_line);
+                }
+                first_match = Some(sections[j].start_line);
             }
-        }
-        if matches.len() >= 2 {
-            return Some(matches[0]);
         }
     }
     None
@@ -670,8 +686,7 @@ fn find_short_line_repetition_loop_cut_line(text: &str) -> Option<usize> {
         return None;
     }
     let mut in_fence = false;
-    let mut last_boundary: Option<usize> = None;
-    let mut tail_entries: Vec<(usize, Option<String>)> = Vec::new();
+    let mut tail_entries: Vec<(usize, String)> = Vec::new();
 
     for (idx, raw_line) in lines.iter().enumerate() {
         let trimmed = raw_line.trim();
@@ -681,12 +696,10 @@ fn find_short_line_repetition_loop_cut_line(text: &str) -> Option<usize> {
             if !single_line_fence {
                 in_fence = !in_fence;
             }
-            last_boundary = Some(idx);
             tail_entries.clear();
             continue;
         }
         if in_fence {
-            last_boundary = Some(idx);
             tail_entries.clear();
             continue;
         }
@@ -694,65 +707,73 @@ fn find_short_line_repetition_loop_cut_line(text: &str) -> Option<usize> {
             continue;
         }
         if trimmed.starts_with('|') || trimmed.starts_with('#') {
-            last_boundary = Some(idx);
             tail_entries.clear();
             continue;
         }
-        let key = compact_short_line_key(trimmed);
+        // Any non-candidate line acts as a hard barrier for every suffix starting at or before it.
+        let Some(key) = compact_short_line_key(trimmed) else {
+            tail_entries.clear();
+            continue;
+        };
         tail_entries.push((idx, key));
     }
 
-    let _ = last_boundary;
     if tail_entries.len() < 5 {
         return None;
     }
 
-    // Try progressively narrower trailing suffixes (down to min 5 lines) so a
-    // clean report paragraph before the loop does not dilute loop density.
-    let max_start = tail_entries.len().saturating_sub(5);
-    for start in 0..=max_start {
-        let slice = &tail_entries[start..];
-        let total = slice.len();
-        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for (_, key_opt) in slice {
-            if let Some(k) = key_opt.as_deref() {
-                *counts.entry(k).or_insert(0) += 1;
-            }
+    // Single O(L) right-to-left suffix scan; overwriting `earliest_cut` on match
+    // yields the exact smallest matching `start` without quadratic re-counting.
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut repeated_lines = 0usize;
+    let mut keys_5plus = 0usize;
+    let mut keys_3plus_count = 0usize;
+    let mut keys_3plus_sum = 0usize;
+    let mut earliest_cut: Option<usize> = None;
+
+    for start in (0..tail_entries.len()).rev() {
+        let k = tail_entries[start].1.as_str();
+        let entry = counts.entry(k).or_insert(0);
+        *entry += 1;
+        let new_c = *entry;
+
+        if new_c == 2 {
+            repeated_lines += 2;
+        } else if new_c > 2 {
+            repeated_lines += 1;
         }
-        let repeated_lines = slice
-            .iter()
-            .filter(|(_, key_opt)| {
-                key_opt
-                    .as_deref()
-                    .and_then(|k| counts.get(k))
-                    .copied()
-                    .unwrap_or(0)
-                    >= 2
-            })
-            .count();
+        if new_c == 3 {
+            keys_3plus_count += 1;
+            keys_3plus_sum += 3;
+        } else if new_c > 3 {
+            keys_3plus_sum += 1;
+        }
+        if new_c == 5 {
+            keys_5plus += 1;
+        }
+
+        let total = tail_entries.len() - start;
+        let single_5plus = keys_5plus > 0;
+        let multi_3plus = keys_3plus_count >= 2 && keys_3plus_sum >= 6;
         // Require a contiguous repeating tail (>= 80% repeating lines, zero
         // multi-numeric/oversize separator lines inside the slice) AND ensure
         // the slice starts on a repeating line.
-        if slice.iter().any(|(_, key_opt)| key_opt.is_none()) || repeated_lines * 5 < total * 4 {
-            continue;
-        }
-        let Some(first_key) = slice[0].1.as_deref() else {
-            continue;
-        };
-        if counts.get(first_key).copied().unwrap_or(0) < 2 {
-            continue;
-        }
-        let single_5plus = counts.values().any(|&c| c >= 5);
-        let keys_3plus: Vec<usize> = counts.values().copied().filter(|&c| c >= 3).collect();
-        let multi_3plus = keys_3plus.len() >= 2 && keys_3plus.iter().sum::<usize>() >= 6;
-        if single_5plus || multi_3plus {
-            let cut_line = slice[0].0;
+        if total >= 5
+            && repeated_lines * 5 >= total * 4
+            && new_c >= 2
+            && (single_5plus || multi_3plus)
+        {
+            let cut_line = tail_entries[start].0;
             // If the entire text from the very first non-empty line was a loop,
             // leave the 1st line intact so trimming never yields an empty string.
-            return Some(if cut_line == 0 { slice[1].0 } else { cut_line });
+            earliest_cut = Some(if cut_line == 0 {
+                tail_entries[start + 1].0
+            } else {
+                cut_line
+            });
         }
     }
-    None
+    earliest_cut
 }
 
 fn build_2char_shingles(s: &str) -> Vec<u64> {
@@ -791,8 +812,6 @@ fn sorted_shingle_union_overlap(target: &[u64], others: &[&[u64]]) -> (usize, f6
 fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize> {
     struct ParaInfo {
         start_line: usize,
-        compact_len: usize,
-        numeric_runs: usize,
         is_paren_meta: bool,
         shingles: Vec<u64>,
     }
@@ -807,27 +826,36 @@ fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize>
     let mut cur_buf = String::new();
     let mut tail_paras: Vec<ParaInfo> = Vec::new();
 
-    let flush_para =
-        |cur_start: &mut Option<usize>, cur_buf: &mut String, out: &mut Vec<ParaInfo>| {
-            if let Some(start_line) = cur_start.take() {
-                let trimmed = cur_buf.trim();
-                if !trimmed.is_empty() {
-                    let compact_len = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
-                    let numeric_runs = count_ascii_numeric_runs(trimmed);
-                    let is_paren_meta = (trimmed.starts_with('（') && trimmed.ends_with('）'))
-                        || (trimmed.starts_with('(') && trimmed.ends_with(')'));
+    let flush_para = |cur_start: &mut Option<usize>,
+                      cur_buf: &mut String,
+                      out: &mut Vec<ParaInfo>| {
+        if let Some(start_line) = cur_start.take() {
+            let trimmed = cur_buf.trim();
+            if !trimmed.is_empty() {
+                let compact_len = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+                let numeric_runs = count_ascii_numeric_runs(trimmed);
+                // Non-candidate paragraphs act as hard barriers for every suffix
+                // starting at or before them; clear early before building shingles.
+                if !(6..=80).contains(&compact_len) || numeric_runs > 1 {
+                    out.clear();
+                } else {
                     let shingles = build_2char_shingles(trimmed);
-                    out.push(ParaInfo {
-                        start_line,
-                        compact_len,
-                        numeric_runs,
-                        is_paren_meta,
-                        shingles,
-                    });
+                    if shingles.len() < 5 {
+                        out.clear();
+                    } else {
+                        let is_paren_meta = (trimmed.starts_with('（') && trimmed.ends_with('）'))
+                            || (trimmed.starts_with('(') && trimmed.ends_with(')'));
+                        out.push(ParaInfo {
+                            start_line,
+                            is_paren_meta,
+                            shingles,
+                        });
+                    }
                 }
-                cur_buf.clear();
             }
-        };
+            cur_buf.clear();
+        }
+    };
 
     for (idx, raw_line) in lines.iter().enumerate() {
         let trimmed = raw_line.trim();
@@ -867,45 +895,70 @@ fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize>
         return None;
     }
 
-    let max_start = tail_paras.len().saturating_sub(5);
+    let is_paraphrased =
+        |(hits, ov): (usize, f64)| (hits >= 4 && ov >= 0.16) || (hits >= 3 && ov >= 0.25);
+
+    // Search only the bounded trailing window to avoid O(P^3 * K log K) blowups
+    // on long non-repetitive outputs, then walk backwards in O(P) if a loop is found.
+    let window_start = tail_paras.len().saturating_sub(MAX_PARAPHRASE_TAIL_PARAS);
+    let tail = &tail_paras[window_start..];
+    let max_start = tail.len().saturating_sub(5);
     for start in 0..=max_start {
-        let slice = &tail_paras[start..];
+        let slice = &tail[start..];
         let total = slice.len();
-        if slice.iter().any(|p| {
-            !(6..=80).contains(&p.compact_len) || p.numeric_runs > 1 || p.shingles.len() < 5
-        }) {
+
+        let others0: Vec<&[u64]> = slice[1..].iter().map(|p| p.shingles.as_slice()).collect();
+        let stats0 = sorted_shingle_union_overlap(&slice[0].shingles, &others0);
+        if !is_paraphrased(stats0) {
             continue;
         }
 
-        let is_paraphrased =
-            |(hits, ov): (usize, f64)| (hits >= 4 && ov >= 0.16) || (hits >= 3 && ov >= 0.25);
-        let mut stats = vec![(0usize, 0.0f64); total];
+        let mut paraphrased_count = 1usize;
         let mut max_pair_ov = vec![0.0f64; total];
-        for i in 0..total {
+        max_pair_ov[0] = others0
+            .iter()
+            .map(|o| sorted_shingle_union_overlap(&slice[0].shingles, &[*o]).1)
+            .fold(0.0f64, f64::max);
+        for i in 1..total {
             let others: Vec<&[u64]> = slice
                 .iter()
                 .enumerate()
                 .filter(|&(j, _)| j != i)
                 .map(|(_, p)| p.shingles.as_slice())
                 .collect();
-            stats[i] = sorted_shingle_union_overlap(&slice[i].shingles, &others);
+            let stat = sorted_shingle_union_overlap(&slice[i].shingles, &others);
+            if is_paraphrased(stat) {
+                paraphrased_count += 1;
+            }
             max_pair_ov[i] = others
                 .iter()
                 .map(|o| sorted_shingle_union_overlap(&slice[i].shingles, &[*o]).1)
                 .fold(0.0f64, f64::max);
         }
 
-        if !is_paraphrased(stats[0]) {
-            continue;
-        }
-        let paraphrased_count = stats.iter().filter(|&&s| is_paraphrased(s)).count();
         let paren_meta_count = slice.iter().filter(|p| p.is_paren_meta).count();
         let near_dup_count = max_pair_ov.iter().filter(|&&ov| ov >= 0.45).count();
         if paraphrased_count >= 4
             && paraphrased_count * 10 >= total * 7
             && (paren_meta_count >= 2 || near_dup_count >= 3)
         {
-            return Some(slice[1].start_line);
+            let mut abs_start = window_start + start;
+            while abs_start > 0 {
+                let win_end = (abs_start + 8).min(tail_paras.len());
+                let others: Vec<&[u64]> = tail_paras[abs_start..win_end]
+                    .iter()
+                    .map(|p| p.shingles.as_slice())
+                    .collect();
+                if is_paraphrased(sorted_shingle_union_overlap(
+                    &tail_paras[abs_start - 1].shingles,
+                    &others,
+                )) {
+                    abs_start -= 1;
+                } else {
+                    break;
+                }
+            }
+            return Some(tail_paras[abs_start + 1].start_line);
         }
     }
     None

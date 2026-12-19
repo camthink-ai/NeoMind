@@ -809,9 +809,7 @@ fn detects_and_trims_short_line_alternating_and_repeated_loops_without_dividers(
 
     // 2. Repeated English `Let me execute.` lines (rt-03 T4 pattern).
     let mut repeated_en = vec!["Policy verification complete."];
-    for _ in 0..17 {
-        repeated_en.push("Let me execute.");
-    }
+    repeated_en.extend(std::iter::repeat_n("Let me execute.", 17));
     let full_en = repeated_en.join("\n");
     assert!(is_repetitive_output_loop(&full_en));
     let trimmed_en = trim_repetitive_loop_tail(&full_en);
@@ -987,4 +985,103 @@ fn single_topic_essays_with_bold_headings_do_not_false_trip_paraphrased_loop() {
         trim_repetitive_loop_tail(short_single_topic_essay),
         short_single_topic_essay
     );
+}
+
+#[test]
+fn non_repetitive_large_inputs_stay_fast() {
+    use std::time::{Duration, Instant};
+
+    // Generate genuinely distinct 2-char-shingle paragraphs (no digits, 24..40 alnum chars)
+    // so every paragraph stays a valid candidate in the paraphrased loop scanner without
+    // accidentally sharing vocabulary across 24 paragraphs.
+    fn encode_letters(mut n: usize, len: usize) -> String {
+        let mut s = String::with_capacity(len);
+        for _ in 0..len {
+            let ch = (b'a' + (n % 26) as u8) as char;
+            s.push(ch);
+            n /= 26;
+        }
+        s
+    }
+
+    let mut paras = Vec::with_capacity(400);
+    for i in 0..400 {
+        // Distinct 2-char pairs across paragraphs using CJK codepoints in a clean range
+        // so `is_alphanumeric()` is true and zero 2-char shingles collide.
+        let mut para = String::new();
+        for w in 0..10 {
+            let code = 0x4E00u32 + (i * 10 + w) as u32;
+            para.push(char::from_u32(code).unwrap());
+            para.push(char::from_u32(code + 4096).unwrap());
+            if w == 4 {
+                para.push('，');
+            }
+        }
+        para.push('。');
+        paras.push(para);
+    }
+    let large_paras = paras.join("\n\n");
+
+    let mut short_lines = Vec::with_capacity(600);
+    for i in 0..600 {
+        short_lines.push(format!(
+            "{} {} {}",
+            encode_letters(i * 31 + 1, 6),
+            encode_letters(i * 97 + 2, 6),
+            encode_letters(i * 53 + 3, 6)
+        ));
+    }
+    let large_lines = short_lines.join("\n");
+
+    let start = Instant::now();
+    assert!(!is_repetitive_output_loop(&large_paras));
+    assert!(!is_repetitive_output_loop(&large_lines));
+
+    // Simulate streaming 96-byte checks over ~16 KB of non-repetitive short paragraphs.
+    let stream_limit = large_paras.len().min(16 * 1024);
+    let mut pos = 96usize;
+    while pos <= stream_limit {
+        let mut end = pos;
+        while end < large_paras.len() && !large_paras.is_char_boundary(end) {
+            end += 1;
+        }
+        assert!(!is_repetitive_output_loop(&large_paras[..end]));
+        pos += 96;
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "non-repetitive large input checks took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn long_paraphrased_closing_loop_beyond_tail_window_cuts_at_earliest_repeat() {
+    let variants = [
+        "（说明：以上为对已取回数据的完整汇总，如需后续动作请明确指示。）",
+        "（注：当前结果已汇总完毕，如需下一步操作请直接给出指令。）",
+        "（提示：以上为完整交付说明，如需继续排查或分析请明确方向。）",
+        "（状态：已取回的数据均已整理呈现，等待你的下一步明确指示。）",
+        "（备注：本轮汇总已完成交付，如需进一步动作请直接告知。）",
+    ];
+    let mut paras = vec!["核心结论：传感器网络运行平稳。".to_string()];
+    for i in 0..35 {
+        paras.push(variants[i % variants.len()].to_string());
+    }
+    let text = paras.join("\n\n");
+    assert!(
+        is_repetitive_output_loop(&text),
+        "35-paragraph paraphrased closing loop must be detected"
+    );
+    let trimmed = trim_repetitive_loop_tail(&text);
+    assert!(
+        trimmed.contains("核心结论：传感器网络运行平稳。"),
+        "trimmed output must preserve prefix: {trimmed}"
+    );
+    let remaining_variants: usize = variants.iter().map(|v| trimmed.matches(v).count()).sum();
+    assert!(
+        remaining_variants <= 1,
+        "trimmed 35-paragraph loop must cut at earliest repeat (left {remaining_variants}): {trimmed}"
+    );
+    assert!(!is_repetitive_output_loop(&trimmed));
 }

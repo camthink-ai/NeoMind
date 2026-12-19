@@ -1060,7 +1060,11 @@ pub(crate) fn apply_turn_observation_masking_with_opts(
     obs_mask_abs_cap: Option<usize>,
     fold_prior_before_mem_idx: Option<usize>,
 ) -> usize {
-    for msg in messages.iter_mut() {
+    let unsummarized_start = adjusted_up_to
+        .map(|u| (u as usize).saturating_add(1))
+        .unwrap_or(0)
+        .min(messages.len());
+    for msg in messages[unsummarized_start..].iter_mut() {
         if msg.role == "assistant"
             && neomind_llm_loop::narration_guard::is_repetitive_output_loop(&msg.content)
         {
@@ -1073,10 +1077,6 @@ pub(crate) fn apply_turn_observation_masking_with_opts(
     let summary_tokens = summary_budget_tokens(summary);
     let history_budget = budget.saturating_sub(summary_tokens);
     let config = CompactionConfig::for_context_size(history_budget);
-    let unsummarized_start = adjusted_up_to
-        .map(|u| (u as usize).saturating_add(1))
-        .unwrap_or(0)
-        .min(messages.len());
     compact_superseded_file_write_args_from(messages, unsummarized_start);
     let stale_reads =
         mask_superseded_file_reads_from(messages, unsummarized_start, &mut state.large_data_cache);
