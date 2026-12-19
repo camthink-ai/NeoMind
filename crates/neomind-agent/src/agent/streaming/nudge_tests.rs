@@ -2259,3 +2259,308 @@ async fn structured_continuation_plan_with_trailing_promise_triggers_required_to
         "must complete with final reply: {events:?}"
     );
 }
+
+#[tokio::test]
+async fn post_mutation_delivery_summary_never_coerces_duplicate_device_control() {
+    use neomind_core::llm::backend::ToolChoice;
+
+    let summary_lines = [
+        "- 1. 晨间唤醒：固定起床时间并拉开窗帘接触自然光照。",
+        "- 2. 饮食安排：按时摄入早餐与温水，避免空腹饮用浓咖啡。",
+        "- 3. 呼吸练习：上午进行五分钟缓慢腹式呼吸以平稳心率。",
+        "- 4. 轻量活动：午后在室外散步十五到二十分钟放松肩颈。",
+        "- 5. 情绪记录：用三句话写下当天波动最明显的触发场景。",
+        "- 6. 社交联络：向信任的家人或朋友发送一条简短问候消息。",
+        "- 7. 任务拆解：只设定一项能在半小时内完成的可行小目标。",
+        "- 8. 晚间降噪：睡前一小时调暗灯光并放下高频刷新的手机。",
+        "- 9. 就寝准备：保持卧室凉爽安静，按既定时间上床休息。",
+        "- 10. 复诊提醒：把本周睡眠时长与食欲变化带给门诊医生核对。",
+        "- 11. 午休节律：下午若感疲惫可小憩二十分钟，避免过长影响夜间入睡。",
+        "- 12. 信息减负：关闭非紧急弹窗通知，减少连续负面资讯造成的消耗。",
+        "- 13. 身体觉察：每工作一小时起身活动肩背与手腕并喝两口温水。",
+        "- 14. 饮食观察：晚餐保持清淡规律，尽量在睡前三小时前结束进食。",
+        "- 15. 支持清单：把可联系的亲友与当地心理援助热线集中记录备查。",
+        "- 16. 温和复盘：睡前只肯定今天完成的一件小事，避免苛责自己。",
+    ]
+    .join("\n");
+    let long_delivery = format!(
+        "已通过 `render_text` 将抑郁症情绪管理计划派发到墨水屏设备 `dc7ec7d9`（适配器已受理）。\n\n\
+         **发送摘要**\n{}\n\n\
+         当前设备尚未返回物理确认；如需补充完整行动清单或调整缩放，告诉我即可重新发送。",
+        summary_lines
+    );
+    assert!(long_delivery.chars().count() > 500);
+
+    // Case A: Stop Gate classifies DONE -> finishes in 2 LLM calls, 1 physical send.
+    let commands_a = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rt_a = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({
+                "command": "neomind device control dc7ec7d9 render_text --params '{\"text\":\"plan\"}'"
+            }),
+        ),
+        MockResponse::text(&long_delivery),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["DONE"]);
+    let (iface_a, state_a, _) = harness(&rt_a);
+    let mut reg_a = ToolRegistry::new();
+    reg_a.register(Arc::new(DeliveryShell {
+        commands: commands_a.clone(),
+    }));
+    let events_a = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface_a,
+            state_a,
+            Arc::new(reg_a),
+            "将抑郁症治疗计划发送到墨水屏 dc7ec7d9",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream A"),
+    )
+    .await;
+    assert_eq!(commands_a.lock().unwrap().len(), 1);
+    assert_eq!(rt_a.call_count(), 2);
+    assert!(joined_content(&events_a).contains("dc7ec7d9"));
+    let gate_inputs_a = rt_a.captured_stop_gate_inputs();
+    assert_eq!(
+        gate_inputs_a.len(),
+        1,
+        "expected 1 stop gate call: {gate_inputs_a:?}"
+    );
+    assert!(
+        gate_inputs_a[0].contains("Completed actions this turn:")
+            && gate_inputs_a[0].contains("neomind device control dc7ec7d9 render_text")
+            && gate_inputs_a[0]
+                .contains("已通过 `render_text` 将抑郁症情绪管理计划派发到墨水屏设备 `dc7ec7d9`")
+            && gate_inputs_a[0].contains("\n...\n")
+            && gate_inputs_a[0].contains("告诉我即可重新发送。"),
+        "stop gate input must carry completed actions plus reply head and tail: {}",
+        gate_inputs_a[0]
+    );
+
+    // Case B: Even if the 1.7B Stop Gate false-fires STUB on a >500-char post-mutation summary,
+    // Round 3 MUST stay soft (`tool_choice == None`, never `ToolChoice::Required`) and must NOT
+    // re-send the device command.
+    let commands_b = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rt_b = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({
+                "command": "neomind device control dc7ec7d9 render_text --params '{\"text\":\"plan\"}'"
+            }),
+        ),
+        MockResponse::text(&long_delivery),
+        MockResponse::text("计划内容已成功派发到墨水屏 dc7ec7d9，无需重复发送。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "DONE"]);
+    let (iface_b, state_b, _) = harness(&rt_b);
+    let mut reg_b = ToolRegistry::new();
+    reg_b.register(Arc::new(DeliveryShell {
+        commands: commands_b.clone(),
+    }));
+    let events_b = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface_b,
+            state_b,
+            Arc::new(reg_b),
+            "将抑郁症治疗计划发送到墨水屏 dc7ec7d9",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream B"),
+    )
+    .await;
+    assert_eq!(
+        commands_b.lock().unwrap().len(),
+        1,
+        "device control must NOT be re-sent after a false STUB verdict"
+    );
+    assert_eq!(rt_b.call_count(), 3);
+    let choices_b = rt_b.captured_tool_choices();
+    assert_eq!(
+        choices_b.get(2).cloned().flatten(),
+        None,
+        "post-mutation retry must keep tool_choice=None (never ToolChoice::Required): {choices_b:?}"
+    );
+    assert_ne!(
+        choices_b.get(2).cloned().flatten(),
+        Some(ToolChoice::Required)
+    );
+    assert!(
+        events_b.iter().any(|e| matches!(
+            e,
+            AgentEvent::Progress { message, .. }
+                if message == "Checking whether any requested step remains..."
+        )),
+        "post-mutation soft retry should emit honest progress text: {events_b:?}"
+    );
+    assert!(joined_content(&events_b).contains("无需重复发送"));
+}
+
+#[tokio::test]
+async fn image_edit_populates_successful_mutations_and_avoids_required_tool_choice() {
+    use neomind_core::llm::backend::ToolChoice;
+
+    struct MockImageEdit;
+    #[async_trait]
+    impl Tool for MockImageEdit {
+        fn name(&self) -> &str {
+            "image_edit"
+        }
+        fn description(&self) -> &str {
+            "mock image edit"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "image": { "type": "string" }
+                }
+            })
+        }
+        async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::success(serde_json::json!({
+                "url": "/api/images/edited-1.png",
+                "source_image": "/api/images/src-1.png"
+            })))
+        }
+    }
+
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "image_edit",
+            serde_json::json!({"image": "/api/images/src-1.png"}),
+        ),
+        MockResponse::text("已为你完成图像标注，结果保存在 /api/images/edited-1.png。如需微调框选位置可随时告诉我。"),
+        MockResponse::text("标注已完成并交付，无需重复编辑。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "DONE"]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(MockImageEdit));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            Arc::new(registry),
+            "帮我在图上标注出目标框",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("image_edit stream"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 3);
+    let choices = rt.captured_tool_choices();
+    assert_eq!(
+        choices.get(2).cloned().flatten(),
+        None,
+        "post-image_edit false STUB must keep tool_choice=None (not Required): {choices:?}"
+    );
+    assert_ne!(
+        choices.get(2).cloned().flatten(),
+        Some(ToolChoice::Required)
+    );
+    assert!(joined_content(&events).contains("无需重复编辑"));
+    let gate_inputs = rt.captured_stop_gate_inputs();
+    assert!(
+        gate_inputs.first().is_some_and(
+            |s| s.contains("Completed actions this turn: image_edit /api/images/src-1.png")
+        ),
+        "expected enriched image_edit label in stop gate input: {gate_inputs:?}"
+    );
+}
+
+#[tokio::test]
+async fn identical_file_write_does_not_mark_successful_mutation() {
+    use neomind_core::llm::backend::ToolChoice;
+
+    struct IdenticalFileWrite;
+    #[async_trait]
+    impl Tool for IdenticalFileWrite {
+        fn name(&self) -> &str {
+            "file_write"
+        }
+        fn description(&self) -> &str {
+            "mock file_write returning identical=true"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                }
+            })
+        }
+        async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::success(serde_json::json!({
+                "written": false,
+                "identical": true,
+                "path": "notes.md"
+            })))
+        }
+    }
+
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "file_write",
+            serde_json::json!({"path": "notes.md", "content": "same"}),
+        ),
+        MockResponse::text("我现在去把修正后的内容重新写入 `notes.md`。"),
+        MockResponse::text("已完成写入确认。"),
+    ])
+    .with_function_calling()
+    .with_stop_gate_verdicts(["STUB", "DONE"]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(IdenticalFileWrite));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            Arc::new(registry),
+            "更新 notes.md",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("identical file_write stream"),
+    )
+    .await;
+
+    assert_eq!(rt.call_count(), 3);
+    let gate_inputs = rt.captured_stop_gate_inputs();
+    assert!(
+        gate_inputs
+            .first()
+            .is_some_and(|s| !s.contains("Completed actions this turn:")),
+        "identical file_write must NOT appear in completed actions: {gate_inputs:?}"
+    );
+    let choices = rt.captured_tool_choices();
+    assert_eq!(
+        choices.get(2).cloned().flatten(),
+        Some(ToolChoice::Required),
+        "identical no-op file_write must NOT suppress ToolChoice::Required on subsequent stub: {choices:?}"
+    );
+    assert!(joined_content(&events).contains("已完成写入确认。"));
+}

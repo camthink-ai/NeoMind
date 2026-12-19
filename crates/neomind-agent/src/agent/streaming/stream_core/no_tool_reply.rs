@@ -211,11 +211,14 @@ pub(super) fn run_no_tool_reply<'a>(
 
                 let soft_nudge_escalatable = rt.round_is_nudge
                     && rt.last_nudge_was_soft_stub
+                    && !task_view.has_successful_mutations
                     && policy_cfg.native_tools
                     && turn_budget.shared_continue_budget_left()
                     && turn_budget.iteration_budget_left()
                     && !turn_budget.wall_clock_exhausted;
                 let budget_exhausted_after_tools = rt.tool_iteration_count > 0
+                    && !(task_view.has_successful_mutations
+                        && raw_response.trim().chars().count() >= 200)
                     && (turn_budget.wall_clock_exhausted
                         || !turn_budget.iteration_budget_left()
                         || !turn_budget.shared_continue_budget_left()
@@ -249,9 +252,10 @@ pub(super) fn run_no_tool_reply<'a>(
                         super::super::turn_policy::StopGatePrecheck::NeedsClassifier => {
                             let gate_started = std::time::Instant::now();
                             let gate_input =
-                                super::super::turn_policy::format_semantic_stop_gate_input(
+                                super::super::turn_policy::format_semantic_stop_gate_input_with_context(
                                     &rt.user_message,
                                     &raw_response,
+                                    &rt.successful_mutations,
                                 );
                             match tokio::time::timeout(
                                 std::time::Duration::from_secs(5),
@@ -354,8 +358,15 @@ pub(super) fn run_no_tool_reply<'a>(
                         reason = reason,
                         "Foreshadow without tool — bounded foreshadow continue"
                     );
+                    let progress_msg = if rt.last_nudge_was_soft_stub
+                        && task_view.has_successful_mutations
+                    {
+                        "Checking whether any requested step remains..."
+                    } else {
+                        "Retrying — promised action was not executed..."
+                    };
                     yield PhaseItem::Event(AgentEvent::progress(
-                        "Retrying — promised action was not executed...".to_string(),
+                        progress_msg.to_string(),
                         "executing",
                         0,
                     ));

@@ -115,17 +115,8 @@ pub(super) fn run_round_prep<'a>(
                         batch_prompt
                     )
                 } else {
-                    let executed_summary = if rt.recently_executed_commands.is_empty() {
-                        recently_executed.iter()
-                            .map(|s| format!("- {}", s))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    } else {
-                        rt.recently_executed_commands.iter()
-                            .map(|s| format!("- {}", s))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    };
+                    let executed_summary =
+                        format_executed_summary(&recently_executed, &rt.recently_executed_commands);
 
                     is_generic_tool_followup = true;
                     let (first_bullet, third_bullet) = if running_bg.is_empty() {
@@ -396,4 +387,55 @@ pub(in crate::agent) fn format_running_bg_tasks_note(
     Some(format!(
         "\n\n[Still-running background task(s):\n{list}\n{guidance}]"
     ))
+}
+
+fn format_executed_summary(
+    recently_executed: &[&str],
+    commands: &std::collections::VecDeque<String>,
+) -> String {
+    if commands.is_empty() {
+        recently_executed
+            .iter()
+            .map(|s| format!("- {}", s))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        let mut lines: Vec<String> = recently_executed
+            .iter()
+            .filter(|&&t| crate::tools::resolve_tool_name(t) != "shell")
+            .map(|s| format!("- {}", s))
+            .collect();
+        lines.extend(commands.iter().map(|s| format!("- {}", s)));
+        lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_executed_summary;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn format_executed_summary_keeps_non_shell_tools_alongside_commands() {
+        let tools = vec!["shell", "file_write", "image_edit"];
+        let cmds = VecDeque::from(vec![
+            "neomind device list".to_string(),
+            "neomind device control display-01 ping".to_string(),
+        ]);
+        let summary = format_executed_summary(&tools, &cmds);
+        assert_eq!(
+            summary,
+            "- file_write\n- image_edit\n- neomind device list\n- neomind device control display-01 ping"
+        );
+    }
+
+    #[test]
+    fn format_executed_summary_lists_tools_when_no_shell_commands() {
+        let tools = vec!["file_write", "image_edit"];
+        let cmds = VecDeque::new();
+        assert_eq!(
+            format_executed_summary(&tools, &cmds),
+            "- file_write\n- image_edit"
+        );
+    }
 }

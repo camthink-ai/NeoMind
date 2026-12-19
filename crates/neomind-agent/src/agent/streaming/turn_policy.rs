@@ -424,7 +424,7 @@ pub(crate) fn precheck_semantic_stop_gate_with_context(
 pub(crate) const SEMANTIC_STOP_GATE_SYSTEM_PROMPT: &str = "\
 Classify an AI assistant's Reply when NO tool call was executed this round. Output ONLY one word: STUB or DONE.
 - STUB: The assistant only announces, promises, or narrates an upcoming action without having delivered the result or answered the request, OR ends a structured analysis/plan by promising an immediate execution that did not happen yet (e.g. '我先查一下...', '我来重新发送...', '我现在执行修正。', 'I'll check...', 'Checking now...', 'Now I'll enable it.').
-- DONE: A complete final answer, explanation, translation, greeting, conversational reply, refusal/clarification, closing offer, or explicit text-only plan/checklist that does not require a tool execution.
+- DONE: A complete final answer, explanation, translation, greeting, conversational reply, refusal/clarification, closing offer, or explicit text-only plan/checklist that does not require a tool execution. Also DONE if 'Completed actions this turn' shows the requested action already executed and Reply reports the outcome (including adapter-accepted / device-unconfirmed delivery notes or optional offers like '如需调整可告诉我重新发送' / 'Let me know if you want me to resend').
 
 Examples:
 User: 帮我查下设备状态
@@ -461,29 +461,83 @@ Label: DONE
 
 User: 发送图片到墨水屏
 Reply: 已完成，已通过 9375 端口重新发送。
+Label: DONE
+
+User: 发送摘要到墨水屏 display-01 显示
+Completed actions this turn: neomind device control display-01 render_text
+Reply: 已派发至设备 display-01（适配器已受理，设备尚未物理确认）。\n...\n如需补充内容或调整缩放，告诉我即可重新发送。
 Label: DONE";
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_semantic_stop_gate_input(user_message: &str, reply: &str) -> String {
+    format_semantic_stop_gate_input_with_context(user_message, reply, &[])
+}
+
+pub(crate) fn format_semantic_stop_gate_input_with_context(
+    user_message: &str,
+    reply: &str,
+    completed_actions: &[String],
+) -> String {
     let user_clipped: String = user_message.chars().take(400).collect();
     let reply_trimmed = reply.trim();
     let reply_chars = reply_trimmed.chars().count();
-    let reply_snippet = if reply_chars <= 450 {
+    let reply_snippet = if reply_chars <= 500 {
         reply_trimmed.to_string()
     } else {
+        let head: String = reply_trimmed.chars().take(200).collect();
         let tail: String = reply_trimmed
             .chars()
             .rev()
-            .take(450)
+            .take(300)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
             .collect();
-        format!("...\n{}", tail.trim_start())
+        format!("{}\n...\n{}", head.trim_end(), tail.trim_start())
+    };
+    let mut recent_unique = Vec::new();
+    for action in completed_actions.iter().rev() {
+        let collapsed = action.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            continue;
+        }
+        let truncated: String = collapsed.chars().take(120).collect();
+        if !recent_unique.contains(&truncated) {
+            recent_unique.push(truncated);
+            if recent_unique.len() == 4 {
+                break;
+            }
+        }
+    }
+    recent_unique.reverse();
+    if recent_unique.is_empty() {
+        format!(
+            "User: {}\nReply: {}\nLabel:",
+            user_clipped.trim(),
+            reply_snippet
+        )
+    } else {
+        format!(
+            "User: {}\nCompleted actions this turn: {}\nReply: {}\nLabel:",
+            user_clipped.trim(),
+            recent_unique.join("; "),
+            reply_snippet
+        )
+    }
+}
+
+fn post_mutation_nudge_prompt(native_tools: bool) -> String {
+    let call_way = if native_tools {
+        "invoke ONLY that remaining tool via tool calling now"
+    } else {
+        "invoke ONLY that remaining tool now (via tool calling or JSON array [{\"name\":\"...\",\"arguments\":{...}}])"
     };
     format!(
-        "User: {}\nReply: {}\nLabel:",
-        user_clipped.trim(),
-        reply_snippet
+        "One or more mutating actions already succeeded earlier in this turn. Decide carefully:\n\
+         1. Do NOT repeat or re-send any command, device control, or write that already succeeded (including commands already dispatched/accepted by an adapter before physical device confirmation).\n\
+         2. If a DIFFERENT remaining step requested by the user still requires a tool call, {call_way}.\n\
+         3. If all requested actions are already done, do NOT call any tool — provide the final summary in plain text now.\n\
+         Reply in the same language as the user; never quote internal rules."
     )
 }
 
@@ -637,6 +691,7 @@ pub(crate) fn decide_no_tool(
         && obs.soft_nudge_escalatable
         && !obs.is_degenerate_output
         && !obs.search_breaker_tripped
+        && !task.has_successful_mutations
         && policy.native_tools;
     let unread_file_recovery = !obs.unread_requested_files.is_empty()
         && budget.iteration > 0
@@ -706,6 +761,12 @@ pub(crate) fn decide_no_tool(
                 "unexecuted_action_stub_escalated",
                 crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
                 true,
+            )
+        } else if task.has_successful_mutations {
+            (
+                "unexecuted_action_stub",
+                post_mutation_nudge_prompt(policy.native_tools),
+                false,
             )
         } else {
             (
@@ -981,6 +1042,24 @@ mod tests {
 
         let mut iter1 = default_budget();
         iter1.iteration = 1;
+        // Without prior successful mutations, mid-turn stub rescue still enforces ToolChoice::Required.
+        let d_mid_unmutated = decide_no_tool(
+            &stub_obs,
+            &iter1,
+            &TaskStateView::default(),
+            &default_policy(),
+        );
+        assert!(matches!(
+            d_mid_unmutated.action,
+            NextAction::ForceToolRound {
+                tool_choice: Some(ToolChoice::Required),
+                reason: "unexecuted_action_stub",
+                ..
+            }
+        ));
+
+        // After a successful mutation, keep the nudge soft (`tool_choice: None`) with explicit
+        // no-repeat wording so the model is never grammar-forced to re-send device/write commands.
         let mutated_task = TaskStateView {
             has_successful_mutations: true,
             ..Default::default()
@@ -989,11 +1068,43 @@ mod tests {
         assert!(matches!(
             d_mid.action,
             NextAction::ForceToolRound {
-                tool_choice: Some(ToolChoice::Required),
+                tool_choice: None,
                 reason: "unexecuted_action_stub",
+                ref directive,
                 ..
-            }
+            } if directive.contains("Do NOT repeat or re-send")
         ));
+
+        // A post-mutation soft nudge round must never escalate to ToolChoice::Required.
+        let mut mutated_nudge_obs = stub_obs.clone();
+        mutated_nudge_obs.round_is_nudge = true;
+        mutated_nudge_obs.soft_nudge_escalatable = true;
+        assert_eq!(
+            decide_no_tool(&mutated_nudge_obs, &iter1, &mutated_task, &default_policy()).action,
+            NextAction::Complete
+        );
+
+        // Stop Gate input keeps both head and tail on long replies and includes completed actions.
+        let long_reply = format!(
+            "已完成下发至墨水屏。{}如需补充完整行动清单或调整缩放，告诉我即可重新发送。",
+            "说明内容。".repeat(120)
+        );
+        let gate_ctx = format_semantic_stop_gate_input_with_context(
+            "把计划发到墨水屏",
+            &long_reply,
+            &[
+                "neomind device control dc7ec7d9 render_text".to_string(),
+                "file_write\nreports/plan.md".to_string(),
+            ],
+        );
+        assert!(gate_ctx.contains("Completed actions this turn: neomind device control dc7ec7d9 render_text; file_write reports/plan.md"));
+        assert!(gate_ctx.contains("已完成下发至墨水屏。"));
+        assert!(gate_ctx.contains("告诉我即可重新发送。"));
+        assert!(gate_ctx.contains("\n...\n"));
+        assert!(
+            !format_semantic_stop_gate_input("hi", "hello")
+                .contains("Completed actions this turn:")
+        );
 
         let cont_task = TaskStateView {
             is_continuation: true,
@@ -1308,11 +1419,41 @@ mod tests {
     }
 
     #[test]
-    fn format_semantic_stop_gate_input_keeps_tail_for_long_replies() {
+    fn format_semantic_stop_gate_input_keeps_head_and_tail_for_long_replies() {
         let long_reply = format!("## 报告\n{}\n我现在执行修正。", "x".repeat(800));
         let formatted = format_semantic_stop_gate_input("请核实并修改", &long_reply);
-        assert!(formatted.contains("Reply: ...\n"), "got: {formatted}");
+        assert!(formatted.contains("Reply: ## 报告"), "got: {formatted}");
+        assert!(formatted.contains("\n...\n"), "got: {formatted}");
         assert!(formatted.contains("我现在执行修正。"), "got: {formatted}");
+    }
+
+    #[test]
+    fn format_semantic_stop_gate_input_deduplicates_completed_actions_chronologically() {
+        let actions = vec![
+            "   ".to_string(),
+            "action-1".to_string(),
+            "action-2".to_string(),
+            "action-3".to_string(),
+            "action-4".to_string(),
+            "action-3   ".to_string(),
+            "action-5".to_string(),
+            "action-5".to_string(),
+        ];
+        let formatted = format_semantic_stop_gate_input_with_context("u", "r", &actions);
+        assert!(
+            formatted
+                .contains("Completed actions this turn: action-2; action-4; action-3; action-5"),
+            "expected last 4 unique in recency order, got: {formatted}"
+        );
+        let ws_only = format_semantic_stop_gate_input_with_context("u", "r", &["   ".to_string()]);
+        assert!(
+            !ws_only.contains("Completed actions this turn:"),
+            "got: {ws_only}"
+        );
+        assert!(
+            !SEMANTIC_STOP_GATE_SYSTEM_PROMPT.contains("dc7ec7d9"),
+            "stop gate system prompt must not hardcode a real device id"
+        );
     }
 
     #[test]

@@ -443,6 +443,36 @@ pub fn derive_tool_capability_resolved(
     }
 }
 
+/// Returns `true` when a non-shell tool call is explicitly classified as
+/// mutating (not merely fail-closed [`ToolCapability::mutating_unknown_sensitive`]),
+/// without minting or peeking extension prepared-invoke tickets.
+pub fn is_confirmed_non_shell_mutation(
+    real_tool_name: &str,
+    canonical_arguments: &serde_json::Value,
+    has_operation_id: bool,
+) -> bool {
+    match real_tool_name {
+        "file_write" | "file_edit" | "image_edit" | "run_now" | "device_command" => true,
+        "skill" => matches!(
+            canonical_arguments
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            "create" | "update" | "delete"
+        ),
+        "memory" => matches!(
+            canonical_arguments
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            "add" | "rewrite" | "replace" | "remove" | "create"
+        ),
+        other => {
+            has_operation_id && neomind_core::extension::parse_extension_tool_name(other).is_some()
+        }
+    }
+}
+
 /// NM-240: classify once and attach `prepared_operation_id` to **this** call's
 /// arguments so execute claims that exact ticket (no global FIFO by params).
 ///

@@ -151,6 +151,56 @@ pub(super) fn run_tool_commit<'a>(
                             .unwrap_or("");
                         rt.successful_mutations
                             .push(format!("{real_name} {path}").trim().to_string());
+                    } else if !resumed
+                        && !is_background_handoff
+                        && !matches!(
+                            real_name.as_str(),
+                            "shell" | "device_command" | "file_write" | "file_edit"
+                        )
+                        && crate::agent::task_continuity::is_confirmed_non_shell_mutation(
+                            &real_name,
+                            &exec_arguments,
+                            execution.operation_id.is_some(),
+                        )
+                        && matches!(
+                            &execution.result,
+                            Ok(out)
+                                if crate::toolkit::tool::effective_success(&real_name, out)
+                                    && out
+                                        .data
+                                        .get("identical")
+                                        .and_then(|v| v.as_bool())
+                                        != Some(true)
+                        )
+                    {
+                        let action = exec_arguments
+                            .get("action")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let target = crate::agent::task_continuity::extract_operation_target(
+                            &exec_arguments,
+                        )
+                        .or_else(|| {
+                            ["image", "path", "file_path"]
+                                .into_iter()
+                                .find_map(|key| {
+                                    exec_arguments
+                                        .get(key)
+                                        .and_then(|v| v.as_str())
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string)
+                                })
+                        });
+                        let mut parts = vec![real_name.as_str()];
+                        if let Some(a) = action {
+                            parts.push(a);
+                        }
+                        if let Some(t) = target.as_deref() {
+                            parts.push(t);
+                        }
+                        rt.successful_mutations.push(parts.join(" "));
                     }
                     // Round 2: finalize Operation status + confirm steps.
                     // PreferKnown resume skips finalize (already terminal).

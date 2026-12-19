@@ -253,6 +253,8 @@ pub mod mock_llm {
         /// (`classify_plain_short`); defaults to `"DONE"` once exhausted so main
         /// ReAct turn counts and scripted responses stay unaffected.
         stop_gate_verdicts: VecDeque<String>,
+        /// Captured user inputs passed to Semantic Stop Gate classifier calls.
+        captured_stop_gate_inputs: Vec<String>,
     }
 
     impl MockLlmRuntime {
@@ -276,6 +278,7 @@ pub mod mock_llm {
                     captured_tool_choices: Vec::new(),
                     max_context: 4096,
                     stop_gate_verdicts: VecDeque::new(),
+                    captured_stop_gate_inputs: Vec::new(),
                 })),
                 function_calling: false,
                 supports_images: false,
@@ -343,6 +346,11 @@ pub mod mock_llm {
         /// `LlmInput::tool_choice` recorded on each call, in call order.
         pub fn captured_tool_choices(&self) -> Vec<Option<ToolChoice>> {
             self.state.lock().unwrap().captured_tool_choices.clone()
+        }
+
+        /// User-message payloads sent to internal Semantic Stop Gate classifier calls.
+        pub fn captured_stop_gate_inputs(&self) -> Vec<String> {
+            self.state.lock().unwrap().captured_stop_gate_inputs.clone()
         }
 
         /// Pop the next scripted response (or the default), recording the call.
@@ -420,10 +428,12 @@ pub mod mock_llm {
                     .first()
                     .is_some_and(|m| m.text().contains("Output ONLY one word: STUB or DONE."));
             if is_stop_gate {
-                let verdict = self
-                    .state
-                    .lock()
-                    .unwrap()
+                let mut st = self.state.lock().unwrap();
+                if let Some(user_msg) = input.messages.get(1) {
+                    st.captured_stop_gate_inputs
+                        .push(user_msg.text().to_string());
+                }
+                let verdict = st
                     .stop_gate_verdicts
                     .pop_front()
                     .unwrap_or_else(|| "DONE".to_string());
