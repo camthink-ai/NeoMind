@@ -341,7 +341,6 @@ impl DeviceCapabilityProvider {
             default_offline_timeout_secs: None,
             store_raw: None,
             builtin_version: None,
-            builtin_content_hash: None,
             ct_prov: None,
         };
 
@@ -2726,7 +2725,6 @@ mod tests {
                 default_offline_timeout_secs: None,
                 store_raw: None,
                 builtin_version: None,
-                builtin_content_hash: None,
                 ct_prov: None,
             })
             .await

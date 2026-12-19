@@ -3,13 +3,11 @@
 //! Provides persistent storage for device type templates and device configurations.
 
 use parking_lot::Mutex;
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 
 use crate::Error;
 
@@ -70,12 +68,6 @@ pub struct DeviceTypeTemplate {
     /// cloud-imported custom `device_type` templates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin_version: Option<String>,
-    /// Canonical SHA-256 content digest of the built-in template at the time it
-    /// was seeded or synced (excluding `builtin_version` and
-    /// `builtin_content_hash`). Used on startup to skip unchanged built-ins
-    /// while keeping hardware definitions authoritative on bundle changes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub builtin_content_hash: Option<String>,
     /// Optional CamThink CT-Prov discovery/provision metadata.
     /// Forward-compatible: absent on older templates; ignored by older NeoMind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1067,8 +1059,8 @@ impl DeviceRegistryStore {
     /// Seed or synchronize built-in device type templates (NE101, NE301, etc.).
     ///
     /// Built-in templates are authoritative hardware definitions:
-    /// - Absent or drifted built-ins (mismatching content hash, `builtin_version`,
-    ///   or `builtin_content_hash`, including legacy unversioned records) are
+    /// - Absent or drifted built-ins (mismatching serialized content or
+    ///   `builtin_version`, including legacy unversioned records) are
     ///   overwritten with the bundled definition.
     /// - Unchanged built-ins are skipped (idempotent).
     /// - Custom templates under other `device_type` IDs are never touched.
@@ -1106,20 +1098,18 @@ impl DeviceRegistryStore {
             let mut bundled: DeviceTypeTemplate = serde_json::from_str(json).map_err(|e| {
                 Error::Serialization(format!("Invalid builtin template {}: {}", device_type, e))
             })?;
-            let bundled_hash = compute_template_content_hash(&bundled);
+            bundled.builtin_version = Some(target_version.to_string());
+            let bundled_val = serde_json::to_value(&bundled).unwrap_or(serde_json::Value::Null);
 
             let needs_write = match self.load_template(device_type)? {
                 None => true,
                 Some(existing) => {
-                    compute_template_content_hash(&existing) != bundled_hash
-                        || existing.builtin_version.as_deref() != Some(target_version)
-                        || existing.builtin_content_hash.as_deref() != Some(bundled_hash.as_str())
+                    serde_json::to_value(&existing).unwrap_or(serde_json::Value::Null)
+                        != bundled_val
                 }
             };
 
             if needs_write {
-                bundled.builtin_version = Some(target_version.to_string());
-                bundled.builtin_content_hash = Some(bundled_hash);
                 self.save_template(&bundled)?;
                 tracing::info!(
                     category = "storage",
@@ -1217,35 +1207,6 @@ impl DeviceRegistryStore {
     }
 }
 
-/// Compute a deterministic SHA-256 content digest for a [`DeviceTypeTemplate`],
-/// excluding version and hash provenance fields.
-pub fn compute_template_content_hash(template: &DeviceTypeTemplate) -> String {
-    let mut normalized = template.clone();
-    normalized.builtin_version = None;
-    normalized.builtin_content_hash = None;
-    let value = serde_json::to_value(&normalized).unwrap_or(serde_json::Value::Null);
-    let canonical = canonicalize_json_value(value);
-    let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
-    let digest = sha2::Sha256::digest(&bytes);
-    format!("sha256:{digest:x}")
-}
-
-fn canonicalize_json_value(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut sorted = BTreeMap::new();
-            for (k, v) in map {
-                sorted.insert(k, canonicalize_json_value(v));
-            }
-            serde_json::Value::Object(sorted.into_iter().collect())
-        }
-        serde_json::Value::Array(arr) => {
-            serde_json::Value::Array(arr.into_iter().map(canonicalize_json_value).collect())
-        }
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1288,7 +1249,6 @@ mod tests {
             default_offline_timeout_secs: None,
             store_raw: None,
             builtin_version: None,
-            builtin_content_hash: None,
             ct_prov: None,
         };
 
@@ -1560,7 +1520,6 @@ mod tests {
             default_offline_timeout_secs: None,
             store_raw: None,
             builtin_version: None,
-            builtin_content_hash: None,
             ct_prov: None,
         };
         store.save_template(&legacy_ne101).unwrap();
@@ -1570,7 +1529,6 @@ mod tests {
         let ek410_bundled = include_str!("builtin_types/ek410_Eink.json");
         let mut legacy_ek410_val: serde_json::Value = serde_json::from_str(ek410_bundled).unwrap();
         legacy_ek410_val["builtin_version"] = serde_json::Value::Null;
-        legacy_ek410_val["builtin_content_hash"] = serde_json::Value::Null;
         if let Some(cmds) = legacy_ek410_val["commands"].as_array_mut() {
             for cmd in cmds.iter_mut() {
                 if cmd["name"] == "render_canvas"
@@ -1603,7 +1561,6 @@ mod tests {
             default_offline_timeout_secs: None,
             store_raw: None,
             builtin_version: None,
-            builtin_content_hash: None,
             ct_prov: None,
         };
         store.save_template(&custom_sensor).unwrap();
@@ -1614,11 +1571,9 @@ mod tests {
         let updated_ne101 = store.load_template("ne101_camera").unwrap().unwrap();
         assert_eq!(updated_ne101.name, "CamThink NE101 Sensing Camera");
         assert!(updated_ne101.builtin_version.is_some());
-        assert!(updated_ne101.builtin_content_hash.is_some());
 
         let updated_ek410 = store.load_template("ek410_Eink").unwrap().unwrap();
         assert!(updated_ek410.builtin_version.is_some());
-        assert!(updated_ek410.builtin_content_hash.is_some());
         assert!(
             updated_ek410
                 .metrics
@@ -1648,7 +1603,6 @@ mod tests {
         let preserved_custom = store.load_template("my_custom_sensor").unwrap().unwrap();
         assert_eq!(preserved_custom.name, "My Custom Sensor");
         assert!(preserved_custom.builtin_version.is_none());
-        assert!(preserved_custom.builtin_content_hash.is_none());
 
         // Second seed is idempotent.
         assert_eq!(store.seed_builtin_templates().unwrap(), 0);
@@ -1686,7 +1640,6 @@ mod tests {
         );
         let seeded = store.load_template("demo_cam").unwrap().unwrap();
         assert_eq!(seeded.builtin_version.as_deref(), Some("1.5.1"));
-        assert!(seeded.builtin_content_hash.is_some());
 
         // Upgrading builtin performs authoritative full sync to v2
         assert_eq!(
