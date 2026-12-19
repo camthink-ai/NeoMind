@@ -526,12 +526,24 @@ impl Tool for SkillTool {
         match action {
             "list" => {
                 if let Some(ref dir) = self.data_dir {
-                    let changed = {
-                        let mut w = self.registry.write().await;
-                        w.sync_user_skills_from_dir(dir)
-                    };
-                    for id in changed {
-                        let _ = TURN_LOADED_SKILLS.try_with(|t| t.invalidate_skill(&id));
+                    let dir = dir.clone();
+                    let epoch_before = self.registry.read().await.mutation_epoch();
+                    if let Ok(Some((seen, parsed))) = tokio::task::spawn_blocking(move || {
+                        skills::SkillRegistry::read_user_skills_dir(&dir)
+                    })
+                    .await
+                    {
+                        let changed = {
+                            let mut w = self.registry.write().await;
+                            if w.mutation_epoch() == epoch_before {
+                                w.apply_user_skills_snapshot(&seen, parsed)
+                            } else {
+                                Vec::new()
+                            }
+                        };
+                        for id in changed {
+                            let _ = TURN_LOADED_SKILLS.try_with(|t| t.invalidate_skill(&id));
+                        }
                     }
                 }
                 let registry_guard = self.registry.read().await;
@@ -705,12 +717,35 @@ impl Tool for SkillTool {
                     }
                 };
                 if let Some(ref dir) = self.data_dir {
-                    let changed = {
-                        let mut w = self.registry.write().await;
-                        w.sync_user_skill_from_disk(dir, id)
-                    };
-                    if changed {
-                        let _ = TURN_LOADED_SKILLS.try_with(|t| t.invalidate_skill(id));
+                    let dir = dir.clone();
+                    let id_owned = id.to_string();
+                    let epoch_before = self.registry.read().await.mutation_epoch();
+                    if let Ok((file_exists, parsed)) = tokio::task::spawn_blocking(move || {
+                        if !skills::registry::is_safe_skill_id(&id_owned) {
+                            return (false, None);
+                        }
+                        let path = dir.join("skills").join(format!("{id_owned}.md"));
+                        let exists = path.is_file();
+                        let skill = exists
+                            .then(|| {
+                                skills::SkillRegistry::read_user_skill_file(&path, Some(&id_owned))
+                            })
+                            .flatten();
+                        (exists, skill)
+                    })
+                    .await
+                    {
+                        let changed = {
+                            let mut w = self.registry.write().await;
+                            if w.mutation_epoch() == epoch_before {
+                                w.apply_single_user_skill_snapshot(id, file_exists, parsed)
+                            } else {
+                                false
+                            }
+                        };
+                        if changed {
+                            let _ = TURN_LOADED_SKILLS.try_with(|t| t.invalidate_skill(id));
+                        }
                     }
                 }
                 let registry_guard = self.registry.read().await;

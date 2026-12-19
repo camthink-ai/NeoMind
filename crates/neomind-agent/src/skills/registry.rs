@@ -34,6 +34,9 @@ pub struct SkillRegistry {
     usage: Arc<parking_lot::RwLock<HashMap<String, SkillUsageStats>>>,
     /// Optional persistence file (`<data_dir>/skills/.usage.json`).
     usage_path: Option<PathBuf>,
+    /// Monotonic counter bumped on explicit mutations (`create`/`update`/`delete`/`reinsert`)
+    /// so off-lock hot-sync snapshots cannot overwrite or prune concurrent edits.
+    mutation_epoch: u64,
 }
 
 impl Default for SkillRegistry {
@@ -49,7 +52,13 @@ impl SkillRegistry {
             skills: HashMap::new(),
             usage: Arc::new(parking_lot::RwLock::new(HashMap::new())),
             usage_path: None,
+            mutation_epoch: 0,
         }
+    }
+
+    /// Monotonic counter for explicit registry mutations.
+    pub fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch
     }
 
     /// Load user skills from disk.
@@ -173,10 +182,8 @@ impl SkillRegistry {
         tracing::info!(count, dir = %dir.display(), "Loaded user skills");
     }
 
-    /// Read and validate one `<dir>/<id>.md` file into the in-memory registry.
-    /// Returns `Some(true)` if inserted/updated, `Some(false)` if unchanged, or
-    /// `None` if unreadable/invalid/colliding with a builtin.
-    fn load_user_skill_file(&mut self, path: &Path, expected_id: Option<&str>) -> Option<bool> {
+    /// Read and parse one `<dir>/<id>.md` file without locking the registry.
+    pub fn read_user_skill_file(path: &Path, expected_id: Option<&str>) -> Option<Skill> {
         let file_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         if let Some(req_id) = expected_id
             && file_stem != req_id
@@ -209,34 +216,132 @@ impl SkillRegistry {
             );
             return None;
         }
+        skill.metadata.origin = SkillOrigin::User;
+        Some(skill)
+    }
+
+    /// Snapshot `<data_dir>/skills/*.md` off-lock. Returns `(seen_ids, parsed_skills)`.
+    pub fn read_user_skills_dir(
+        data_dir: &Path,
+    ) -> Option<(std::collections::HashSet<String>, Vec<Skill>)> {
+        let dir = data_dir.join("skills");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Some((std::collections::HashSet::new(), Vec::new()));
+            }
+            Err(_) => return None,
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut skills = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_safe_skill_id(stem) {
+                continue;
+            }
+            seen.insert(stem.to_string());
+            if let Some(skill) = Self::read_user_skill_file(&path, Some(stem)) {
+                skills.push(skill);
+            }
+        }
+        Some((seen, skills))
+    }
+
+    /// Apply a parsed user skill into the in-memory registry.
+    /// Returns `Some(true)` if inserted/updated, `Some(false)` if unchanged, or
+    /// `None` if colliding with a read-only builtin.
+    fn apply_parsed_user_skill(&mut self, skill: Skill) -> Option<bool> {
         if let Some(existing) = self.skills.get(&skill.metadata.id) {
             if existing.metadata.origin == SkillOrigin::Builtin {
                 tracing::warn!(
-                    path = %path.display(),
                     skill_id = %skill.metadata.id,
                     "Skipping user skill: id collides with a builtin skill (builtins are read-only)"
                 );
                 return None;
             }
-            if existing.metadata.name == skill.metadata.name
-                && existing.metadata.description == skill.metadata.description
-                && existing.metadata.summary == skill.metadata.summary
-                && existing.metadata.triggers == skill.metadata.triggers
-                && existing.metadata.not_for == skill.metadata.not_for
-                && existing.body == skill.body
-            {
+            if existing.metadata == skill.metadata && existing.body == skill.body {
                 return Some(false);
             }
         }
-        skill.metadata.origin = SkillOrigin::User;
-        tracing::debug!(skill_id = %skill.metadata.id, path = %path.display(), "Synced user skill from disk");
+        tracing::debug!(skill_id = %skill.metadata.id, "Synced user skill from disk");
         self.insert(skill);
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         Some(true)
     }
 
+    /// Apply a pre-read directory snapshot into the in-memory registry, pruning
+    /// deleted user skills. Returns IDs inserted, updated, or removed.
+    pub fn apply_user_skills_snapshot(
+        &mut self,
+        seen: &std::collections::HashSet<String>,
+        skills: Vec<Skill>,
+    ) -> Vec<String> {
+        let mut changed = Vec::new();
+        for skill in skills {
+            let id = skill.metadata.id.clone();
+            if self.apply_parsed_user_skill(skill) == Some(true) {
+                changed.push(id);
+            }
+        }
+        let removed: Vec<String> = self
+            .skills
+            .iter()
+            .filter(|(id, s)| s.metadata.origin == SkillOrigin::User && !seen.contains(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in removed {
+            self.skills.remove(&id);
+            self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            changed.push(id);
+        }
+        changed
+    }
+
+    /// Apply a single pre-read user skill result (`None` = file absent on disk).
+    /// Returns `true` when the in-memory entry was inserted, updated, or removed.
+    pub fn apply_single_user_skill_snapshot(
+        &mut self,
+        id: &str,
+        file_exists: bool,
+        parsed: Option<Skill>,
+    ) -> bool {
+        if !is_safe_skill_id(id) {
+            return false;
+        }
+        if self
+            .skills
+            .get(id)
+            .is_some_and(|s| s.metadata.origin == SkillOrigin::Builtin)
+        {
+            return false;
+        }
+        if !file_exists {
+            let removed = self.skills.remove(id).is_some();
+            if removed {
+                self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            }
+            return removed;
+        }
+        parsed.is_some_and(|skill| self.apply_parsed_user_skill(skill) == Some(true))
+    }
+
+    /// Read and validate one `<dir>/<id>.md` file into the in-memory registry.
+    /// Returns `Some(true)` if inserted/updated, `Some(false)` if unchanged, or
+    /// `None` if unreadable/invalid/colliding with a builtin.
+    fn load_user_skill_file(&mut self, path: &Path, expected_id: Option<&str>) -> Option<bool> {
+        let skill = Self::read_user_skill_file(path, expected_id)?;
+        self.apply_parsed_user_skill(skill)
+    }
+
     /// Hot-sync a single user skill from `<data_dir>/skills/<id>.md` if it was
-    /// created or edited directly on disk. Returns `true` when the in-memory
-    /// entry changed (so callers can invalidate per-turn load caches).
+    /// created, edited, or deleted directly on disk. Returns `true` when the
+    /// in-memory entry changed (so callers can invalidate per-turn load caches).
     pub fn sync_user_skill_from_disk(&mut self, data_dir: &Path, id: &str) -> bool {
         if !is_safe_skill_id(id) {
             return false;
@@ -249,36 +354,23 @@ impl SkillRegistry {
             return false;
         }
         let path = data_dir.join("skills").join(format!("{id}.md"));
-        if !path.is_file() {
-            return false;
-        }
-        self.load_user_skill_file(&path, Some(id)) == Some(true)
+        let file_exists = path.is_file();
+        let parsed = if file_exists {
+            Self::read_user_skill_file(&path, Some(id))
+        } else {
+            None
+        };
+        self.apply_single_user_skill_snapshot(id, file_exists, parsed)
     }
 
-    /// Hot-sync all valid user skills under `<data_dir>/skills/*.md`, returning
-    /// the IDs whose in-memory entries were inserted or updated.
+    /// Hot-sync all valid user skills under `<data_dir>/skills/*.md`, pruning
+    /// entries whose backing file was removed from disk. Returns the IDs whose
+    /// in-memory entries were inserted, updated, or removed.
     pub fn sync_user_skills_from_dir(&mut self, data_dir: &Path) -> Vec<String> {
-        let dir = data_dir.join("skills");
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Some((seen, skills)) = Self::read_user_skills_dir(data_dir) else {
             return Vec::new();
         };
-        let mut changed = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if !is_safe_skill_id(stem) {
-                continue;
-            }
-            if self.load_user_skill_file(&path, Some(stem)) == Some(true) {
-                changed.push(stem.to_string());
-            }
-        }
-        changed
+        self.apply_user_skills_snapshot(&seen, skills)
     }
 
     /// Insert a skill.
@@ -291,6 +383,7 @@ impl SkillRegistry {
     /// persistence rollback (create/update/delete that could not reach disk).
     pub fn reinsert(&mut self, skill: Skill) {
         self.insert(skill);
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
     }
 
     /// Get a skill by ID.
@@ -386,6 +479,7 @@ impl SkillRegistry {
         skill.metadata.origin = SkillOrigin::User;
         let id = skill.metadata.id.clone();
         self.insert(skill);
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         Ok(id)
     }
 
@@ -437,6 +531,7 @@ impl SkillRegistry {
 
         new_skill.metadata.origin = SkillOrigin::User;
         self.insert(new_skill);
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         Ok(())
     }
 
@@ -453,9 +548,12 @@ impl SkillRegistry {
                 id
             ));
         }
-        self.skills
+        let removed = self
+            .skills
             .remove(id)
-            .ok_or_else(|| format!("Skill '{}' not found", id))
+            .ok_or_else(|| format!("Skill '{}' not found", id))?;
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        Ok(removed)
     }
 
     /// Get total count of skills.
@@ -817,5 +915,28 @@ mod cross_domain_search_coverage {
         assert_eq!(persisted.hit_count, 2);
         assert_eq!(persisted.last_used_at, stats.last_used_at);
         assert_eq!(reloaded.usage_stats("nonexistent-skill-xyz").hit_count, 0);
+    }
+
+    #[test]
+    fn mutation_epoch_advances_on_explicit_skill_mutations() {
+        let mut reg = SkillRegistry::new();
+        let e0 = reg.mutation_epoch();
+        let v1 = "---\nid: epoch-demo\nname: Epoch Demo\ndescription: d\ntriggers: [demo]\n---\n# Step 1\nRun check.\n";
+        let v2 = "---\nid: epoch-demo\nname: Epoch Demo\ndescription: d2\ntriggers: [demo]\n---\n# Step 1\nRun check v2.\n";
+
+        reg.add_user_skill(v1).unwrap();
+        let e1 = reg.mutation_epoch();
+        assert!(e1 > e0);
+
+        reg.update_user_skill("epoch-demo", v2).unwrap();
+        let e2 = reg.mutation_epoch();
+        assert!(e2 > e1);
+
+        let removed = reg.delete_skill("epoch-demo").unwrap();
+        let e3 = reg.mutation_epoch();
+        assert!(e3 > e2);
+
+        reg.reinsert(removed);
+        assert!(reg.mutation_epoch() > e3);
     }
 }

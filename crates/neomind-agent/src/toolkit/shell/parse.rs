@@ -6,87 +6,6 @@ use std::sync::OnceLock;
 use clap::CommandFactory;
 use neomind_cli_ops::dispatch::commands::Args;
 
-/// Side-effect classification of an action node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionEffect {
-    Read,
-    Write,
-    DestructiveBulk,
-}
-
-/// Minimal action metadata returned by [`lookup_action_node`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ActionNode {
-    pub effect: ActionEffect,
-}
-
-/// Structurally classify a canonicalized CLI command into `Read` vs `Write` vs `DestructiveBulk`.
-pub fn lookup_action_node(
-    domain: &str,
-    subcmd: &str,
-    subcmd_l2: Option<&str>,
-) -> Option<ActionNode> {
-    let (dom, sub, l2) = canonicalize_cli_triple(domain, subcmd, subcmd_l2);
-    let effect = match (dom, sub, l2) {
-        ("device", "list" | "get" | "latest" | "history" | "webhook-url", None)
-        | ("device", "types", Some("list" | "get"))
-        | ("device", "drafts", Some("list" | "get" | "analyze" | "suggest-types"))
-        | ("connector", "list" | "get" | "test" | "subscriptions", None)
-        | (
-            "transform",
-            "list" | "get" | "executions" | "metrics" | "test-code" | "data-sources",
-            None,
-        )
-        | ("rule", "list" | "get" | "test" | "history" | "explain", None)
-        | (
-            "agent",
-            "list" | "get" | "plan-preview" | "test" | "memory" | "executions" | "latest-execution"
-            | "conversation",
-            None,
-        )
-        | (
-            "message",
-            "list"
-            | "get"
-            | "channel-list"
-            | "channel-get"
-            | "channel-types"
-            | "channel-type-schema"
-            | "channel-test",
-            None,
-        )
-        | ("dashboard", "list" | "get" | "snapshot", None)
-        | ("widget", "list" | "get" | "validate" | "market-list", None)
-        | (
-            "extension",
-            "validate" | "list" | "get" | "status" | "logs" | "market-list" | "commands",
-            None,
-        )
-        | ("push", "list" | "get" | "test" | "logs" | "stats", None)
-        | ("llm", "list" | "get" | "models" | "test", None)
-        | ("system", "info" | "health" | "stats", None)
-        | ("data", "list" | "query", None)
-        | ("settings", "list" | "timezone" | "timezones" | "retention", None)
-        | ("operation", "list" | "get", None)
-        | ("config", "export" | "validate", None)
-        | ("api-key", "list", None)
-        | ("user", "list", None) => ActionEffect::Read,
-        (
-            "device" | "rule" | "agent" | "dashboard" | "transform" | "connector" | "push"
-            | "message" | "llm" | "api-key",
-            "delete",
-            None,
-        )
-        | ("device", "types", Some("delete"))
-        | ("message", "channel-delete", None)
-        | ("widget" | "extension", "uninstall", None)
-        | ("settings", "cleanup", None)
-        | ("system", "reset", None) => ActionEffect::DestructiveBulk,
-        _ => ActionEffect::Write,
-    };
-    Some(ActionNode { effect })
-}
-
 /// Parsed `neomind <domain> <subcmd> [subcmd_l2] [rest...]` command invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedNeomindAction {
@@ -728,172 +647,185 @@ pub(crate) fn extract_env_s_script(tokens: &[String], start: usize) -> Option<&s
     None
 }
 
+/// Advance past a single leading shell wrapper prefix (redirection, control-flow
+/// keyword, `VAR=val`, `sudo`, `env`, `timeout`, `nice`, `stdbuf`, `time`,
+/// `nohup`, `command`, `exec`, or `xargs`), returning `0` when `tokens` does not
+/// start with a wrapper.
+pub fn skip_one_wrapper_prefix(tokens: &[String]) -> usize {
+    let Some(tok) = tokens.first() else {
+        return 0;
+    };
+    let mut i = 0usize;
+    if let Some(needs_target) = is_leading_redirection_token(tok) {
+        return if needs_target && tokens.len() > 1 {
+            2
+        } else {
+            1
+        };
+    }
+    if matches!(
+        tok.as_str(),
+        "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{"
+    ) {
+        return 1;
+    }
+    if tok.contains('=') && !tok.starts_with('-') {
+        return 1;
+    }
+    let bin = tok.rsplit('/').next().unwrap_or(tok.as_str());
+    match bin {
+        "env" if extract_env_s_script(tokens, 0).is_some() => return 0,
+        "sudo" | "env" | "nohup" | "command" | "exec" => {
+            i += 1;
+            while i < tokens.len() && tokens[i].starts_with('-') {
+                let flag = tokens[i].as_str();
+                if flag == "--" {
+                    i += 1;
+                    break;
+                }
+                let take_arg = match bin {
+                    "sudo" => {
+                        matches!(
+                            flag,
+                            "-u" | "--user"
+                                | "-g"
+                                | "--group"
+                                | "-U"
+                                | "--other-user"
+                                | "-D"
+                                | "--chdir"
+                                | "-p"
+                                | "--prompt"
+                                | "-C"
+                                | "--close-from"
+                                | "-c"
+                                | "--login-class"
+                                | "-h"
+                                | "--host"
+                                | "-r"
+                                | "--role"
+                                | "-t"
+                                | "--type"
+                                | "-R"
+                                | "--chroot"
+                        ) || short_bundle_takes_next_arg(flag, "ugUDpCchrtR")
+                    }
+                    "env" => {
+                        matches!(flag, "-u" | "-C" | "-c" | "-P" | "--chdir" | "--unset")
+                            || short_bundle_takes_next_arg(flag, "uCcP")
+                    }
+                    "exec" => flag == "-a" || short_bundle_takes_next_arg(flag, "a"),
+                    _ => false,
+                };
+                i += if take_arg && !flag.contains('=') && i + 1 < tokens.len() {
+                    2
+                } else {
+                    1
+                };
+            }
+        }
+        "timeout" => {
+            i += 1;
+            while i < tokens.len() && tokens[i].starts_with('-') {
+                let flag = tokens[i].as_str();
+                if flag == "--" {
+                    i += 1;
+                    break;
+                }
+                let take_arg = matches!(flag, "-s" | "-k" | "--signal" | "--kill-after")
+                    || short_bundle_takes_next_arg(flag, "sk");
+                i += if take_arg && !flag.contains('=') && i + 1 < tokens.len() {
+                    2
+                } else {
+                    1
+                };
+            }
+            // `timeout [OPTION] DURATION COMMAND [ARG]...`
+            if i < tokens.len() && !tokens[i].starts_with('-') {
+                i += 1;
+            }
+        }
+        "nice" | "stdbuf" | "time" => {
+            i += 1;
+            while i < tokens.len() && tokens[i].starts_with('-') {
+                let flag = tokens[i].as_str();
+                if flag == "--" {
+                    i += 1;
+                    break;
+                }
+                let take_arg = match bin {
+                    "nice" => {
+                        flag == "-n"
+                            || flag == "--adjustment"
+                            || short_bundle_takes_next_arg(flag, "n")
+                    }
+                    "stdbuf" => {
+                        matches!(
+                            flag,
+                            "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
+                        ) || short_bundle_takes_next_arg(flag, "ioe")
+                    }
+                    "time" => {
+                        matches!(flag, "-f" | "-o" | "--format" | "--output")
+                            || short_bundle_takes_next_arg(flag, "fo")
+                    }
+                    _ => false,
+                };
+                i += if take_arg && !flag.contains('=') && i + 1 < tokens.len() {
+                    2
+                } else {
+                    1
+                };
+            }
+        }
+        "xargs" => {
+            i += 1;
+            while i < tokens.len() && tokens[i].starts_with('-') {
+                let flag = tokens[i].as_str();
+                if flag == "--" {
+                    i += 1;
+                    break;
+                }
+                let take_arg = matches!(
+                    flag,
+                    "-I" | "-J"
+                        | "-L"
+                        | "-n"
+                        | "-P"
+                        | "-R"
+                        | "-S"
+                        | "-s"
+                        | "-a"
+                        | "-d"
+                        | "-E"
+                        | "--max-args"
+                        | "--max-procs"
+                        | "--process-slot-var"
+                        | "--arg-file"
+                        | "--delimiter"
+                        | "--max-chars"
+                        | "--max-lines"
+                ) || short_bundle_takes_next_arg(flag, "IJLnPRSsadE");
+                i += if take_arg && !flag.contains('=') && i + 1 < tokens.len() {
+                    2
+                } else {
+                    1
+                };
+            }
+        }
+        _ => return 0,
+    }
+    i
+}
+
 pub fn skip_wrapper_prefixes(tokens: &[String]) -> usize {
     let mut i = 0usize;
     while i < tokens.len() {
-        let tok = &tokens[i];
-        if let Some(needs_target) = is_leading_redirection_token(tok) {
-            i += if needs_target && i + 1 < tokens.len() {
-                2
-            } else {
-                1
-            };
-            continue;
+        let advanced = skip_one_wrapper_prefix(&tokens[i..]);
+        if advanced == 0 {
+            break;
         }
-        if matches!(
-            tok.as_str(),
-            "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{"
-        ) {
-            i += 1;
-            continue;
-        }
-        if tok.contains('=') && !tok.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        let bin = tok.rsplit('/').next().unwrap_or(tok.as_str());
-        match bin {
-            "env" if extract_env_s_script(tokens, i).is_some() => break,
-            "sudo" | "env" | "nohup" | "command" | "exec" => {
-                i += 1;
-                while i < tokens.len() && tokens[i].starts_with('-') {
-                    let flag = tokens[i].as_str();
-                    if flag == "--" {
-                        i += 1;
-                        break;
-                    }
-                    let take_arg = match bin {
-                        "sudo" => {
-                            matches!(
-                                flag,
-                                "-u" | "--user"
-                                    | "-g"
-                                    | "--group"
-                                    | "-U"
-                                    | "--other-user"
-                                    | "-D"
-                                    | "--chdir"
-                                    | "-p"
-                                    | "--prompt"
-                                    | "-C"
-                                    | "--close-from"
-                                    | "-c"
-                                    | "--login-class"
-                                    | "-h"
-                                    | "--host"
-                                    | "-r"
-                                    | "--role"
-                                    | "-t"
-                                    | "--type"
-                                    | "-R"
-                                    | "--chroot"
-                            ) || short_bundle_takes_next_arg(flag, "ugUDpCchrtR")
-                        }
-                        "env" => {
-                            matches!(flag, "-u" | "-C" | "-c" | "-P" | "--chdir" | "--unset")
-                                || short_bundle_takes_next_arg(flag, "uCcP")
-                        }
-                        "exec" => flag == "-a" || short_bundle_takes_next_arg(flag, "a"),
-                        _ => false,
-                    };
-                    i += if take_arg && !flag.contains('=') && i + 1 < tokens.len() {
-                        2
-                    } else {
-                        1
-                    };
-                }
-            }
-            "timeout" => {
-                i += 1;
-                while i < tokens.len() && tokens[i].starts_with('-') {
-                    let flag = tokens[i].as_str();
-                    if flag == "--" {
-                        i += 1;
-                        break;
-                    }
-                    let take_arg = matches!(flag, "-s" | "-k" | "--signal" | "--kill-after")
-                        || short_bundle_takes_next_arg(flag, "sk");
-                    i += if take_arg && !flag.contains('=') && i + 1 < tokens.len() {
-                        2
-                    } else {
-                        1
-                    };
-                }
-                // `timeout [OPTION] DURATION COMMAND [ARG]...`
-                if i < tokens.len() && !tokens[i].starts_with('-') {
-                    i += 1;
-                }
-            }
-            "nice" | "stdbuf" | "time" => {
-                i += 1;
-                while i < tokens.len() && tokens[i].starts_with('-') {
-                    let flag = tokens[i].as_str();
-                    if flag == "--" {
-                        i += 1;
-                        break;
-                    }
-                    let take_arg = match bin {
-                        "nice" => {
-                            flag == "-n"
-                                || flag == "--adjustment"
-                                || short_bundle_takes_next_arg(flag, "n")
-                        }
-                        "stdbuf" => {
-                            matches!(
-                                flag,
-                                "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
-                            ) || short_bundle_takes_next_arg(flag, "ioe")
-                        }
-                        "time" => {
-                            matches!(flag, "-f" | "-o" | "--format" | "--output")
-                                || short_bundle_takes_next_arg(flag, "fo")
-                        }
-                        _ => false,
-                    };
-                    i += if take_arg && !flag.contains('=') && i + 1 < tokens.len() {
-                        2
-                    } else {
-                        1
-                    };
-                }
-            }
-            "xargs" => {
-                i += 1;
-                while i < tokens.len() && tokens[i].starts_with('-') {
-                    let flag = tokens[i].as_str();
-                    if flag == "--" {
-                        i += 1;
-                        break;
-                    }
-                    let take_arg = matches!(
-                        flag,
-                        "-I" | "-J"
-                            | "-L"
-                            | "-n"
-                            | "-P"
-                            | "-R"
-                            | "-S"
-                            | "-s"
-                            | "-a"
-                            | "-d"
-                            | "-E"
-                            | "--max-args"
-                            | "--max-procs"
-                            | "--process-slot-var"
-                            | "--arg-file"
-                            | "--delimiter"
-                            | "--max-chars"
-                            | "--max-lines"
-                    ) || short_bundle_takes_next_arg(flag, "IJLnPRSsadE");
-                    i += if take_arg && !flag.contains('=') && i + 1 < tokens.len() {
-                        2
-                    } else {
-                        1
-                    };
-                }
-            }
-            _ => break,
-        }
+        i += advanced;
     }
     i
 }
@@ -1010,7 +942,12 @@ fn parse_segment_neomind_actions(
     }
 
     let mut subcmd_l2 = None;
-    if domain == "device" && (subcmd == "types" || subcmd == "drafts") {
+    let tables = cli_alias_tables();
+    if tables
+        .l2s
+        .keys()
+        .any(|(d, s, _)| d == &domain && s == &subcmd)
+    {
         // Find the first non-flag positional after skipping any flag values.
         let mut r_idx = 0usize;
         while r_idx < rest.len() {
@@ -1127,47 +1064,6 @@ mod tests {
         );
         assert_eq!(heredoc.len(), 1);
         assert_eq!(heredoc[0].subcmd, "list");
-    }
-
-    #[test]
-    fn lookup_action_node_classifies_read_write_and_destructive() {
-        assert_eq!(
-            lookup_action_node("device", "list", None).map(|n| n.effect),
-            Some(ActionEffect::Read)
-        );
-        assert_eq!(
-            lookup_action_node("device", "types", Some("get")).map(|n| n.effect),
-            Some(ActionEffect::Read)
-        );
-        assert_eq!(
-            lookup_action_node("device", "drafts", Some("analyze")).map(|n| n.effect),
-            Some(ActionEffect::Read)
-        );
-        assert_eq!(
-            lookup_action_node("device", "control", None).map(|n| n.effect),
-            Some(ActionEffect::Write)
-        );
-        assert_eq!(
-            lookup_action_node("device", "delete", None).map(|n| n.effect),
-            Some(ActionEffect::DestructiveBulk)
-        );
-        assert_eq!(
-            lookup_action_node("system", "reset", None).map(|n| n.effect),
-            Some(ActionEffect::DestructiveBulk)
-        );
-        for (dom, sub, l2) in [
-            ("device", "types", Some("delete")),
-            ("message", "channel-delete", None),
-            ("widget", "uninstall", None),
-            ("extension", "uninstall", None),
-            ("settings", "cleanup", None),
-        ] {
-            assert_eq!(
-                lookup_action_node(dom, sub, l2).map(|n| n.effect),
-                Some(ActionEffect::DestructiveBulk),
-                "expected DestructiveBulk for {dom} {sub} {l2:?}"
-            );
-        }
     }
 
     #[test]

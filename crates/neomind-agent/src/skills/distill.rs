@@ -39,7 +39,6 @@ pub struct SessionTrajectory {
     pub verified_steps: Vec<DistilledStep>,
     pub pitfalls: Vec<DistilledPitfall>,
     pub consulted_skills: Vec<String>,
-    pub parameterize_candidates: Vec<(String, String)>,
     pub total_raw_tool_calls: usize,
 }
 
@@ -578,7 +577,6 @@ pub fn distill_session_trajectory(
         verified_steps,
         pitfalls,
         consulted_skills,
-        parameterize_candidates: Vec::new(),
         total_raw_tool_calls,
     }
 }

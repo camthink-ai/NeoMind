@@ -108,11 +108,16 @@ pub(crate) fn tokenize_neomind_command(input: &str) -> std::result::Result<Vec<S
     {
         let mut in_single = false;
         let mut in_double = false;
-        let mut prev = '\0';
+        let mut escaped = false;
         for c in input.chars() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
             match c {
+                '\\' if !in_single => escaped = true,
                 '\'' if !in_double => in_single = !in_single,
-                '"' if !in_single && prev != '\\' => in_double = !in_double,
+                '"' if !in_single => in_double = !in_double,
                 '|' | '`' if !in_single && !in_double => {
                     return Err(
                         "shell construct outside quotes (pipe or backtick — run ONE bare command without `|`, backticks, or shell chains)"
@@ -131,7 +136,7 @@ pub(crate) fn tokenize_neomind_command(input: &str) -> std::result::Result<Vec<S
                             .to_string(),
                     )
                 }
-                '$' if !in_single && !in_double && prev != '\\' => {
+                '$' if !in_single && !in_double => {
                     return Err(
                         "shell construct outside quotes (shell variable or substitution `$...` is not allowed here — pass literal values inside shell `params`)"
                             .to_string(),
@@ -139,7 +144,6 @@ pub(crate) fn tokenize_neomind_command(input: &str) -> std::result::Result<Vec<S
                 }
                 _ => {}
             }
-            prev = c;
         }
     }
 

@@ -61,7 +61,7 @@ pub struct ToolTarget {
 }
 
 /// Anti-trigger conditions for excluding a skill.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillAntiTriggers {
     /// Keywords that exclude this skill.
     #[serde(default)]
@@ -69,7 +69,7 @@ pub struct SkillAntiTriggers {
 }
 
 /// Metadata parsed from YAML frontmatter.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillMetadata {
     pub id: String,
     pub name: String,

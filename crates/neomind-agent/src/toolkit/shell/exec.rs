@@ -1581,95 +1581,59 @@ fn is_env_assignment_tok(tok: &ShellTok) -> bool {
 /// Skip leading control-flow prefixes (`do`/`then`/`else`/`elif`/`if`/`!`/`while`/`until`/`time`),
 /// `(`, `$(`, `VAR=val` assignments, `env`, `timeout <dur>`, `nohup`, `nice`, `command`, `exec`.
 fn skip_leading_shell_wrappers(toks: &[ShellTok]) -> usize {
+    // Delegate wrapper skipping to the canonical `shell::parse::skip_one_wrapper_prefix`
+    // (covers `sudo`, `stdbuf`, `timeout`, `nice`, `env`, `nohup`, `command`, `exec`,
+    // `time`, leading redirections, and bundled short flags). Only shell *syntax*
+    // prefixes (keywords, redirections, `VAR=val`, `(`, `$(`) require `!tok.quoted` —
+    // quoted external wrapper names like `"env"` or `"timeout"` still execute in bash.
     let mut i = 0usize;
     while i < toks.len() {
         let tok = &toks[i];
-        if !tok.quoted
-            && (matches!(
-                tok.text.as_str(),
-                "do" | "then"
-                    | "else"
-                    | "elif"
-                    | "if"
-                    | "!"
-                    | "while"
-                    | "until"
-                    | "time"
-                    | "{"
-                    | "("
-                    | "$("
-            ) || is_env_assignment_tok(tok))
-        {
+        if !tok.quoted && (matches!(tok.text.as_str(), "(" | "$(") || is_env_assignment_tok(tok)) {
             i += 1;
             continue;
         }
-        let raw = tok.text.trim_start_matches("$(").trim_start_matches('(');
-        let bin = raw.rsplit('/').next().unwrap_or(raw);
-        match bin {
-            "command" | "exec" | "nohup" => {
-                i += 1;
+        if tok.quoted {
+            let is_shell_syntax = matches!(
+                tok.text.as_str(),
+                "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{"
+            ) || (tok.text.contains('=') && !tok.text.starts_with('-'))
+                || super::parse::is_leading_redirection_token(&tok.text).is_some();
+            if is_shell_syntax {
+                break;
             }
-            "env" => {
-                i += 1;
-                while i < toks.len() {
-                    let arg = &toks[i];
-                    if arg.text == "--" {
-                        i += 1;
-                        break;
-                    }
-                    if !arg.quoted && is_env_assignment_tok(arg) {
-                        i += 1;
-                        continue;
-                    }
-                    if arg.text.starts_with('-') {
-                        let takes_val = matches!(
-                            arg.text.as_str(),
-                            "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
-                        );
-                        i += if takes_val { 2 } else { 1 };
-                        continue;
-                    }
-                    break;
-                }
-            }
-            "timeout" => {
-                i += 1;
-                while i < toks.len() {
-                    let arg = &toks[i];
-                    if arg.text == "--" {
-                        i += 1;
-                        break;
-                    }
-                    if arg.text.starts_with('-') {
-                        let takes_val =
-                            matches!(arg.text.as_str(), "-k" | "--kill-after" | "-s" | "--signal");
-                        i += if takes_val { 2 } else { 1 };
-                        continue;
-                    }
-                    break;
-                }
-                // Consume the duration positional argument (e.g. `5s`, `30`).
-                if i < toks.len() {
-                    i += 1;
-                }
-            }
-            "nice" => {
-                i += 1;
-                if i < toks.len() {
-                    let arg = toks[i].text.as_str();
-                    if matches!(arg, "-n" | "--adjustment") {
-                        i += 2;
-                    } else if arg.starts_with("--adjustment=")
-                        || (arg.len() > 1
-                            && arg.starts_with('-')
-                            && arg[1..].chars().all(|c| c.is_ascii_digit()))
-                    {
-                        i += 1;
-                    }
-                }
-            }
-            _ => break,
         }
+        let head_bin = tok
+            .text
+            .trim_start_matches("$(")
+            .trim_start_matches('(')
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
+        if head_bin == "xargs" {
+            // Preserve `xargs` boundary for `statement_starts_xargs` and
+            // `extract_inline_shell_script` (which consume `xargs` flags separately).
+            break;
+        }
+        let raw_slice: Vec<String> = toks[i..]
+            .iter()
+            .enumerate()
+            .map(|(off, t)| {
+                if off == 0 && !t.quoted {
+                    t.text
+                        .trim_start_matches("$(")
+                        .trim_start_matches('(')
+                        .to_string()
+                } else {
+                    t.text.clone()
+                }
+            })
+            .collect();
+        let advanced = super::parse::skip_one_wrapper_prefix(&raw_slice);
+        if advanced == 0 {
+            break;
+        }
+        i += advanced;
     }
     i
 }
@@ -1784,33 +1748,16 @@ fn extract_inline_shell_script(toks: &[ShellTok]) -> Option<String> {
         .rsplit('/')
         .next()
         .unwrap_or("");
-    if !matches!(bin, "sh" | "bash" | "zsh" | "dash") {
-        return None;
+    let rest_strings: Vec<String> = toks[i + 1..].iter().map(|t| t.text.clone()).collect();
+    if matches!(bin, "sh" | "bash" | "zsh" | "dash" | "ash") {
+        return super::parse::extract_shell_c_script(&rest_strings).map(str::to_string);
     }
-    let mut j = i + 1;
-    let mut saw_c = false;
-    while j < toks.len() {
-        let flag = toks[j].text.as_str();
-        if flag == "--" {
-            j += 1;
-            break;
-        }
-        if !flag.starts_with('-') && !flag.starts_with('+') {
-            break;
-        }
-        if matches!(flag, "-o" | "+o" | "--rcfile" | "--init-file") {
-            j += 2;
-            continue;
-        }
-        if flag == "-c"
-            || (flag.starts_with('-') && !flag.starts_with("--") && flag[1..].contains('c'))
-        {
-            saw_c = true;
-        }
-        j += 1;
+    if bin == "env" {
+        let all_strings: Vec<String> = toks[i..].iter().map(|t| t.text.clone()).collect();
+        return super::parse::extract_env_s_script(&all_strings, 0).map(str::to_string);
     }
-    if saw_c {
-        return toks.get(j).map(|t| t.text.clone());
+    if matches!(bin, "su" | "runuser") {
+        return crate::toolkit::policy::extract_su_c_script(&rest_strings).map(str::to_string);
     }
     None
 }

@@ -4715,6 +4715,36 @@ mod p0_2_envelope_help_session_tests {
         );
         assert!(
             super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do sudo neomind device delete \"$id\"; done"
+            )
+            .is_some(),
+            "sudo wrapper must not bypass mutating loop guard"
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
+                "for id in d1 d2; do stdbuf -oL neomind device delete \"$id\"; done"
+            )
+            .is_some(),
+            "stdbuf wrapper must not bypass mutating loop guard"
+        );
+        for wrapped_xargs in [
+            "echo \"d1 d2\" | timeout 30 xargs -n1 neomind device delete",
+            "echo \"d1 d2\" | sudo xargs -n1 neomind device delete",
+            "echo \"d1 d2\" | env FOO=1 xargs -n1 neomind device delete",
+            "echo \"d1 d2\" | nohup xargs -n1 neomind device delete",
+        ] {
+            assert!(
+                super::exec::wrapped_mutating_neomind_refusal(wrapped_xargs).is_some(),
+                "wrapped xargs must not bypass mutating loop guard: {wrapped_xargs}"
+            );
+        }
+        assert!(
+            super::argv_normalize::tokenize_neomind_command(r#"neomind device get "foo\\" | cat"#)
+                .is_err(),
+            "escaped backslash before closing quote must still expose trailing pipe"
+        );
+        assert!(
+            super::exec::wrapped_mutating_neomind_refusal(
                 "for id in d1 d2; do neomind device delete \"$id\" & done"
             )
             .is_some()
