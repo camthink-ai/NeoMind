@@ -48,6 +48,14 @@ pub(super) fn should_treat_bg_tasks_as_active_for_no_tool_turn(
         && (tool_iteration_count > 0 || !all_round_tool_results_empty || synthetic_continuation)
 }
 
+pub(crate) fn should_suppress_stub_gate_for_pending_confirm(
+    pending_bulk_delete_turn: Option<u64>,
+    current_turn: u64,
+    has_pending_confirm_requests: bool,
+) -> bool {
+    pending_bulk_delete_turn == Some(current_turn) || has_pending_confirm_requests
+}
+
 pub(super) fn run_no_tool_reply<'a>(
     rt: &'a mut ReactTurnState,
 ) -> Pin<Box<dyn Stream<Item = PhaseItem<NoToolOutcome>> + Send + 'a>> {
@@ -81,7 +89,12 @@ pub(super) fn run_no_tool_reply<'a>(
                     native_tools,
                 };
                 let trimmed_reply = raw_response.trim();
-                let (ts_active_unfinished, clear_stale_progress_loop, is_continuation) = {
+                let (
+                    ts_active_unfinished,
+                    clear_stale_progress_loop,
+                    is_continuation,
+                    has_same_turn_pending_confirm,
+                ) = {
                     let st = rt.internal_state.read().await;
                     let has_active_op_in_turn = st.task_state.operations.iter().any(|op| {
                         op.origin_turn_id == rt.current_turn_id
@@ -120,7 +133,12 @@ pub(super) fn run_no_tool_reply<'a>(
                     ) || crate::agent::task_continuity::has_continuation_lead_in(
                         &rt.user_message,
                     )) && has_prior_tool_activity;
-                    (active, stale, is_cont)
+                    let pending_confirm = should_suppress_stub_gate_for_pending_confirm(
+                        st.task_state.pending_bulk_delete.as_ref().map(|p| p.turn),
+                        rt.call_site_turn,
+                        !st.task_state.pending_confirm_requests.is_empty(),
+                    );
+                    (active, stale, is_cont, pending_confirm)
                 };
                 if clear_stale_progress_loop {
                     let mut st = rt.internal_state.write().await;
@@ -195,6 +213,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     && !is_repetitive
                     && !task_view.has_running_bg_tasks
                     && !task_view.has_active_unfinished_op
+                    && !has_same_turn_pending_confirm
                     && unread_requested_files.is_empty()
                     && (((turn_budget.foreshadow_continues < turn_budget.max_foreshadow_continues
                         || soft_nudge_escalatable)
@@ -850,4 +869,27 @@ pub(super) fn run_no_tool_reply<'a>(
 
         yield PhaseItem::Done(NoToolOutcome::BreakLoop);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_suppress_stub_gate_for_pending_confirm;
+
+    #[test]
+    fn suppress_stub_gate_for_pending_confirm_cases() {
+        assert!(should_suppress_stub_gate_for_pending_confirm(
+            Some(5),
+            5,
+            false
+        ));
+        assert!(!should_suppress_stub_gate_for_pending_confirm(
+            Some(4),
+            5,
+            false
+        ));
+        assert!(should_suppress_stub_gate_for_pending_confirm(None, 5, true));
+        assert!(!should_suppress_stub_gate_for_pending_confirm(
+            None, 5, false
+        ));
+    }
 }

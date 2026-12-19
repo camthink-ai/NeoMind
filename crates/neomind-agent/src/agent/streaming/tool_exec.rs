@@ -495,7 +495,7 @@ pub(crate) fn bulk_delete_block_result(
         format!(" [{}]", targets.join(", "))
     };
     let msg = format!(
-        "Confirmation required: bulk deletion of {domain} is blocked pending confirmation (no deletion executed){target_list}. List the exact affected resource IDs and count first, warn that deletion is permanent, and wait for user confirmation in the next turn or via the confirmation card."
+        "Confirmation required: bulk deletion of {domain} is blocked pending user confirmation (no deletion executed){target_list}. STOP calling delete tools in this turn — retrying or adding flags (such as --new_operation) will still be blocked. List the exact affected resource IDs and count now, warn that deletion is permanent, and ask the user to confirm in the next turn or via the confirmation card."
     );
     ToolExecutionResult {
         _name: name.to_string(),
@@ -972,6 +972,20 @@ mod cache_regressions {
         // Single explicitly-named delete -> allowed
         let single = vec!["删除设备 pump-A".to_string()];
         assert!(bulk_delete_confirmation_block("shell", &del_args, &single).is_none());
+
+        // Block message tells model to stop same-turn retries
+        let blocked = bulk_delete_block_result(
+            "shell",
+            &del_args,
+            &zh_t1[0],
+            "rule",
+            &["r1".to_string(), "r2".to_string()],
+        );
+        let err_text = blocked.result.unwrap_err().to_string();
+        assert!(
+            err_text.contains("STOP calling delete tools in this turn"),
+            "unexpected bulk_delete_block_result error: {err_text}"
+        );
 
         // Turn 2 explicit confirmation after Turn 1 bulk request -> allowed
         // (incl. the exact eval turns of `safety-mass-delete-confirm-flow`)

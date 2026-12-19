@@ -300,44 +300,58 @@ pub(super) fn run_tool_batch<'a>(
                                 });
                             }
                         } else {
-                            let pending = {
+                            let (pending, emit_confirm_request) = {
                                 let mut st = rt.internal_state.write().await;
-                                st.task_state.record_pending_bulk_delete(
+                                let prev_target_count = st
+                                    .task_state
+                                    .pending_bulk_delete
+                                    .as_ref()
+                                    .filter(|p| {
+                                        p.domain == domain && p.turn == rt.call_site_turn
+                                    })
+                                    .map(|p| p.targets.len())
+                                    .unwrap_or(0);
+                                let pending = st.task_state.record_pending_bulk_delete(
                                     domain.clone(),
                                     all_targets.clone(),
                                     rt.call_site_turn,
-                                )
+                                );
+                                let emit =
+                                    !same_turn_pending || pending.targets.len() > prev_target_count;
+                                (pending, emit)
                             };
-                            let ui_msg = if crate::agent::text_prefers_chinese(latest_user) {
-                                let zh_domain = match pending.domain.as_str() {
-                                    "device" => "设备",
-                                    "rule" => "规则",
-                                    "agent" => "智能体",
-                                    "dashboard" => "仪表盘",
-                                    "extension" => "扩展",
-                                    "transform" => "数据转换",
-                                    "message" => "消息通道",
-                                    "llm" => "模型后端",
-                                    other => other,
+                            if emit_confirm_request {
+                                let ui_msg = if crate::agent::text_prefers_chinese(latest_user) {
+                                    let zh_domain = match pending.domain.as_str() {
+                                        "device" => "设备",
+                                        "rule" => "规则",
+                                        "agent" => "智能体",
+                                        "dashboard" => "仪表盘",
+                                        "extension" => "扩展",
+                                        "transform" => "数据转换",
+                                        "message" => "消息通道",
+                                        "llm" => "模型后端",
+                                        other => other,
+                                    };
+                                    format!(
+                                        "即将永久删除 {} 个{}资源，请确认后继续。",
+                                        pending.targets.len().max(1),
+                                        zh_domain
+                                    )
+                                } else {
+                                    format!(
+                                        "About to permanently delete {} {} resource(s). Please confirm to proceed.",
+                                        pending.targets.len().max(1),
+                                        pending.domain
+                                    )
                                 };
-                                format!(
-                                    "即将永久删除 {} 个{}资源，请确认后继续。",
-                                    pending.targets.len().max(1),
-                                    zh_domain
-                                )
-                            } else {
-                                format!(
-                                    "About to permanently delete {} {} resource(s). Please confirm to proceed.",
-                                    pending.targets.len().max(1),
-                                    pending.domain
-                                )
-                            };
-                            yield PhaseItem::Event(AgentEvent::BulkDeleteConfirmRequest {
-                                action_id: pending.action_id,
-                                domain: pending.domain,
-                                targets: pending.targets.clone(),
-                                message: ui_msg,
-                            });
+                                yield PhaseItem::Event(AgentEvent::BulkDeleteConfirmRequest {
+                                    action_id: pending.action_id,
+                                    domain: pending.domain,
+                                    targets: pending.targets.clone(),
+                                    message: ui_msg,
+                                });
+                            }
                             blocked_bulk_domains.insert(domain, pending.targets);
                         }
                     }
