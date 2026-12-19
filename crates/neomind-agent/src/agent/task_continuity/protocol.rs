@@ -347,6 +347,14 @@ fn posix_quote_token_if_needed(tok: &str) -> String {
     format!("'{}'", tok.replace('\'', "'\\''"))
 }
 
+fn is_mutating_skill_action(action: &str) -> bool {
+    matches!(action, "create" | "update" | "delete")
+}
+
+fn is_mutating_memory_action(action: &str) -> bool {
+    matches!(action, "add" | "rewrite" | "replace" | "remove" | "create")
+}
+
 /// Classify capability from a **resolved** tool name + already-canonical args.
 ///
 /// Does **not** re-canonicalize — callers must pass shell-shaped args for
@@ -371,28 +379,36 @@ pub fn derive_tool_capability_resolved(
         // Skill is polymorphic: search/load are RO; create/update/delete
         // mutate persisted skill files — must enter the write gate (a blanket
         // read_query let writes skip it). Missing/unknown action → fail closed.
-        "skill" => match canonical_arguments
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-        {
-            "list" | "search" | "load" => ToolCapability::read_query(),
-            "create" | "update" | "delete" => ToolCapability::mutating_write(),
-            _ => ToolCapability::mutating_unknown_sensitive(),
-        },
+        "skill" => {
+            let action = canonical_arguments
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if matches!(action, "list" | "search" | "load") {
+                ToolCapability::read_query()
+            } else if is_mutating_skill_action(action) {
+                ToolCapability::mutating_write()
+            } else {
+                ToolCapability::mutating_unknown_sensitive()
+            }
+        }
         // Memory is polymorphic: most actions write durable facts. Classify
         // by `action` so add/rewrite/replace/remove/create enter the write
         // gate (a blanket read_query let 5/7 actions skip it).
-        "memory" => match canonical_arguments
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-        {
-            "read" | "list" => ToolCapability::read_query(),
-            "add" | "rewrite" | "replace" | "remove" | "create" => ToolCapability::mutating_write(),
-            // Missing / unknown action: fail closed into the gate.
-            _ => ToolCapability::mutating_unknown_sensitive(),
-        },
+        "memory" => {
+            let action = canonical_arguments
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if matches!(action, "read" | "list") {
+                ToolCapability::read_query()
+            } else if is_mutating_memory_action(action) {
+                ToolCapability::mutating_write()
+            } else {
+                // Missing / unknown action: fail closed into the gate.
+                ToolCapability::mutating_unknown_sensitive()
+            }
+        }
         "file_write" | "file_edit" | "image_edit" | "run_now" | "device_command" => {
             ToolCapability::mutating_write()
         }
@@ -453,19 +469,17 @@ pub fn is_confirmed_non_shell_mutation(
 ) -> bool {
     match real_tool_name {
         "file_write" | "file_edit" | "image_edit" | "run_now" | "device_command" => true,
-        "skill" => matches!(
+        "skill" => is_mutating_skill_action(
             canonical_arguments
                 .get("action")
                 .and_then(|v| v.as_str())
                 .unwrap_or(""),
-            "create" | "update" | "delete"
         ),
-        "memory" => matches!(
+        "memory" => is_mutating_memory_action(
             canonical_arguments
                 .get("action")
                 .and_then(|v| v.as_str())
                 .unwrap_or(""),
-            "add" | "rewrite" | "replace" | "remove" | "create"
         ),
         other => {
             has_operation_id && neomind_core::extension::parse_extension_tool_name(other).is_some()

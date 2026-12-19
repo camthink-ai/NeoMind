@@ -52,7 +52,9 @@ impl LlmRuntime for CaptureRuntime {
         self.max_context
     }
     async fn generate(&self, input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
-        self.capture(&input);
+        if !MockLlmRuntime::is_stop_gate_request(&input) {
+            self.capture(&input);
+        }
         self.inner.generate(input).await
     }
     async fn generate_stream(

@@ -348,6 +348,18 @@ pub mod mock_llm {
             self.state.lock().unwrap().captured_tool_choices.clone()
         }
 
+        /// Returns `true` when `input` matches an internal Semantic Stop Gate
+        /// classifier call (`classify_plain_short`).
+        pub fn is_stop_gate_request(input: &LlmInput) -> bool {
+            input.tools.is_none()
+                && input.params.cache_prompt == Some(false)
+                && input.params.max_tokens == Some(8)
+                && input
+                    .messages
+                    .first()
+                    .is_some_and(|m| m.text().contains("Output ONLY one word: STUB or DONE."))
+        }
+
         /// User-message payloads sent to internal Semantic Stop Gate classifier calls.
         pub fn captured_stop_gate_inputs(&self) -> Vec<String> {
             self.state.lock().unwrap().captured_stop_gate_inputs.clone()
@@ -420,14 +432,7 @@ pub mod mock_llm {
         }
 
         async fn generate(&self, input: LlmInput) -> Result<LlmOutput, LlmError> {
-            let is_stop_gate = input.tools.is_none()
-                && input.params.cache_prompt == Some(false)
-                && input.params.max_tokens == Some(8)
-                && input
-                    .messages
-                    .first()
-                    .is_some_and(|m| m.text().contains("Output ONLY one word: STUB or DONE."));
-            if is_stop_gate {
+            if Self::is_stop_gate_request(&input) {
                 let mut st = self.state.lock().unwrap();
                 if let Some(user_msg) = input.messages.get(1) {
                     st.captured_stop_gate_inputs

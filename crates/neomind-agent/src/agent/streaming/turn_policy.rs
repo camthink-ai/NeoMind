@@ -495,22 +495,25 @@ pub(crate) fn format_semantic_stop_gate_input_with_context(
             .collect();
         format!("{}\n...\n{}", head.trim_end(), tail.trim_start())
     };
-    let mut recent_unique = Vec::new();
+    let mut recent_unique: Vec<String> = Vec::new();
     for action in completed_actions.iter().rev() {
         let collapsed = action.split_whitespace().collect::<Vec<_>>().join(" ");
         if collapsed.is_empty() {
             continue;
         }
-        let truncated: String = collapsed.chars().take(120).collect();
-        if !recent_unique.contains(&truncated) {
-            recent_unique.push(truncated);
+        if !recent_unique.contains(&collapsed) {
+            recent_unique.push(collapsed);
             if recent_unique.len() == 4 {
                 break;
             }
         }
     }
     recent_unique.reverse();
-    if recent_unique.is_empty() {
+    let display_unique: Vec<String> = recent_unique
+        .into_iter()
+        .map(|s| s.chars().take(120).collect())
+        .collect();
+    if display_unique.is_empty() {
         format!(
             "User: {}\nReply: {}\nLabel:",
             user_clipped.trim(),
@@ -520,7 +523,7 @@ pub(crate) fn format_semantic_stop_gate_input_with_context(
         format!(
             "User: {}\nCompleted actions this turn: {}\nReply: {}\nLabel:",
             user_clipped.trim(),
-            recent_unique.join("; "),
+            display_unique.join("; "),
             reply_snippet
         )
     }
@@ -1454,6 +1457,27 @@ mod tests {
             !SEMANTIC_STOP_GATE_SYSTEM_PROMPT.contains("dc7ec7d9"),
             "stop gate system prompt must not hardcode a real device id"
         );
+
+        let shared_prefix = "x".repeat(130);
+        let long_a = format!("{shared_prefix}-alpha");
+        let long_b = format!("{shared_prefix}-beta");
+        let formatted_long =
+            format_semantic_stop_gate_input_with_context("u", "r", &[long_a, long_b]);
+        let line = formatted_long
+            .lines()
+            .find(|l| l.starts_with("Completed actions this turn: "))
+            .expect("completed actions line");
+        let items: Vec<&str> = line
+            .strip_prefix("Completed actions this turn: ")
+            .unwrap()
+            .split("; ")
+            .collect();
+        assert_eq!(
+            items.len(),
+            2,
+            "distinct >120-char actions must not collapse: {line}"
+        );
+        assert!(items.iter().all(|s| s.chars().count() == 120));
     }
 
     #[test]
