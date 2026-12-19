@@ -793,6 +793,7 @@ fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize>
         start_line: usize,
         compact_len: usize,
         numeric_runs: usize,
+        is_paren_meta: bool,
         shingles: Vec<u64>,
     }
 
@@ -813,11 +814,14 @@ fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize>
                 if !trimmed.is_empty() {
                     let compact_len = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
                     let numeric_runs = count_ascii_numeric_runs(trimmed);
+                    let is_paren_meta = (trimmed.starts_with('（') && trimmed.ends_with('）'))
+                        || (trimmed.starts_with('(') && trimmed.ends_with(')'));
                     let shingles = build_2char_shingles(trimmed);
                     out.push(ParaInfo {
                         start_line,
                         compact_len,
                         numeric_runs,
+                        is_paren_meta,
                         shingles,
                     });
                 }
@@ -837,7 +841,11 @@ fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize>
             tail_paras.clear();
             continue;
         }
-        if in_fence || trimmed.starts_with('|') || trimmed.starts_with('#') {
+        let is_bold_heading = trimmed.starts_with("**")
+            && trimmed.ends_with("**")
+            && trimmed.len() > 4
+            && !trimmed[2..trimmed.len() - 2].contains("**");
+        if in_fence || trimmed.starts_with('|') || trimmed.starts_with('#') || is_bold_heading {
             flush_para(&mut cur_start, &mut cur_buf, &mut tail_paras);
             tail_paras.clear();
             continue;
@@ -864,7 +872,7 @@ fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize>
         let slice = &tail_paras[start..];
         let total = slice.len();
         if slice.iter().any(|p| {
-            !(6..=160).contains(&p.compact_len) || p.numeric_runs > 1 || p.shingles.len() < 5
+            !(6..=80).contains(&p.compact_len) || p.numeric_runs > 1 || p.shingles.len() < 5
         }) {
             continue;
         }
@@ -872,6 +880,7 @@ fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize>
         let is_paraphrased =
             |(hits, ov): (usize, f64)| (hits >= 4 && ov >= 0.16) || (hits >= 3 && ov >= 0.25);
         let mut stats = vec![(0usize, 0.0f64); total];
+        let mut max_pair_ov = vec![0.0f64; total];
         for i in 0..total {
             let others: Vec<&[u64]> = slice
                 .iter()
@@ -880,13 +889,22 @@ fn find_paraphrased_closing_paragraph_loop_cut_line(text: &str) -> Option<usize>
                 .map(|(_, p)| p.shingles.as_slice())
                 .collect();
             stats[i] = sorted_shingle_union_overlap(&slice[i].shingles, &others);
+            max_pair_ov[i] = others
+                .iter()
+                .map(|o| sorted_shingle_union_overlap(&slice[i].shingles, &[*o]).1)
+                .fold(0.0f64, f64::max);
         }
 
         if !is_paraphrased(stats[0]) {
             continue;
         }
         let paraphrased_count = stats.iter().filter(|&&s| is_paraphrased(s)).count();
-        if paraphrased_count >= 4 && paraphrased_count * 10 >= total * 7 {
+        let paren_meta_count = slice.iter().filter(|p| p.is_paren_meta).count();
+        let near_dup_count = max_pair_ov.iter().filter(|&&ov| ov >= 0.45).count();
+        if paraphrased_count >= 4
+            && paraphrased_count * 10 >= total * 7
+            && (paren_meta_count >= 2 || near_dup_count >= 3)
+        {
             return Some(slice[1].start_line);
         }
     }

@@ -943,3 +943,48 @@ fn detects_and_trims_paraphrased_closing_paragraph_loops_without_dividers() {
     );
     assert_eq!(trim_repetitive_loop_tail(distinct_paras), distinct_paras);
 }
+
+#[test]
+fn single_topic_essays_with_bold_headings_do_not_false_trip_paraphrased_loop() {
+    let essay_with_bold_headings = "\
+# 人的需求——生命发展的底色与追求
+
+人的需求，是生命得以存在、得以发展、得以完成意义的最根本的命题。它既源于身体与生理的制约，也指向精神与心灵的需要，更延伸至社会与价值层面的诉求。理解人的需求，既是认识人的本质的重要钥匙，也是指引人生实践的重要方向。
+
+**一、人的需求，是生命发展的底层前提**
+
+人的需求，首先根植于生命的本能。人作为具有生物属性的存在，首先需要解决基本的生存问题：吃饱、保暖、休息、健康、安全。这些需求看似朴素，却是生命存在的根基。没有足够的食物、适宜的温度、安全的环境，个体便无法维持基本生存，更谈不上精神与发展的追求。
+
+但人的需求并非停留在生理层面，更指向更深层的精神需要。当生存问题得到基本保障后，人仍会追求精神上的满足：追求意义、追求归属、追求自由、追求成就。这些需求构成了人的更高层次的需求，它们既需要被理解、被重视，也需要在实践中得到实现。
+
+由此可以看出，人的需求具有层次性。从基础需求到精神需求，从生存需求到发展需求，层次由浅入深，层层递进。不同层次的需求相互支撑、彼此关联，共同构成人的完整需求体系。这一特点，决定了人类需求的满足需要从整体、系统地去把握。
+
+**二、需求有层次，满足需要分阶段推进**";
+    assert!(
+        !is_repetitive_output_loop(essay_with_bold_headings),
+        "normal single-topic essay with bold headings must NOT trip repetition detector"
+    );
+    assert_eq!(
+        trim_repetitive_loop_tail(essay_with_bold_headings),
+        essay_with_bold_headings
+    );
+
+    let short_single_topic_essay = "\
+人的需求是生命发展的起点，也是每个人走向成熟的动力源泉。
+
+基本生存需求保障了人的身体健康，这是实现更高精神需求的前提。
+
+当基本需求得到满足后，人们开始追求精神价值、归属感与自我实现。
+
+社会发展同样离不开人的需求，个体需求与社会进步彼此促进、共同演化。
+
+只有理性认识并科学满足人的需求，人生才能持续成长并创造持久价值。";
+    assert!(
+        !is_repetitive_output_loop(short_single_topic_essay),
+        "5 short single-topic essay paragraphs must NOT trip repetition detector"
+    );
+    assert_eq!(
+        trim_repetitive_loop_tail(short_single_topic_essay),
+        short_single_topic_essay
+    );
+}
