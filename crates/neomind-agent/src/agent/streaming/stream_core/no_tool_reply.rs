@@ -56,6 +56,15 @@ pub(crate) fn should_suppress_stub_gate_for_pending_confirm(
     pending_bulk_delete_turn == Some(current_turn) || has_pending_confirm_requests
 }
 
+pub(crate) fn should_trigger_loop_abort_recovery(is_repetitive: bool, raw_response: &str) -> bool {
+    if !is_repetitive {
+        return false;
+    }
+    let cleaned = remove_tool_calls_from_response(raw_response);
+    let trimmed = neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(&cleaned);
+    trimmed.trim().chars().count() < 160
+}
+
 pub(super) fn run_no_tool_reply<'a>(
     rt: &'a mut ReactTurnState,
 ) -> Pin<Box<dyn Stream<Item = PhaseItem<NoToolOutcome>> + Send + 'a>> {
@@ -255,24 +264,13 @@ pub(super) fn run_no_tool_reply<'a>(
                             .await
                             {
                                 Ok(Ok(raw_label)) => {
-                                    let classifier_stub =
+                                    let is_stub =
                                         super::super::turn_policy::parse_semantic_stop_gate_verdict(
                                             &raw_label,
                                         );
-                                    let overridden = !classifier_stub
-                                        && super::super::turn_policy::is_clear_prospective_action_stub(
-                                            &raw_response,
-                                        );
-                                    let is_stub = classifier_stub || overridden;
                                     tracing::info!(
                                         round = rt.tool_iteration_count + 1,
-                                        verdict = if overridden {
-                                            "STUB(prospective_override)"
-                                        } else if is_stub {
-                                            "STUB"
-                                        } else {
-                                            "DONE"
-                                        },
+                                        verdict = if is_stub { "STUB" } else { "DONE" },
                                         raw = %raw_label.trim(),
                                         elapsed_ms = gate_started.elapsed().as_millis() as u64,
                                         "Semantic stop gate verdict"
@@ -280,23 +278,19 @@ pub(super) fn run_no_tool_reply<'a>(
                                     is_stub
                                 }
                                 Ok(Err(e)) => {
-                                    let fallback_stub = super::super::turn_policy::is_clear_prospective_action_stub(&raw_response);
                                     tracing::warn!(
                                         round = rt.tool_iteration_count + 1,
                                         error = %e,
-                                        fallback_stub,
-                                        "Semantic stop gate classifier failed — applying prospective-stub fallback"
+                                        "Semantic stop gate classifier failed — failing open"
                                     );
-                                    fallback_stub
+                                    false
                                 }
                                 Err(_) => {
-                                    let fallback_stub = super::super::turn_policy::is_clear_prospective_action_stub(&raw_response);
                                     tracing::warn!(
                                         round = rt.tool_iteration_count + 1,
-                                        fallback_stub,
-                                        "Semantic stop gate classifier timed out — applying prospective-stub fallback"
+                                        "Semantic stop gate classifier timed out — failing open"
                                     );
-                                    fallback_stub
+                                    false
                                 }
                             }
                         }
@@ -323,7 +317,10 @@ pub(super) fn run_no_tool_reply<'a>(
 
                 let no_tool_obs = super::super::turn_policy::NoToolObservation {
                     is_degenerate_output: is_degenerate,
-                    is_repetitive_loop: is_repetitive,
+                    is_repetitive_loop: should_trigger_loop_abort_recovery(
+                        is_repetitive,
+                        &raw_response,
+                    ),
                     is_unexecuted_action_stub,
                     round_is_nudge: rt.round_is_nudge,
                     soft_nudge_escalatable,
@@ -886,7 +883,9 @@ pub(super) fn run_no_tool_reply<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::should_suppress_stub_gate_for_pending_confirm;
+    use super::{
+        should_suppress_stub_gate_for_pending_confirm, should_trigger_loop_abort_recovery,
+    };
 
     #[test]
     fn suppress_stub_gate_for_pending_confirm_cases() {
@@ -904,5 +903,22 @@ mod tests {
         assert!(!should_suppress_stub_gate_for_pending_confirm(
             None, 5, false
         ));
+    }
+
+    #[test]
+    fn loop_abort_recovery_only_wipes_short_stalls_not_substantive_replies() {
+        let hesitation_loop = "我现在调用 shell 运行脚本。\n执行。\n好，现在调用。\n".repeat(16);
+        assert!(!should_trigger_loop_abort_recovery(false, &hesitation_loop));
+        assert!(should_trigger_loop_abort_recovery(true, &hesitation_loop));
+
+        let substantive_prefix = "\
+冷库区域温度在过去两小时内保持平稳运行，巡检日志未见制冷压缩机异常停机记录。
+配电房三相电压均在额定误差范围内波动，UPS 后备电池健康度检测维持正常水平。
+仓储车间湿度传感器已完成季度人工校准，当前采集频率满足厂区节能审计要求。
+外排风系统变频风机运行噪声低于环保标准上限，滤网压差仍在免清洗区间之内。
+建议下周一例行巡检时重点抽检北侧货梯门封条密封性，并同步归档本周期维保工单。\n";
+        let trailing_loop = "\n（以上为完整汇总。）\n\n（说明：以上为完整汇总，如需后续动作请明确指示。）\n\n（当前状态：汇总已完成，等待指示。）\n\n（若任务到此为止，可给出摘要。）\n\n（如需继续，请给出明确方向。）";
+        let full = format!("{substantive_prefix}{trailing_loop}");
+        assert!(!should_trigger_loop_abort_recovery(true, &full));
     }
 }

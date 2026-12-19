@@ -369,37 +369,7 @@ pub(crate) fn user_explicitly_requests_single_target_delete(msg: &str) -> bool {
         return true;
     }
     let clauses = split_user_clauses(msg);
-    let positive_all_wipe = clauses.iter().any(|c| {
-        if is_meta_bulk_guard_mention(c) {
-            return false;
-        }
-        let stripped = strip_anti_confirm(c);
-        if clause_has_negation(&stripped) {
-            return false;
-        }
-        let low = stripped.to_ascii_lowercase();
-        [
-            "清空",
-            "全删",
-            "全部删",
-            "统统删",
-            "一律删",
-            "都删",
-            "delete all",
-            "delete every",
-            "remove all",
-            "remove every",
-            "wipe everything",
-            "wipe all",
-            "clear all",
-            "purge all",
-            "uninstall all",
-        ]
-        .iter()
-        .any(|k| low.contains(k))
-            || (clause_has_bulk_scope(&stripped) && clause_has_delete_verb(&stripped))
-    });
-    if positive_all_wipe {
+    if clauses.iter().any(|c| clause_has_bulk_delete(c)) {
         return false;
     }
     let low = msg.to_ascii_lowercase();
