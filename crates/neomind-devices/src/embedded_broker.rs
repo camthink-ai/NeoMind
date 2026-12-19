@@ -279,6 +279,10 @@ struct PresenceState {
     /// observed PUBLISH topics (supports multi-device gateways). Falls back
     /// to client_id verbatim on miss (unless migrated elsewhere).
     client_id_cache: HashMap<String, HashSet<String>>,
+    /// Reverse index: NeoMind device_id → owning MQTT client_id.
+    /// Invariant: `device_owner.get(d) == Some(c)` iff `client_id_cache.get(c)` contains `d`.
+    /// Enables O(1) read-lock fast paths on steady-state publishes and O(1) migration eviction.
+    device_owner: HashMap<String, String>,
     /// Tracks client_ids that were announced online via passthrough (`!cached` on connect)
     /// so self-reporting gateways still emit offline on disconnect and return migrations
     /// re-emit online when returning from another gateway.
@@ -322,11 +326,7 @@ impl DevicePresenceHook {
             {
                 return (device_ids.iter().cloned().collect(), true);
             }
-            if guard
-                .client_id_cache
-                .values()
-                .any(|s| s.contains(client_id_str))
-            {
+            if guard.device_owner.contains_key(client_id_str) {
                 return (Vec::new(), true);
             }
             guard.passthrough_online.insert(client_id_str.to_string());
@@ -343,11 +343,7 @@ impl DevicePresenceHook {
             {
                 return (device_ids.iter().cloned().collect(), true);
             }
-            if guard
-                .client_id_cache
-                .values()
-                .any(|s| s.contains(&client_id_str))
-            {
+            if guard.device_owner.contains_key(&client_id_str) {
                 return (Vec::new(), true);
             }
         }
@@ -387,12 +383,15 @@ impl DevicePresenceHook {
             let was_passthrough = guard.passthrough_online.remove(client_id_str);
             match guard.client_id_cache.remove(client_id_str) {
                 Some(set) => {
+                    for dev_id in &set {
+                        if guard.device_owner.get(dev_id).map(|s| s.as_str()) == Some(client_id_str)
+                        {
+                            guard.device_owner.remove(dev_id);
+                        }
+                    }
                     let mut ids: Vec<String> = set.into_iter().collect();
                     if was_passthrough
-                        && !guard
-                            .client_id_cache
-                            .values()
-                            .any(|s| s.contains(client_id_str))
+                        && !guard.device_owner.contains_key(client_id_str)
                         && !ids.iter().any(|id| id == client_id_str)
                     {
                         ids.push(client_id_str.to_string());
@@ -400,11 +399,7 @@ impl DevicePresenceHook {
                     (ids, true)
                 }
                 None => {
-                    if guard
-                        .client_id_cache
-                        .values()
-                        .any(|s| s.contains(client_id_str))
-                    {
+                    if guard.device_owner.contains_key(client_id_str) {
                         (Vec::new(), true)
                     } else {
                         (vec![client_id_str.to_string()], false)
@@ -447,15 +442,32 @@ impl DevicePresenceHook {
             .as_ref()
             .and_then(|resolver| resolver(topic));
         if let Some(device_id) = device_id_opt {
+            // O(1) read-lock fast path for steady-state publishes with unchanged ownership.
+            if let Ok(guard) = self.state.read()
+                && guard.device_owner.get(&device_id).map(|s| s.as_str()) == Some(client_id_str)
+                && (device_id != client_id_str || guard.passthrough_online.contains(&device_id))
+            {
+                return;
+            }
             let should_emit_online = if let Ok(mut guard) = self.state.write() {
-                // Evict `device_id` from any prior client_id set on migration so
-                // old gateways disconnecting later cannot mark it offline.
-                for (cid, set) in guard.client_id_cache.iter_mut() {
-                    if cid != client_id_str {
-                        set.remove(&device_id);
+                // O(1) eviction from the prior client_id set on migration so old
+                // gateways disconnecting later cannot mark `device_id` offline.
+                if let Some(prev_cid) = guard
+                    .device_owner
+                    .insert(device_id.clone(), client_id_str.to_string())
+                    && prev_cid != client_id_str
+                {
+                    let became_empty =
+                        if let Some(prev_set) = guard.client_id_cache.get_mut(&prev_cid) {
+                            prev_set.remove(&device_id);
+                            prev_set.is_empty()
+                        } else {
+                            false
+                        };
+                    if became_empty {
+                        guard.client_id_cache.remove(&prev_cid);
                     }
                 }
-                guard.client_id_cache.retain(|_, set| !set.is_empty());
                 let newly_learned = guard
                     .client_id_cache
                     .entry(client_id_str.to_string())
@@ -962,6 +974,12 @@ mod tests {
                 .or_insert_with(HashSet::new);
             set.insert("dev-a".to_string());
             set.insert("dev-b".to_string());
+            guard
+                .device_owner
+                .insert("dev-a".to_string(), "gw-001".to_string());
+            guard
+                .device_owner
+                .insert("dev-b".to_string(), "gw-001".to_string());
         }
         let cid = rmqtt::types::ClientId::from("gw-001");
         let (mut resolved, cached) = hook.resolve_device_ids(&cid);
@@ -1096,5 +1114,77 @@ mod tests {
         }
         offlines.sort();
         assert_eq!(offlines, vec!["child-1".to_string(), "gw-1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn steady_state_publish_fast_path_and_reverse_index_stay_consistent() {
+        let bus = Arc::new(EventBus::new());
+        let mut rx = bus.subscribe();
+        let state = Arc::new(RwLock::new(PresenceState::default()));
+        let hook = DevicePresenceHook::new(
+            bus,
+            state.clone(),
+            Some(Arc::new(|topic| {
+                topic.split('/').nth(1).map(|id| id.to_string())
+            })),
+        );
+
+        // First publish learns mapping and emits Online once.
+        hook.on_message_publish("gw-a", "device/dev-1/uplink", 100)
+            .await;
+        assert!(matches!(
+            rx.try_recv(),
+            Some((NeoMindEvent::DeviceTransportOnline { ref device_id, ref client_id, .. }, _))
+            if device_id == "dev-1" && client_id == "gw-a"
+        ));
+
+        // Repeated steady-state publishes hit the read-lock fast path and emit nothing.
+        for ts in 101..=105 {
+            hook.on_message_publish("gw-a", "device/dev-1/uplink", ts)
+                .await;
+        }
+        assert!(rx.try_recv().is_none());
+        {
+            let guard = state.read().unwrap();
+            assert_eq!(
+                guard.device_owner.get("dev-1").map(|s| s.as_str()),
+                Some("gw-a")
+            );
+            assert!(
+                guard
+                    .client_id_cache
+                    .get("gw-a")
+                    .is_some_and(|s| s.contains("dev-1"))
+            );
+        }
+
+        // Migration updates both maps and prunes empty old gateway entry.
+        hook.on_message_publish("gw-b", "device/dev-1/uplink", 110)
+            .await;
+        assert!(matches!(
+            rx.try_recv(),
+            Some((NeoMindEvent::DeviceTransportOnline { ref device_id, ref client_id, .. }, _))
+            if device_id == "dev-1" && client_id == "gw-b"
+        ));
+        {
+            let guard = state.read().unwrap();
+            assert_eq!(
+                guard.device_owner.get("dev-1").map(|s| s.as_str()),
+                Some("gw-b")
+            );
+            assert!(!guard.client_id_cache.contains_key("gw-a"));
+        }
+
+        // Disconnect removes entries from both maps.
+        hook.on_client_disconnected("gw-b", &rmqtt::types::Reason::Unknown, 120)
+            .await;
+        assert!(matches!(
+            rx.try_recv(),
+            Some((NeoMindEvent::DeviceTransportOffline { ref device_id, .. }, _))
+            if device_id == "dev-1"
+        ));
+        let guard = state.read().unwrap();
+        assert!(!guard.device_owner.contains_key("dev-1"));
+        assert!(!guard.client_id_cache.contains_key("gw-b"));
     }
 }
