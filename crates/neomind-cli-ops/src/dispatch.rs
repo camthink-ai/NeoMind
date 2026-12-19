@@ -23,8 +23,69 @@ pub use host_context::{
 };
 
 use crate::types::{CliResponse, OutputFormat};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use commands::{Args, Command};
+
+fn enrich_clap_parse_error(argv: &[String], err: &clap::Error) -> String {
+    use clap::error::ErrorKind;
+    let base = err.to_string();
+    if !matches!(
+        err.kind(),
+        ErrorKind::InvalidSubcommand | ErrorKind::UnknownArgument
+    ) {
+        return base;
+    }
+    let root = Args::command();
+    let mut current: &clap::Command = &root;
+    let mut path = vec!["neomind".to_string()];
+    for tok in argv.iter().skip(1) {
+        if tok.starts_with('-') {
+            break;
+        }
+        if let Some(sub) = current.find_subcommand(tok) {
+            path.push(sub.get_name().to_string());
+            current = sub;
+        } else {
+            break;
+        }
+    }
+    let path_str = path.join(" ");
+    match err.kind() {
+        ErrorKind::InvalidSubcommand => {
+            let names: Vec<&str> = current
+                .get_subcommands()
+                .filter(|sc| !sc.is_hide_set())
+                .map(|sc| sc.get_name())
+                .collect();
+            if names.is_empty() {
+                base
+            } else {
+                format!(
+                    "{base}\nAvailable subcommands for '{path_str}': {}. Run '{path_str} --help' for usage.",
+                    names.join(", ")
+                )
+            }
+        }
+        ErrorKind::UnknownArgument => {
+            let flags: Vec<String> = current
+                .get_arguments()
+                .filter(|a| !a.is_hide_set())
+                .filter_map(|a| a.get_long())
+                .filter(|name| *name != "help" && *name != "version")
+                .map(|name| format!("--{name}"))
+                .collect();
+            if flags.is_empty() {
+                base
+            } else {
+                format!(
+                    "{base}\nValid options for '{path_str}': {}. Run '{path_str} --help' for usage.",
+                    flags.join(", ")
+                )
+            }
+        }
+        _ => base,
+    }
+}
 
 /// Explicit execution context for in-process and CLI dispatch.
 ///
@@ -213,7 +274,7 @@ pub async fn dispatch_with_context(
                 error = %e,
                 "clap parse error"
             );
-            return Err(DispatchError::Parse(e.to_string()));
+            return Err(DispatchError::Parse(enrich_clap_parse_error(argv, &e)));
         }
     };
 
@@ -978,5 +1039,36 @@ mod tests {
                 local_args
             );
         }
+    }
+
+    #[test]
+    fn enrich_clap_parse_error_lists_subcommands_and_options() {
+        let a1 = argv(&["list", "--help"]);
+        let e1 = Args::try_parse_from(&a1).unwrap_err();
+        let m1 = enrich_clap_parse_error(&a1, &e1);
+        assert!(
+            m1.contains("Available subcommands for 'neomind':"),
+            "unexpected subcommand hint: {m1}"
+        );
+        for name in ["device", "rule", "dashboard", "message", "logs"] {
+            assert!(m1.contains(name), "missing '{name}' in hint: {m1}");
+        }
+
+        let a2 = argv(&[
+            "device",
+            "control",
+            "dc7ec7d9",
+            "render_text",
+            "--text",
+            "hi",
+        ]);
+        let e2 = Args::try_parse_from(&a2).unwrap_err();
+        let m2 = enrich_clap_parse_error(&a2, &e2);
+        assert!(
+            m2.contains("Valid options for 'neomind device control':"),
+            "unexpected option hint: {m2}"
+        );
+        assert!(m2.contains("--params"), "missing --params in hint: {m2}");
+        assert!(m2.contains("--param"), "missing --param in hint: {m2}");
     }
 }

@@ -348,21 +348,15 @@ fn is_meta_bulk_guard_mention(clause: &str) -> bool {
     if clause.contains("全部删") || clause.contains("全删") || low.contains("delete all") {
         return false;
     }
-    [
-        "触发了批量",
-        "批量删除拦截",
-        "批量拦截",
-        "批量限制",
-        "批量规则",
-        "批量检查",
-        "批量保护",
-        "批量确认",
-        "bulk deletion is blocked",
-        "bulk delete limit",
-        "bulk confirmation",
-    ]
-    .iter()
-    .any(|k| low.contains(k))
+    let zh_meta = clause.contains("批量")
+        && ["触发", "拦截", "限制", "保护", "确认", "规则", "检查"]
+            .iter()
+            .any(|k| clause.contains(k));
+    let en_meta = low.contains("bulk")
+        && ["blocked", "limit", "confirmation"]
+            .iter()
+            .any(|k| low.contains(k));
+    zh_meta || en_meta
 }
 
 /// True when a user explicitly asks to delete a single remaining item one by one

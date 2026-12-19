@@ -206,6 +206,11 @@ pub(super) fn run_no_tool_reply<'a>(
                     && turn_budget.shared_continue_budget_left()
                     && turn_budget.iteration_budget_left()
                     && !turn_budget.wall_clock_exhausted;
+                let budget_exhausted_after_tools = rt.tool_iteration_count > 0
+                    && (turn_budget.wall_clock_exhausted
+                        || !turn_budget.iteration_budget_left()
+                        || !turn_budget.shared_continue_budget_left()
+                        || turn_budget.foreshadow_continues >= turn_budget.max_foreshadow_continues);
                 let can_trigger_stub_gate = !policy_cfg.guards_disabled
                     && (!rt.round_is_nudge || soft_nudge_escalatable)
                     && !rt.incomplete_tool_json
@@ -220,7 +225,8 @@ pub(super) fn run_no_tool_reply<'a>(
                         && turn_budget.shared_continue_budget_left()
                         && turn_budget.iteration_budget_left()
                         && !turn_budget.wall_clock_exhausted)
-                        || (rt.tool_iteration_count > 0 && search_breaker_tripped));
+                        || (rt.tool_iteration_count > 0 && search_breaker_tripped)
+                        || budget_exhausted_after_tools);
 
                 let is_unexecuted_action_stub = if can_trigger_stub_gate {
                     match super::super::turn_policy::precheck_semantic_stop_gate_with_context(
@@ -366,10 +372,13 @@ pub(super) fn run_no_tool_reply<'a>(
                     return;
                 }
                 rt.last_nudge_was_soft_stub = false;
-                let finalize_via_summary = matches!(
-                    decision.action,
-                    super::super::turn_policy::NextAction::FinalizeWithSummary { .. }
-                );
+                let finalize_reason = match decision.action {
+                    super::super::turn_policy::NextAction::FinalizeWithSummary { reason } => {
+                        Some(reason)
+                    }
+                    _ => None,
+                };
+                let finalize_via_summary = finalize_reason.is_some();
                 let mut recovered_foreshadow_via_summary = false;
                 // Defer `no-result` note until after incomplete_tool_json / empty recovery blocks.
                 // `buffer` holds *every* streamed chunk for this round and is the
@@ -390,7 +399,11 @@ pub(super) fn run_no_tool_reply<'a>(
                 // short continuation stub after the web_search breaker already tripped.
                 // Use a tool-free summary call to answer honestly and wipe the stub.
                 if rt.incomplete_tool_json || finalize_via_summary {
-                    let is_search_breaker_stub = !rt.incomplete_tool_json && finalize_via_summary;
+                    let is_search_breaker_stub = !rt.incomplete_tool_json
+                        && matches!(
+                            finalize_reason,
+                            Some(super::super::turn_policy::FinalizeReason::RepeatedNoProgress)
+                        );
                     if is_search_breaker_stub {
                         tracing::info!(
                             round = rt.tool_iteration_count + 1,

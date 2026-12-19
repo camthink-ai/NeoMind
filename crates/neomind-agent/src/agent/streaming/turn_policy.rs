@@ -447,15 +447,7 @@ pub(crate) fn is_clear_prospective_action_stub(reply: &str) -> bool {
     }
     let lower = trimmed.to_ascii_lowercase();
     let zh_blocked = [
-        "已完成",
-        "已发送",
-        "已创建",
-        "已删除",
-        "已更新",
-        "已修改",
-        "已写入",
-        "已保存",
-        "已执行",
+        "已",
         "成功",
         "无法",
         "不能",
@@ -511,11 +503,6 @@ pub(crate) fn is_clear_prospective_action_stub(reply: &str) -> bool {
         "让我",
         "下面我",
         "接下来我",
-        "好的，我来",
-        "好的，我先",
-        "好的，我现在",
-        "好，我来",
-        "好，我先",
     ];
     let en_leads = [
         "i'll ",
@@ -523,20 +510,25 @@ pub(crate) fn is_clear_prospective_action_stub(reply: &str) -> bool {
         "let me ",
         "i am going to ",
         "i'm going to ",
-        "now i'll ",
-        "now i will ",
         "checking ",
         "fetching ",
         "sending ",
         "retrying ",
     ];
     let matches_lead = |seg: &str| {
-        let s = seg.trim();
+        let mut s = seg.trim();
         if s.is_empty() {
             return false;
         }
+        for ack in ["好的，", "好的,", "好，", "好,"] {
+            if let Some(rest) = s.strip_prefix(ack) {
+                s = rest.trim_start();
+                break;
+            }
+        }
         let s_low = s.to_ascii_lowercase();
-        zh_leads.iter().any(|p| s.starts_with(p)) || en_leads.iter().any(|p| s_low.starts_with(p))
+        let s_en = s_low.strip_prefix("now ").unwrap_or(&s_low);
+        zh_leads.iter().any(|p| s.starts_with(p)) || en_leads.iter().any(|p| s_en.starts_with(p))
     };
     if matches_lead(trimmed) {
         return true;
@@ -878,6 +870,26 @@ pub(crate) fn decide_no_tool(
         return PolicyDecision {
             action: NextAction::FinalizeWithSummary {
                 reason: FinalizeReason::RepeatedNoProgress,
+            },
+            ledger_events,
+        };
+    }
+
+    if !policy.guards_disabled
+        && budget.iteration > 0
+        && !obs.round_is_nudge
+        && !obs.is_degenerate_output
+        && obs.is_unexecuted_action_stub
+        && !obs.search_breaker_tripped
+    {
+        ledger_events.push((
+            GuardKind::ForeshadowContinue,
+            GuardOutcome::Suppressed,
+            "budget_exhausted_stub_finalize",
+        ));
+        return PolicyDecision {
+            action: NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::BudgetExhausted,
             },
             ledger_events,
         };
@@ -1453,5 +1465,26 @@ mod tests {
                 "expected non-stub for {s:?}"
             );
         }
+    }
+
+    #[test]
+    fn budget_exhausted_stub_finalizes_honestly_without_forcing_tool_round() {
+        let mut budget = default_budget();
+        budget.iteration = 5;
+        budget.wall_clock_exhausted = true;
+        let mut obs = no_tool_obs();
+        obs.is_unexecuted_action_stub = true;
+
+        let dec_stub = decide_no_tool(&obs, &budget, &TaskStateView::default(), &default_policy());
+        assert_eq!(
+            dec_stub.action,
+            NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::BudgetExhausted,
+            }
+        );
+
+        obs.is_unexecuted_action_stub = false;
+        let dec_done = decide_no_tool(&obs, &budget, &TaskStateView::default(), &default_policy());
+        assert_eq!(dec_done.action, NextAction::Complete);
     }
 }
