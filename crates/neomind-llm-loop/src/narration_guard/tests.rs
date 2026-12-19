@@ -1085,3 +1085,29 @@ fn long_paraphrased_closing_loop_beyond_tail_window_cuts_at_earliest_repeat() {
     );
     assert!(!is_repetitive_output_loop(&trimmed));
 }
+
+#[test]
+fn numbered_list_and_decimal_telemetry_clauses_do_not_false_positive() {
+    let numbered = "1. 设备在线。\n2. 设备在线。\n3. 设备在线。\n4. 设备在线。";
+    assert!(
+        !is_repetitive_output_loop(numbered),
+        "distinct numbered list items must not collapse to identical loop clauses"
+    );
+
+    let decimals = "22.5°C 正常。\n23.5°C 正常。\n24.5°C 正常。\n25.5°C 正常。";
+    assert!(
+        !is_repetitive_output_loop(decimals),
+        "distinct decimal telemetry readings must not lose their integer prefix"
+    );
+}
+
+#[test]
+fn aborted_fallback_preserves_untouched_multiline_indentation() {
+    let text = "  Temp is 22C. Status ok.\nRepeated note.\nMiddle note.\nRepeated note.";
+    let trimmed = super::repetition::trim_repetitive_loop_tail_aborted(text);
+    assert!(
+        trimmed.starts_with("  Temp is 22C. Status ok.\n"),
+        "untouched multi-sentence line must keep formatting and indentation: {trimmed:?}"
+    );
+    assert_eq!(trimmed.matches("Repeated note.").count(), 1);
+}
