@@ -1652,6 +1652,7 @@ pub async fn list_sessions_handler(
     };
 
     // Use lightweight version to avoid loading message count/preview for every session
+    let principal = rest_principal(user.as_deref());
     let all_sessions: Vec<_> = state
         .agents
         .session_manager
@@ -1659,11 +1660,7 @@ pub async fn list_sessions_handler(
         .await
         .into_iter()
         .filter(|s| {
-            session_visible_to_caller(
-                &state.agents.session_manager,
-                &s.session_id,
-                user.as_deref(),
-            )
+            session_visible_to_principal(&state.agents.session_manager, &s.session_id, &principal)
         })
         .collect();
     let total_count = all_sessions.len() as u32;
@@ -2119,17 +2116,14 @@ pub async fn list_pending_sessions_handler(
     user: Option<Extension<crate::auth_users::SessionInfo>>,
 ) -> Result<Json<ApiResponse<serde_json::Value>>, ErrorResponse> {
     let store = state.agents.session_manager.session_store();
+    let principal = rest_principal(user.as_deref());
     let ids = store
         .get_all_pending_streams()
         .unwrap_or_default()
         .into_iter()
         .filter(|p| !p.is_stale())
         .filter(|p| {
-            session_visible_to_caller(
-                &state.agents.session_manager,
-                &p.session_id,
-                user.as_deref(),
-            )
+            session_visible_to_principal(&state.agents.session_manager, &p.session_id, &principal)
         })
         .map(|p| p.session_id)
         .collect::<Vec<_>>();
@@ -3124,16 +3118,24 @@ fn session_read_forbidden(
 /// sessions owned by their principal (plus unclaimed sessions, matching
 /// `session_read_forbidden` and `session_attach_allowed` without mutating
 /// ownership on a list read).
+fn session_visible_to_principal(
+    manager: &neomind_agent::SessionManager,
+    sid: &str,
+    principal: &str,
+) -> bool {
+    match manager.session_owner(sid) {
+        Some(owner) => owner == principal,
+        None => true,
+    }
+}
+
+#[allow(dead_code)]
 fn session_visible_to_caller(
     manager: &neomind_agent::SessionManager,
     sid: &str,
     user: Option<&crate::auth_users::SessionInfo>,
 ) -> bool {
-    let principal = rest_principal(user);
-    match manager.session_owner(sid) {
-        Some(owner) => owner == principal,
-        None => true,
-    }
+    session_visible_to_principal(manager, sid, &rest_principal(user))
 }
 
 /// Handle WebSocket connection.

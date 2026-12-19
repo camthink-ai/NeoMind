@@ -490,6 +490,9 @@ pub struct SessionManager {
     session_messages: Arc<RwLock<HashMap<String, Vec<AgentMessage>>>>,
     /// Persistent storage for sessions
     store: Arc<SessionStore>,
+    /// In-memory cache of session ownership (`session_id -> Option<owner>`).
+    /// Eliminates per-WS-frame and N+1 list_sessions blocking redb reads on Tokio workers.
+    session_owners: Arc<std::sync::RwLock<HashMap<String, Option<String>>>>,
     /// Default agent config
     default_config: AgentConfig,
     /// Default LLM backend (configured for new sessions)
@@ -805,6 +808,7 @@ impl SessionManager {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             session_messages: Arc::new(RwLock::new(HashMap::new())),
             store,
+            session_owners: Arc::new(std::sync::RwLock::new(HashMap::new())),
             default_config: AgentConfig::default(),
             default_llm_backend: Arc::new(RwLock::new(None)),
             tool_registry: Arc::new(RwLock::new(None)),
@@ -831,6 +835,7 @@ impl SessionManager {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             session_messages: Arc::new(RwLock::new(HashMap::new())),
             store,
+            session_owners: Arc::new(std::sync::RwLock::new(HashMap::new())),
             default_config: AgentConfig::default(),
             default_llm_backend: Arc::new(RwLock::new(None)),
             tool_registry: Arc::new(RwLock::new(None)),
@@ -876,6 +881,12 @@ impl SessionManager {
         tracing::debug!(" delete_session_id called for: {}", session_id);
         let result = self.store.delete_session(session_id);
         tracing::debug!(" delete_session result: {:?}", result);
+        if result.is_ok() {
+            self.session_owners
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(session_id);
+        }
         result.map_err(|e| NeoMindError::Storage(format!("Failed to delete session: {}", e)))
     }
 
@@ -1838,12 +1849,21 @@ impl SessionManager {
     /// Raw stamper — for the race-free first-CLAIM decision use
     /// [`SessionManager::claim_session_owner`].
     pub fn set_session_owner(&self, session_id: &str, owner: &str) {
-        if let Ok(mut meta) = self.store.get_session_metadata(session_id)
-            && meta.owner.as_deref() != Some(owner)
-            && meta.owner.is_none()
-        {
-            meta.owner = Some(owner.to_string());
-            let _ = self.store.save_session_metadata(session_id, &meta);
+        if let Ok(mut meta) = self.store.get_session_metadata(session_id) {
+            if meta.owner.is_none() {
+                meta.owner = Some(owner.to_string());
+                if self.store.save_session_metadata(session_id, &meta).is_ok() {
+                    self.session_owners
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert(session_id.to_string(), Some(owner.to_string()));
+                }
+            } else {
+                self.session_owners
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(session_id.to_string(), meta.owner);
+            }
         }
     }
 
@@ -1851,10 +1871,30 @@ impl SessionManager {
     /// (created before ownership tracking, or created outside WS) — callers
     /// treat unclaimed as attachable-once and stamp it.
     pub fn session_owner(&self, session_id: &str) -> Option<String> {
-        self.store
-            .get_session_metadata(session_id)
-            .ok()
-            .and_then(|m| m.owner)
+        if let Some(cached) = self
+            .session_owners
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(session_id)
+            .cloned()
+        {
+            return cached;
+        }
+        match self.store.get_session_metadata(session_id) {
+            Ok(meta) => {
+                let owner = meta.owner;
+                let mut cache = self
+                    .session_owners
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let keep_existing = matches!(cache.get(session_id), Some(Some(_)));
+                if !keep_existing {
+                    cache.insert(session_id.to_string(), owner.clone());
+                }
+                owner
+            }
+            Err(_) => None,
+        }
     }
 
     /// First-claim ownership decision, ATOMIC within this process: returns
@@ -2630,6 +2670,9 @@ Assistant: {ar}\n"
             }
         };
 
+        let mut owners_seen: Vec<(String, Option<String>)> =
+            Vec::with_capacity(db_session_ids.len());
+
         for session_id in db_session_ids {
             // Get timestamp from store (in seconds)
             let timestamp_seconds = self
@@ -2643,10 +2686,13 @@ Assistant: {ar}\n"
                 timestamp_seconds.unwrap_or_else(|| chrono::Utc::now().timestamp()) * 1000;
 
             // Get title and memory_enabled from metadata
-            let metadata = self
-                .store
-                .get_session_metadata(&session_id)
-                .unwrap_or_default();
+            let metadata = match self.store.get_session_metadata(&session_id) {
+                Ok(m) => {
+                    owners_seen.push((session_id.clone(), m.owner.clone()));
+                    m
+                }
+                Err(_) => Default::default(),
+            };
             let title = metadata.title.filter(|t| !t.is_empty());
             let preview = metadata.preview.filter(|p| !p.is_empty());
 
@@ -2658,6 +2704,21 @@ Assistant: {ar}\n"
                 preview,
                 memory_enabled: metadata.memory_enabled,
             });
+        }
+
+        // Prime ownership cache in a single lock acquisition so subsequent
+        // visibility filtering avoids N+1 redb reads.
+        if !owners_seen.is_empty() {
+            let mut cache = self
+                .session_owners
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (sid, owner) in owners_seen {
+                let keep_existing = matches!(cache.get(&sid), Some(Some(_)));
+                if !keep_existing {
+                    cache.insert(sid, owner);
+                }
+            }
         }
 
         // Sort by created_at descending (newest first)
@@ -4245,6 +4306,7 @@ impl Default for SessionManager {
                         .join(format!("sessions_fallback_{}.redb", uuid::Uuid::new_v4()));
                     SessionStore::open(&temp_path).expect("Failed to create fallback session store")
                 }),
+                session_owners: Arc::new(std::sync::RwLock::new(HashMap::new())),
                 default_config: AgentConfig::default(),
                 default_llm_backend: Arc::new(RwLock::new(None)),
                 tool_registry: Arc::new(RwLock::new(None)),
@@ -4481,6 +4543,7 @@ mod tests {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             session_messages: Arc::new(RwLock::new(HashMap::new())),
             store,
+            session_owners: Arc::new(std::sync::RwLock::new(HashMap::new())),
             default_config: AgentConfig::default(),
             default_llm_backend: Arc::new(RwLock::new(None)),
             tool_registry: Arc::new(RwLock::new(None)),
@@ -5413,6 +5476,7 @@ mod tests {
             sessions: manager.sessions.clone(),
             session_messages: manager.session_messages.clone(),
             store: manager.store.clone(),
+            session_owners: manager.session_owners.clone(),
             default_config: manager.default_config.clone(),
             default_llm_backend: manager.default_llm_backend.clone(),
             tool_registry: manager.tool_registry.clone(),
@@ -5497,6 +5561,7 @@ mod tests {
             sessions: manager.sessions.clone(),
             session_messages: manager.session_messages.clone(),
             store: manager.store.clone(),
+            session_owners: manager.session_owners.clone(),
             default_config: manager.default_config.clone(),
             default_llm_backend: manager.default_llm_backend.clone(),
             tool_registry: manager.tool_registry.clone(),
@@ -5552,6 +5617,7 @@ mod tests {
             sessions: manager.sessions.clone(),
             session_messages: manager.session_messages.clone(),
             store: manager.store.clone(),
+            session_owners: manager.session_owners.clone(),
             default_config: manager.default_config.clone(),
             default_llm_backend: manager.default_llm_backend.clone(),
             tool_registry: manager.tool_registry.clone(),
@@ -7001,5 +7067,43 @@ mod on_demand_memory_tests {
         );
         assert!(!*rx1.borrow());
         manager.remove_cancel_sender(&sid, token1).await;
+    }
+
+    #[tokio::test]
+    async fn session_owner_cache_tracks_claim_list_and_remove() {
+        let manager = SessionManager::memory();
+        let sid = manager.create_session().await.unwrap();
+
+        // First read populates cache with None (unclaimed).
+        assert_eq!(manager.session_owner(&sid), None);
+        assert_eq!(
+            manager.session_owners.read().unwrap().get(&sid).cloned(),
+            Some(None)
+        );
+
+        // Claim updates both disk and cache.
+        assert!(manager.claim_session_owner(&sid, "user:alice"));
+        assert_eq!(manager.session_owner(&sid).as_deref(), Some("user:alice"));
+        assert_eq!(
+            manager.session_owners.read().unwrap().get(&sid).cloned(),
+            Some(Some("user:alice".to_string()))
+        );
+
+        // Second claim by another principal is refused and does not clobber cache.
+        assert!(!manager.claim_session_owner(&sid, "user:bob"));
+        assert_eq!(manager.session_owner(&sid).as_deref(), Some("user:alice"));
+
+        // Cold list_sessions_with_info_light primes cache from a single metadata scan.
+        manager.session_owners.write().unwrap().clear();
+        let listed = manager.list_sessions_with_info_light().await;
+        assert!(listed.iter().any(|s| s.session_id == sid));
+        assert_eq!(
+            manager.session_owners.read().unwrap().get(&sid).cloned(),
+            Some(Some("user:alice".to_string()))
+        );
+
+        // Removing the session evicts its owner cache entry.
+        manager.remove_session(&sid).await.unwrap();
+        assert!(!manager.session_owners.read().unwrap().contains_key(&sid));
     }
 }
