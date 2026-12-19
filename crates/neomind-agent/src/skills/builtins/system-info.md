@@ -44,7 +44,7 @@ Use skill(action="load", id="system-info", section="<exact returned title>") onl
 3. **Use `neomind system info` — NOT raw OS commands** (`ipconfig`, `ip a`, `ifconfig`, `hostname`). OS commands do NOT know the NeoMind broker/webhook config and may be blocked by the sandbox.
 4. **`neomind system info` returns**: MQTT broker address + port + protocol (`mqtt://` or `mqtts://`), TLS status, auth status + credentials, webhook URL (for HTTP devices), network info (server IP, WiFi SSID), aggregate resource counts (`resources.devices`), and device connection details (topics, payload formats).
 5. **Ground device health in exact IDs**: when answering system or device health/status checks (*"is everything normal?"*, *"check device status"*), also run `neomind device list` to cite each device's exact `id` and online/offline status — `system info` returns aggregate counts only.
-6. **The only subcommand under `neomind system` is `info`.** Timezone and data retention are NOT here — they live under `neomind settings` (see the `settings-management` skill).
+6. **The only subcommand under `neomind system` is `info`.** Application logs live at top-level `neomind logs`; timezone and data retention live under `neomind settings` (see the `settings-management` skill).
 
 ## Command Reference
 
@@ -57,6 +57,15 @@ neomind system info
 Returns: MQTT broker (host/port/protocol), TLS status, auth status + credentials, webhook URL, network info (server IP, WiFi SSID), device connection topics/payload formats.
 
 Use this whenever the user asks for: broker address, how to connect a device, server/network info, webhook URL, system status, or "what's the system setup".
+
+### Query NeoMind application logs
+
+```bash
+neomind logs --level warn --tail 50
+neomind logs --level error --tail 50 --since 1h
+```
+
+`neomind logs` is a top-level CLI command (not a subcommand of `system`, and not host `/var/log`).
 
 ### Query historical system & telemetry data
 

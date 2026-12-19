@@ -544,7 +544,7 @@ async fn render_and_serve_dashboard_snapshot(
     let Some(browser_path) = find_headless_browser() else {
         return ErrorResponse::new(
             "HEADLESS_BROWSER_UNAVAILABLE",
-            "Dashboard snapshot requires Google Chrome, Microsoft Edge, or Chromium installed on the host (or set NEOMIND_CHROME_PATH). No compatible browser was found.",
+            "Dashboard snapshot requires Google Chrome, Microsoft Edge, or Chromium installed on the host (or set NEOMIND_CHROME_PATH). No compatible browser was found. Report this host requirement to the user; do not attempt to install browser packages or hand-draw a substitute image.",
             StatusCode::SERVICE_UNAVAILABLE,
         )
         .into_response();
@@ -597,6 +597,18 @@ async fn render_and_serve_dashboard_snapshot(
         Ok(png) => png,
         Err(e) => {
             tracing::warn!(error = %e, "Dashboard CDP snapshot capture failed");
+            if is_browser_launch_unavailable(&e) {
+                return ErrorResponse::new(
+                    "HEADLESS_BROWSER_UNAVAILABLE",
+                    format!(
+                        "Headless browser ({}) could not start for dashboard snapshot ({}). Report to the user that Chrome/Chromium must be installed on the host (or configured via NEOMIND_CHROME_PATH); do not attempt to install browser packages or hand-draw a substitute image.",
+                        browser_path.display(),
+                        e
+                    ),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                )
+                .into_response();
+            }
             return ErrorResponse::internal(format!("Snapshot capture failed: {}", e))
                 .into_response();
         }
@@ -803,6 +815,17 @@ async fn resolve_snapshot_base_url(req_headers: &HeaderMap) -> String {
     }
 
     api_base
+}
+
+fn is_browser_launch_unavailable(err: &str) -> bool {
+    const MARKERS: [&str; 5] = [
+        "requires the chromium snap",
+        "Failed to spawn",
+        "Chrome exited before DevTools became ready",
+        "No such file or directory",
+        "Permission denied",
+    ];
+    MARKERS.iter().any(|m| err.contains(m))
 }
 
 /// Locate an installed Chrome, Microsoft Edge, Chromium, or Brave executable on the host.
@@ -2806,5 +2829,15 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("Accept-Language")
         );
+    }
+
+    #[test]
+    fn browser_launch_unavailable_detects_snap_shim_not_page_timeout() {
+        assert!(is_browser_launch_unavailable(
+            "Chrome exited before DevTools became ready (status: exit status: 1); chrome stderr: Command '/usr/bin/chromium-browser' requires the chromium snap to be installed."
+        ));
+        assert!(!is_browser_launch_unavailable(
+            "Timed out waiting for page load"
+        ));
     }
 }

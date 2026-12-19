@@ -560,7 +560,7 @@ neomind dashboard share <ID> --public=true --expires never
 
 ## Dashboard Snapshot & Device Delivery
 
-Use `neomind dashboard snapshot <ID>` to capture a live PNG/JPEG of the real Web dashboard via host-installed Chrome/Edge/Chromium (100% Web CSS & extension widgets; returns `503 HEADLESS_BROWSER_UNAVAILABLE` if no browser is installed on the host, or set `NEOMIND_CHROME_PATH`):
+Use `neomind dashboard snapshot <ID>` to capture a live PNG/JPEG of the real Web dashboard via host-installed Chrome/Edge/Chromium (100% Web CSS & extension widgets; returns `503 HEADLESS_BROWSER_UNAVAILABLE` if no browser is installed or it cannot start — report that missing browser to the user instead of installing packages or hand-drawing a replacement image, or set `NEOMIND_CHROME_PATH`):
 
 - **Landscape viewport vs. full-length inspection** (defaults to headerless `1920×1080` `16:9` `--fit clip`, up to 4K `3840`; pass `--fit full` to render every row without cropping):
   ```bash

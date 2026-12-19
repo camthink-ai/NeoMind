@@ -106,6 +106,7 @@ impl CapabilityIndex {
 - `device get <id> [--metric <field>] [--commands]`: metadata + commands (`shell_example`) + metrics (`data.metrics`). Pass `--commands` before `device control`, `--metric <f>` for one field, or `device webhook-url <id>` (webhook only).
 - Device images: `device get <id>` / `device history <id> --metric <field> --time-range <R>` yield `/api/images/...` URLs (pass URLs directly to `vision` or `extension invoke` `params`; host auto-encodes).
 - Telemetry retention: `neomind settings retention` (inspect), `neomind settings set-retention` (update), `neomind settings cleanup` (manual trigger).
+- Platform logs: `neomind logs [--level error|warn|info] [--tail N] [--since 1h]` (top-level CLI command, not under `system` or host `/var/log`).
 - Output is structured JSON (NEOMIND_JSON=1); errors carry a `suggestion` field with recovery hints.
 - `neomind` runs in-process with no shell pipes/redirects (`|`, `>`) — use built-in flags (`--device-type`, `--status`, `--limit`). Only native host commands support shell pipes.
 - For complex create/update schemas, `skill load` the matching skill first; for simple ones, run CLI directly.
@@ -215,6 +216,10 @@ mod tests {
         assert!(
             c.contains("neomind settings retention") && c.contains("set-retention"),
             "must document settings retention / set-retention overview"
+        );
+        assert!(
+            c.contains("neomind logs"),
+            "must document top-level neomind logs command"
         );
     }
 
