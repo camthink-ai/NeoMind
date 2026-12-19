@@ -2574,6 +2574,55 @@ pub async fn share_proxy_handler(
             }
             return e.into_response();
         }
+    } else if method == Method::POST
+        && path_matches_pattern(path_str, "devices/:id/command/:command")
+    {
+        let segs: Vec<&str> = path_str.split('/').filter(|s| !s.is_empty()).collect();
+        let target_device_id = segs[1];
+        let bound_to_dashboard = state
+            .dashboard_store
+            .load(&share.dashboard_id)
+            .ok()
+            .flatten()
+            .and_then(|dash| serde_json::to_value(&dash.components).ok())
+            .is_some_and(|comps| {
+                let mut ids = std::collections::HashSet::new();
+                collect_bound_device_ids(&comps, &mut ids);
+                ids.contains(target_device_id)
+            });
+        if !bound_to_dashboard {
+            return ErrorResponse::new(
+                "FORBIDDEN",
+                "Device is not bound to this shared dashboard",
+                StatusCode::FORBIDDEN,
+            )
+            .into_response();
+        }
+    } else if method == Method::POST
+        && (path_matches_pattern(path_str, "extensions/:id/command")
+            || path_matches_pattern(path_str, "extensions/:id/invoke"))
+    {
+        let segs: Vec<&str> = path_str.split('/').filter(|s| !s.is_empty()).collect();
+        let target_extension_id = segs[1];
+        let bound_to_dashboard = state
+            .dashboard_store
+            .load(&share.dashboard_id)
+            .ok()
+            .flatten()
+            .and_then(|dash| serde_json::to_value(&dash.components).ok())
+            .is_some_and(|comps| {
+                let mut ids = std::collections::HashSet::new();
+                collect_bound_extension_ids(&comps, &mut ids);
+                ids.contains(target_extension_id)
+            });
+        if !bound_to_dashboard {
+            return ErrorResponse::new(
+                "FORBIDDEN",
+                "Extension is not bound to this shared dashboard",
+                StatusCode::FORBIDDEN,
+            )
+            .into_response();
+        }
     }
 
     // 5. Build and verify the parsed loopback URL before attaching internal auth.
@@ -2726,6 +2775,133 @@ fn collect_bound_agent_ids(val: &serde_json::Value, out: &mut std::collections::
                     }
                 } else {
                     collect_bound_agent_ids(v, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_bound_device_ids(val: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+    match val {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_bound_device_ids(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for key in ["deviceId", "device_id"] {
+                if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        out.insert(t.to_string());
+                    }
+                }
+            }
+            let kind = map
+                .get("type")
+                .or_else(|| map.get("source"))
+                .or_else(|| map.get("sourceType"))
+                .or_else(|| map.get("source_type"))
+                .and_then(|v| v.as_str());
+            let is_non_device_source = kind.is_some_and(|t| {
+                matches!(
+                    t,
+                    "ai" | "agent"
+                        | "ai_metric"
+                        | "ai_agent"
+                        | "extension"
+                        | "extension_metric"
+                        | "extension_command"
+                        | "transform"
+                )
+            });
+            if kind.is_some_and(|t| matches!(t, "device" | "device_metric" | "telemetry")) {
+                for key in ["id", "sourceId", "source_id"] {
+                    if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            out.insert(t.to_string());
+                        }
+                    }
+                }
+            } else if !is_non_device_source {
+                for key in ["sourceId", "source_id"] {
+                    if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            out.insert(t.to_string());
+                        }
+                    }
+                }
+            }
+            for v in map.values() {
+                if let Some(s) = v.as_str() {
+                    if let Some(rest) = s.strip_prefix("device:")
+                        && let Some(device_id) = rest.split(':').next()
+                        && !device_id.is_empty()
+                    {
+                        out.insert(device_id.to_string());
+                    }
+                } else {
+                    collect_bound_device_ids(v, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_bound_extension_ids(
+    val: &serde_json::Value,
+    out: &mut std::collections::HashSet<String>,
+) {
+    match val {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_bound_extension_ids(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for key in ["extensionId", "extension_id"] {
+                if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        out.insert(t.to_string());
+                    }
+                }
+            }
+            let is_ext_source = map
+                .get("type")
+                .or_else(|| map.get("source"))
+                .or_else(|| map.get("sourceType"))
+                .or_else(|| map.get("source_type"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| {
+                    matches!(t, "extension" | "extension_metric" | "extension_command")
+                });
+            if is_ext_source {
+                for key in ["id", "sourceId", "source_id"] {
+                    if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            out.insert(t.to_string());
+                        }
+                    }
+                }
+            }
+            for v in map.values() {
+                if let Some(s) = v.as_str() {
+                    if let Some(rest) = s
+                        .strip_prefix("extension:")
+                        .or_else(|| s.strip_prefix("extensionMetric:"))
+                        && let Some(ext_id) = rest.split([':', '.']).next()
+                        && !ext_id.is_empty()
+                    {
+                        out.insert(ext_id.to_string());
+                    }
+                } else {
+                    collect_bound_extension_ids(v, out);
                 }
             }
         }
@@ -2894,9 +3070,13 @@ fn is_share_proxy_path_allowed(path: &str) -> bool {
         return false;
     }
 
-    // Explicitly deny sensitive extension subpaths (secrets in config, internal logs)
-    // and outbound LLM endpoint discovery probes (SSRF surface).
+    // Explicitly deny sensitive device/extension subpaths (webhook ingest URL,
+    // secrets in config, internal logs) and outbound LLM endpoint discovery
+    // probes (SSRF surface).
     let segs: Vec<&str> = path.split('/').collect();
+    if segs.first() == Some(&"devices") && segs.len() >= 3 && segs[2] == "webhook-url" {
+        return false;
+    }
     if segs.first() == Some(&"extensions")
         && segs.len() >= 3
         && matches!(segs[2], "config" | "logs")
@@ -3221,9 +3401,43 @@ mod share_proxy_tests {
             "instances",
             "rules",
             "dashboards",
+            "devices/dev-1/webhook-url",
         ] {
             assert!(!is_share_proxy_path_allowed(p), "`{p}` should be blocked");
         }
+    }
+
+    #[test]
+    fn collect_bound_device_and_extension_ids_scopes_interactive_targets() {
+        let comps = serde_json::json!([
+            {
+                "id": "btn-1",
+                "type": "command-button",
+                "data_source": { "type": "device", "sourceId": "dev-a", "metricId": "device:dev-b:temp" }
+            },
+            {
+                "id": "ext-1",
+                "type": "custom",
+                "config": { "extensionId": "weather-ext", "ref": "extensionMetric:air-ext.pm25" }
+            },
+            {
+                "id": "ai-1",
+                "type": "ai-analyst",
+                "data_source": { "type": "agent", "sourceId": "agent-9" }
+            }
+        ]);
+        let mut dev_ids = std::collections::HashSet::new();
+        super::collect_bound_device_ids(&comps, &mut dev_ids);
+        assert!(dev_ids.contains("dev-a"));
+        assert!(dev_ids.contains("dev-b"));
+        assert!(!dev_ids.contains("agent-9"));
+        assert!(!dev_ids.contains("dev-unbound"));
+
+        let mut ext_ids = std::collections::HashSet::new();
+        super::collect_bound_extension_ids(&comps, &mut ext_ids);
+        assert!(ext_ids.contains("weather-ext"));
+        assert!(ext_ids.contains("air-ext"));
+        assert!(!ext_ids.contains("ext-unbound"));
     }
 
     #[test]

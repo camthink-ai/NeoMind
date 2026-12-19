@@ -1091,6 +1091,10 @@ impl ServerState {
                     event_bus
                         .clone()
                         .unwrap_or_else(|| Arc::new(neomind_core::EventBus::new())),
+                )
+                .with_service(
+                    neomind_core::extension::keys::DATA_DIR,
+                    Arc::new(data_dir.clone()),
                 );
 
             let event_dispatcher = extensions.get_event_dispatcher();

@@ -64,4 +64,6 @@ pub mod keys {
     pub const AGENT_STORE: &str = "agent_store";
     /// Session manager key (for ChatStream capability)
     pub const SESSION_MANAGER: &str = "session_manager";
+    /// Data directory key (`Arc<std::path::PathBuf>`)
+    pub const DATA_DIR: &str = "data_dir";
 }

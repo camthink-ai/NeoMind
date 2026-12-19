@@ -143,7 +143,11 @@ impl DeviceCapabilityProvider {
             let raw_owned = raw.clone();
             let dev_id = device_id.to_string();
             let met_name = metric.to_string();
-            let data_dir = neomind_core::paths::data_dir();
+            let data_dir = self
+                .services
+                .get::<std::path::PathBuf>(keys::DATA_DIR)
+                .map(|p| (*p).clone())
+                .unwrap_or_else(neomind_core::paths::data_dir);
             match tokio::task::spawn_blocking(move || {
                 let bytes = neomind_devices::image_storage::try_decode_base64_image(&raw_owned)?;
                 Some(neomind_devices::image_storage::save_image_binary(

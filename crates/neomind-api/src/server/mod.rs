@@ -1674,6 +1674,8 @@ fn is_long_running_http_route(path: &str) -> bool {
             "execute" | "invoke" | "test" | "dry-run",
         ] => !id.is_empty(),
         ["", "api", "sessions", id, "compact" | "chat"] => !id.is_empty(),
+        ["", "api", "dashboards", id, "snapshot"] => !id.is_empty(),
+        ["", "api", "share", token, "snapshot"] => !token.is_empty(),
         _ => false,
     }
 }
@@ -1819,6 +1821,8 @@ mod server_tests {
         assert!(is_long_running_http_route("/api/settings/backup"));
         assert!(is_long_running_http_route("/api/sessions/abc/compact"));
         assert!(is_long_running_http_route("/api/sessions/abc/chat"));
+        assert!(is_long_running_http_route("/api/dashboards/d1/snapshot"));
+        assert!(is_long_running_http_route("/api/share/tok1/snapshot"));
         assert!(is_long_running_http_route("/api/chat"));
         assert!(!is_long_running_http_route("/api/devices"));
         assert!(!is_long_running_http_route("/api/health/ready"));
