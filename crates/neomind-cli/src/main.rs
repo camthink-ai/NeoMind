@@ -182,7 +182,13 @@ async fn main() -> Result<()> {
             }
         }
         Command::Uninstall { purge, yes } => self_update::run_uninstall(purge, yes).await,
-        Command::ApiKey { key_cmd } => run_api_key_cmd(key_cmd).await,
+        Command::ApiKey { key_cmd } => {
+            let json_output = matches!(
+                dispatch_ctx.output_format(),
+                neomind_cli_ops::types::OutputFormat::Json
+            );
+            run_api_key_cmd(key_cmd, json_output).await
+        }
         Command::Llm { llm_cmd } => print_result(
             neomind_cli_ops::dispatch::handlers::run_llm_cmd_with_context(llm_cmd, &dispatch_ctx)
                 .await,
@@ -1935,15 +1941,36 @@ fn api_key_data_dir(explicit: Option<String>) -> Result<String> {
 }
 
 /// Run API key management commands.
-async fn run_api_key_cmd(cmd: ApiKeyCommand) -> Result<()> {
+async fn run_api_key_cmd(cmd: ApiKeyCommand, json_output: bool) -> Result<()> {
     match cmd {
         ApiKeyCommand::Create { name, data_dir } => {
             let dir = api_key_data_dir(data_dir)?;
-            println!("Using data directory: {}", dir);
+            if !json_output {
+                println!("Using data directory: {}", dir);
+            }
             std::fs::create_dir_all(&dir)?;
 
             let auth = neomind_api::auth::AuthState::new_with_data_dir(&dir);
             let (key, info) = auth.create_key(name.clone(), vec!["*".to_string()]).await;
+
+            if json_output {
+                let resp = neomind_cli_ops::types::CliResponse::success(
+                    serde_json::json!({
+                        "api_key": key,
+                        "info": {
+                            "id": info.id,
+                            "name": info.name,
+                            "active": info.active,
+                            "created_at": info.created_at,
+                            "permissions": info.permissions,
+                        },
+                    }),
+                    "API key created. IMPORTANT: save the key now — it will not be shown again."
+                        .to_string(),
+                );
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                return Ok(());
+            }
 
             println!("API Key created successfully!");
             println!();
@@ -1955,9 +1982,32 @@ async fn run_api_key_cmd(cmd: ApiKeyCommand) -> Result<()> {
         }
         ApiKeyCommand::List { data_dir } => {
             let dir = api_key_data_dir(data_dir)?;
-            println!("Using data directory: {}", dir);
+            if !json_output {
+                println!("Using data directory: {}", dir);
+            }
             let auth = neomind_api::auth::AuthState::new_with_data_dir(&dir);
             let keys = auth.list_keys().await;
+
+            if json_output {
+                let items: Vec<serde_json::Value> = keys
+                    .into_iter()
+                    .map(|(_hash, info)| {
+                        serde_json::json!({
+                            "id": info.id,
+                            "name": info.name,
+                            "active": info.active,
+                            "created_at": info.created_at,
+                            "permissions": info.permissions,
+                        })
+                    })
+                    .collect();
+                let resp = neomind_cli_ops::types::CliResponse::success(
+                    serde_json::Value::Array(items),
+                    "API keys listed".to_string(),
+                );
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                return Ok(());
+            }
 
             if keys.is_empty() {
                 println!("No API keys found.");
@@ -2019,7 +2069,18 @@ async fn run_api_key_cmd(cmd: ApiKeyCommand) -> Result<()> {
                 Some((hash, info)) => {
                     let removed = auth.delete_key_by_hash(hash).await;
                     if removed {
-                        println!("Deleted API key '{}' (ID: {})", info.name, info.id);
+                        if json_output {
+                            let resp = neomind_cli_ops::types::CliResponse::success(
+                                serde_json::json!({
+                                    "deleted_id": info.id,
+                                    "name": info.name,
+                                }),
+                                format!("Deleted API key '{}' (id {})", info.name, info.id),
+                            );
+                            println!("{}", serde_json::to_string_pretty(&resp)?);
+                        } else {
+                            println!("Deleted API key '{}' (ID: {})", info.name, info.id);
+                        }
                     } else {
                         anyhow::bail!("Failed to delete API key '{}'", needle);
                     }
