@@ -1121,6 +1121,10 @@ pub(crate) struct ToolExecutionResult {
     pub(crate) duration_ms: u64,
     /// Whether `ToolCallStart` was already emitted in real time by `tool_batch`.
     pub(crate) start_emitted: bool,
+    /// Whether this call was refused pre-execution by a harness circuit breaker
+    /// (e.g. repeated-failure `LOOP BREAK`, unknown-tool breaker, or `web_search`
+    /// circuit breaker) rather than executing a tool.
+    pub(crate) refused_by_breaker: bool,
 }
 
 /// Build context window with optional conversation summary injection.

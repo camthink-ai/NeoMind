@@ -30,6 +30,7 @@ pub(crate) fn shell_policy_block(
             call_id: String::new(),
             duration_ms: 0,
             start_emitted: false,
+            refused_by_breaker: false,
         });
     }
     let reason = canon_cmd
@@ -46,6 +47,7 @@ pub(crate) fn shell_policy_block(
         call_id: String::new(),
         duration_ms: 0,
         start_emitted: false,
+        refused_by_breaker: false,
     })
 }
 
@@ -469,6 +471,7 @@ pub(crate) fn bulk_delete_block_result(
         call_id: String::new(),
         duration_ms: 0,
         start_emitted: false,
+        refused_by_breaker: false,
     }
 }
 
@@ -541,6 +544,7 @@ pub(crate) fn bulk_delete_confirmation_block(
         call_id: String::new(),
         duration_ms: 0,
         start_emitted: false,
+        refused_by_breaker: false,
     })
 }
 

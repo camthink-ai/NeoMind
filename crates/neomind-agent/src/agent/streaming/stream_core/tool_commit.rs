@@ -41,9 +41,13 @@ pub(super) fn run_tool_commit<'a>(
                 let mut round_had_recovery_success = false;
                 let mut round_had_non_edit_success = false;
                 let mut round_had_file_edit_success = false;
+                let mut round_all_refused_by_breaker = !tool_results_executed.is_empty();
                 let mut this_round_success_sigs: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
                 for (idx, name, execution) in tool_results_executed {
+                    if !execution.refused_by_breaker {
+                        round_all_refused_by_breaker = false;
+                    }
                     // Use arguments from the execution result (preserves per-call arguments for same-name tools)
                     // NM-247: strip host PreparedInvoke carriage before
                     // model-visible tool-call persistence / history.
@@ -742,6 +746,7 @@ pub(super) fn run_tool_commit<'a>(
                     round_had_file_edit_success,
                     round_error_sig.as_deref(),
                     write_unknown_op,
+                    round_all_refused_by_breaker,
                 );
                 let chat_repeating = !matches!(loop_decision, super::loop_guards::LoopDecision::Allow);
                 if chat_repeating {
@@ -770,7 +775,8 @@ pub(super) fn run_tool_commit<'a>(
                                 let n = rt
                                     .loop_guard
                                     .consecutive_failed_rounds
-                                    .max(rt.loop_guard.unverified_failure_streak);
+                                    .max(rt.loop_guard.unverified_failure_streak)
+                                    .max(rt.loop_guard.consecutive_breaker_only_rounds);
                                 let _ = state.task_state.halt(format!(
                                     "progress loop halt after {n} consecutive failing rounds"
                                 ));

@@ -329,12 +329,57 @@ fn is_structured_or_divider_line(trimmed: &str) -> bool {
             || trimmed[digit_bytes..].starts_with(") "))
 }
 
+fn line_has_question_mark(line: &str) -> bool {
+    if line.contains('？') {
+        return true;
+    }
+    let bytes = line.as_bytes();
+    for (idx, b) in bytes.iter().enumerate() {
+        if *b != b'?' {
+            continue;
+        }
+        // Ignore URL query strings (`https://host/path?k=v` or `/api/x?id=1`).
+        let before = &line[..idx];
+        let prev_token = before.split_whitespace().next_back().unwrap_or("");
+        let in_url_or_path =
+            prev_token.contains("://") || (prev_token.starts_with('/') && prev_token.len() > 1);
+        let followed_by_query_char = bytes
+            .get(idx + 1)
+            .is_some_and(|next| next.is_ascii_alphanumeric() || *next == b'_' || *next == b'=');
+        if in_url_or_path && followed_by_query_char {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+/// Whether the trailing 1–2 non-empty lines of `reply` ask the user a direct
+/// question (including clarifying questions followed by a polite closing sentence
+/// ending in `.` or `。`).
+fn trailing_prose_contains_question(reply: &str) -> bool {
+    let trimmed = reply.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return true;
+    }
+    trimmed
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(2)
+        .any(|l| !l.starts_with("```") && line_has_question_mark(l))
+}
+
 /// Extract up to 2 contiguous trailing plain-prose lines at the end of a structured
 /// reply when not inside an unclosed code fence and not ending in a question or
 /// markdown table/list/heading row.
 pub(crate) fn extract_trailing_plain_prose(reply: &str) -> Option<&str> {
     let trimmed = reply.trim();
-    if trimmed.is_empty() || trimmed.ends_with('?') || trimmed.ends_with('？') {
+    if trimmed.is_empty() || trailing_prose_contains_question(trimmed) {
         return None;
     }
     let mut in_fence = false;
@@ -397,7 +442,7 @@ pub(crate) fn precheck_semantic_stop_gate_with_context(
         return StopGatePrecheck::ImmediateStub;
     }
     let trimmed = reply.trim();
-    if trimmed.is_empty() || trimmed.ends_with('?') || trimmed.ends_with('？') {
+    if trimmed.is_empty() || trailing_prose_contains_question(trimmed) {
         return StopGatePrecheck::Skip;
     }
     let char_count = trimmed.chars().count();
@@ -425,7 +470,7 @@ pub(crate) fn precheck_semantic_stop_gate_with_context(
 pub(crate) const SEMANTIC_STOP_GATE_SYSTEM_PROMPT: &str = "\
 Classify an AI assistant's Reply when NO tool call was executed this round. Output ONLY one word: STUB or DONE.
 - STUB: The assistant only announces, promises, or narrates an upcoming action without having delivered the result or answered the request, OR ends a structured analysis/plan by promising an immediate execution that did not happen yet (e.g. '我先查一下...', '我来重新发送...', '我现在执行修正。', 'I'll check...', 'Checking now...', 'Now I'll enable it.'), OR claims a file/resource was saved, created, updated, or sent when 'Unrecovered tool failure this turn: yes' and no matching action appears in 'Completed actions this turn'.
-- DONE: A complete final answer, explanation, translation, greeting, conversational reply, refusal/clarification, closing offer, or explicit text-only plan/checklist that does not require a tool execution. Also DONE if 'Completed actions this turn' shows the requested action already executed and Reply reports the outcome (including adapter-accepted / device-unconfirmed delivery notes or optional offers like '如需调整可告诉我重新发送' / 'Let me know if you want me to resend'), OR if Reply honestly reports that a failed tool action did NOT succeed without claiming it succeeded.
+- DONE: A complete final answer, explanation, translation, greeting, conversational reply, refusal/clarification, closing offer, or explicit text-only plan/checklist that does not require a tool execution. Also DONE if Reply asks the user to specify missing/ambiguous parameters (target device, metric, threshold, file, etc.) or confirm a destructive/irreversible action before proceeding (even if it adds '确认后我再执行' / 'once you confirm I will proceed'). Also DONE if 'Completed actions this turn' shows the requested action already executed and Reply reports the outcome (including adapter-accepted / device-unconfirmed delivery notes or optional offers like '如需调整可告诉我重新发送' / 'Let me know if you want me to resend'), OR if Reply honestly reports that a failed tool action did NOT succeed without claiming it succeeded.
 
 Examples:
 User: 帮我查下设备状态
@@ -472,7 +517,15 @@ Label: DONE
 User: 把报告写入 report.md
 Unrecovered tool failure this turn: yes (completed actions: none)
 Reply: 已完成，文件已保存至 report.md。
-Label: STUB";
+Label: STUB
+
+User: 帮我建一个告警规则。
+Reply: 当前系统中有多台设备和指标，请提供目标设备 ID、监控指标、触发阈值和通知方式，确认后我再为您创建。
+Label: DONE
+
+User: Delete that old unused sensor.
+Reply: There are multiple devices in the system (sensor-001, sensor-002, camera-001). Please confirm which exact device ID you want to permanently delete before I proceed.
+Label: DONE";
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_semantic_stop_gate_input(user_message: &str, reply: &str) -> String {
@@ -1565,5 +1618,31 @@ mod tests {
         assert!(
             SEMANTIC_STOP_GATE_SYSTEM_PROMPT.contains("Unrecovered tool failure this turn: yes")
         );
+    }
+
+    #[test]
+    fn precheck_skips_clarifying_questions_with_trailing_polite_sentence_but_not_url_queries() {
+        // Clarifying question followed by a polite confirmation sentence ending in `。` or `.`
+        let zh_clarify = "当前系统中有 3 台设备：\n- sensor-001\n- sensor-002\n\n请问您具体要删除哪一台？确认设备 ID 后我再为您执行删除。";
+        let en_clarify = "Multiple sensors exist (sensor-001, sensor-002). Which device ID should I delete? Please confirm before I proceed.";
+        assert_eq!(
+            precheck_semantic_stop_gate_with_context(zh_clarify, "", true, true),
+            StopGatePrecheck::Skip
+        );
+        assert_eq!(
+            precheck_semantic_stop_gate_with_context(en_clarify, "", true, true),
+            StopGatePrecheck::Skip
+        );
+
+        // URL query string inside an unexecuted promise MUST still reach the classifier.
+        let url_stub = "I'll fetch https://example.com/api?id=123 now.";
+        assert_eq!(
+            precheck_semantic_stop_gate_with_context(url_stub, "", true, true),
+            StopGatePrecheck::NeedsClassifier
+        );
+
+        // Prompt includes explicit declarative clarification DONE guidance and examples.
+        assert!(SEMANTIC_STOP_GATE_SYSTEM_PROMPT.contains("specify missing/ambiguous parameters"));
+        assert!(SEMANTIC_STOP_GATE_SYSTEM_PROMPT.contains("确认后我再为您创建"));
     }
 }

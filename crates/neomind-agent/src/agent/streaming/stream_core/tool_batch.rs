@@ -485,6 +485,23 @@ pub(super) fn run_tool_batch<'a>(
                                     call_id: call_id.clone(),
                                     duration_ms: started_inst.elapsed().as_millis() as u64,
                                     start_emitted: true,
+                                    refused_by_breaker: false,
+                                },
+                            )
+                        };
+                        let finish_breaker_refused = |arguments, msg: String, operation_id| {
+                            (
+                                i,
+                                name.clone(),
+                                ToolExecutionResult {
+                                    _name: name.clone(),
+                                    arguments,
+                                    result: Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                    operation_id,
+                                    call_id: call_id.clone(),
+                                    duration_ms: started_inst.elapsed().as_millis() as u64,
+                                    start_emitted: true,
+                                    refused_by_breaker: true,
                                 },
                             )
                         };
@@ -530,11 +547,7 @@ pub(super) fn run_tool_batch<'a>(
                                     }
                                 };
                                 if let Some(msg) = hit {
-                                    return finish(
-                                        arguments,
-                                        Err(crate::toolkit::ToolError::Execution(msg)),
-                                        None,
-                                    );
+                                    return finish_breaker_refused(arguments, msg, None);
                                 }
                             }
                             return finish(arguments, Ok(output), None);
@@ -899,11 +912,9 @@ pub(super) fn run_tool_batch<'a>(
                                                 tool = %name,
                                                 "Loop break: repeated PreferKnown failed resume — stopping retry loop"
                                             );
-                                            return finish(
+                                            return finish_breaker_refused(
                                                 arguments,
-                                                Err(crate::toolkit::error::ToolError::Execution(
-                                                    msg,
-                                                )),
+                                                msg,
                                                 Some(operation_id),
                                             );
                                         }
@@ -982,11 +993,7 @@ pub(super) fn run_tool_batch<'a>(
                                     "Loop break: repeated failing call reached failure-circuit threshold ({}×) this turn — refusing to re-execute",
                                     failures
                                 );
-                                return finish(
-                                    arguments,
-                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
-                                    None,
-                                );
+                                return finish_breaker_refused(arguments, msg, None);
                             }
                         }
                         if real_name == "web_search" {
@@ -1004,11 +1011,7 @@ pub(super) fn run_tool_batch<'a>(
                                     query = %ws_query,
                                     "web_search circuit breaker refused execution"
                                 );
-                                return finish(
-                                    arguments,
-                                    Err(crate::toolkit::error::ToolError::Execution(msg)),
-                                    None,
-                                );
+                                return finish_breaker_refused(arguments, msg, None);
                             }
                         }
                         let mut exec_args = arguments.clone();

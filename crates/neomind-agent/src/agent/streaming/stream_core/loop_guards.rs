@@ -176,12 +176,18 @@ pub(super) fn is_clap_usage_error_result(body: &str) -> bool {
 ///    and resets on verified non-error progress.
 pub(super) const THRASH_CONSECUTIVE_FAILED_LIMIT: usize = 5;
 pub(super) const THRASH_UNVERIFIED_FAILURE_LIMIT: usize = 6;
+/// Consecutive rounds where EVERY tool call was refused pre-execution by a
+/// harness circuit breaker (zero real tool executions). Allowing 1 refusal-only
+/// round gives hybrid tasks a full round to pivot to another tool; halting on
+/// the 2nd consecutive breaker-only round stops wasted retry loops early.
+pub(super) const THRASH_BREAKER_ONLY_ROUNDS_LIMIT: usize = 2;
 
 #[derive(Default, Debug)]
 pub(super) struct LoopGuard {
     ring: std::collections::VecDeque<u64>,
     repeated_set_rounds: usize,
     pub(super) consecutive_failed_rounds: usize,
+    pub(super) consecutive_breaker_only_rounds: usize,
     pub(super) unverified_failure_streak: usize,
     pub(super) total_unverified_failures: usize,
     pub(super) last_error_sig: Option<String>,
@@ -274,6 +280,15 @@ impl LoopGuard {
             || self.total_unverified_failures >= THRASH_UNVERIFIED_FAILURE_LIMIT * 2
     }
 
+    pub(super) fn observe_breaker_only_round(&mut self, all_refused_by_breaker: bool) -> bool {
+        if all_refused_by_breaker {
+            self.consecutive_breaker_only_rounds += 1;
+        } else {
+            self.consecutive_breaker_only_rounds = 0;
+        }
+        self.consecutive_breaker_only_rounds >= THRASH_BREAKER_ONLY_ROUNDS_LIMIT
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn observe_round(
         &mut self,
@@ -285,6 +300,7 @@ impl LoopGuard {
         round_had_file_edit: bool,
         error_sig: Option<&str>,
         write_unknown_op: Option<String>,
+        all_refused_by_breaker: bool,
     ) -> (usize, LoopDecision) {
         let identical_rounds = self.observe_progress(new_calls, results);
         let thrash = self.observe_failures(
@@ -293,11 +309,12 @@ impl LoopGuard {
             round_had_file_edit,
             error_sig,
         );
+        let breaker_thrash = self.observe_breaker_only_round(all_refused_by_breaker);
         let decision = if let Some(op_id) = write_unknown_op {
             LoopDecision::InquireUnknown(op_id)
         } else if identical_rounds >= identical_limit {
             LoopDecision::HaltRepeated(identical_rounds)
-        } else if thrash {
+        } else if thrash || breaker_thrash {
             LoopDecision::HaltThrash
         } else {
             LoopDecision::Allow
@@ -503,5 +520,43 @@ mod tests {
             "shell",
             &serde_json::json!({"command": "python3 timer.py"})
         ));
+    }
+
+    #[test]
+    fn breaker_only_streak_allows_hybrid_pivot_and_halts_on_second_consecutive_refusal_round() {
+        let mut guard = LoopGuard::default();
+        let r1 = vec![("web_search".to_string(), "limit reached".to_string())];
+        let r2 = vec![("web_search".to_string(), "limit reached again".to_string())];
+        let pivot = vec![("file_write".to_string(), "{\"ok\":true}".to_string())];
+
+        // 1st breaker-refusal-only round allows a hybrid task to pivot on the next round.
+        assert_eq!(
+            guard
+                .observe_round(1, &r1, 3, true, false, false, Some("ws"), None, true)
+                .1,
+            LoopDecision::Allow
+        );
+        // Pivoting to a real tool resets the breaker-only streak.
+        assert_eq!(
+            guard
+                .observe_round(1, &pivot, 3, false, true, true, None, None, false)
+                .1,
+            LoopDecision::Allow
+        );
+        assert_eq!(guard.consecutive_breaker_only_rounds, 0);
+
+        // Two consecutive breaker-refusal-only rounds halt immediately (even with new_calls > 0).
+        assert_eq!(
+            guard
+                .observe_round(1, &r1, 3, true, false, false, Some("ws"), None, true)
+                .1,
+            LoopDecision::Allow
+        );
+        assert_eq!(
+            guard
+                .observe_round(1, &r2, 3, true, false, false, Some("ws"), None, true)
+                .1,
+            LoopDecision::HaltThrash
+        );
     }
 }

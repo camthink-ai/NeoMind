@@ -800,10 +800,10 @@ mod history_budget_tests {
 
         // file_write (had_file_edit=true) resets consecutive failure streak in LoopGuard.
         let mut guard = LoopGuard::default();
-        let (_, d1) = guard.observe_round(1, &[], 3, true, false, false, Some("err"), None);
+        let (_, d1) = guard.observe_round(1, &[], 3, true, false, false, Some("err"), None, false);
         assert_eq!(d1, LoopDecision::Allow);
         assert_eq!(guard.consecutive_failed_rounds, 1);
-        let (_, d2) = guard.observe_round(1, &[], 3, false, false, true, None, None);
+        let (_, d2) = guard.observe_round(1, &[], 3, false, false, true, None, None, false);
         assert_eq!(d2, LoopDecision::Allow);
         assert_eq!(guard.consecutive_failed_rounds, 0);
         assert!(guard.had_edit_since_last_error);
