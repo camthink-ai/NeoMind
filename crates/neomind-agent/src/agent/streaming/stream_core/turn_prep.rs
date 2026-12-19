@@ -57,7 +57,7 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
     let obs_mask_abs_cap = llm_interface.obs_mask_abs_cap().await;
     let is_continue_phrase = crate::agent::task_continuity::is_continuation_phrase(user_message);
 
-    let (section, new_op_tools, prior_mem_len, continuation_note) = {
+    let (section, prior_mem_len, continuation_note) = {
         let state = internal_state.read().await;
         let has_trailing_user = state
             .memory
@@ -84,7 +84,6 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
         }
         (
             section,
-            state.task_state.tools_needing_new_operation_protocol(),
             if is_continuation || fold_prior_len == 0 {
                 None
             } else {
@@ -94,9 +93,6 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
         )
     };
     llm_interface.set_task_state_prompt(section).await;
-    llm_interface
-        .set_new_operation_protocol_tools(new_op_tools)
-        .await;
 
     let turn_context = super::super::context::TurnContext::new_with_budget_opts(
         conversation_summary,

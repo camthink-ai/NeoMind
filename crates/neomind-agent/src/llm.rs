@@ -625,9 +625,6 @@ pub struct LlmInterface {
     system_prompt_suffix: Arc<RwLock<Option<String>>>,
     /// Tool definitions for function calling.
     tool_definitions: Arc<RwLock<Vec<neomind_core::llm::backend::ToolDefinition>>>,
-    /// Tools that currently have a terminal write operation in `TaskState` and
-    /// should expose the `_new_operation` lifecycle parameter on the next LLM call.
-    expose_new_operation_tools: Arc<RwLock<std::collections::HashSet<String>>>,
     /// System prompt cache to avoid rebuilding on every request.
     /// Stores (tools_hash, prompt) to invalidate when tools change.
     system_prompt_cache: Arc<RwLock<Option<(String, String)>>>,
@@ -824,7 +821,6 @@ impl LlmInterface {
             system_prompt: Arc::new(RwLock::new("You are a helpful AI assistant.".to_string())),
             system_prompt_suffix: Arc::new(RwLock::new(None)),
             tool_definitions: Arc::new(RwLock::new(Vec::new())),
-            expose_new_operation_tools: Arc::new(RwLock::new(std::collections::HashSet::new())),
             system_prompt_cache: Arc::new(RwLock::new(None)),
             cached_tools_hash: Arc::new(RwLock::new(None)),
             limiter: ConcurrencyLimiter::new(concurrent_limit),
@@ -881,7 +877,6 @@ impl LlmInterface {
             system_prompt: Arc::new(RwLock::new("You are a helpful AI assistant.".to_string())),
             system_prompt_suffix: Arc::new(RwLock::new(None)),
             tool_definitions: Arc::new(RwLock::new(Vec::new())),
-            expose_new_operation_tools: Arc::new(RwLock::new(std::collections::HashSet::new())),
             system_prompt_cache: Arc::new(RwLock::new(None)),
             cached_tools_hash: Arc::new(RwLock::new(None)),
             limiter: ConcurrencyLimiter::new(concurrent_limit),
@@ -2213,14 +2208,6 @@ impl LlmInterface {
     /// Inject / clear the TaskState prompt section for the next assemble.
     pub async fn set_task_state_prompt(&self, section: Option<String>) {
         *self.task_state_prompt.write().await = section;
-    }
-
-    /// Record the subset of mutating tools that currently have a terminal write
-    /// operation in `TaskState` (used for TaskState protocol tracking; outbound
-    /// `tools` JSON keeps `_new_operation` static across turns for KV cache
-    /// stability).
-    pub async fn set_new_operation_protocol_tools(&self, tools: std::collections::HashSet<String>) {
-        *self.expose_new_operation_tools.write().await = tools;
     }
 
     /// True when any configured backend can accept images (active multimodal

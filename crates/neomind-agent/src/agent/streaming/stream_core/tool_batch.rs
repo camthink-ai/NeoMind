@@ -545,7 +545,7 @@ pub(super) fn run_tool_batch<'a>(
                         }
                         // Pre-execution host-safety & bulk-delete confirmation guardrails:
                         // 1) Turn-scoped catastrophic host reboot/network/firewall confirmation
-                        // 2) Behavior-based batch block (zero keywords needed when >= 3 targets)
+                        // 2) Behavior-based batch block (zero keywords needed when >= 2 targets)
                         // 3) Fallback turn-1 phrase guard (skipped when confirmed via TaskState)
                         if crate::tools::resolve_tool_name(&name) == "shell" {
                             let canonical =

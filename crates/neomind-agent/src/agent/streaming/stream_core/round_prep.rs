@@ -93,7 +93,6 @@ pub(super) fn run_round_prep<'a>(
                 }
 
                 rt.round_is_nudge = rt.narration_nudge_pending.is_some();
-                rt.round_forces_tool_array_guard = rt.round_is_nudge;
                 let mut is_generic_tool_followup = false;
                 let mut context_msg = if let Some(trunc_retry) = rt.truncation_retry_pending.take() {
                     trunc_retry

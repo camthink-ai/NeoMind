@@ -117,9 +117,17 @@ pub(super) fn run_no_tool_reply<'a>(
                     // On a Continue follow-up turn, the carried-over Unknown op
                     // from an earlier turn must retain its `InquireUnknown`
                     // next_action rather than being pruned as stale.
-                    let has_unresolved_unknown_op = st.task_state.operation(cur_op_id).is_some_and(
-                        |op| op.status == crate::agent::task_continuity::OperationStatus::Unknown,
-                    );
+                    let has_unresolved_unknown_op = st
+                        .task_state
+                        .operation(cur_op_id)
+                        .is_some_and(|op| {
+                            op.status == crate::agent::task_continuity::OperationStatus::Unknown
+                        })
+                        || st.task_state.operations.iter().any(|op| {
+                            op.origin_turn_id == rt.current_turn_id
+                                && op.status
+                                    == crate::agent::task_continuity::OperationStatus::Unknown
+                        });
                     let mut stale = false;
                     let next_action_unfinished = st.task_state.next_action.as_ref().is_some_and(|next| {
                         stale = next.source == "progress_loop"
@@ -180,6 +188,7 @@ pub(super) fn run_no_tool_reply<'a>(
                     has_active_unfinished_op: !is_clarifying_q && ts_active_unfinished,
                     has_successful_mutations: !rt.successful_mutations.is_empty(),
                     has_running_bg_tasks,
+                    has_same_turn_pending_confirm,
                     is_continuation,
                 };
                 let registered_tools = rt.tools.list();
@@ -216,13 +225,15 @@ pub(super) fn run_no_tool_reply<'a>(
                     && turn_budget.shared_continue_budget_left()
                     && turn_budget.iteration_budget_left()
                     && !turn_budget.wall_clock_exhausted;
+                let budget_slot_exhausted = turn_budget.wall_clock_exhausted
+                    || !turn_budget.iteration_budget_left()
+                    || !turn_budget.shared_continue_budget_left()
+                    || turn_budget.foreshadow_continues >= turn_budget.max_foreshadow_continues;
+                let has_long_post_mutation_summary =
+                    task_view.has_successful_mutations && raw_response.trim().chars().count() >= 200;
                 let budget_exhausted_after_tools = rt.tool_iteration_count > 0
-                    && !(task_view.has_successful_mutations
-                        && raw_response.trim().chars().count() >= 200)
-                    && (turn_budget.wall_clock_exhausted
-                        || !turn_budget.iteration_budget_left()
-                        || !turn_budget.shared_continue_budget_left()
-                        || turn_budget.foreshadow_continues >= turn_budget.max_foreshadow_continues);
+                    && !has_long_post_mutation_summary
+                    && budget_slot_exhausted;
                 let can_trigger_stub_gate = !policy_cfg.guards_disabled
                     && (!rt.round_is_nudge || soft_nudge_escalatable)
                     && !rt.incomplete_tool_json
@@ -249,6 +260,11 @@ pub(super) fn run_no_tool_reply<'a>(
                     ) {
                         super::super::turn_policy::StopGatePrecheck::Skip => false,
                         super::super::turn_policy::StopGatePrecheck::ImmediateStub => true,
+                        super::super::turn_policy::StopGatePrecheck::NeedsClassifier
+                            if turn_budget.wall_clock_exhausted =>
+                        {
+                            false
+                        }
                         super::super::turn_policy::StopGatePrecheck::NeedsClassifier => {
                             let gate_started = std::time::Instant::now();
                             let gate_input =

@@ -82,7 +82,6 @@ pub(super) struct ReactTurnState {
     pub(super) guards_disabled: bool,
     pub(super) round_is_nudge: bool,
     pub(super) last_nudge_was_soft_stub: bool,
-    pub(super) round_forces_tool_array_guard: bool,
     pub(super) turn_system_notes: Vec<String>,
     pub(super) hard_budget_degrade_note_sent: bool,
     pub(super) guard_ledger: super::super::guard::GuardLedger,
@@ -286,7 +285,6 @@ pub(super) async fn init_turn_state(
         super::super::guard::guards_disabled(std::env::var("NEOMIND_GUARD_MODE").ok().as_deref());
     let round_is_nudge = false;
     let last_nudge_was_soft_stub = false;
-    let round_forces_tool_array_guard = false;
     let mut turn_system_notes: Vec<String> = Vec::new();
     let mut hard_budget_degrade_note_sent = false;
     let mut guard_ledger = super::super::guard::GuardLedger::new();
@@ -377,7 +375,6 @@ pub(super) async fn init_turn_state(
         guards_disabled,
         round_is_nudge,
         last_nudge_was_soft_stub,
-        round_forces_tool_array_guard,
         turn_system_notes,
         hard_budget_degrade_note_sent,
         guard_ledger,

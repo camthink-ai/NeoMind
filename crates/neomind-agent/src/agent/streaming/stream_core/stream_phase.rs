@@ -380,7 +380,7 @@ pub(super) fn run_stream_phase<'a>(
                                     // Nudge/redirect round: the model was ordered to
                                     // answer with a JSON array — a leading `[` is
                                     // suspicious even before anything else arrives.
-                                    || (rt.round_forces_tool_array_guard
+                                    || (rt.round_is_nudge
                                         && rt.buffer.trim_start().starts_with('['));
 
                                 if might_be_tool_start {
@@ -393,7 +393,7 @@ pub(super) fn run_stream_phase<'a>(
                                         if let Some(p) = rt.buffer.rfind("{\"") { pos = pos.min(p); }
                                         if let Some(p) = rt.buffer.rfind("```") { pos = pos.min(p); }
                                         if let Some(p) = xml_prefix_pos { pos = pos.min(p); }
-                                        if rt.round_forces_tool_array_guard
+                                        if rt.round_is_nudge
                                             && rt.buffer.trim_start().starts_with('[')
                                             && let Some(p) = rt.buffer.find('[') { pos = pos.min(p); }
                                         pos

@@ -1482,6 +1482,9 @@ async fn prior_turn_unknown_op_does_not_halt_next_readonly_turn() {
             st.task_state.operation(&stale_op).unwrap().status,
             OperationStatus::Unknown
         );
+        // Advance turn counter so the following stream genuinely runs as Turn 2
+        // (distinct from `stale_op.origin_turn_id == 0`).
+        st.task_state.turn_count = 1;
     }
 
     let stream = crate::agent::streaming::process_stream_events_with_safeguards(

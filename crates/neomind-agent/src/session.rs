@@ -1567,6 +1567,8 @@ impl SessionManager {
         let mut logged_preempt = false;
         loop {
             let notified = self.cancel_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             {
                 let mut map = self.cancel_senders.write().await;
                 match map.get(session_id) {
@@ -1844,6 +1846,19 @@ impl SessionManager {
         Ok(session_id)
     }
 
+    const MAX_SESSION_OWNERS_CACHE: usize = 4096;
+
+    fn bounded_owner_cache_insert(
+        cache: &mut HashMap<String, Option<String>>,
+        session_id: String,
+        owner: Option<String>,
+    ) {
+        if cache.len() >= Self::MAX_SESSION_OWNERS_CACHE && !cache.contains_key(&session_id) {
+            cache.clear();
+        }
+        cache.insert(session_id, owner);
+    }
+
     /// Stamp the owning principal on a session (first attachment wins).
     /// Best-effort: a failure to stamp never blocks the conversation.
     /// Raw stamper — for the race-free first-CLAIM decision use
@@ -1853,16 +1868,22 @@ impl SessionManager {
             if meta.owner.is_none() {
                 meta.owner = Some(owner.to_string());
                 if self.store.save_session_metadata(session_id, &meta).is_ok() {
-                    self.session_owners
+                    let mut cache = self
+                        .session_owners
                         .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .insert(session_id.to_string(), Some(owner.to_string()));
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    Self::bounded_owner_cache_insert(
+                        &mut cache,
+                        session_id.to_string(),
+                        Some(owner.to_string()),
+                    );
                 }
             } else {
-                self.session_owners
+                let mut cache = self
+                    .session_owners
                     .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(session_id.to_string(), meta.owner);
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                Self::bounded_owner_cache_insert(&mut cache, session_id.to_string(), meta.owner);
             }
         }
     }
@@ -1889,7 +1910,11 @@ impl SessionManager {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let keep_existing = matches!(cache.get(session_id), Some(Some(_)));
                 if !keep_existing {
-                    cache.insert(session_id.to_string(), owner.clone());
+                    Self::bounded_owner_cache_insert(
+                        &mut cache,
+                        session_id.to_string(),
+                        owner.clone(),
+                    );
                 }
                 owner
             }
@@ -2716,7 +2741,7 @@ Assistant: {ar}\n"
             for (sid, owner) in owners_seen {
                 let keep_existing = matches!(cache.get(&sid), Some(Some(_)));
                 if !keep_existing {
-                    cache.insert(sid, owner);
+                    Self::bounded_owner_cache_insert(&mut cache, sid, owner);
                 }
             }
         }

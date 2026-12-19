@@ -3129,15 +3129,6 @@ fn session_visible_to_principal(
     }
 }
 
-#[allow(dead_code)]
-fn session_visible_to_caller(
-    manager: &neomind_agent::SessionManager,
-    sid: &str,
-    user: Option<&crate::auth_users::SessionInfo>,
-) -> bool {
-    session_visible_to_principal(manager, sid, &rest_principal(user))
-}
-
 /// Handle WebSocket connection.
 async fn handle_ws_socket(
     mut socket: WebSocket,

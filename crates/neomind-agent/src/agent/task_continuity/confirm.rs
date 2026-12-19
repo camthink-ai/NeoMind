@@ -297,26 +297,27 @@ fn split_confirm_clauses(msg: &str) -> Vec<&str> {
         .collect()
 }
 
+const ZH_ACK: &[&str] = &[
+    "好", "行", "是", "确认", "确定", "是的", "好的", "可以", "继续", "同意",
+];
+const EN_ACK: &[&str] = &[
+    "confirm",
+    "confirmed",
+    "yes",
+    "ok",
+    "okay",
+    "sure",
+    "proceed",
+    "continue",
+    "go ahead",
+    "do it",
+    "yes please",
+    "please",
+];
+
 fn clause_is_pure_ack(clause: &str) -> bool {
     let cl = clause.trim_end_matches(['。', '！', '!', '.', ' ']);
     let cl_low = cl.to_ascii_lowercase();
-    const ZH_ACK: &[&str] = &[
-        "好", "行", "是", "确认", "确定", "是的", "好的", "可以", "继续", "同意",
-    ];
-    const EN_ACK: &[&str] = &[
-        "confirm",
-        "confirmed",
-        "yes",
-        "ok",
-        "okay",
-        "sure",
-        "proceed",
-        "continue",
-        "go ahead",
-        "do it",
-        "yes please",
-        "please",
-    ];
     ZH_ACK.contains(&cl) || EN_ACK.contains(&cl_low.as_str())
 }
 
@@ -379,9 +380,6 @@ impl PendingBulkDelete {
             return true;
         }
 
-        const ZH_ACK: &[&str] = &[
-            "好", "行", "是", "确认", "确定", "是的", "好的", "可以", "继续", "同意",
-        ];
         const ZH_DELETE_EXACT: &[&str] = &[
             "删吧",
             "清空吧",
@@ -391,20 +389,6 @@ impl PendingBulkDelete {
             "全部删除",
             "全部删掉",
             "删除吧",
-        ];
-        const EN_ACK: &[&str] = &[
-            "confirm",
-            "confirmed",
-            "yes",
-            "ok",
-            "okay",
-            "sure",
-            "proceed",
-            "continue",
-            "go ahead",
-            "do it",
-            "yes please",
-            "please",
         ];
         const EN_DELETE_EXACT: &[&str] = &["delete them", "delete all"];
         const ZH_PHRASES: &[&str] = &[

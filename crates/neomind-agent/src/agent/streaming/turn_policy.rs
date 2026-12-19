@@ -33,6 +33,7 @@ pub(crate) struct TaskStateView {
     pub has_active_unfinished_op: bool,
     pub has_successful_mutations: bool,
     pub has_running_bg_tasks: bool,
+    pub has_same_turn_pending_confirm: bool,
     pub is_continuation: bool,
 }
 
@@ -677,6 +678,20 @@ pub(crate) fn decide_no_tool(
         };
     }
 
+    if task.has_same_turn_pending_confirm && !obs.is_degenerate_output && !obs.is_repetitive_loop {
+        if task.has_active_unfinished_op || !obs.unread_requested_files.is_empty() {
+            ledger_events.push((
+                GuardKind::ForeshadowContinue,
+                GuardOutcome::Suppressed,
+                "pending_confirm_same_turn",
+            ));
+        }
+        return PolicyDecision {
+            action: NextAction::Complete,
+            ledger_events,
+        };
+    }
+
     let iteration_budget_left = budget.iteration_budget_left();
     let wall_clock_left = !budget.wall_clock_exhausted;
     let shared_continue_budget_left = budget.shared_continue_budget_left();
@@ -738,55 +753,53 @@ pub(crate) fn decide_no_tool(
     }
 
     if foreshadow_continue_allowed {
-        let (reason, directive, require_tool) = if loop_abort_recovery {
-            (
-                "repetitive_loop_abort",
-                crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
-                false,
-            )
+        let (reason, require_tool, custom_directive) = if loop_abort_recovery {
+            ("repetitive_loop_abort", false, None)
         } else if task.has_active_unfinished_op {
-            (
-                "active_task_unfinished_op",
-                crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
-                true,
-            )
+            ("active_task_unfinished_op", true, None)
         } else if unread_file_recovery {
             (
                 "unread_requested_file",
-                format!(
+                policy.native_tools,
+                Some(format!(
                     "You have not yet read the requested existing file(s): {}. Call `file_read` (or read them via `shell`) now — do not guess contents or substitute a directory listing.",
                     obs.unread_requested_files.join(", ")
-                ),
-                policy.native_tools,
+                )),
             )
         } else if escalated_soft_stub_recovery {
-            (
-                "unexecuted_action_stub_escalated",
-                crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
-                true,
-            )
+            ("unexecuted_action_stub_escalated", true, None)
         } else if task.has_successful_mutations {
             (
                 "unexecuted_action_stub",
-                post_mutation_nudge_prompt(policy.native_tools),
                 false,
+                Some(post_mutation_nudge_prompt(policy.native_tools)),
             )
         } else {
             (
                 "unexecuted_action_stub",
-                crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string(),
                 policy.native_tools
                     && (budget.iteration > 0
                         || task.is_continuation
                         || !obs.unread_requested_files.is_empty()),
+                None,
             )
         };
-        ledger_events.push((GuardKind::ForeshadowContinue, GuardOutcome::Fired, reason));
         let tool_choice = if !policy.guards_disabled && require_tool {
             Some(ToolChoice::Required)
         } else {
             None
         };
+        let directive = custom_directive.unwrap_or_else(|| {
+            if tool_choice == Some(ToolChoice::Required) {
+                neomind_llm_loop::narration_guard::narration_required_tool_prompt_for_mode(
+                    policy.native_tools,
+                )
+                .to_string()
+            } else {
+                crate::agent::narration_nudge_prompt_for_mode(policy.native_tools).to_string()
+            }
+        });
+        ledger_events.push((GuardKind::ForeshadowContinue, GuardOutcome::Fired, reason));
         return PolicyDecision {
             action: NextAction::ForceToolRound {
                 kind: GuardKind::ForeshadowContinue,
@@ -1057,9 +1070,21 @@ mod tests {
             NextAction::ForceToolRound {
                 tool_choice: Some(ToolChoice::Required),
                 reason: "unexecuted_action_stub",
+                ref directive,
                 ..
-            }
+            } if !directive.to_ascii_lowercase().contains("if no tool is needed")
         ));
+
+        let pending_confirm_task = TaskStateView {
+            has_active_unfinished_op: true,
+            has_same_turn_pending_confirm: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_no_tool(&stub_obs, &iter1, &pending_confirm_task, &default_policy()).action,
+            NextAction::Complete,
+            "same-turn pending confirmation must suppress forced tool rounds"
+        );
 
         // After a successful mutation, keep the nudge soft (`tool_choice: None`) with explicit
         // no-repeat wording so the model is never grammar-forced to re-send device/write commands.

@@ -711,15 +711,16 @@ pub(super) fn run_tool_commit<'a>(
                         0,
                     ));
                 }
-                // Only the *current* Operation from THIS turn if it is Unknown — never
-                // let a stale Unknown from a prior turn halt every subsequent read-only turn.
+                // Check all operations originated in THIS turn for Unknown (not just
+                // `current_operation_id`, which last-writer-wins under parallel batches).
                 let write_unknown_op = {
                     let state = rt.internal_state.read().await;
-                    let cur = state.task_state.current_operation_id.clone();
                     state
                         .task_state
-                        .operation(&cur)
-                        .filter(|op| {
+                        .operations
+                        .iter()
+                        .rev()
+                        .find(|op| {
                             op.origin_turn_id == rt.current_turn_id
                                 && op.status == crate::agent::task_continuity::OperationStatus::Unknown
                         })
@@ -799,21 +800,6 @@ pub(super) fn run_tool_commit<'a>(
                     };
                     yield PhaseItem::Event(AgentEvent::progress(progress_msg, "summarizing", 0));
                 }
-                // Sync dynamic `_new_operation` schema exposure after this
-                // round's operations settled in TaskState (only tools with a
-                // terminal Succeeded/Failed/Unknown write expose it).
-                {
-                    let new_op_tools = rt.internal_state
-                        .read()
-                        .await
-                        .task_state
-                        .tools_needing_new_operation_protocol();
-                    rt.llm_interface
-                        .set_new_operation_protocol_tools(new_op_tools)
-                        .await;
-                }
-                // Tool schemas (`shell` + `task`) are static; only `_new_operation` changes above.
-
                 let post_obs = super::super::turn_policy::PostToolObservation {
                     wall_clock_exhausted,
                     chat_repeating,

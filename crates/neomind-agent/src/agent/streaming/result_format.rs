@@ -74,11 +74,7 @@ pub fn format_tool_results(results: &[(String, String)]) -> String {
     let keep = 8usize;
     let mut out = String::new();
     if total > keep {
-        out.push_str(&format!(
-            "（共 {} 条结果，早期 {} 条已折叠）\n\n",
-            total,
-            total - keep
-        ));
+        out.push_str(&format!("(showing last {} of {} results)\n\n", keep, total));
     }
     let start = total.saturating_sub(keep);
     for (tool_name, raw) in &results[start..] {
@@ -120,7 +116,7 @@ mod tests {
             .map(|i| ("shell".to_string(), format!(r#"{{"stdout":"line {i}"}}"#)))
             .collect();
         let folded = format_tool_results(&many);
-        assert!(folded.contains("已折叠"));
+        assert!(folded.contains("showing last 8 of 20 results"));
         assert!(folded.chars().count() <= 2400);
     }
 }

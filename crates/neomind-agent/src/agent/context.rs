@@ -691,24 +691,10 @@ pub(crate) fn preview_stale_cached_windows(messages: &[AgentMessage]) -> Vec<Age
             .unwrap_or_default()
     }
 
-    fn window_in_msg(msg: &AgentMessage) -> bool {
-        let in_calls = !window_calls_in(msg).is_empty();
-        let in_tool_role = msg.role == "tool"
-            && msg.tool_call_name.as_deref() == Some("file_read")
-            && serde_json::from_str::<serde_json::Value>(msg.content.as_ref())
-                .ok()
-                .as_ref()
-                .and_then(cached_window_info)
-                .is_some();
-        in_calls || in_tool_role
-    }
-
-    // Locate the NEWEST window occurrence at CALL granularity: the last
-    // window call of the last window-bearing message, or the last
-    // role="tool" window message. (Message-granularity selection would
-    // preview EVERY window of a parallel batch whose totals exceed the
-    // keep budget — losing "newest window intact" exactly when the model
-    // read two pages in one round. 2026-11-10 review fix.)
+    // Locate every cached-window occurrence once (avoiding triple JSON re-parse
+    // of `role="tool"` payloads across locate / filter / rebuild passes).
+    let mut parsed_tool_windows: std::collections::HashMap<usize, CachedWindowInfo> =
+        std::collections::HashMap::new();
     let mut newest: Option<(usize, Option<usize>)> = None; // (msg_idx, call_idx)
     for (mi, msg) in messages.iter().enumerate() {
         let calls = window_calls_in(msg);
@@ -716,12 +702,12 @@ pub(crate) fn preview_stale_cached_windows(messages: &[AgentMessage]) -> Vec<Age
             newest = Some((mi, Some(ci)));
         } else if msg.role == "tool"
             && msg.tool_call_name.as_deref() == Some("file_read")
-            && serde_json::from_str::<serde_json::Value>(msg.content.as_ref())
+            && let Some(info) = serde_json::from_str::<serde_json::Value>(msg.content.as_ref())
                 .ok()
                 .as_ref()
                 .and_then(cached_window_info)
-                .is_some()
         {
+            parsed_tool_windows.insert(mi, info);
             newest = Some((mi, None));
         }
     }
@@ -744,14 +730,19 @@ pub(crate) fn preview_stale_cached_windows(messages: &[AgentMessage]) -> Vec<Age
         .iter()
         .enumerate()
         .map(|(mi, msg)| {
-            if !window_in_msg(msg) {
-                return msg.clone();
-            }
             // Assistant-with-tool_calls shape: rebuild at CALL granularity —
             // only window calls' results swap; sibling calls, their results,
             // and the assistant body survive (a parallel batch must not lose
             // its non-window payloads).
-            if let Some(calls) = msg.tool_calls.as_ref() {
+            if let Some(calls) = msg.tool_calls.as_ref()
+                && calls.iter().any(|tc| {
+                    tc.name == "file_read"
+                        && tc
+                            .result
+                            .as_ref()
+                            .is_some_and(|r| cached_window_info(r).is_some())
+                })
+            {
                 let rebuilt: Vec<types::ToolCall> = calls
                     .iter()
                     .enumerate()
@@ -777,20 +768,20 @@ pub(crate) fn preview_stale_cached_windows(messages: &[AgentMessage]) -> Vec<Age
             // role="tool" shape: the content IS the single result. The
             // newest occurrence (this shape is pushed AFTER the assistant
             // message) is the one kept intact.
-            let is_newest = mi == newest_msg && newest_call.is_none() && newest_kept;
-            if is_newest {
-                return msg.clone();
+            if let Some(info) = parsed_tool_windows.get(&mi) {
+                let is_newest = mi == newest_msg && newest_call.is_none() && newest_kept;
+                if is_newest {
+                    return msg.clone();
+                }
+                let name = msg
+                    .tool_call_name
+                    .clone()
+                    .unwrap_or_else(|| "file_read".to_string());
+                let mut out = msg.clone();
+                out.content = window_summary_text(info, &name).into();
+                return out;
             }
-            let parsed: serde_json::Value =
-                serde_json::from_str(msg.content.as_ref()).expect("window_in_msg checked");
-            let info = cached_window_info(&parsed).expect("window_in_msg checked");
-            let name = msg
-                .tool_call_name
-                .clone()
-                .unwrap_or_else(|| "file_read".to_string());
-            let mut out = msg.clone();
-            out.content = window_summary_text(&info, &name).into();
-            out
+            msg.clone()
         })
         .collect()
 }
