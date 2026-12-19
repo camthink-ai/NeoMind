@@ -559,7 +559,7 @@ mod history_budget_tests {
             None,
             64_000,
             &mut st,
-            false,
+            crate::agent::tokenizer::MessageTokenOptions::default(),
             None,
             Some(fold_b),
         );
@@ -589,7 +589,7 @@ mod history_budget_tests {
             None,
             64_000,
             &mut st,
-            false,
+            crate::agent::tokenizer::MessageTokenOptions::default(),
             None,
             Some(fold_next),
         );

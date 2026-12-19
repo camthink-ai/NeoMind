@@ -50,7 +50,10 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
     _call_site_turn: u64,
 ) -> (super::super::context::TurnContext, Option<String>) {
     let max_ctx_for_turn = llm_interface.max_context_length().await;
-    let replay_reasoning_for_turn = llm_interface.replays_reasoning().await;
+    let token_opts = crate::agent::tokenizer::MessageTokenOptions {
+        replay_reasoning: llm_interface.replays_reasoning().await,
+        native_tool_calls: llm_interface.is_rknn3_append_only().await,
+    };
     let obs_mask_abs_cap = llm_interface.obs_mask_abs_cap().await;
     let is_continue_phrase = crate::agent::task_continuity::is_continuation_phrase(user_message);
 
@@ -99,7 +102,7 @@ pub(in crate::agent::streaming) async fn build_turn_context_and_sync_task_state(
         conversation_summary,
         summary_up_to_index,
         Some((max_ctx_for_turn * 2) / 3),
-        replay_reasoning_for_turn,
+        token_opts,
     )
     .with_small_model_context_opts(obs_mask_abs_cap, prior_mem_len);
     (turn_context, continuation_note)
@@ -230,7 +233,7 @@ pub(in crate::agent::streaming) async fn prepare_turn_history_and_budget(
         }));
     }
 
-    let replay_reasoning = llm_interface.replays_reasoning().await;
+    let token_opts = turn_context.token_opts;
     {
         let mut state_guard = internal_state.write().await;
         super::super::context::apply_turn_observation_masking_with_opts(
@@ -240,7 +243,7 @@ pub(in crate::agent::streaming) async fn prepare_turn_history_and_budget(
             summary_up_to_index,
             effective_max,
             &mut state_guard,
-            replay_reasoning,
+            token_opts,
             turn_context.obs_mask_abs_cap,
             turn_context.fold_prior_before_mem_idx,
         );
@@ -252,7 +255,7 @@ pub(in crate::agent::streaming) async fn prepare_turn_history_and_budget(
         conversation_summary,
         summary_up_to_index,
         Some((max_context * 2) / 3),
-        replay_reasoning,
+        token_opts,
     );
     llm_interface.record_outer_truncation(built.outer_dropped, built.estimated_before);
     if built.auto_recover_attempted && built.latest_tool_feedback_dropped {

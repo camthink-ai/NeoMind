@@ -8,24 +8,48 @@ pub use neomind_llm_loop::tokenizer::{
     estimate_json_schema_tokens, estimate_tokens, truncate_to_tokens,
 };
 
-/// Estimate token count for a message.
-///
-/// Defaults to omitting thinking (`replay_reasoning = false`) since standard
-/// backends strip `reasoning_content` on the wire. Callers bound to a runtime
-/// with `replays_reasoning() == true` use
-/// [`estimate_message_tokens_with_replay`].
-pub fn estimate_message_tokens(message: &crate::agent::AgentMessage) -> usize {
-    estimate_message_tokens_with_replay(message, false)
+/// Per-backend wire-format options for [`estimate_message_tokens_with_options`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MessageTokenOptions {
+    /// Include assistant `reasoning_content` / `thinking` tokens (when the backend replays reasoning).
+    pub replay_reasoning: bool,
+    /// Price raw serialized `tool_calls[].arguments` JSON instead of the concise
+    /// `summarize_tool_args` text emitted by `AgentMessage::to_core()`.
+    /// Only true for backends that serialize native `msg.tool_calls` on the wire (RKNN3).
+    pub native_tool_calls: bool,
 }
 
-/// [`estimate_message_tokens`] with an explicit per-backend replay decision.
+/// Estimate token count for a message.
+///
+/// Defaults to omitting thinking (`replay_reasoning = false`) and pricing
+/// summarized tool arguments (`native_tool_calls = false`) to match standard
+/// `AgentMessage::to_core()` wire output.
+pub fn estimate_message_tokens(message: &crate::agent::AgentMessage) -> usize {
+    estimate_message_tokens_with_options(message, MessageTokenOptions::default())
+}
+
+/// [`estimate_message_tokens`] with an explicit per-backend reasoning replay decision.
 pub fn estimate_message_tokens_with_replay(
     message: &crate::agent::AgentMessage,
     replay_reasoning: bool,
 ) -> usize {
+    estimate_message_tokens_with_options(
+        message,
+        MessageTokenOptions {
+            replay_reasoning,
+            native_tool_calls: false,
+        },
+    )
+}
+
+/// [`estimate_message_tokens`] with explicit per-backend wire-format options.
+pub fn estimate_message_tokens_with_options(
+    message: &crate::agent::AgentMessage,
+    opts: MessageTokenOptions,
+) -> usize {
     let mut tokens = estimate_tokens(&message.content);
 
-    if replay_reasoning
+    if opts.replay_reasoning
         && message.role == "assistant"
         && let Some(r) = message
             .raw_thinking
@@ -39,20 +63,32 @@ pub fn estimate_message_tokens_with_replay(
     // Add tokens for tool calls
     if let Some(tool_calls) = &message.tool_calls {
         for tool_call in tool_calls {
-            // Tool name + arguments roughly (convert JSON to string for estimation)
-            let args_str = tool_call.arguments.to_string();
-            tokens += 10 + estimate_tokens(&args_str);
-            // A stored result reaches the model only as the preview
-            // `to_core()` renders ("… and received: …"); its full body
-            // travels in the paired role=tool message and is counted as that
-            // message's content. Priced in full here, one 310K-char
-            // `device history` output — already slimmed to a `$cached:`
-            // pointer in its tool message — added ~140K phantom tokens: a
-            // ~28K-token history read as 180K, the hard budget evicted all
-            // of it, and the turn went out without its tools (T4 2026-11-23,
-            // session ebc333d4).
-            if let Some(result) = &tool_call.result {
-                tokens += estimate_tokens(&crate::agent::types::tool_result_preview(result));
+            if opts.native_tool_calls {
+                // RKNN3 native tool-call mode sends raw JSON arguments on the wire
+                // and delivers results in paired role="tool" messages.
+                let args_str = tool_call.arguments.to_string();
+                tokens += 10 + estimate_tokens(&args_str);
+            } else {
+                // Standard `to_core()` emits only `summarize_tool_args` (and up to
+                // the 120-char `tool_result_preview` when prose is empty), never
+                // raw `tool_calls[].arguments` JSON. Pricing raw 10KB `file_write`
+                // payloads here inflated `assistant_tokens` by tens of thousands of
+                // phantom tokens and prematurely thrashed observation masking / KV cache.
+                let args_summary =
+                    crate::agent::types::summarize_tool_args(&tool_call.name, &tool_call.arguments);
+                tokens += 10 + estimate_tokens(&args_summary);
+                // A stored result reaches the model only as the preview
+                // `to_core()` renders ("… and received: …"); its full body
+                // travels in the paired role=tool message and is counted as that
+                // message's content. Priced in full here, one 310K-char
+                // `device history` output — already slimmed to a `$cached:`
+                // pointer in its tool message — added ~140K phantom tokens: a
+                // ~28K-token history read as 180K, the hard budget evicted all
+                // of it, and the turn went out without its tools (T4 2026-11-23,
+                // session ebc333d4).
+                if let Some(result) = &tool_call.result {
+                    tokens += estimate_tokens(&crate::agent::types::tool_result_preview(result));
+                }
             }
         }
     }
@@ -488,6 +524,48 @@ mod tests {
         let shipped = prose_free.to_core();
         assert!(shipped.content.as_text().contains(&preview));
         assert!(!shipped.content.as_text().contains(&format!("{preview}x")));
+    }
+
+    #[test]
+    fn tool_call_arguments_are_priced_only_as_far_as_they_ship() {
+        let large_cjk = "中国朝代历史漫谈——从商周到明清的兴衰演进。".repeat(180); // ~11KB UTF-8
+        assert!(large_cjk.len() > 10_000);
+        let msg = crate::agent::AgentMessage {
+            tool_calls: Some(vec![crate::agent::types::ToolCall {
+                name: "file_write".to_string(),
+                id: "call_fw_1".to_string(),
+                arguments: serde_json::json!({
+                    "path": "文章仪表盘系统总览.md",
+                    "content": large_cjk,
+                }),
+                result: None,
+                round: Some(1),
+            }]),
+            ..crate::agent::AgentMessage::assistant("")
+        };
+
+        let standard = estimate_message_tokens(&msg);
+        let native = estimate_message_tokens_with_options(
+            &msg,
+            MessageTokenOptions {
+                replay_reasoning: false,
+                native_tool_calls: true,
+            },
+        );
+        let shipped = msg.to_core();
+        let expected_summary = crate::agent::types::summarize_tool_args(
+            "file_write",
+            &msg.tool_calls.as_ref().unwrap()[0].arguments,
+        );
+        assert!(shipped.content.as_text().contains(&expected_summary));
+        assert!(
+            standard < 80,
+            "standard to_core() path must price summarized file_write args, got {standard} tokens"
+        );
+        assert!(
+            native > 4_000,
+            "native_tool_calls path must price raw serialized arguments, got {native} tokens"
+        );
     }
 
     #[test]
