@@ -289,6 +289,128 @@ struct PresenceState {
     passthrough_online: HashSet<String>,
 }
 
+impl PresenceState {
+    #[cfg(debug_assertions)]
+    fn assert_invariant(&self) {
+        for (cid, devs) in &self.client_id_cache {
+            debug_assert!(!devs.is_empty(), "empty device set kept for {cid}");
+            for d in devs {
+                debug_assert_eq!(
+                    self.device_owner.get(d).map(String::as_str),
+                    Some(cid.as_str()),
+                    "reverse index mismatch for device {d}"
+                );
+            }
+        }
+        for (d, cid) in &self.device_owner {
+            debug_assert!(
+                self.client_id_cache.get(cid).is_some_and(|s| s.contains(d)),
+                "forward index missing device {d} under client {cid}"
+            );
+        }
+    }
+
+    fn on_connect(&mut self, client_id_str: &str) -> (Vec<String>, bool) {
+        let out = if let Some(device_ids) = self.client_id_cache.get(client_id_str)
+            && !device_ids.is_empty()
+        {
+            (device_ids.iter().cloned().collect(), true)
+        } else if self.device_owner.contains_key(client_id_str) {
+            (Vec::new(), true)
+        } else {
+            self.passthrough_online.insert(client_id_str.to_string());
+            (vec![client_id_str.to_string()], false)
+        };
+        #[cfg(debug_assertions)]
+        self.assert_invariant();
+        out
+    }
+
+    #[cfg(test)]
+    fn resolve_readonly(&self, client_id_str: &str) -> (Vec<String>, bool) {
+        if let Some(device_ids) = self.client_id_cache.get(client_id_str)
+            && !device_ids.is_empty()
+        {
+            return (device_ids.iter().cloned().collect(), true);
+        }
+        if self.device_owner.contains_key(client_id_str) {
+            return (Vec::new(), true);
+        }
+        (vec![client_id_str.to_string()], false)
+    }
+
+    fn on_disconnect(&mut self, client_id_str: &str) -> (Vec<String>, bool) {
+        let was_passthrough = self.passthrough_online.remove(client_id_str);
+        let out = match self.client_id_cache.remove(client_id_str) {
+            Some(set) => {
+                for dev_id in &set {
+                    if self.device_owner.get(dev_id).map(String::as_str) == Some(client_id_str) {
+                        self.device_owner.remove(dev_id);
+                    }
+                }
+                let mut ids: Vec<String> = set.into_iter().collect();
+                if was_passthrough
+                    && !self.device_owner.contains_key(client_id_str)
+                    && !ids.iter().any(|id| id == client_id_str)
+                {
+                    ids.push(client_id_str.to_string());
+                }
+                (ids, true)
+            }
+            None => {
+                if self.device_owner.contains_key(client_id_str) {
+                    (Vec::new(), true)
+                } else {
+                    (vec![client_id_str.to_string()], false)
+                }
+            }
+        };
+        #[cfg(debug_assertions)]
+        self.assert_invariant();
+        out
+    }
+
+    fn is_steady_publish(&self, client_id_str: &str, device_id: &str) -> bool {
+        self.device_owner.get(device_id).map(String::as_str) == Some(client_id_str)
+            && (device_id != client_id_str || self.passthrough_online.contains(device_id))
+    }
+
+    fn on_publish(&mut self, client_id_str: &str, device_id: &str) -> bool {
+        // O(1) eviction from the prior client_id set on migration so old
+        // gateways disconnecting later cannot mark `device_id` offline.
+        if let Some(prev_cid) = self
+            .device_owner
+            .insert(device_id.to_string(), client_id_str.to_string())
+            && prev_cid != client_id_str
+        {
+            let became_empty = if let Some(prev_set) = self.client_id_cache.get_mut(&prev_cid) {
+                prev_set.remove(device_id);
+                prev_set.is_empty()
+            } else {
+                false
+            };
+            if became_empty {
+                self.client_id_cache.remove(&prev_cid);
+            }
+        }
+        let newly_learned = self
+            .client_id_cache
+            .entry(client_id_str.to_string())
+            .or_default()
+            .insert(device_id.to_string());
+        let should_emit = if device_id != client_id_str {
+            self.passthrough_online.remove(device_id);
+            newly_learned
+        } else {
+            let inserted_passthrough = self.passthrough_online.insert(device_id.to_string());
+            newly_learned && inserted_passthrough
+        };
+        #[cfg(debug_assertions)]
+        self.assert_invariant();
+        should_emit
+    }
+}
+
 fn is_session_takeover_kick(reason: &rmqtt::types::Reason) -> bool {
     match reason {
         rmqtt::types::Reason::ConnectKicked(false) => true,
@@ -321,15 +443,7 @@ impl DevicePresenceHook {
     /// Resolve an rmqtt client_id to known NeoMind device_ids and record passthrough on miss.
     fn resolve_and_mark_connect(&self, client_id_str: &str) -> (Vec<String>, bool) {
         if let Ok(mut guard) = self.state.write() {
-            if let Some(device_ids) = guard.client_id_cache.get(client_id_str)
-                && !device_ids.is_empty()
-            {
-                return (device_ids.iter().cloned().collect(), true);
-            }
-            if guard.device_owner.contains_key(client_id_str) {
-                return (Vec::new(), true);
-            }
-            guard.passthrough_online.insert(client_id_str.to_string());
+            return guard.on_connect(client_id_str);
         }
         (vec![client_id_str.to_string()], false)
     }
@@ -338,14 +452,7 @@ impl DevicePresenceHook {
     fn resolve_device_ids(&self, client_id: &rmqtt::types::ClientId) -> (Vec<String>, bool) {
         let client_id_str = client_id.to_string();
         if let Ok(guard) = self.state.read() {
-            if let Some(device_ids) = guard.client_id_cache.get(&client_id_str)
-                && !device_ids.is_empty()
-            {
-                return (device_ids.iter().cloned().collect(), true);
-            }
-            if guard.device_owner.contains_key(&client_id_str) {
-                return (Vec::new(), true);
-            }
+            return guard.resolve_readonly(&client_id_str);
         }
         (vec![client_id_str], false)
     }
@@ -380,32 +487,7 @@ impl DevicePresenceHook {
             return;
         }
         let (device_ids, cached): (Vec<String>, bool) = if let Ok(mut guard) = self.state.write() {
-            let was_passthrough = guard.passthrough_online.remove(client_id_str);
-            match guard.client_id_cache.remove(client_id_str) {
-                Some(set) => {
-                    for dev_id in &set {
-                        if guard.device_owner.get(dev_id).map(|s| s.as_str()) == Some(client_id_str)
-                        {
-                            guard.device_owner.remove(dev_id);
-                        }
-                    }
-                    let mut ids: Vec<String> = set.into_iter().collect();
-                    if was_passthrough
-                        && !guard.device_owner.contains_key(client_id_str)
-                        && !ids.iter().any(|id| id == client_id_str)
-                    {
-                        ids.push(client_id_str.to_string());
-                    }
-                    (ids, true)
-                }
-                None => {
-                    if guard.device_owner.contains_key(client_id_str) {
-                        (Vec::new(), true)
-                    } else {
-                        (vec![client_id_str.to_string()], false)
-                    }
-                }
-            }
+            guard.on_disconnect(client_id_str)
         } else {
             (vec![client_id_str.to_string()], false)
         };
@@ -444,42 +526,12 @@ impl DevicePresenceHook {
         if let Some(device_id) = device_id_opt {
             // O(1) read-lock fast path for steady-state publishes with unchanged ownership.
             if let Ok(guard) = self.state.read()
-                && guard.device_owner.get(&device_id).map(|s| s.as_str()) == Some(client_id_str)
-                && (device_id != client_id_str || guard.passthrough_online.contains(&device_id))
+                && guard.is_steady_publish(client_id_str, &device_id)
             {
                 return;
             }
             let should_emit_online = if let Ok(mut guard) = self.state.write() {
-                // O(1) eviction from the prior client_id set on migration so old
-                // gateways disconnecting later cannot mark `device_id` offline.
-                if let Some(prev_cid) = guard
-                    .device_owner
-                    .insert(device_id.clone(), client_id_str.to_string())
-                    && prev_cid != client_id_str
-                {
-                    let became_empty =
-                        if let Some(prev_set) = guard.client_id_cache.get_mut(&prev_cid) {
-                            prev_set.remove(&device_id);
-                            prev_set.is_empty()
-                        } else {
-                            false
-                        };
-                    if became_empty {
-                        guard.client_id_cache.remove(&prev_cid);
-                    }
-                }
-                let newly_learned = guard
-                    .client_id_cache
-                    .entry(client_id_str.to_string())
-                    .or_default()
-                    .insert(device_id.clone());
-                if device_id != client_id_str {
-                    guard.passthrough_online.remove(&device_id);
-                    newly_learned
-                } else {
-                    let inserted_passthrough = guard.passthrough_online.insert(device_id.clone());
-                    newly_learned && inserted_passthrough
-                }
+                guard.on_publish(client_id_str, &device_id)
             } else {
                 false
             };

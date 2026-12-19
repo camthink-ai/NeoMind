@@ -2082,12 +2082,42 @@ struct PreparedTicket {
     consumed: bool,
     /// Shell / ExtensionTool has claimed this ticket for the current dispatch.
     claimed: bool,
+    issued_at: std::time::Instant,
+}
+
+const PREPARED_TICKET_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const MAX_PREPARED_TICKETS: usize = 1024;
+
+impl PreparedTicket {
+    fn is_expired(&self, now: std::time::Instant) -> bool {
+        now.saturating_duration_since(self.issued_at) > PREPARED_TICKET_TTL
+    }
 }
 
 struct PreparedTicketStore {
     /// operation_id → ticket. Tickets are bound to the classify-time dispatch
     /// that carries this id — never claimed by (instance, command, params).
     by_id: HashMap<String, PreparedTicket>,
+}
+
+impl PreparedTicketStore {
+    fn prune_stale(&mut self, now: std::time::Instant) {
+        self.by_id.retain(|_, t| !t.consumed && !t.is_expired(now));
+        if self.by_id.len() >= MAX_PREPARED_TICKETS {
+            // Evict unauthorized aborted drafts before authorized tickets,
+            // oldest first within each group.
+            let drop_count = self.by_id.len() + 1 - MAX_PREPARED_TICKETS;
+            let mut by_priority: Vec<(String, bool, std::time::Instant)> = self
+                .by_id
+                .iter()
+                .map(|(k, t)| (k.clone(), t.chat_authorized, t.issued_at))
+                .collect();
+            by_priority.sort_by_key(|(_, authorized, issued)| (*authorized, *issued));
+            for (k, _, _) in by_priority.into_iter().take(drop_count) {
+                self.by_id.remove(&k);
+            }
+        }
+    }
 }
 
 fn prepared_ticket_store() -> &'static Mutex<PreparedTicketStore> {
@@ -2164,6 +2194,8 @@ pub fn prepare_and_issue_for_chat(
     })?;
 
     if let Ok(mut guard) = prepared_ticket_store().lock() {
+        let now = std::time::Instant::now();
+        guard.prune_stale(now);
         guard.by_id.insert(
             prepared.operation_id.clone(),
             PreparedTicket {
@@ -2171,6 +2203,7 @@ pub fn prepare_and_issue_for_chat(
                 chat_authorized: false,
                 consumed: false,
                 claimed: false,
+                issued_at: now,
             },
         );
     }
@@ -2190,8 +2223,10 @@ pub fn authorize_prepared_for_chat(
     let mut guard = prepared_ticket_store()
         .lock()
         .map_err(|_| "prepared ticket store poisoned".to_string())?;
+    let now = std::time::Instant::now();
+    guard.by_id.retain(|_, t| !t.consumed && !t.is_expired(now));
     let ticket = guard.by_id.get_mut(operation_id).ok_or_else(|| {
-        format!("unknown prepared operation '{operation_id}' (missing or cleared after reload)")
+        format!("unknown prepared operation '{operation_id}' (missing ticket: expired or cleared after reload)")
     })?;
     if ticket.consumed {
         return Err(format!(
@@ -2244,9 +2279,11 @@ pub fn claim_prepared_by_id(operation_id: &str) -> Result<PreparedInvoke, String
     let mut guard = prepared_ticket_store()
         .lock()
         .map_err(|_| "prepared ticket store poisoned".to_string())?;
+    let now = std::time::Instant::now();
+    guard.by_id.retain(|_, t| !t.consumed && !t.is_expired(now));
     let ticket = guard.by_id.get_mut(operation_id).ok_or_else(|| {
         format!(
-            "stale prepared invoke '{operation_id}': missing ticket (reload or never issued);              re-classify and invoke again"
+            "stale prepared invoke '{operation_id}': missing ticket (expired, reload, or never issued); re-classify and invoke again"
         )
     })?;
     if ticket.consumed {
@@ -2313,8 +2350,10 @@ pub fn consume_authorized_prepared(
     let mut guard = prepared_ticket_store()
         .lock()
         .map_err(|_| "prepared ticket store poisoned".to_string())?;
+    let now = std::time::Instant::now();
+    guard.by_id.retain(|_, t| !t.consumed && !t.is_expired(now));
     let ticket = guard.by_id.get_mut(operation_id).ok_or_else(|| {
-        format!("stale prepared invoke '{operation_id}': missing ticket (reload or never issued)")
+        format!("stale prepared invoke '{operation_id}': missing ticket (expired, reload, or never issued)")
     })?;
     if ticket.consumed {
         return Err(format!(
@@ -2357,7 +2396,9 @@ pub fn find_authorized_prepared(
     command: &str,
     param_fingerprint: &str,
 ) -> Option<PreparedInvoke> {
-    let guard = prepared_ticket_store().lock().ok()?;
+    let mut guard = prepared_ticket_store().lock().ok()?;
+    let now = std::time::Instant::now();
+    guard.by_id.retain(|_, t| !t.consumed && !t.is_expired(now));
     guard.by_id.values().find_map(|t| {
         if t.consumed || !t.chat_authorized {
             return None;
@@ -2377,7 +2418,9 @@ pub fn find_authorized_prepared(
 
 /// Peek an issued (possibly unauthorized) ticket by operation id.
 pub fn peek_prepared_invoke(operation_id: &str) -> Option<PreparedInvoke> {
-    let guard = prepared_ticket_store().lock().ok()?;
+    let mut guard = prepared_ticket_store().lock().ok()?;
+    let now = std::time::Instant::now();
+    guard.by_id.retain(|_, t| !t.consumed && !t.is_expired(now));
     guard.by_id.get(operation_id).map(|t| t.prepared.clone())
 }
 
@@ -4428,5 +4471,71 @@ mod tests {
 
         invalidate_instance_capability(id);
         invalidate_instance_capability(id_no_sample);
+    }
+
+    #[test]
+    fn prepared_ticket_store_enforces_ttl_and_evicts_unauthorized_first() {
+        let now = std::time::Instant::now();
+        let make_ticket =
+            |op_id: &str, authorized: bool, age: std::time::Duration| PreparedTicket {
+                prepared: PreparedInvoke {
+                    operation_id: op_id.to_string(),
+                    target: InvokeTarget {
+                        instance_id: "inst".to_string(),
+                        type_base: "ext".to_string(),
+                        extension_version: Some("1.0.0".to_string()),
+                        package_digest: None,
+                    },
+                    command: "cmd".to_string(),
+                    contract: BusinessCommandDef {
+                        id: "extension.type/ext/cmd".to_string(),
+                        command: "cmd".to_string(),
+                        contract_version: "1".to_string(),
+                        description: String::new(),
+                        input_schema: json!({"type": "object"}),
+                        effect: CommandEffect::ReadOnly,
+                        replay_safety: CommandReplaySafety::Safe,
+                        execution: CommandExecutionKind::Immediate,
+                        capability_source: CapabilitySource::Declared,
+                    },
+                    canonical_params: json!({}),
+                    param_fingerprint: "fp".to_string(),
+                    capability_generation: "gen1".to_string(),
+                },
+                chat_authorized: authorized,
+                consumed: false,
+                claimed: false,
+                issued_at: now - age,
+            };
+
+        let mut store = PreparedTicketStore {
+            by_id: HashMap::new(),
+        };
+        store.by_id.insert(
+            "expired".to_string(),
+            make_ticket(
+                "expired",
+                true,
+                PREPARED_TICKET_TTL + std::time::Duration::from_secs(1),
+            ),
+        );
+        store.by_id.insert(
+            "auth-old".to_string(),
+            make_ticket("auth-old", true, std::time::Duration::from_secs(60)),
+        );
+        for i in 0..MAX_PREPARED_TICKETS {
+            let id = format!("draft-{i}");
+            store.by_id.insert(
+                id.clone(),
+                make_ticket(&id, false, std::time::Duration::from_secs(10)),
+            );
+        }
+        store.prune_stale(now);
+        assert!(!store.by_id.contains_key("expired"));
+        assert!(
+            store.by_id.contains_key("auth-old"),
+            "unauthorized drafts must be evicted before an older authorized ticket"
+        );
+        assert_eq!(store.by_id.len(), MAX_PREPARED_TICKETS - 1);
     }
 }

@@ -8,19 +8,18 @@
 use anyhow::{Result, anyhow};
 use serde_json::Value;
 
-/// Parse a CLI JSON argument with common quote-wrapping tolerance.
+/// Parse a CLI JSON argument with shell quote-wrapping and raw control-char tolerance.
 ///
-/// Accepts already-clean JSON, one or two layers of matching outer
-/// `'…'` / `"…"`, and a leftover unpaired trailing/leading quote that
-/// produces serde's "trailing characters" error.
+/// Order of attempts (never mutates inner UTF-8 typographic quotes on valid JSON):
+/// 1. Strict `serde_json::from_str`
+/// 2. Strip matching outer shell quotes (up to 2 layers) + escape raw control chars
+/// 3. Normalize smart quotes + strip unpaired edge quotes + escape raw control chars
 pub fn parse_json_arg(raw: &str) -> Result<Value> {
     let trimmed = raw.trim();
-    // Try strict JSON first and after stripping matching outer shell quotes so
-    // valid UTF-8 typographic quotes inside JSON string values (e.g. `“计划”`)
-    // are never turned into unescaped ASCII `"`.
     if let Ok(v) = serde_json::from_str(trimmed) {
         return Ok(v);
     }
+
     let mut outer_stripped = trimmed.to_string();
     for _ in 0..2 {
         let next = strip_matching_outer_quotes(&outer_stripped);
@@ -29,65 +28,23 @@ pub fn parse_json_arg(raw: &str) -> Result<Value> {
         }
         outer_stripped = next.trim().to_string();
     }
-    if outer_stripped != trimmed
-        && let Ok(v) = serde_json::from_str(&outer_stripped)
-    {
-        return Ok(v);
-    }
-    let edge_stripped = strip_unpaired_edge_quotes(&outer_stripped);
-    if edge_stripped != outer_stripped
-        && let Ok(v) = serde_json::from_str(&edge_stripped)
-    {
-        return Ok(v);
-    }
-    // Escape unescaped newlines/tabs/control chars inside JSON string literals BEFORE
-    // normalize_json_arg so valid UTF-8 typographic quotes (`“...”`) stay intact.
-    let ctrl_escaped = escape_raw_control_chars_in_json_strings(&edge_stripped);
-    if ctrl_escaped != edge_stripped
-        && let Ok(v) = serde_json::from_str(&ctrl_escaped)
+    let edge_before_norm = strip_unpaired_edge_quotes(&outer_stripped);
+    let clean_candidate = escape_raw_control_chars_in_json_strings(&edge_before_norm);
+    if clean_candidate != trimmed
+        && let Ok(v) = serde_json::from_str(&clean_candidate)
     {
         return Ok(v);
     }
 
     let normalized = normalize_json_arg(raw);
-    match serde_json::from_str(&normalized) {
-        Ok(v) => Ok(v),
-        Err(e) => {
-            let norm_ctrl = escape_raw_control_chars_in_json_strings(&normalized);
-            if norm_ctrl != normalized
-                && let Ok(v) = serde_json::from_str(&norm_ctrl)
-            {
-                return Ok(v);
-            }
-            let msg = e.to_string();
-            if msg.contains("trailing characters")
-                || msg.contains("expected")
-                || msg.contains("control character")
-            {
-                let retried = strip_unpaired_edge_quotes(&normalized);
-                if retried != normalized {
-                    let retried_ctrl = escape_raw_control_chars_in_json_strings(&retried);
-                    if retried_ctrl != retried
-                        && let Ok(v) = serde_json::from_str(&retried_ctrl)
-                    {
-                        return Ok(v);
-                    }
-                    return serde_json::from_str(&retried).map_err(|e2| {
-                        anyhow!(
-                            "{}",
-                            format_json_parse_error(
-                                &retried,
-                                &format!(
-                                    "invalid JSON after quote normalize: {e2} (original: {e})"
-                                )
-                            )
-                        )
-                    });
-                }
-            }
-            Err(anyhow!("{}", format_json_parse_error(&normalized, &msg)))
-        }
-    }
+    let edge_stripped = strip_unpaired_edge_quotes(&normalized);
+    let final_candidate = escape_raw_control_chars_in_json_strings(&edge_stripped);
+    serde_json::from_str(&final_candidate).map_err(|e| {
+        anyhow!(
+            "{}",
+            format_json_parse_error(&final_candidate, &e.to_string())
+        )
+    })
 }
 
 /// Escape literal control characters (`\n`, `\r`, `\t`, `< 0x20`) that appear
@@ -301,14 +258,26 @@ pub fn parse_object_json_or_kv(raw: &str) -> Result<Value> {
                 Vec::new()
             };
 
-            if multi_parts.len() >= 2
-                && multi_parts
+            if multi_parts.len() >= 2 {
+                if multi_parts
                     .iter()
                     .all(|p| p.split_once('=').is_some_and(|(k, _)| is_valid_kv_key(k)))
-            {
-                let owned: Vec<String> = multi_parts.into_iter().map(str::to_string).collect();
-                if let Ok(map) = crate::kv::parse_kv_params(&owned) {
-                    return Ok(Value::Object(map));
+                {
+                    let owned: Vec<String> = multi_parts.into_iter().map(str::to_string).collect();
+                    if let Ok(map) = crate::kv::parse_kv_params(&owned) {
+                        return Ok(Value::Object(map));
+                    }
+                } else if has_ws
+                    && multi_parts[0]
+                        .split_once('=')
+                        .is_some_and(|(k, _)| is_valid_kv_key(k))
+                    && multi_parts[1..]
+                        .iter()
+                        .any(|p| p.split_once('=').is_some_and(|(k, _)| is_valid_kv_key(k)))
+                {
+                    return Err(anyhow!(
+                        "ambiguous key=value shorthand with unquoted spaces before another `key=value` pair — pass JSON object (`{{\"key\":\"value\"}}`) or repeat `--param key=value` instead"
+                    ));
                 }
             }
 
@@ -759,6 +728,21 @@ mod tests {
         assert_eq!(
             parse_object_json_or_kv("text=hello world").unwrap(),
             json!({"text": "hello world"})
+        );
+        assert!(
+            parse_object_json_or_kv("city=New York units=metric").is_err(),
+            "ambiguous unquoted multi-word KV must fail instead of swallowing later pairs"
+        );
+        let non_kv = parse_object_json_or_kv("hello world x=1").unwrap_err();
+        assert!(
+            non_kv.to_string().contains("invalid JSON"),
+            "non-KV prose with a trailing x=1 must keep JSON error: {non_kv}"
+        );
+        let bad_norm = parse_json_arg("{\u{201C}a\u{201D}: 1,\n\u{201C}b\u{201D}: }").unwrap_err();
+        let bad_norm_msg = bad_norm.to_string();
+        assert!(
+            bad_norm_msg.contains("Near:") && bad_norm_msg.contains("\"b\": }"),
+            "expected accurate Near snippet after normalization: {bad_norm_msg}"
         );
         assert_eq!(
             parse_object_json_or_kv(r#"{"city":"Beijing","scale":3}"#).unwrap(),

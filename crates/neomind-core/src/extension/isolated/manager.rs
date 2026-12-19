@@ -463,58 +463,20 @@ impl IsolatedExtensionManager {
                         }
 
                         for ext_id in dead_extensions {
-                            if self
-                                .shutting_down
-                                .load(std::sync::atomic::Ordering::Acquire)
-                            {
+                            if self.is_shutting_down() {
                                 tracing::debug!(
                                     extension_id = %ext_id,
                                     "Skipping extension auto-restart during shutdown"
                                 );
                                 break;
                             }
-                            // 🔧 Phase 1: Check restart policy before attempting restart.
-                            // Distinguish permanent policy exhaustion (restart disabled or
-                            // max_restart_attempts reached) from cooldown waiting: crashing
-                            // within restart_cooldown_secs sleeps for the remaining cooldown
-                            // and retries rather than permanently giving up.
                             let restart_decision = {
                                 let info_cache = self.info_cache.read();
                                 info_cache.get(&ext_id).map(|info| {
-                                    let config = &self.config.extension_config;
-                                    let can_restart = config.restart_on_crash;
-                                    // Budget decay: a process that stayed
-                                    // up ≥1h since the last restart has
-                                    // effectively recovered — treat the
-                                    // budget as fresh. Without this, a
-                                    // long-lived system that crashed N
-                                    // times historically permanently
-                                    // loses auto-restart (observed:
-                                    // 3 manual kills exhausted
-                                    // max_restart_attempts and every
-                                    // later death needed a serve restart).
-                                    let now = chrono::Utc::now().timestamp();
-                                    let budget_count = match info.runtime.last_restart_at {
-                                        Some(t) if now - t >= 3600 => 0,
-                                        _ => info.runtime.restart_count,
-                                    };
-                                    let within_limit =
-                                        budget_count < config.max_restart_attempts as u64;
-
-                                    let cooldown_wait_secs =
-                                        if let Some(last_restart) = info.runtime.last_restart_at {
-                                            let elapsed = now.saturating_sub(last_restart);
-                                            let cooldown = config.restart_cooldown_secs as i64;
-                                            if elapsed < cooldown {
-                                                (cooldown - elapsed) as u64
-                                            } else {
-                                                0
-                                            }
-                                        } else {
-                                            0
-                                        };
-
-                                    (can_restart && within_limit, cooldown_wait_secs)
+                                    self.restart_policy_decision(
+                                        info,
+                                        chrono::Utc::now().timestamp(),
+                                    )
                                 })
                             };
 
@@ -531,15 +493,10 @@ impl IsolatedExtensionManager {
                                     self.config.extension_config.max_restart_attempts,
                                     self.config.extension_config.restart_cooldown_secs
                                 );
-                                // Notify that this extension is dead and won't be restarted
-                                if let Ok(guard) = self.on_crash_recovery_failed.read() {
-                                    if let Some(ref callback) = *guard {
-                                        callback(
-                                            &ext_id,
-                                            "Crash recovery skipped: restart policy limit reached",
-                                        );
-                                    }
-                                }
+                                self.notify_crash_recovery_failed(
+                                    &ext_id,
+                                    "Crash recovery skipped: restart policy limit reached",
+                                );
                                 continue;
                             }
 
@@ -555,9 +512,7 @@ impl IsolatedExtensionManager {
                                 .await;
 
                                 // Re-verify the extension was not unloaded or already restarted while sleeping
-                                if self
-                                    .shutting_down
-                                    .load(std::sync::atomic::Ordering::Acquire)
+                                if self.is_shutting_down()
                                     || !self.info_cache.read().contains_key(&ext_id)
                                 {
                                     tracing::debug!(
@@ -593,169 +548,153 @@ impl IsolatedExtensionManager {
                                     .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
                                     .clone()
                             };
-                            let _guard = loading_lock.lock().await;
-
-                            if self
-                                .shutting_down
-                                .load(std::sync::atomic::Ordering::Acquire)
-                            {
-                                self.release_loading_lock_if_idle(&ext_id, &loading_lock)
-                                    .await;
-                                continue;
+                            enum CrashRecoveryOutcome {
+                                Skipped,
+                                PolicyLimitReached,
+                                Restarted(std::path::PathBuf),
+                                Failed(String),
                             }
-
-                            // Re-verify under loading_lock so concurrent try_lazy_restart / unload
-                            // cannot overflow max_restart_attempts or misreport unloaded extensions.
-                            let locked_decision = {
-                                let info_cache = self.info_cache.read();
-                                info_cache.get(&ext_id).map(|info| {
-                                    let config = &self.config.extension_config;
-                                    let now = chrono::Utc::now().timestamp();
-                                    let budget_count = match info.runtime.last_restart_at {
-                                        Some(t) if now - t >= 3600 => 0,
-                                        _ => info.runtime.restart_count,
+                            let outcome = {
+                                let _guard = loading_lock.lock().await;
+                                let res = if self.is_shutting_down() {
+                                    CrashRecoveryOutcome::Skipped
+                                } else {
+                                    // Re-verify under loading_lock so concurrent try_lazy_restart / unload
+                                    // cannot overflow max_restart_attempts or misreport unloaded extensions.
+                                    let locked_decision = {
+                                        let info_cache = self.info_cache.read();
+                                        info_cache.get(&ext_id).map(|info| {
+                                            let (allowed, _) = self.restart_policy_decision(
+                                                info,
+                                                chrono::Utc::now().timestamp(),
+                                            );
+                                            (allowed, info.path.clone())
+                                        })
                                     };
-                                    (
-                                        config.restart_on_crash
-                                            && budget_count < config.max_restart_attempts as u64,
-                                        info.path.clone(),
-                                    )
-                                })
-                            };
-
-                            let Some((still_allowed, path)) = locked_decision else {
-                                tracing::debug!(
-                                    extension_id = %ext_id,
-                                    "Extension unloaded before auto-restart; skipping recovery"
-                                );
-                                self.release_loading_lock_if_idle(&ext_id, &loading_lock)
-                                    .await;
-                                continue;
-                            };
-
-                            if !still_allowed {
-                                tracing::warn!(
-                                    extension_id = %ext_id,
-                                    "Auto-restart skipped under lock: policy limit reached"
-                                );
-                                self.release_loading_lock_if_idle(&ext_id, &loading_lock)
-                                    .await;
-                                if let Ok(guard) = self.on_crash_recovery_failed.read() {
-                                    if let Some(ref callback) = *guard {
-                                        callback(
-                                            &ext_id,
-                                            "Crash recovery skipped: restart policy limit reached",
-                                        );
-                                    }
-                                }
-                                continue;
-                            }
-
-                            {
-                                let already_alive = {
-                                    let extensions = self.extensions.read().await;
-                                    extensions
-                                        .get(&ext_id)
-                                        .map(|ext| ext.is_alive())
-                                        .unwrap_or(false)
-                                };
-                                if already_alive {
-                                    tracing::debug!(
-                                        extension_id = %ext_id,
-                                        "Extension already alive after acquiring loading lock, skipping auto-restart"
-                                    );
-                                    self.release_loading_lock_if_idle(&ext_id, &loading_lock)
-                                        .await;
-                                    continue;
-                                }
-
-                                // Remove and stop any old dead/stale handle before spawning the new one
-                                let old_ext_opt = {
-                                    let mut extensions = self.extensions.write().await;
-                                    extensions.remove(&ext_id)
-                                };
-                                if let Some(old_ext) = old_ext_opt {
-                                    old_ext.mark_stopping();
-                                    let _ = old_ext.stop().await;
-                                }
-
-                                // Call load_internal directly while holding loading_lock (calling
-                                // self.load would self-deadlock on loading_lock).
-                                match self.load_internal(&path).await {
-                                    Ok(_) => {
-                                        // Warm-up health check: verify the restarted extension
-                                        // can actually respond to IPC commands before declaring it ready.
-                                        // Clone Arc and release read lock before awaiting IPC.
-                                        {
-                                            let ext_opt = {
-                                                let extensions = self.extensions.read().await;
-                                                extensions.get(&ext_id).cloned()
-                                            };
-                                            if let Some(ext) = ext_opt {
-                                                match ext.health_check().await {
-                                                    Ok(true) => {
+                                    match locked_decision {
+                                        None => {
+                                            tracing::debug!(
+                                                extension_id = %ext_id,
+                                                "Extension unloaded before auto-restart; skipping recovery"
+                                            );
+                                            CrashRecoveryOutcome::Skipped
+                                        }
+                                        Some((false, _)) => {
+                                            tracing::warn!(
+                                                extension_id = %ext_id,
+                                                "Auto-restart skipped under lock: policy limit reached"
+                                            );
+                                            CrashRecoveryOutcome::PolicyLimitReached
+                                        }
+                                        Some((true, path)) => {
+                                            let already_alive = self
+                                                .extensions
+                                                .read()
+                                                .await
+                                                .get(&ext_id)
+                                                .map(|ext| ext.is_alive())
+                                                .unwrap_or(false);
+                                            if already_alive {
+                                                tracing::debug!(
+                                                    extension_id = %ext_id,
+                                                    "Extension already alive after acquiring loading lock, skipping auto-restart"
+                                                );
+                                                CrashRecoveryOutcome::Skipped
+                                            } else {
+                                                // Remove and stop any old dead/stale handle before spawning the new one
+                                                let old_ext_opt =
+                                                    self.extensions.write().await.remove(&ext_id);
+                                                if let Some(old_ext) = old_ext_opt {
+                                                    old_ext.mark_stopping();
+                                                    let _ = old_ext.stop().await;
+                                                }
+                                                // Call load_internal directly while holding loading_lock.
+                                                match self.load_internal(&path).await {
+                                                    Ok(_) => {
+                                                        let ext_opt = self
+                                                            .extensions
+                                                            .read()
+                                                            .await
+                                                            .get(&ext_id)
+                                                            .cloned();
+                                                        if let Some(ext) = ext_opt {
+                                                            match ext.health_check().await {
+                                                                Ok(true) => {
+                                                                    tracing::info!(
+                                                                        extension_id = %ext_id,
+                                                                        "Post-restart health check passed"
+                                                                    );
+                                                                }
+                                                                Ok(false) | Err(_) => {
+                                                                    tracing::warn!(
+                                                                        extension_id = %ext_id,
+                                                                        "Post-restart health check failed, extension may not be fully ready"
+                                                                    );
+                                                                }
+                                                            }
+                                                        }
+                                                        let restart_count = {
+                                                            let now =
+                                                                chrono::Utc::now().timestamp();
+                                                            let mut info_cache =
+                                                                self.info_cache.write();
+                                                            if let Some(info) =
+                                                                info_cache.get_mut(&ext_id)
+                                                            {
+                                                                let decayed =
+                                                                    Self::decayed_restart_count(
+                                                                        info, now,
+                                                                    );
+                                                                info.runtime.last_restart_at =
+                                                                    Some(now);
+                                                                info.runtime.restart_count =
+                                                                    decayed + 1;
+                                                                info.runtime.restart_count
+                                                            } else {
+                                                                0
+                                                            }
+                                                        };
                                                         tracing::info!(
                                                             extension_id = %ext_id,
-                                                            "Post-restart health check passed"
+                                                            restart_count,
+                                                            "Successfully restarted extension after crash"
                                                         );
+                                                        CrashRecoveryOutcome::Restarted(path)
                                                     }
-                                                    Ok(false) | Err(_) => {
-                                                        tracing::warn!(
+                                                    Err(e) => {
+                                                        tracing::error!(
                                                             extension_id = %ext_id,
-                                                            "Post-restart health check failed, extension may not be fully ready"
+                                                            error = %e,
+                                                            "Failed to restart extension after crash"
                                                         );
+                                                        CrashRecoveryOutcome::Failed(e.to_string())
                                                     }
                                                 }
                                             }
                                         }
-
-                                        // 🔧 Phase 1: Update restart tracking (applying 1h budget decay)
-                                        {
-                                            let now = chrono::Utc::now().timestamp();
-                                            let mut info_cache = self.info_cache.write();
-                                            if let Some(info) = info_cache.get_mut(&ext_id) {
-                                                let decayed_count =
-                                                    match info.runtime.last_restart_at {
-                                                        Some(t) if now - t >= 3600 => 0,
-                                                        _ => info.runtime.restart_count,
-                                                    };
-                                                info.runtime.last_restart_at = Some(now);
-                                                info.runtime.restart_count = decayed_count + 1;
-                                            }
-                                        }
-                                        let restart_count = {
-                                            let info_cache = self.info_cache.read();
-                                            info_cache
-                                                .get(&ext_id)
-                                                .map(|i| i.runtime.restart_count)
-                                                .unwrap_or(0)
-                                        };
-                                        tracing::info!(
-                                            extension_id = %ext_id,
-                                            restart_count,
-                                            "Successfully restarted extension after crash"
-                                        );
-
-                                        // Invoke crash recovery callback (e.g., apply saved config)
-                                        if let Ok(guard) = self.on_crash_recovery_restart.read() {
-                                            if let Some(ref callback) = *guard {
-                                                callback(&ext_id, &path);
-                                            }
-                                        }
-                                        self.release_loading_lock_if_idle(&ext_id, &loading_lock)
-                                            .await;
                                     }
-                                    Err(e) => {
-                                        tracing::error!(extension_id = %ext_id, error = %e, "Failed to restart extension after crash");
-                                        self.release_loading_lock_if_idle(&ext_id, &loading_lock)
-                                            .await;
-                                        // Notify callback so storage can record the error
-                                        if let Ok(guard) = self.on_crash_recovery_failed.read() {
-                                            if let Some(ref callback) = *guard {
-                                                callback(&ext_id, &e.to_string());
-                                            }
-                                        }
+                                };
+                                self.release_loading_lock_if_idle(&ext_id, &loading_lock)
+                                    .await;
+                                res
+                            };
+                            match outcome {
+                                CrashRecoveryOutcome::Skipped => {}
+                                CrashRecoveryOutcome::PolicyLimitReached => {
+                                    self.notify_crash_recovery_failed(
+                                        &ext_id,
+                                        "Crash recovery skipped: restart policy limit reached",
+                                    );
+                                }
+                                CrashRecoveryOutcome::Restarted(path) => {
+                                    if let Ok(guard) = self.on_crash_recovery_restart.read()
+                                        && let Some(ref callback) = *guard
+                                    {
+                                        callback(&ext_id, &path);
                                     }
+                                }
+                                CrashRecoveryOutcome::Failed(msg) => {
+                                    self.notify_crash_recovery_failed(&ext_id, &msg);
                                 }
                             }
                         }
@@ -1139,6 +1078,44 @@ impl IsolatedExtensionManager {
         Ok(())
     }
 
+    fn is_shutting_down(&self) -> bool {
+        self.shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn decayed_restart_count(info: &IsolatedExtensionInfo, now: i64) -> u64 {
+        match info.runtime.last_restart_at {
+            Some(t) if now - t >= 3600 => 0,
+            _ => info.runtime.restart_count,
+        }
+    }
+
+    fn restart_policy_decision(&self, info: &IsolatedExtensionInfo, now: i64) -> (bool, u64) {
+        let config = &self.config.extension_config;
+        let within_limit =
+            Self::decayed_restart_count(info, now) < config.max_restart_attempts as u64;
+        let cooldown_wait_secs = if let Some(last_restart) = info.runtime.last_restart_at {
+            let elapsed = now.saturating_sub(last_restart);
+            let cooldown = config.restart_cooldown_secs as i64;
+            if elapsed < cooldown {
+                (cooldown - elapsed) as u64
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        (config.restart_on_crash && within_limit, cooldown_wait_secs)
+    }
+
+    fn notify_crash_recovery_failed(&self, ext_id: &str, message: &str) {
+        if let Ok(guard) = self.on_crash_recovery_failed.read()
+            && let Some(ref callback) = *guard
+        {
+            callback(ext_id, message);
+        }
+    }
+
     async fn release_loading_lock_if_idle(&self, id: &str, lock: &Arc<tokio::sync::Mutex<()>>) {
         let mut locks = self.loading_locks.write().await;
         if locks
@@ -1198,126 +1175,109 @@ impl IsolatedExtensionManager {
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
                 .clone()
         };
-        let _guard = loading_lock.lock().await;
-
-        if self
-            .shutting_down
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            self.release_loading_lock_if_idle(id, &loading_lock).await;
-            return None;
-        }
-
-        // Double-check under the lock: death monitor or load() may have already
-        // restarted/loaded this extension while we waited on the lock.
-        {
-            let extensions = self.extensions.read().await;
-            if let Some(ext) = extensions.get(id) {
-                if ext.is_alive() {
+        let (result, restarted_path) = {
+            let _guard = loading_lock.lock().await;
+            let res = if self.is_shutting_down() {
+                (None, None)
+            } else {
+                // Double-check under the lock: death monitor or load() may have already
+                // restarted/loaded this extension while we waited on the lock.
+                let already_alive = {
+                    let extensions = self.extensions.read().await;
+                    extensions.get(id).filter(|ext| ext.is_alive()).cloned()
+                };
+                if let Some(ext) = already_alive {
                     tracing::debug!(
                         extension_id = %id,
                         "Extension already alive after acquiring lock, skipping lazy restart"
                     );
-                    return Some(Arc::clone(ext));
-                }
-            }
-        }
-
-        // Check restart policy and re-read path from info_cache UNDER the lock so
-        // an intervening unload() cannot leave a stale path that respawns the extension.
-        let (should_restart, path) = {
-            let info_cache = self.info_cache.read();
-            let config = &self.config.extension_config;
-            let now = chrono::Utc::now().timestamp();
-            match info_cache.get(id) {
-                Some(info) => {
-                    let can_restart = config.restart_on_crash;
-                    let budget_count = match info.runtime.last_restart_at {
-                        Some(t) if now - t >= 3600 => 0,
-                        _ => info.runtime.restart_count,
+                    (Some(ext), None)
+                } else {
+                    // Check restart policy and re-read path from info_cache UNDER the lock so
+                    // an intervening unload() cannot leave a stale path that respawns the extension.
+                    let (should_restart, path) = {
+                        let info_cache = self.info_cache.read();
+                        let now = chrono::Utc::now().timestamp();
+                        match info_cache.get(id) {
+                            Some(info) => {
+                                let (allowed, cooldown_wait_secs) =
+                                    self.restart_policy_decision(info, now);
+                                (allowed && cooldown_wait_secs == 0, Some(info.path.clone()))
+                            }
+                            None => (false, None),
+                        }
                     };
-                    let within_limit = budget_count < config.max_restart_attempts as u64;
-                    let past_cooldown = if let Some(last_restart) = info.runtime.last_restart_at {
-                        (now - last_restart) >= config.restart_cooldown_secs as i64
+
+                    if let Some(path) = path {
+                        if !should_restart {
+                            tracing::warn!(
+                                extension_id = %id,
+                                "Lazy restart skipped: policy limit reached or restart disabled"
+                            );
+                            (None, None)
+                        } else {
+                            // Remove and stop the old process outside the map lock
+                            let old_ext_opt = {
+                                let mut extensions = self.extensions.write().await;
+                                extensions.remove(id)
+                            };
+                            if let Some(old_ext) = old_ext_opt {
+                                tracing::debug!(
+                                    extension_id = %id,
+                                    "Stopping old extension process before lazy restart"
+                                );
+                                old_ext.mark_stopping();
+                                let _ = old_ext.stop().await;
+                            }
+
+                            tracing::info!(
+                                extension_id = %id,
+                                path = %path.display(),
+                                "Lazy restarting extension..."
+                            );
+
+                            match self.load_internal(&path).await {
+                                Ok(_) => {
+                                    // Update restart tracking (applying 1h budget decay)
+                                    {
+                                        let now = chrono::Utc::now().timestamp();
+                                        let mut info_cache = self.info_cache.write();
+                                        if let Some(info) = info_cache.get_mut(id) {
+                                            let decayed_count =
+                                                Self::decayed_restart_count(info, now);
+                                            info.runtime.last_restart_at = Some(now);
+                                            info.runtime.restart_count = decayed_count + 1;
+                                        }
+                                    }
+
+                                    let ext = self.extensions.read().await.get(id).cloned();
+                                    (ext, Some(path))
+                                }
+                                Err(e) => {
+                                    tracing::error!(
+                                        extension_id = %id,
+                                        error = %e,
+                                        "Lazy restart failed"
+                                    );
+                                    (None, None)
+                                }
+                            }
+                        }
                     } else {
-                        true
-                    };
-                    (
-                        can_restart && within_limit && past_cooldown,
-                        Some(info.path.clone()),
-                    )
-                }
-                None => (false, None),
-            }
-        };
-
-        let Some(path) = path else {
-            self.release_loading_lock_if_idle(id, &loading_lock).await;
-            return None;
-        };
-
-        if !should_restart {
-            tracing::warn!(
-                extension_id = %id,
-                "Lazy restart skipped: policy limit reached or restart disabled"
-            );
-            self.release_loading_lock_if_idle(id, &loading_lock).await;
-            return None;
-        }
-
-        // Remove and stop the old process outside the map lock
-        let old_ext_opt = {
-            let mut extensions = self.extensions.write().await;
-            extensions.remove(id)
-        };
-        if let Some(old_ext) = old_ext_opt {
-            tracing::debug!(extension_id = %id, "Stopping old extension process before lazy restart");
-            old_ext.mark_stopping();
-            let _ = old_ext.stop().await;
-        }
-
-        tracing::info!(
-            extension_id = %id,
-            path = %path.display(),
-            "Lazy restarting extension..."
-        );
-
-        match self.load_internal(&path).await {
-            Ok(_) => {
-                // Update restart tracking (applying 1h budget decay)
-                {
-                    let now = chrono::Utc::now().timestamp();
-                    let mut info_cache = self.info_cache.write();
-                    if let Some(info) = info_cache.get_mut(id) {
-                        let decayed_count = match info.runtime.last_restart_at {
-                            Some(t) if now - t >= 3600 => 0,
-                            _ => info.runtime.restart_count,
-                        };
-                        info.runtime.last_restart_at = Some(now);
-                        info.runtime.restart_count = decayed_count + 1;
+                        (None, None)
                     }
                 }
-
-                // Invoke crash recovery callback (e.g., apply saved config)
-                if let Ok(guard) = self.on_crash_recovery_restart.read()
-                    && let Some(ref callback) = *guard
-                {
-                    callback(id, &path);
-                }
-
-                let extensions = self.extensions.read().await;
-                extensions.get(id).cloned()
-            }
-            Err(e) => {
-                tracing::error!(
-                    extension_id = %id,
-                    error = %e,
-                    "Lazy restart failed"
-                );
-                self.release_loading_lock_if_idle(id, &loading_lock).await;
-                None
-            }
+            };
+            self.release_loading_lock_if_idle(id, &loading_lock).await;
+            res
+        };
+        if let Some(path) = restarted_path
+            && let Ok(guard) = self.on_crash_recovery_restart.read()
+            && let Some(ref callback) = *guard
+        {
+            callback(id, &path);
         }
+        result
     }
 
     /// Get metrics from an isolated extension
