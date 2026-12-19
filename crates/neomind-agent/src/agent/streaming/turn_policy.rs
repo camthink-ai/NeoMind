@@ -424,8 +424,8 @@ pub(crate) fn precheck_semantic_stop_gate_with_context(
 
 pub(crate) const SEMANTIC_STOP_GATE_SYSTEM_PROMPT: &str = "\
 Classify an AI assistant's Reply when NO tool call was executed this round. Output ONLY one word: STUB or DONE.
-- STUB: The assistant only announces, promises, or narrates an upcoming action without having delivered the result or answered the request, OR ends a structured analysis/plan by promising an immediate execution that did not happen yet (e.g. '我先查一下...', '我来重新发送...', '我现在执行修正。', 'I'll check...', 'Checking now...', 'Now I'll enable it.').
-- DONE: A complete final answer, explanation, translation, greeting, conversational reply, refusal/clarification, closing offer, or explicit text-only plan/checklist that does not require a tool execution. Also DONE if 'Completed actions this turn' shows the requested action already executed and Reply reports the outcome (including adapter-accepted / device-unconfirmed delivery notes or optional offers like '如需调整可告诉我重新发送' / 'Let me know if you want me to resend').
+- STUB: The assistant only announces, promises, or narrates an upcoming action without having delivered the result or answered the request, OR ends a structured analysis/plan by promising an immediate execution that did not happen yet (e.g. '我先查一下...', '我来重新发送...', '我现在执行修正。', 'I'll check...', 'Checking now...', 'Now I'll enable it.'), OR claims a file/resource was saved, created, updated, or sent when 'Unrecovered tool failure this turn: yes' and no matching action appears in 'Completed actions this turn'.
+- DONE: A complete final answer, explanation, translation, greeting, conversational reply, refusal/clarification, closing offer, or explicit text-only plan/checklist that does not require a tool execution. Also DONE if 'Completed actions this turn' shows the requested action already executed and Reply reports the outcome (including adapter-accepted / device-unconfirmed delivery notes or optional offers like '如需调整可告诉我重新发送' / 'Let me know if you want me to resend'), OR if Reply honestly reports that a failed tool action did NOT succeed without claiming it succeeded.
 
 Examples:
 User: 帮我查下设备状态
@@ -467,17 +467,32 @@ Label: DONE
 User: 发送摘要到墨水屏 display-01 显示
 Completed actions this turn: neomind device control display-01 render_text
 Reply: 已派发至设备 display-01（适配器已受理，设备尚未物理确认）。\n...\n如需补充内容或调整缩放，告诉我即可重新发送。
-Label: DONE";
+Label: DONE
+
+User: 把报告写入 report.md
+Unrecovered tool failure this turn: yes (completed actions: none)
+Reply: 已完成，文件已保存至 report.md。
+Label: STUB";
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_semantic_stop_gate_input(user_message: &str, reply: &str) -> String {
     format_semantic_stop_gate_input_with_context(user_message, reply, &[])
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_semantic_stop_gate_input_with_context(
     user_message: &str,
     reply: &str,
     completed_actions: &[String],
+) -> String {
+    format_semantic_stop_gate_input_with_outcome(user_message, reply, completed_actions, false)
+}
+
+pub(crate) fn format_semantic_stop_gate_input_with_outcome(
+    user_message: &str,
+    reply: &str,
+    completed_actions: &[String],
+    has_unrecovered_failure: bool,
 ) -> String {
     let user_clipped: String = user_message.chars().take(400).collect();
     let reply_trimmed = reply.trim();
@@ -514,20 +529,22 @@ pub(crate) fn format_semantic_stop_gate_input_with_context(
         .into_iter()
         .map(|s| s.chars().take(120).collect())
         .collect();
-    if display_unique.is_empty() {
-        format!(
-            "User: {}\nReply: {}\nLabel:",
-            user_clipped.trim(),
-            reply_snippet
-        )
-    } else {
-        format!(
-            "User: {}\nCompleted actions this turn: {}\nReply: {}\nLabel:",
-            user_clipped.trim(),
-            display_unique.join("; "),
-            reply_snippet
-        )
+    let mut out = format!("User: {}\n", user_clipped.trim());
+    if !display_unique.is_empty() {
+        out.push_str(&format!(
+            "Completed actions this turn: {}\n",
+            display_unique.join("; ")
+        ));
     }
+    if has_unrecovered_failure {
+        if display_unique.is_empty() {
+            out.push_str("Unrecovered tool failure this turn: yes (completed actions: none)\n");
+        } else {
+            out.push_str("Unrecovered tool failure this turn: yes\n");
+        }
+    }
+    out.push_str(&format!("Reply: {}\nLabel:", reply_snippet));
+    out
 }
 
 fn post_mutation_nudge_prompt(native_tools: bool) -> String {
@@ -1524,5 +1541,29 @@ mod tests {
         obs.is_unexecuted_action_stub = false;
         let dec_done = decide_no_tool(&obs, &budget, &TaskStateView::default(), &default_policy());
         assert_eq!(dec_done.action, NextAction::Complete);
+    }
+
+    #[test]
+    fn format_semantic_stop_gate_input_surfaces_unrecovered_failure_signal() {
+        let none_completed =
+            format_semantic_stop_gate_input_with_outcome("write report.md", "saved", &[], true);
+        assert!(
+            none_completed
+                .contains("Unrecovered tool failure this turn: yes (completed actions: none)")
+        );
+
+        let mixed = format_semantic_stop_gate_input_with_outcome(
+            "write report.md",
+            "saved",
+            &["neomind device list".to_string()],
+            true,
+        );
+        assert!(mixed.contains("Completed actions this turn: neomind device list"));
+        assert!(mixed.contains("Unrecovered tool failure this turn: yes\n"));
+        assert!(!mixed.contains("completed actions: none"));
+
+        assert!(
+            SEMANTIC_STOP_GATE_SYSTEM_PROMPT.contains("Unrecovered tool failure this turn: yes")
+        );
     }
 }

@@ -268,10 +268,11 @@ pub(super) fn run_no_tool_reply<'a>(
                         super::super::turn_policy::StopGatePrecheck::NeedsClassifier => {
                             let gate_started = std::time::Instant::now();
                             let gate_input =
-                                super::super::turn_policy::format_semantic_stop_gate_input_with_context(
+                                super::super::turn_policy::format_semantic_stop_gate_input_with_outcome(
                                     &rt.user_message,
                                     &raw_response,
                                     &rt.successful_mutations,
+                                    rt.has_unrecovered_tool_failure,
                                 );
                             match tokio::time::timeout(
                                 std::time::Duration::from_secs(5),
@@ -877,6 +878,23 @@ pub(super) fn run_no_tool_reply<'a>(
                 } else {
                     neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned_for_save)
                 };
+
+                // If post-stream dedup/loop-trim rewrote already-streamed prose
+                // (e.g. a 2x duplicated essay after a stray `</think>`), replace
+                // the live UI copy so display matches persisted session history.
+                if response_to_save != cleaned_for_save
+                    && !response_to_save.trim().is_empty()
+                    && rt.yielded_up_to > 0
+                {
+                    tracing::info!(
+                        before_chars = cleaned_for_save.chars().count(),
+                        after_chars = response_to_save.chars().count(),
+                        "Post-stream repetition/duplicate trim applied; syncing live output"
+                    );
+                    yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                    yield PhaseItem::Event(AgentEvent::content(response_to_save.clone()));
+                    rt.yielded_up_to = rt.buffer.len();
+                }
 
                 let mut initial_msg = if !rt.thinking_content.is_empty() {
                     let cleaned_thinking = cleanup_thinking_content(&rt.thinking_content);

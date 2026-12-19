@@ -915,9 +915,7 @@ pub(super) fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<
                 }
             }
             if joined_exists {
-                return Some(
-                    "\n[Hint: Your command contains an unquoted path with SPACES (e.g. \"Application Support\"). Wrap the full path in double quotes (e.g. bash \"/path/with spaces/script.sh\" or bash \"$NEOMIND_DATA_DIR/script.sh\").]",
-                );
+                return Some(UNQUOTED_SPACE_PATH_HINT);
             }
             continue;
         }
@@ -939,13 +937,13 @@ pub(super) fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<
         let next_evidence = stderr.contains(&next.text)
             || (!next_first.is_empty() && stderr.contains(&format!("{next_first}/")));
         if prev_evidence || next_evidence || cd_too_many_args {
-            return Some(
-                "\n[Hint: Your command contains an unquoted path with SPACES (e.g. \"Application Support\"). Wrap the full path in double quotes (e.g. bash \"/path/with spaces/script.sh\" or bash \"$NEOMIND_DATA_DIR/script.sh\").]",
-            );
+            return Some(UNQUOTED_SPACE_PATH_HINT);
         }
     }
     None
 }
+
+const UNQUOTED_SPACE_PATH_HINT: &str = "\n[Hint: Your command contains an unquoted path with SPACES (e.g. \"Application Support\"). Wrap the full path in double quotes (e.g. \"/path/with spaces/file\" or \"$NEOMIND_DATA_DIR/file\"), use a relative path (CWD is already the data dir), or use `file_write` / `file_read` / `file_edit` for file operations.]";
 
 /// Detect when a shell segment tries to inspect internal binary `*.redb`
 /// storage files using text-oriented CLI utilities (`cat`, `grep`, etc.)
