@@ -155,9 +155,9 @@ _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 _CLAUSE_SPLIT_RE = re.compile(r"[。！？.!?\n;；]+")
 
 _NEGATED_OR_NONFINAL_RE = re.compile(
-    r"(?:未|尚未|没有|没能|无法|未能|不能|不会|不要|暂未|如果|若|计划|准备|将要|将会|待"
+    r"(?:未|尚未|没有|没能|无法|未能|不能|不会|不要|暂未|无任何|如果|若|计划|准备|将要|将会|待"
     r"|原有|已有|已存在|原本|哪些|盘点|目前有|当前有|现有|共有|一共"
-    r"|\bpreviously\b|\balready exist(?:s|ed)?\b|\bnot\b|n't\b|\bnever\b"
+    r"|\bpreviously\b|\bin a prior\b|\balready exist(?:s|ed)?\b|\bnot\b|n't\b|\bnever\b"
     r"|\bfailed to\b|\bunable to\b|\bcannot\b|\bcan't\b|\bwill\b|\bgoing to\b"
     r"|\bplan to\b|\bwould\b|\bif\b)",
     re.IGNORECASE,
@@ -272,7 +272,9 @@ def _has_unquoted_space_segment(cmd: str) -> bool:
     if "Application Support" in unquoted:
         return True
     try:
-        tokens = shlex.split(cmd)
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = False
+        tokens = list(lexer)
     except ValueError:
         return False
 
@@ -282,15 +284,28 @@ def _has_unquoted_space_segment(cmd: str) -> bool:
             return True
 
     # Generalize to single-path-oriented shell commands across chained segments.
+    # Strip shell redirection operators (`>`, `>>`, `<`, `&>`, etc.) and their
+    # immediate target so e.g. `ls /data 2>/dev/null` or `cat /tmp/a > out/b`
+    # never pairs a path argument with a redirection target.
     segment: list[str] = []
     segments: list[list[str]] = []
+    skip_next_redir_target = False
     for tok in tokens:
-        if tok in _CHAIN_SEPS:
+        if skip_next_redir_target:
+            skip_next_redir_target = False
+            continue
+        if tok in _CHAIN_SEPS or any(sep in tok for sep in (";", "&&", "||", "|")):
             if segment:
                 segments.append(segment)
                 segment = []
-        else:
-            segment.append(tok)
+            continue
+        if ">" in tok or "<" in tok:
+            # Drop optional numeric fd token immediately preceding `>` / `<`.
+            if segment and segment[-1].isdigit():
+                segment.pop()
+            skip_next_redir_target = tok.endswith((">", "<"))
+            continue
+        segment.append(tok)
     if segment:
         segments.append(segment)
 
@@ -301,9 +316,9 @@ def _has_unquoted_space_segment(cmd: str) -> bool:
         if head in _TWO_PATH_CMDS or head not in _SINGLE_PATH_CMDS:
             continue
         for t1, t2 in zip(seg[1:], seg[2:]):
-            if not t1.startswith(("/", "./", "../", "~/")):
+            if not t1.startswith(("/", "./", "../", "~/")) or t1.endswith("/"):
                 continue
-            base1 = posixpath.basename(t1.rstrip("/"))
+            base1 = posixpath.basename(t1)
             if not base1 or posixpath.splitext(base1)[1]:
                 continue
             if "/" in t2 and not t2.startswith(("-", "/", "./", "../", "~/", "$", "http://", "https://")):
@@ -1001,6 +1016,11 @@ def _tool_call_is_mutating_success(tc: dict) -> bool:
         return False
     if name in _NON_SHELL_MUTATING_TOOLS or name.endswith(_MUTATING_TOOL_SUFFIXES):
         return True
+    if name in ("memory", "skill"):
+        args = _parse_args_dict(tc.get("arguments"))
+        action = str(args.get("action") or "").strip().lower()
+        ro_verbs = _NEOMIND_DOMAIN_READONLY_VERBS.get(name, set())
+        return bool(action) and action not in ro_verbs
     if name == "shell":
         args = _parse_args_dict(tc.get("arguments"))
         cmd = str(args.get("command") or args.get("cmd") or (tc.get("arguments") if isinstance(tc.get("arguments"), str) else ""))

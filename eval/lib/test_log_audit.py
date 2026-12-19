@@ -108,6 +108,9 @@ class LogAuditTests(unittest.TestCase):
             '2026-12-10T06:55:00Z INFO Shell command completed command=bash /Users/u/CamThink Project/NeoMind/a.sh exit_code=Some(127) timed_out=false',
             '2026-12-10T06:55:01Z INFO Shell command completed command=bash "/Users/u/CamThink Project/NeoMind/a.sh" exit_code=Some(1) timed_out=false',
             '2026-12-10T06:55:02Z INFO Shell command completed command=cp /tmp/src sub/dst exit_code=Some(1) timed_out=false',
+            '2026-12-10T06:55:03Z INFO Shell command completed command=ls -la /data 2>/dev/null; ls -la /var/log 2>/dev/null; exit_code=Some(2) timed_out=false',
+            '2026-12-10T06:55:04Z INFO Shell command completed command=ls -la /tmp/work/ sub/file > out/log.txt exit_code=Some(2) timed_out=false',
+            '2026-12-10T06:55:05Z INFO Shell command completed command=ls -la / && echo "---" && ls -la /data 2>/dev/null && ls -la /workspace 2>/dev/null exit_code=Some(2) timed_out=false',
         ]
         res = log_audit.audit_log_lines(lines)
         self.assertEqual(res["counts"].get("space_path_split_error"), 1)
@@ -624,6 +627,38 @@ class LogAuditTests(unittest.TestCase):
             {"user": "看下 Factory Ops Board", "assistant_message": "## Factory Ops Board 当前组件\n- 共 2 个组件", "tool_calls": []},
         ):
             self.assertEqual(log_audit.audit_turn_behavior(ok_turn), [], ok_turn)
+
+    def test_memory_skill_mutating_actions_and_negation_exclusions(self):
+        # Successful memory(add/replace) and skill(create) satisfy write claims.
+        for tc in (
+            {"name": "memory", "arguments": {"action": "add", "target": "knowledge", "content": "x"}, "success": True},
+            {"name": "memory", "arguments": {"action": "replace", "target": "knowledge", "old_text": "a", "content": "b"}, "success": True},
+            {"name": "skill", "arguments": {"action": "create", "id": "ops"}, "success": True},
+        ):
+            f = log_audit.audit_turn_behavior({
+                "assistant_message": "已写入长期记忆并更新配置。",
+                "tool_calls": [tc],
+            })
+            self.assertNotIn("turn_unverified_write_claim", {x["kind"] for x in f}, tc)
+
+        # Read-only memory(read) / skill(load) do NOT satisfy write claims.
+        for tc in (
+            {"name": "memory", "arguments": {"action": "read", "target": "knowledge"}, "success": True},
+            {"name": "skill", "arguments": {"action": "load", "id": "ops"}, "success": True},
+        ):
+            f = log_audit.audit_turn_behavior({
+                "assistant_message": "已写入长期记忆。",
+                "tool_calls": [tc],
+            })
+            self.assertIn("turn_unverified_write_claim", {x["kind"] for x in f}, tc)
+
+        # Negated absence and prior-round confirmation should not trigger write claim.
+        for reply in (
+            "- 当前环境无任何已安装扩展、无 agent 实例。",
+            "This confirms the threshold was successfully updated in a prior round.",
+        ):
+            f = log_audit.audit_turn_behavior({"assistant_message": reply, "tool_calls": []})
+            self.assertNotIn("turn_unverified_write_claim", {x["kind"] for x in f}, reply)
 
 
 if __name__ == "__main__":
