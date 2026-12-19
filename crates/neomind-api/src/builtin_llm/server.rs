@@ -70,6 +70,12 @@ pub struct LlamaServerConfig {
     pub rknn3: Option<Rknn3LaunchFiles>,
 }
 
+/// Default `--reasoning-budget-message` paired with positive `--reasoning-budget`.
+/// Gives reasoning-first models an explicit transition signal when the thinking
+/// budget runs out so they emit the final answer directly instead of continuing
+/// to draft (and repeat) inside the content channel.
+pub const DEFAULT_REASONING_BUDGET_MESSAGE: &str = "Thinking budget reached. Stop drafting and output only the final answer directly in the user's language without repeating draft text.";
+
 /// Default `--reasoning-budget` for builtin llama-server spawns.
 ///
 /// Honors `NEOMIND_BUILTIN_LLM_REASONING_BUDGET`:
@@ -567,6 +573,10 @@ fn build_llama_args(cfg: &LlamaServerConfig) -> Vec<String> {
     if let Some(b) = cfg.reasoning_budget {
         args.push("--reasoning-budget".into());
         args.push(b.to_string());
+        if b > 0 {
+            args.push("--reasoning-budget-message".into());
+            args.push(DEFAULT_REASONING_BUDGET_MESSAGE.into());
+        }
     }
     if let Some(cr) = cfg.cache_reuse.filter(|&n| n > 0) {
         args.push("--cache-reuse".into());
@@ -964,11 +974,21 @@ mod tests {
         let mut cfg = test_server_config(None);
         let joined = build_llama_args(&cfg).join(" ");
         assert!(joined.contains("--reasoning-budget 1536"));
+        assert!(joined.contains(&format!(
+            "--reasoning-budget-message {DEFAULT_REASONING_BUDGET_MESSAGE}"
+        )));
         assert!(joined.contains("--cache-reuse 256"));
+
+        cfg.reasoning_budget = Some(0);
+        let joined_zero = build_llama_args(&cfg).join(" ");
+        assert!(joined_zero.contains("--reasoning-budget 0"));
+        assert!(!joined_zero.contains("--reasoning-budget-message"));
+
         cfg.reasoning_budget = None;
         cfg.cache_reuse = None;
         let joined_none = build_llama_args(&cfg).join(" ");
         assert!(!joined_none.contains("--reasoning-budget"));
+        assert!(!joined_none.contains("--reasoning-budget-message"));
         assert!(!joined_none.contains("--cache-reuse"));
     }
 

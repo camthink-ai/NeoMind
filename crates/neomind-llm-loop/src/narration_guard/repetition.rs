@@ -1062,16 +1062,20 @@ fn sanitize_repetitive_loop_unchecked(text: &str) -> String {
     kept.join("\n")
 }
 
-/// Remove only the trailing repetitive loop from a user-facing reply while
-/// keeping substantive Markdown reports, tables, and code fences intact.
+/// Remove only the trailing repetitive loop (and any duplicated long prose
+/// blocks such as a draft re-emitted before the final answer) from a
+/// user-facing reply while keeping substantive Markdown reports, tables, and
+/// code fences intact.
 pub fn trim_repetitive_loop_tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let block_cuts = find_block_loop_cuts(&lines);
     let clauses = extract_normalized_prose_clauses(text);
-    if !clauses_have_loop(&clauses) && block_cuts.iter().all(Option::is_none) {
-        return text.to_string();
-    }
-    trim_repetitive_loop_tail_with_parsed(text, &lines, &clauses, block_cuts)
+    let base = if !clauses_have_loop(&clauses) && block_cuts.iter().all(Option::is_none) {
+        text.to_string()
+    } else {
+        trim_repetitive_loop_tail_with_parsed(text, &lines, &clauses, block_cuts)
+    };
+    dedupe_duplicate_prose_blocks(&base)
 }
 
 /// Force-trim a trailing repetition loop after a mid-stream abort, even if the
@@ -1082,7 +1086,7 @@ pub fn trim_repetitive_loop_tail_aborted(text: &str) -> String {
     let clauses = extract_normalized_prose_clauses(text);
     let trimmed = trim_repetitive_loop_tail_with_parsed(text, &lines, &clauses, block_cuts);
     if trimmed != text {
-        return trimmed;
+        return dedupe_duplicate_prose_blocks(&trimmed);
     }
     // Fence- and table-aware sentence dedup fallback for near-threshold aborted buffers.
     let mut kept_lines = Vec::new();
@@ -1123,10 +1127,262 @@ pub fn trim_repetitive_loop_tail_aborted(text: &str) -> String {
         }
     }
     if dropped && !kept_lines.is_empty() {
-        kept_lines.join("\n")
+        dedupe_duplicate_prose_blocks(&kept_lines.join("\n"))
     } else {
-        trimmed
+        dedupe_duplicate_prose_blocks(&trimmed)
     }
+}
+
+struct ProseBlock {
+    start_line: usize,
+    end_line: usize,
+    heading_line: Option<usize>,
+    heading_norm: Option<String>,
+    fp: BlockFingerprint,
+    compact_len: usize,
+}
+
+fn prose_blocks_match(a: &ProseBlock, b: &ProseBlock, allow_near: bool) -> bool {
+    if a.fp.compact_text == b.fp.compact_text {
+        return true;
+    }
+    if !allow_near {
+        return false;
+    }
+    let min_len = a.compact_len.min(b.compact_len);
+    let max_len = a.compact_len.max(b.compact_len);
+    if max_len == 0 || (min_len as f64 / max_len as f64) < 0.85 {
+        return false;
+    }
+    let min_sh = a.fp.shingles.len().min(b.fp.shingles.len());
+    if min_sh < 15 {
+        return false;
+    }
+    let overlap_sh = sorted_shingle_intersection(&a.fp.shingles, &b.fp.shingles);
+    (overlap_sh as f64 / min_sh as f64) >= 0.88 && blocks_numeric_compatible(&a.fp, &b.fp)
+}
+
+fn collect_substantial_prose_blocks(lines: &[&str]) -> Vec<ProseBlock> {
+    const MIN_BLOCK_COMPACT_CHARS: usize = 40;
+    let mut blocks = Vec::new();
+    let mut fence = FenceTracker::default();
+    let mut pending_heading: Option<(usize, String)> = None;
+    let mut cur_start: Option<usize> = None;
+
+    let flush = |start: usize,
+                 end: usize,
+                 pending_heading: &mut Option<(usize, String)>,
+                 out: &mut Vec<ProseBlock>| {
+        if let Some(fp) = build_section_fingerprint(lines, start, end, MIN_BLOCK_COMPACT_CHARS) {
+            let compact_len = fp.compact_text.chars().count();
+            let (heading_line, heading_norm) = match pending_heading.take() {
+                Some((hl, hn)) => (Some(hl), Some(hn)),
+                None => (None, None),
+            };
+            out.push(ProseBlock {
+                start_line: start,
+                end_line: end,
+                heading_line,
+                heading_norm,
+                fp,
+                compact_len,
+            });
+        }
+    };
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim();
+        if fence.step(trimmed) || fence.in_fence() {
+            if let Some(start) = cur_start.take() {
+                flush(start, idx, &mut pending_heading, &mut blocks);
+            }
+            pending_heading = None;
+            continue;
+        }
+        if trimmed.is_empty() {
+            if let Some(start) = cur_start.take() {
+                flush(start, idx, &mut pending_heading, &mut blocks);
+            }
+            continue;
+        }
+        if is_divider_line(trimmed) || trimmed.starts_with('|') {
+            if let Some(start) = cur_start.take() {
+                flush(start, idx, &mut pending_heading, &mut blocks);
+            }
+            pending_heading = None;
+            continue;
+        }
+        if let Some(h_norm) = normalize_heading_candidate(trimmed) {
+            if let Some(start) = cur_start.take() {
+                flush(start, idx, &mut pending_heading, &mut blocks);
+            }
+            pending_heading = Some((idx, h_norm));
+            continue;
+        }
+        if cur_start.is_none() {
+            cur_start = Some(idx);
+        }
+    }
+    if let Some(start) = cur_start.take() {
+        flush(start, lines.len(), &mut pending_heading, &mut blocks);
+    }
+    blocks
+}
+
+fn slice_has_code_fence_or_table(lines: &[&str], start: usize, end: usize) -> bool {
+    let mut fence = FenceTracker::default();
+    for raw_line in &lines[start.min(lines.len())..end.min(lines.len())] {
+        let t = raw_line.trim();
+        if fence.step(t) || fence.in_fence() || t.starts_with('|') {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_duplicate_prose_block_removal(lines: &[&str]) -> Option<(usize, usize)> {
+    const MIN_RUN_COMPACT_CHARS: usize = 120;
+    const MIN_SINGLE_BLOCK_COMPACT_CHARS: usize = 200;
+
+    let blocks = collect_substantial_prose_blocks(lines);
+    if blocks.len() < 2 {
+        return None;
+    }
+
+    // Prefer the longest matching run of >= 2 consecutive substantial paragraphs;
+    // fall back to a single >= 200-char exact normalized duplicate block.
+    let mut best: Option<(usize, usize, usize, usize)> = None; // (i, j, run_len, total_chars)
+    for i in 0..blocks.len() {
+        for j in (i + 1)..blocks.len() {
+            if prose_blocks_match(&blocks[i], &blocks[j], true) {
+                let mut run = 0usize;
+                let mut chars = 0usize;
+                while i + run < j
+                    && j + run < blocks.len()
+                    && prose_blocks_match(&blocks[i + run], &blocks[j + run], true)
+                {
+                    chars += blocks[i + run].compact_len;
+                    run += 1;
+                }
+                if run >= 2 && chars >= MIN_RUN_COMPACT_CHARS {
+                    let is_better =
+                        best.is_none_or(|(_, _, br, bc)| run > br || (run == br && chars > bc));
+                    if is_better {
+                        best = Some((i, j, run, chars));
+                    }
+                }
+            }
+        }
+    }
+
+    if best.is_none() {
+        for i in 0..blocks.len() {
+            if blocks[i].compact_len < MIN_SINGLE_BLOCK_COMPACT_CHARS {
+                continue;
+            }
+            for j in (i + 1)..blocks.len() {
+                if prose_blocks_match(&blocks[i], &blocks[j], false) {
+                    best = Some((i, j, 1, blocks[i].compact_len));
+                    break;
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+    }
+
+    let (i, j, run, _) = best?;
+    let first = &blocks[i];
+    let first_end = blocks[i + run - 1].end_line;
+    let second = &blocks[j];
+    let second_end = blocks[j + run - 1].end_line;
+    if second.start_line < first_end {
+        return None;
+    }
+
+    let matched_headings =
+        first.heading_norm.is_some() && first.heading_norm == second.heading_norm;
+    let copy1_start = if matched_headings {
+        first.heading_line.unwrap_or(first.start_line)
+    } else {
+        first.start_line
+    };
+    let copy2_start = if matched_headings {
+        second.heading_line.unwrap_or(second.start_line)
+    } else {
+        second.start_line
+    };
+
+    let len1: usize = blocks[i..i + run].iter().map(|b| b.compact_len).sum();
+    let len2: usize = blocks[j..j + run].iter().map(|b| b.compact_len).sum();
+    let gap_has_structured = slice_has_code_fence_or_table(lines, first_end, copy2_start);
+    let gap_only_blanks_or_dividers = lines[first_end..copy2_start]
+        .iter()
+        .all(|l| l.trim().is_empty() || is_divider_line(l.trim()));
+
+    if len2 < len1 {
+        // Second copy looks truncated relative to the first; drop the second copy.
+        let mut end = second_end;
+        while end < lines.len() && lines[end].trim().is_empty() {
+            end += 1;
+        }
+        return Some((copy2_start, end));
+    }
+
+    if (matched_headings || gap_only_blanks_or_dividers) && !gap_has_structured {
+        // Drop the first copy plus any intervening draft/transition text up to
+        // the start of the final matching copy.
+        return Some((copy1_start, copy2_start));
+    }
+
+    if gap_has_structured {
+        return None;
+    }
+
+    // Unrelated prose sits between the two copies: drop only the duplicate slice.
+    let mut end = second_end;
+    while end < lines.len() && lines[end].trim().is_empty() {
+        end += 1;
+    }
+    Some((copy2_start, end))
+}
+
+/// Remove duplicated long prose blocks (2+ consecutive matching paragraphs
+/// totaling ≥120 compact chars, or a single ≥200-char exact duplicate
+/// paragraph) outside code fences and markdown tables.
+pub fn dedupe_duplicate_prose_blocks(text: &str) -> String {
+    let mut current = text.to_string();
+    for _ in 0..4 {
+        let lines: Vec<&str> = current.lines().collect();
+        let Some((rm_start, rm_end)) = find_duplicate_prose_block_removal(&lines) else {
+            break;
+        };
+        if rm_start >= rm_end || rm_end > lines.len() {
+            break;
+        }
+        let mut kept: Vec<&str> = Vec::with_capacity(lines.len() - (rm_end - rm_start));
+        kept.extend_from_slice(&lines[..rm_start]);
+        if rm_start > 0
+            && rm_end < lines.len()
+            && kept.last().is_some_and(|l| l.trim().is_empty())
+            && lines[rm_end].trim().is_empty()
+        {
+            let mut next_idx = rm_end;
+            while next_idx < lines.len() && lines[next_idx].trim().is_empty() {
+                next_idx += 1;
+            }
+            kept.extend_from_slice(&lines[next_idx..]);
+        } else {
+            kept.extend_from_slice(&lines[rm_end..]);
+        }
+        let next = kept.join("\n");
+        if next.trim().is_empty() || next == current {
+            break;
+        }
+        current = next;
+    }
+    current
 }
 
 fn trim_trailing_blank_or_divider(lines: &[&str], mut cut: usize) -> usize {

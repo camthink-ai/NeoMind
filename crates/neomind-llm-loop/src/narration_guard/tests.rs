@@ -1111,3 +1111,86 @@ fn aborted_fallback_preserves_untouched_multiline_indentation() {
     );
     assert_eq!(trimmed.matches("Repeated note.").count(), 1);
 }
+
+#[test]
+fn trim_dedupes_two_pass_essay_with_intervening_draft_monologue() {
+    let p1 = "当今时代人工智能已成为驱动社会变革的核心力量从早期技术探索到如今走向深度应用技术突破理念反思与实践落地相互交织构成了推动社会变革的完整脉络。";
+    let p2 = "在教育领域智能辅助教学与学习系统显著提升了学习效率与质量在医疗领域辅助诊断帮助医生提高精准度在制造与服务业中优化流程推动产业升级与效率跃升。";
+    let p3 = "然而技术发展也伴随数据安全与隐私保护算法偏见与伦理风险人机关系失衡等挑战唯有建立伦理规范完善监管机制强化人机协同才能守住安全与伦理底线。";
+    let essay = format!(
+        "# AI发展：科技浪潮中的智慧跃升\n\n{p1}\n\n{p2}\n\n{p3}\n\n（全文约2000字）\n\n\
+         That's a good complete essay. I'll present it as the final answer.\n\n\
+         Let me finalize and deliver.以下是一篇约2000字的 AI发展主题作文：\n\n---\n\n\
+         ## AI发展：科技浪潮中的智慧跃升\n\n{p1}\n\n{p2}\n\n{p3}\n\n---\n\n\
+         如需调整篇幅或补充具体事例，我可以再帮您修改。"
+    );
+
+    let trimmed = trim_repetitive_loop_tail(&essay);
+    assert_eq!(trimmed.matches(p1).count(), 1, "p1 duplicated: {trimmed}");
+    assert_eq!(trimmed.matches(p2).count(), 1, "p2 duplicated: {trimmed}");
+    assert_eq!(trimmed.matches(p3).count(), 1, "p3 duplicated: {trimmed}");
+    assert!(
+        !trimmed.contains("That's a good complete essay"),
+        "intervening draft monologue should be dropped: {trimmed}"
+    );
+    assert!(
+        trimmed.starts_with("## AI发展：科技浪潮中的智慧跃升"),
+        "final headed copy should stay intact: {trimmed}"
+    );
+    assert!(
+        trimmed.contains("如需调整篇幅或补充具体事例"),
+        "closing note should stay intact: {trimmed}"
+    );
+}
+
+#[test]
+fn dedupe_duplicate_prose_blocks_respects_truncation_fences_and_edits() {
+    let p1 = "第一段详细阐述了边缘计算网关在工业现场的部署模式、数据采集链路、低延迟推理特性、本地模型缓存管理以及断网续传的可靠性保障机制与容灾方案。";
+    let p2 = "第二段系统总结了传感器异常检测、多源告警聚合策略、设备远程维护流程、固件灰度升级机制以及与云端平台协同同步的整体架构设计方案。";
+
+    // Pure 2x duplicate without headings preserves intro/outro and drops extra copy.
+    let plain_dup = format!("开场说明。\n\n{p1}\n\n{p2}\n\n{p1}\n\n{p2}\n\n收尾总结。");
+    let plain_out = trim_repetitive_loop_tail(&plain_dup);
+    assert_eq!(
+        plain_out,
+        format!("开场说明。\n\n{p1}\n\n{p2}\n\n收尾总结。")
+    );
+
+    // When the second copy is shorter (truncated), keep the fuller first copy.
+    let p2_short = "第二段系统总结了传感器异常检测、多源告警聚合策略、设备远程维护流程、固件灰度升级机制以及与云端平台协同同步的整体架构。";
+    let trunc_dup = format!("{p1}\n\n{p2}\n\n{p1}\n\n{p2_short}");
+    let trunc_out = trim_repetitive_loop_tail(&trunc_dup);
+    assert_eq!(trunc_out.matches(p1).count(), 1);
+    assert!(
+        trunc_out.contains(p2),
+        "must preserve fuller first copy: {trunc_out}"
+    );
+
+    // Short repeated lines below the minimum block threshold stay untouched.
+    let short_a = "以上内容仅作示例参考，请以实际设备状态和日志输出为准。";
+    let short_b = "如需进一步调整参数，请告知具体设备编号和目标阈值范围。";
+    let short_dup = format!("{short_a}\n\n{short_b}\n\n{short_a}\n\n{short_b}");
+    assert_eq!(trim_repetitive_loop_tail(&short_dup), short_dup);
+
+    // Single >=200-char exact duplicate collapses; 1-word edit (before/after) stays untouched.
+    let long_a = "系统在边缘侧完成全部多模态数据预处理与本地推理任务后仅将结构化事件与关键摘要上报至中心平台既显著降低公网带宽占用又避免原始敏感视频流外泄同时在网络中断期间通过本地持久化环形缓冲区保障告警事件零丢失并在恢复连接后按时间戳顺序补传实现全链路可追溯与高可用。";
+    assert!(long_a.chars().count() < 200);
+    let long_a = format!("{long_a}{long_a}");
+    assert_eq!(
+        trim_repetitive_loop_tail(&format!("{long_a}\n\n{long_a}"))
+            .matches(&long_a)
+            .count(),
+        1
+    );
+    let long_b = long_a.replacen("零丢失", "低丢失", 1);
+    assert_eq!(
+        trim_repetitive_loop_tail(&format!("{long_a}\n\n{long_b}")),
+        format!("{long_a}\n\n{long_b}"),
+        "edited before/after paragraph must stay untouched"
+    );
+
+    // Code block between two matching headed copies must not be silently deleted.
+    let with_fence =
+        format!("# 标题\n\n{p1}\n\n{p2}\n\n```sh\necho keep\n```\n\n## 标题\n\n{p1}\n\n{p2}");
+    assert_eq!(trim_repetitive_loop_tail(&with_fence), with_fence);
+}
