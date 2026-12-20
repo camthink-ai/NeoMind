@@ -109,8 +109,13 @@ pub async fn run_extension_cmd_with_context(
             crate::extension::install_extension_market(&client, &extension_id, version.as_deref())
                 .await?
         }
-        ExtensionCommand::MarketList { filter, verbose } => {
-            crate::extension::list_marketplace(&client, filter.as_deref(), verbose).await?
+        ExtensionCommand::MarketList {
+            filter,
+            search,
+            verbose,
+        } => {
+            crate::extension::list_marketplace(&client, filter.or(search).as_deref(), verbose)
+                .await?
         }
         ExtensionCommand::Reload { id } => crate::extension::reload_extension(&client, &id).await?,
         ExtensionCommand::Config { id, set } => match set {
@@ -332,21 +337,28 @@ pub async fn run_device_cmd_with_context(
             )
         }
         DeviceCommand::Delete { id } => (delete_device(&client, &id).await?, base_format),
-        DeviceCommand::Latest { id } => (get_latest_metrics(&client, &id).await?, base_format),
+        DeviceCommand::Latest { ids, metrics } => (
+            get_latest_metrics_multi(&client, &ids, &metrics).await?,
+            base_format,
+        ),
         DeviceCommand::History {
             id,
             metric,
             time_range,
             compress,
             limit,
+            start,
+            end,
         } => (
-            get_telemetry_history(
+            get_telemetry_history_with_bounds(
                 &client,
                 &id,
                 &metric,
                 time_range.as_deref(),
                 compress.unwrap_or(false),
                 limit,
+                start.as_deref(),
+                end.as_deref(),
             )
             .await?,
             base_format,
@@ -679,10 +691,26 @@ pub async fn run_dashboard_cmd_with_context(
         }
         DashboardCommand::UpdateComponent {
             id,
+            component_id_pos,
             component_id,
             set,
+            title,
         } => {
-            let patch = parse_component_set_patch(&set)?;
+            let component_id = component_id.or(component_id_pos).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "component ID is required: pass `--component-id <CID>` or as the second positional argument"
+                )
+            })?;
+            let mut patch = match set.as_deref() {
+                Some(raw) => parse_component_set_patch(raw)?,
+                None => serde_json::json!({}),
+            };
+            if let Some(t) = title {
+                let obj = patch.as_object_mut().ok_or_else(|| {
+                    anyhow::anyhow!("--set must be a JSON object when combined with --title")
+                })?;
+                obj.insert("title".to_string(), serde_json::json!(t));
+            }
             let resp = update_component(&client, &id, &component_id, patch).await?;
             (resp, output_format)
         }
@@ -854,6 +882,7 @@ pub async fn run_rule_cmd_with_context(
                                     obj.insert("for_duration".to_string(), serde_json::json!(fd));
                                 }
                             }
+                            crate::rule::normalize_rule_body_sources(&mut val);
                             val.to_string()
                         }
                         _ => merged,
@@ -908,14 +937,33 @@ pub async fn run_rule_cmd_with_context(
             cooldown,
             for_duration,
             enabled,
+            enable,
+            disable,
         } => {
-            let rule_id = id.or(id_flag).ok_or_else(|| {
-                anyhow::anyhow!("rule ID is required: pass it positionally (`rule update <ID> --body ...`) or as --id <ID>.\nHint: list rules with: neomind rule list")
-            })?;
+            let enabled = enabled
+                .or(enable.then_some(true))
+                .or(disable.then_some(false));
+            let explicit_id = id.or(id_flag);
+            let (rule_id, patch_name) = match (explicit_id, name) {
+                (Some(i), n) => (i, n),
+                (None, Some(n)) => (n, None),
+                (None, None) => anyhow::bail!(
+                    "rule ID is required: pass it positionally (`rule update <ID> ...`), as `--id <ID>`, or identify an existing rule with `--name <NAME>`.\nHint: list rules with: neomind rule list"
+                ),
+            };
             match body {
-                Some(b) => update_rule(&client, &rule_id, &b).await?,
+                Some(b) => {
+                    let normalized = match crate::json_arg::parse_json_arg(&b) {
+                        Ok(mut val) => {
+                            crate::rule::normalize_rule_body_sources(&mut val);
+                            val.to_string()
+                        }
+                        Err(_) => b,
+                    };
+                    update_rule(&client, &rule_id, &normalized).await?
+                }
                 None => {
-                    let has_any = name.is_some()
+                    let has_any = patch_name.is_some()
                         || description.is_some()
                         || enabled.is_some()
                         || trigger_device.is_some()
@@ -936,7 +984,7 @@ pub async fn run_rule_cmd_with_context(
                         );
                     }
                     let patch = crate::rule::RuleFastPatchArgs {
-                        name: name.as_deref(),
+                        name: patch_name.as_deref(),
                         description: description.as_deref(),
                         enabled,
                         trigger_device: trigger_device.as_deref(),
@@ -957,7 +1005,10 @@ pub async fn run_rule_cmd_with_context(
         RuleCommand::Enable { id } => enable_rule(&client, &id).await?,
         RuleCommand::Disable { id } => disable_rule(&client, &id).await?,
         RuleCommand::Test { id, input } => {
-            let input_json = crate::json_arg::parse_json_arg(&input)?;
+            let input_json = match input {
+                Some(raw) => crate::json_arg::parse_json_arg(&raw)?,
+                None => serde_json::json!({}),
+            };
             test_rule(&client, &id, input_json).await?
         }
         RuleCommand::History { id } => get_rule_history(&client, &id).await?,
@@ -1009,6 +1060,7 @@ pub async fn run_transform_cmd_with_context(
         }
         TransformCommand::Update {
             id,
+            id_flag,
             name,
             description,
             code,
@@ -1016,11 +1068,12 @@ pub async fn run_transform_cmd_with_context(
             output_prefix,
             enabled,
         } => {
-            let (target_id, new_name) = match (id.as_deref(), name.as_deref()) {
+            let resolved_id = id.or(id_flag);
+            let (target_id, new_name) = match (resolved_id.as_deref(), name.as_deref()) {
                 (Some(i), n) => (i, n),
                 (None, Some(n)) => (n, None),
                 (None, None) => anyhow::bail!(
-                    "transform ID is required: pass it positionally (`neomind transform update <ID> ...`) or identify an existing transform with `--name <NAME>`."
+                    "transform ID is required: pass it positionally (`neomind transform update <ID> ...`), as `--id <ID>`, or identify an existing transform with `--name <NAME>`."
                 ),
             };
             update_transform(
@@ -1730,10 +1783,35 @@ pub async fn run_config_cmd_with_context(
     let base_format = ctx.output_format();
 
     let result = match cmd {
-        ConfigCommand::Export {} => (
-            crate::config_cmd::export_config(&client).await?,
-            base_format,
-        ),
+        ConfigCommand::Export { output } => {
+            let resp = crate::config_cmd::export_config(&client).await?;
+            if let Some(out_path) = output {
+                if let Some(parent) = std::path::Path::new(&out_path).parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        anyhow::anyhow!("cannot create parent directory for '{}': {}", out_path, e)
+                    })?;
+                }
+                let rendered = serde_json::to_string_pretty(&resp.data)?;
+                std::fs::write(&out_path, &rendered).map_err(|e| {
+                    anyhow::anyhow!("cannot write config file '{}': {}", out_path, e)
+                })?;
+                (
+                    CliResponse::success(
+                        serde_json::json!({
+                            "written": true,
+                            "path": out_path,
+                            "bytes": rendered.len(),
+                        }),
+                        format!("Configuration exported to {}", out_path),
+                    ),
+                    base_format,
+                )
+            } else {
+                (resp, base_format)
+            }
+        }
         ConfigCommand::Import { file } => {
             let config_json = std::fs::read_to_string(&file)
                 .map_err(|e| anyhow::anyhow!("cannot read config file '{}': {}", file, e))?;

@@ -96,6 +96,31 @@ fn lookup_input_field<'a>(
         {
             return Some(v);
         }
+        // Dotted nested-object walk: e.g. `{"values": {"battery": 15}}` for `values.battery`.
+        if metric.contains('.') {
+            let mut cur: Option<&serde_json::Value> = None;
+            for (idx, part) in metric.split('.').enumerate() {
+                cur = if idx == 0 {
+                    obj.get(part)
+                } else {
+                    cur.and_then(|v| v.as_object()).and_then(|m| m.get(part))
+                };
+                if cur.is_none() {
+                    break;
+                }
+            }
+            if cur.is_some() {
+                return cur;
+            }
+        }
+        // Full DataSourceId key match: e.g. `{"device:freezer-c-02:temp_cal": -13.5}` for `temp_cal`.
+        let suffix = format!(":{metric}");
+        if let Some((_, v)) = obj
+            .iter()
+            .find(|(k, _)| k.matches(':').count() >= 2 && k.ends_with(&suffix))
+        {
+            return Some(v);
+        }
     }
     None
 }
@@ -3016,5 +3041,24 @@ mod online_virtual_metric_tests {
         .await
         .expect_err("unmatched key must return bad_request");
         assert_eq!(err5.status, axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn lookup_input_field_handles_nested_dots_and_full_datasource_id_keys() {
+        let nested = json!({ "values": { "battery": 15 } });
+        assert_eq!(
+            lookup_input_field(nested.as_object().unwrap(), "values.battery"),
+            Some(&json!(15))
+        );
+        let ds_key = json!({ "device:freezer-c-02:temp_cal": -13.5 });
+        assert_eq!(
+            lookup_input_field(ds_key.as_object().unwrap(), "temp_cal"),
+            Some(&json!(-13.5))
+        );
+        let unrelated = json!({ "temperature": 25 });
+        assert_eq!(
+            lookup_input_field(unrelated.as_object().unwrap(), "values.temp_cal"),
+            None
+        );
     }
 }

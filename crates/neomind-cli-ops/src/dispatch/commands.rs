@@ -95,8 +95,10 @@ pub enum Command {
     /// Example: `neomind logs --tail 100 --follow`
     /// Example: `neomind logs --level ERROR --since 1h`
     Logs {
+        /// Optional positional line count shorthand (e.g. `neomind logs 30`).
+        count: Option<usize>,
         /// Number of lines to show (default: 50).
-        #[arg(long, default_value_t = 50)]
+        #[arg(short = 'n', long, aliases = ["limit", "lines"], default_value_t = 50)]
         tail: usize,
         /// Follow log output (like tail -f).
         #[arg(long)]
@@ -412,7 +414,7 @@ pub enum LlmCommand {
     ///   4. `llm test <ID>` — verify connection
     ///   5. `llm activate <ID>` — set as default
     ///
-    /// Example: `neomind llm create --name my-llm --type openai --endpoint https://api.openai.com/v1 --model gpt-4.1-mini --api-key sk-xxx`
+    /// Example: `neomind llm create --name my-llm --type openai --endpoint https://api.openai.com/v1 --model gpt-6-luna --api-key sk-xxx`
     Create {
         /// Backend display name.
         #[arg(short, long)]
@@ -430,7 +432,7 @@ pub enum LlmCommand {
         endpoint: String,
         /// Model name.
         ///   Ollama: qwen3.5:4b, llama3:8b, etc.
-        ///   OpenAI: gpt-4.1-mini, gpt-4.1, etc.
+        ///   OpenAI: gpt-6-luna, etc.
         #[arg(short, long)]
         model: String,
         /// API key (required for cloud providers, not for ollama/llamacpp).
@@ -651,6 +653,9 @@ pub enum ExtensionCommand {
     MarketList {
         /// Case-insensitive substring filter over id/name/description.
         filter: Option<String>,
+        /// Flag alias for substring filter (conflicts with positional filter).
+        #[arg(long, alias = "query", conflicts_with = "filter")]
+        search: Option<String>,
         /// Full metadata dump instead of the compact table.
         #[arg(short, long)]
         verbose: bool,
@@ -873,9 +878,11 @@ pub enum DeviceCommand {
     /// for full device details. Kept for backward compatibility.
     #[command(hide = true)]
     Latest {
-        /// Device ID.
-        #[arg(required = true)]
-        id: String,
+        /// One or more Device IDs (omit to fetch latest metrics for all devices, capped at 25).
+        ids: Vec<String>,
+        /// Optional metric name(s) to filter (repeatable or comma-separated).
+        #[arg(long, alias = "metric", value_delimiter = ',')]
+        metrics: Vec<String>,
     },
     /// Get telemetry history.
     ///
@@ -908,6 +915,12 @@ pub enum DeviceCommand {
         /// payload size when you only need recent points.
         #[arg(long)]
         limit: Option<usize>,
+        /// Start timestamp (RFC3339/ISO-8601 like `2026-12-14T00:00:00Z` or Unix seconds/ms).
+        #[arg(long, alias = "from")]
+        start: Option<String>,
+        /// End timestamp (RFC3339/ISO-8601 like `2026-12-15T00:00:00Z` or Unix seconds/ms).
+        #[arg(long, alias = "to")]
+        end: Option<String>,
     },
     /// Send control command.
     ///
@@ -1320,12 +1333,18 @@ pub enum DashboardCommand {
         /// Dashboard ID.
         #[arg(required = true)]
         id: String,
+        /// Optional positional Component ID (alternative to `--component-id`).
+        #[arg(value_name = "COMPONENT_ID", conflicts_with = "component_id")]
+        component_id_pos: Option<String>,
         /// Component ID (from `dashboard get <ID>`).
-        #[arg(short, long)]
-        component_id: String,
-        /// Partial component JSON, deep-merged into the component.
-        #[arg(short, long, alias = "params")]
-        set: String,
+        #[arg(short, long, required_unless_present = "component_id_pos")]
+        component_id: Option<String>,
+        /// Partial component JSON or `key=value` shorthand, deep-merged into the component.
+        #[arg(short, long, aliases = ["params", "param"], required_unless_present = "title")]
+        set: Option<String>,
+        /// Convenience shorthand to update the component title (merged with `--set` if both are given).
+        #[arg(long)]
+        title: Option<String>,
     },
     /// Add components to dashboard (append mode).
     ///
@@ -1549,7 +1568,7 @@ pub enum RuleCommand {
     /// off a `rule create` response reach for this form).
     Update {
         /// Rule ID (positional).
-        #[arg(required_unless_present = "id_flag")]
+        #[arg(required_unless_present_any = ["id_flag", "name"])]
         id: Option<String>,
         /// Rule ID (flag form — exactly one of this or the positional).
         #[arg(long = "id", value_name = "ID", conflicts_with = "id")]
@@ -1559,7 +1578,7 @@ pub enum RuleCommand {
             short,
             long,
             conflicts_with_all = [
-                "name", "description", "enabled", "trigger_device", "source", "metric",
+                "name", "description", "enabled", "enable", "disable", "trigger_device", "source", "metric",
                 "operator", "threshold", "notify", "severity", "cooldown", "for_duration",
             ]
         )]
@@ -1605,6 +1624,12 @@ pub enum RuleCommand {
         /// Enable or disable the rule (`true` / `false`). Prefer `neomind rule enable <ID>` / `disable <ID>`.
         #[arg(long)]
         enabled: Option<bool>,
+        /// Convenience flag equivalent to `--enabled true`.
+        #[arg(long, action = clap::ArgAction::SetTrue, conflicts_with_all = ["enabled", "disable", "body"])]
+        enable: bool,
+        /// Convenience flag equivalent to `--enabled false`.
+        #[arg(long, action = clap::ArgAction::SetTrue, conflicts_with_all = ["enabled", "enable", "body"])]
+        disable: bool,
     },
     /// Delete rule.
     ///
@@ -1655,9 +1680,9 @@ pub enum RuleCommand {
         /// Rule ID.
         #[arg(required = true)]
         id: String,
-        /// Input data JSON.
+        /// Input data JSON (omit to evaluate against current live telemetry).
         #[arg(short, long)]
-        input: String,
+        input: Option<String>,
     },
     /// Get rule execution history.
     ///
@@ -1736,11 +1761,11 @@ pub enum TransformCommand {
         name: String,
         /// Scope: "global" (all devices) or "device_type:TypeName" or "device:DeviceId".
         /// Most transforms use "global".
-        #[arg(short, long)]
+        #[arg(short, long, default_value = "global")]
         scope: String,
         /// JavaScript transform code. Use `input` to access the value.
         /// Example: 'return input * 1.8 + 32'
-        #[arg(short, long)]
+        #[arg(short, long, alias = "js-code")]
         code: String,
         /// Output prefix for virtual metrics.
         #[arg(short, long)]
@@ -1761,6 +1786,9 @@ pub enum TransformCommand {
     Update {
         /// Transform ID or unique name (optional when --name identifies an existing transform).
         id: Option<String>,
+        /// Transform ID (flag form — conflicts with positional ID).
+        #[arg(long = "id", value_name = "ID", conflicts_with = "id")]
+        id_flag: Option<String>,
         /// New name.
         #[arg(short, long)]
         name: Option<String>,
@@ -1768,7 +1796,7 @@ pub enum TransformCommand {
         #[arg(short, long)]
         description: Option<String>,
         /// New JavaScript code.
-        #[arg(short, long)]
+        #[arg(short, long, alias = "js-code")]
         code: Option<String>,
         /// New scope.
         #[arg(short, long)]
@@ -2885,7 +2913,12 @@ pub enum ConfigCommand {
     /// Export the full system configuration as JSON.
     ///
     /// Pipe to a file for backup: `neomind config export > backup.json`
-    Export {},
+    /// Or write directly with: `neomind config export --output backup.json`
+    Export {
+        /// Write exported JSON directly to a file instead of printing the full payload.
+        #[arg(short, long)]
+        output: Option<String>,
+    },
     /// Import a configuration from a JSON file (overwrites matching domains).
     ///
     /// Example: `neomind config import backup.json`
@@ -3456,7 +3489,7 @@ mod rule_threshold_hyphen_tests {
         .expect("update-component --params alias must parse");
         match upd.command {
             Command::Dashboard {
-                dashboard_cmd: DashboardCommand::UpdateComponent { set, .. },
+                dashboard_cmd: DashboardCommand::UpdateComponent { set: Some(set), .. },
             } => assert!(set.contains("Updated")),
             other => panic!("expected UpdateComponent, got {other:?}"),
         }
@@ -4462,6 +4495,337 @@ mod agent_plan_preview_tests {
                 assert_eq!(components, "[{\"type\":\"text\"}]");
             }
             other => panic!("expected Dashboard::AddComponents, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn batch2_cli_schema_friction_fixes_parse() {
+        use super::{DashboardCommand, RuleCommand, TransformCommand};
+
+        // transform create defaults --scope to "global"
+        let tr_create = Args::try_parse_from([
+            "neomind",
+            "transform",
+            "create",
+            "--name",
+            "c2f",
+            "--code",
+            "return input * 1.8 + 32",
+        ])
+        .expect("transform create without --scope must default to global");
+        match tr_create.command {
+            Command::Transform {
+                transform_cmd: TransformCommand::Create { scope, .. },
+            } => assert_eq!(scope, "global"),
+            other => panic!("expected Transform::Create, got {other:?}"),
+        }
+
+        // transform update --id flag form
+        let tr_upd_id = Args::try_parse_from([
+            "neomind",
+            "transform",
+            "update",
+            "--id",
+            "62f099b5-810d-46f5-89bd-1f1a7e087944",
+            "--code",
+            "return input + 1",
+        ])
+        .expect("transform update --id must parse");
+        match tr_upd_id.command {
+            Command::Transform {
+                transform_cmd:
+                    TransformCommand::Update {
+                        id, id_flag, code, ..
+                    },
+            } => {
+                assert!(id.is_none());
+                assert_eq!(
+                    id_flag.as_deref(),
+                    Some("62f099b5-810d-46f5-89bd-1f1a7e087944")
+                );
+                assert_eq!(code.as_deref(), Some("return input + 1"));
+            }
+            other => panic!("expected Transform::Update, got {other:?}"),
+        }
+
+        // transform update --name + --id both allowed
+        assert!(
+            Args::try_parse_from([
+                "neomind",
+                "transform",
+                "update",
+                "--name",
+                "c2f",
+                "--id",
+                "62f099b5-810d-46f5-89bd-1f1a7e087944",
+                "--code",
+                "return input + 1",
+            ])
+            .is_ok()
+        );
+
+        // transform update positional + --id rejected
+        assert!(
+            Args::try_parse_from([
+                "neomind",
+                "transform",
+                "update",
+                "pos-id",
+                "--id",
+                "flag-id",
+                "--code",
+                "return input + 1",
+            ])
+            .is_err()
+        );
+
+        // rule update --name without positional ID
+        let rule_name = Args::try_parse_from([
+            "neomind",
+            "rule",
+            "update",
+            "--name",
+            "prod-cooler-a02-hi",
+            "--threshold",
+            "5.0",
+        ])
+        .expect("rule update --name without ID must parse");
+        match rule_name.command {
+            Command::Rule {
+                rule_cmd:
+                    RuleCommand::Update {
+                        id,
+                        id_flag,
+                        name,
+                        threshold,
+                        ..
+                    },
+            } => {
+                assert!(id.is_none());
+                assert!(id_flag.is_none());
+                assert_eq!(name.as_deref(), Some("prod-cooler-a02-hi"));
+                assert_eq!(threshold, Some(5.0));
+            }
+            other => panic!("expected Rule::Update, got {other:?}"),
+        }
+
+        // rule update --disable / --enable and conflict checks
+        let rule_dis = Args::try_parse_from(["neomind", "rule", "update", "rule-001", "--disable"])
+            .expect("rule update --disable must parse");
+        match rule_dis.command {
+            Command::Rule {
+                rule_cmd:
+                    RuleCommand::Update {
+                        disable, enable, ..
+                    },
+            } => {
+                assert!(disable);
+                assert!(!enable);
+            }
+            other => panic!("expected Rule::Update, got {other:?}"),
+        }
+        let rule_en = Args::try_parse_from(["neomind", "rule", "update", "rule-001", "--enable"])
+            .expect("rule update --enable must parse");
+        match rule_en.command {
+            Command::Rule {
+                rule_cmd:
+                    RuleCommand::Update {
+                        enable, disable, ..
+                    },
+            } => {
+                assert!(enable);
+                assert!(!disable);
+            }
+            other => panic!("expected Rule::Update, got {other:?}"),
+        }
+        assert!(
+            Args::try_parse_from([
+                "neomind",
+                "rule",
+                "update",
+                "rule-001",
+                "--enable",
+                "--disable",
+            ])
+            .is_err()
+        );
+        assert!(
+            Args::try_parse_from([
+                "neomind",
+                "rule",
+                "update",
+                "rule-001",
+                "--disable",
+                "--enabled",
+                "true",
+            ])
+            .is_err()
+        );
+
+        // dashboard update-component --param, positional COMPONENT_ID, --title
+        let dash_param = Args::try_parse_from([
+            "neomind",
+            "dashboard",
+            "update-component",
+            "d1",
+            "value-card-1",
+            "--param",
+            "title=Updated Metric 01",
+        ])
+        .expect("dashboard update-component positional + --param must parse");
+        match dash_param.command {
+            Command::Dashboard {
+                dashboard_cmd:
+                    DashboardCommand::UpdateComponent {
+                        id,
+                        component_id_pos,
+                        component_id,
+                        set,
+                        title,
+                    },
+            } => {
+                assert_eq!(id, "d1");
+                assert_eq!(component_id_pos.as_deref(), Some("value-card-1"));
+                assert!(component_id.is_none());
+                assert_eq!(set.as_deref(), Some("title=Updated Metric 01"));
+                assert!(title.is_none());
+            }
+            other => panic!("expected Dashboard::UpdateComponent, got {other:?}"),
+        }
+
+        let dash_title = Args::try_parse_from([
+            "neomind",
+            "dashboard",
+            "update-component",
+            "d1",
+            "--component-id",
+            "c1",
+            "--title",
+            "Battery Level",
+        ])
+        .expect("dashboard update-component --title without --set must parse");
+        match dash_title.command {
+            Command::Dashboard {
+                dashboard_cmd:
+                    DashboardCommand::UpdateComponent {
+                        component_id,
+                        set,
+                        title,
+                        ..
+                    },
+            } => {
+                assert_eq!(component_id.as_deref(), Some("c1"));
+                assert!(set.is_none());
+                assert_eq!(title.as_deref(), Some("Battery Level"));
+            }
+            other => panic!("expected Dashboard::UpdateComponent, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn batch4_cli_ergonomics_fixes_parse() {
+        use super::{ConfigCommand, DeviceCommand, ExtensionCommand, RuleCommand};
+
+        let lat_multi = Args::try_parse_from([
+            "neomind",
+            "device",
+            "latest",
+            "p1",
+            "p2",
+            "--metrics",
+            "vibration_mm_s",
+        ])
+        .expect("device latest multi-id + --metrics must parse");
+        match lat_multi.command {
+            Command::Device {
+                device_cmd: DeviceCommand::Latest { ids, metrics },
+            } => {
+                assert_eq!(ids, vec!["p1", "p2"]);
+                assert_eq!(metrics, vec!["vibration_mm_s"]);
+            }
+            other => panic!("expected Device::Latest, got {other:?}"),
+        }
+
+        let lat_bare = Args::try_parse_from(["neomind", "device", "latest"])
+            .expect("bare device latest must parse");
+        match lat_bare.command {
+            Command::Device {
+                device_cmd: DeviceCommand::Latest { ids, metrics },
+            } => {
+                assert!(ids.is_empty());
+                assert!(metrics.is_empty());
+            }
+            other => panic!("expected Device::Latest, got {other:?}"),
+        }
+
+        let hist = Args::try_parse_from([
+            "neomind",
+            "device",
+            "history",
+            "d1",
+            "--start",
+            "2026-12-14T00:00:00Z",
+            "--end",
+            "2026-12-15T00:00:00Z",
+        ])
+        .expect("device history --start/--end must parse");
+        match hist.command {
+            Command::Device {
+                device_cmd: DeviceCommand::History { start, end, .. },
+            } => {
+                assert_eq!(start.as_deref(), Some("2026-12-14T00:00:00Z"));
+                assert_eq!(end.as_deref(), Some("2026-12-15T00:00:00Z"));
+            }
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        let logs_lim = Args::try_parse_from(["neomind", "logs", "--limit", "30"])
+            .expect("logs --limit 30 must parse");
+        match logs_lim.command {
+            Command::Logs { count, tail, .. } => {
+                assert!(count.is_none());
+                assert_eq!(tail, 30);
+            }
+            other => panic!("expected Logs, got {other:?}"),
+        }
+
+        let logs_pos = Args::try_parse_from(["neomind", "logs", "30"]).expect("logs 30 must parse");
+        match logs_pos.command {
+            Command::Logs { count, .. } => assert_eq!(count, Some(30)),
+            other => panic!("expected Logs, got {other:?}"),
+        }
+
+        let mkt = Args::try_parse_from(["neomind", "extension", "market-list", "--search", "OCR"])
+            .expect("extension market-list --search must parse");
+        match mkt.command {
+            Command::Extension {
+                extension_cmd: ExtensionCommand::MarketList { filter, search, .. },
+            } => {
+                assert!(filter.is_none());
+                assert_eq!(search.as_deref(), Some("OCR"));
+            }
+            other => panic!("expected Extension::MarketList, got {other:?}"),
+        }
+
+        let exp = Args::try_parse_from(["neomind", "config", "export", "--output", "/tmp/b.json"])
+            .expect("config export --output must parse");
+        match exp.command {
+            Command::Config {
+                config_cmd: ConfigCommand::Export { output },
+            } => assert_eq!(output.as_deref(), Some("/tmp/b.json")),
+            other => panic!("expected Config::Export, got {other:?}"),
+        }
+
+        let rt = Args::try_parse_from(["neomind", "rule", "test", "r1"])
+            .expect("bare rule test r1 must parse");
+        match rt.command {
+            Command::Rule {
+                rule_cmd: RuleCommand::Test { id, input },
+            } => {
+                assert_eq!(id, "r1");
+                assert!(input.is_none());
+            }
+            other => panic!("expected Rule::Test, got {other:?}"),
         }
     }
 }

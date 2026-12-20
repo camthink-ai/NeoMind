@@ -683,6 +683,73 @@ mod dispatch_edge_tests {
         );
     }
 
+    #[test]
+    fn tokenizer_coalesces_unquoted_dashboard_update_component_kv() {
+        let toks = tokenize_neomind_command(
+            "neomind dashboard update-component d1 --component-id battery --set title=Battery Level",
+        )
+        .unwrap();
+        assert_eq!(
+            toks,
+            vec![
+                "neomind",
+                "dashboard",
+                "update-component",
+                "d1",
+                "--component-id",
+                "battery",
+                "--set",
+                "title=Battery Level",
+            ]
+        );
+
+        let toks_param = tokenize_neomind_command(
+            "neomind dashboard update-component d1 value-card-1 --param title=Updated Metric 01",
+        )
+        .unwrap();
+        assert_eq!(
+            toks_param,
+            vec![
+                "neomind",
+                "dashboard",
+                "update-component",
+                "d1",
+                "value-card-1",
+                "--param",
+                "title=Updated Metric 01",
+            ]
+        );
+
+        // When <ID> trails --set (seen_positional == false), never swallow <ID>.
+        let toks_trailing_id = tokenize_neomind_command(
+            "neomind dashboard update-component --component-id battery --set title=Battery d1",
+        )
+        .unwrap();
+        assert_eq!(
+            toks_trailing_id,
+            vec![
+                "neomind",
+                "dashboard",
+                "update-component",
+                "--component-id",
+                "battery",
+                "--set",
+                "title=Battery",
+                "d1",
+            ]
+        );
+
+        // JSON object starting with '{' stays untouched.
+        let toks_json = tokenize_neomind_command(
+            r#"neomind dashboard update-component d1 --component-id battery --set '{"title":"Battery Level"}'"#,
+        )
+        .unwrap();
+        assert_eq!(
+            toks_json.last().map(String::as_str),
+            Some(r#"{"title":"Battery Level"}"#)
+        );
+    }
+
     /// NM-254 + P0-1: `device get` `shell_example` is a structured
     /// `{command, params}` object that survives shell structured `params`
     /// injection (and the terminal CLI `--params '<JSON>'` form still survives
@@ -946,7 +1013,7 @@ mod dispatch_edge_tests {
     async fn real_clap_errors_do_not_misdiagnose_unsupported_flags_as_paths() {
         for command in [
             "neomind dashboard update-component dash-1 --components '{}'",
-            "neomind transform update --id transform-1 --code 'return input'",
+            "neomind transform update transform-1 --bogus-flag foo",
             "neomind connector create --name test --url https://example.com",
         ] {
             let argv = tokenize_neomind_command(command).unwrap();
@@ -5120,5 +5187,54 @@ mod p0_2_envelope_help_session_tests {
             ]),
             OutputFormat::Human
         );
+    }
+
+    #[tokio::test]
+    async fn neomind_binary_probe_returns_in_process_hint_and_domain_index() {
+        assert!(super::exec::is_neomind_binary_probe("which neomind"));
+        assert!(super::exec::is_neomind_binary_probe("command -v neomind"));
+        assert!(super::exec::is_neomind_binary_probe("type neomind"));
+        assert!(super::exec::is_neomind_binary_probe("whereis neomind"));
+        assert!(super::exec::is_neomind_binary_probe(
+            "echo \"=== check ===\" && which neomind"
+        ));
+        assert!(!super::exec::is_neomind_binary_probe("which python3"));
+        assert!(!super::exec::is_neomind_binary_probe("ls -la"));
+        assert!(!super::exec::is_neomind_binary_probe("neomind device list"));
+
+        let tool = ShellTool::new(ShellConfig {
+            enabled: true,
+            timeout_secs: 5,
+            max_output_chars: 10_000,
+        });
+        let first = tool
+            .execute_command_with_timeout_origin(
+                "which neomind",
+                None,
+                std::time::Duration::from_secs(5),
+                false,
+            )
+            .await
+            .expect("probe should succeed");
+        assert_eq!(first.exit_code, Some(0));
+        assert!(first.stdout.contains("in-process built-in CLI"));
+        assert!(
+            first
+                .domain_index
+                .as_deref()
+                .is_some_and(|d| d.contains("neomind CLI domain index"))
+        );
+
+        let second = tool
+            .execute_command_with_timeout_origin(
+                "command -v neomind",
+                None,
+                std::time::Duration::from_secs(5),
+                false,
+            )
+            .await
+            .expect("second probe should succeed");
+        assert_eq!(second.exit_code, Some(0));
+        assert!(second.domain_index.is_none());
     }
 }

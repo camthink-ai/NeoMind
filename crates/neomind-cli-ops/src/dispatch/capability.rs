@@ -189,7 +189,10 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
             DataCommand::List { .. } | DataCommand::Query { .. } => ProvenReadOnly,
         },
         Command::Config { config_cmd } => match config_cmd {
-            ConfigCommand::Export { .. } | ConfigCommand::Validate { .. } => ProvenReadOnly,
+            ConfigCommand::Export { output: None } | ConfigCommand::Validate { .. } => {
+                ProvenReadOnly
+            }
+            ConfigCommand::Export { output: Some(_) } => Mutating,
             _ => Mutating,
         },
         Command::Settings { settings_cmd } => match settings_cmd {

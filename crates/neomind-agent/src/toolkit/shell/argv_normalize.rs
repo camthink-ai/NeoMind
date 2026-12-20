@@ -208,7 +208,70 @@ pub(crate) fn tokenize_neomind_command(input: &str) -> std::result::Result<Vec<S
     if !current.is_empty() {
         tokens.push(current);
     }
-    Ok(tokens)
+    Ok(coalesce_dashboard_update_component_kv(tokens))
+}
+
+/// Coalesce unquoted multi-word `key=value` tokens after `--set` / `-s` /
+/// `--param` / `--params` on `neomind dashboard update-component`, but ONLY
+/// after at least one positional token (`<ID>`) has been seen so a trailing
+/// `<ID>` is never swallowed into the patch value.
+fn coalesce_dashboard_update_component_kv(argv: Vec<String>) -> Vec<String> {
+    if argv.len() < 5
+        || argv[0] != "neomind"
+        || argv[1] != "dashboard"
+        || argv[2] != "update-component"
+    {
+        return argv;
+    }
+    let mut out = Vec::with_capacity(argv.len());
+    out.push(argv[0].clone());
+    out.push(argv[1].clone());
+    out.push(argv[2].clone());
+
+    let mut i = 3;
+    let mut seen_positional = false;
+    while i < argv.len() {
+        let tok = &argv[i];
+        match tok.as_str() {
+            "--component-id" | "-c" | "--title" | "--format" => {
+                out.push(tok.clone());
+                if i + 1 < argv.len() {
+                    out.push(argv[i + 1].clone());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            "--set" | "-s" | "--param" | "--params" => {
+                out.push(tok.clone());
+                if i + 1 < argv.len() {
+                    let mut val = argv[i + 1].clone();
+                    i += 2;
+                    if seen_positional && val.contains('=') && !val.trim_start().starts_with('{') {
+                        while i < argv.len() && !argv[i].starts_with('-') && !argv[i].contains('=')
+                        {
+                            val.push(' ');
+                            val.push_str(&argv[i]);
+                            i += 1;
+                        }
+                    }
+                    out.push(val);
+                } else {
+                    i += 1;
+                }
+            }
+            _ if tok.starts_with('-') => {
+                out.push(tok.clone());
+                i += 1;
+            }
+            _ => {
+                seen_positional = true;
+                out.push(tok.clone());
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn is_primary_json_cli_flag(tok: &str) -> bool {

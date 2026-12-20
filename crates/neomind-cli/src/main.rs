@@ -155,16 +155,18 @@ async fn main() -> Result<()> {
             .await,
         ),
         Command::Logs {
+            count,
             tail,
             follow,
             level,
             since,
         } => {
+            let effective_tail = count.unwrap_or(tail);
             let json_output = matches!(
                 dispatch_ctx.output_format(),
                 neomind_cli_ops::types::OutputFormat::Json
             );
-            run_logs(tail, follow, level, since, json_output).await
+            run_logs(effective_tail, follow, level, since, json_output).await
         }
         Command::Extension { extension_cmd } => {
             run_extension_cmd(extension_cmd, &dispatch_ctx).await

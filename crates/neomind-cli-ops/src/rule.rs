@@ -252,12 +252,81 @@ fn normalize_trigger_device_id(device: &str, metric: &str) -> String {
     let trimmed = device.trim();
     let without_prefix = trimmed.strip_prefix("device:").unwrap_or(trimmed);
     let suffix = format!(":{}", metric.trim());
-    if let Some(stripped) = without_prefix.strip_suffix(suffix.as_str())
+    let candidate = if let Some(stripped) = without_prefix.strip_suffix(suffix.as_str())
         && !stripped.is_empty()
     {
-        return stripped.to_string();
+        stripped
+    } else {
+        without_prefix
+    };
+    if let Some((lhs, rhs)) = candidate.split_once(':')
+        && !lhs.is_empty()
+        && !rhs.is_empty()
+        && !rhs.contains(':')
+    {
+        return rhs.to_string();
     }
-    without_prefix.to_string()
+    candidate.to_string()
+}
+
+fn normalize_rule_source_str(s: &str) -> Option<String> {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    match parts.as_slice() {
+        [a, b, c]
+            if !a.is_empty()
+                && !b.is_empty()
+                && !c.is_empty()
+                && !matches!(*a, "device" | "extension" | "transform" | "ai" | "system")
+                && (a.contains('_') || a.contains('-')) =>
+        {
+            Some(format!("device:{b}:{c}"))
+        }
+        ["device", a, b, c]
+            if !a.is_empty()
+                && !b.is_empty()
+                && !c.is_empty()
+                && (a.contains('_') || a.contains('-')) =>
+        {
+            Some(format!("device:{b}:{c}"))
+        }
+        _ => None,
+    }
+}
+
+/// Recursively normalize malformed `<device_type>:<device_id>:<metric>` and
+/// `device:<device_type>:<device_id>:<metric>` data source strings in rule bodies.
+pub fn normalize_rule_body_sources(val: &mut serde_json::Value) {
+    let Some(obj) = val.as_object_mut() else {
+        return;
+    };
+    if let Some(serde_json::Value::String(src)) = obj.get_mut("source")
+        && let Some(rewritten) = normalize_rule_source_str(src)
+    {
+        *src = rewritten;
+    }
+    if let Some(cond) = obj.get_mut("condition") {
+        normalize_rule_body_sources(cond);
+    }
+    if let Some(serde_json::Value::Array(conds)) = obj.get_mut("conditions") {
+        for cond in conds {
+            normalize_rule_body_sources(cond);
+        }
+    }
+    if let Some(serde_json::Value::Array(sources)) = obj.get_mut("sources") {
+        for item in sources {
+            match item {
+                serde_json::Value::String(s) => {
+                    if let Some(rewritten) = normalize_rule_source_str(s) {
+                        *s = rewritten;
+                    }
+                }
+                serde_json::Value::Object(_) => {
+                    normalize_rule_body_sources(item);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn is_valid_rule_source(source: &str) -> bool {
@@ -749,9 +818,9 @@ fn normalize_condition_node(cond: &mut serde_json::Value) {
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
         && let Some(op_from_ct) = match ct.as_str() {
-            "logical_and" => Some("and"),
-            "logical_or" => Some("or"),
-            "logical_not" => Some("not"),
+            "logical_and" | "and" => Some("and"),
+            "logical_or" | "or" => Some("or"),
+            "logical_not" | "not" => Some("not"),
             _ => None,
         }
     {
@@ -814,7 +883,10 @@ fn normalize_condition_node(cond: &mut serde_json::Value) {
 pub fn normalize_rule_body_json(mut val: serde_json::Value) -> serde_json::Value {
     if let Some(obj) = val.as_object()
         && obj.len() == 1
-        && let Some(inner) = obj.get("body").or_else(|| obj.get("rule"))
+        && let Some(inner) = obj
+            .get("body")
+            .or_else(|| obj.get("rule"))
+            .or_else(|| obj.get("params"))
         && inner.is_object()
     {
         val = inner.clone();
@@ -827,22 +899,164 @@ pub fn normalize_rule_body_json(mut val: serde_json::Value) -> serde_json::Value
         .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty());
 
+    // Lift flat top-level `sources` / `conditions` arrays into `condition`.
+    if !obj.contains_key("condition") {
+        let lifted_arr = obj
+            .remove("conditions")
+            .filter(|v| v.is_array())
+            .or_else(|| obj.remove("sources").filter(|v| v.is_array()));
+        if let Some(conds) = lifted_arr {
+            let raw_op = obj
+                .remove("operator")
+                .or_else(|| obj.remove("condition_type"))
+                .and_then(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                .unwrap_or_else(|| "and".to_string());
+            let logical_op = match raw_op.as_str() {
+                "or" | "logical_or" | "any" | "||" => "or",
+                "not" | "logical_not" | "!" => "not",
+                _ => "and",
+            };
+            obj.insert(
+                "condition".into(),
+                json!({
+                    "condition_type": "logical",
+                    "operator": logical_op,
+                    "conditions": conds,
+                }),
+            );
+        }
+    }
+
+    // Lift flat top-level fast-path fields into `condition`.
     if !obj.contains_key("condition")
-        && let Some(conds) = obj.remove("conditions")
-        && conds.is_array()
+        && obj.contains_key("operator")
+        && obj.contains_key("threshold")
+        && (obj.contains_key("source")
+            || (obj.contains_key("trigger_device") && obj.contains_key("metric")))
     {
-        let op = obj
-            .remove("operator")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "and".to_string());
+        let src = if let Some(s) = obj
+            .remove("source")
+            .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+        {
+            s
+        } else {
+            let dev = obj
+                .remove("trigger_device")
+                .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+                .unwrap_or_default();
+            let metric = obj
+                .remove("metric")
+                .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+                .unwrap_or_default();
+            let clean = normalize_trigger_device_id(&dev, &metric);
+            format!("device:{clean}:{metric}")
+        };
+        let op = obj.remove("operator").unwrap_or_else(|| json!(""));
+        let threshold = obj.remove("threshold").unwrap_or(serde_json::Value::Null);
+        obj.remove("condition_type");
         obj.insert(
             "condition".into(),
             json!({
-                "condition_type": "logical",
+                "condition_type": "comparison",
+                "source": src,
                 "operator": op,
-                "conditions": conds,
+                "threshold": threshold,
             }),
         );
+    }
+
+    // Merge stray top-level `source` / `condition_type` when `condition` is already an object.
+    if let Some(cond_obj) = obj.get("condition").and_then(|v| v.as_object()) {
+        let lacks_source = !cond_obj.contains_key("source")
+            && !cond_obj.contains_key("conditions")
+            && !cond_obj.contains_key("sources");
+        if lacks_source
+            && let Some(top_src) = obj
+                .get("source")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        {
+            obj.remove("source");
+            if let Some(cond_mut) = obj.get_mut("condition").and_then(|v| v.as_object_mut()) {
+                cond_mut.insert("source".into(), json!(top_src));
+            }
+        }
+        // Always strip stray top-level `condition_type` to avoid unknown-field 400s.
+        if let Some(top_ct) = obj.remove("condition_type")
+            && let Some(ct_str) = top_ct.as_str().map(|s| s.trim().to_ascii_lowercase())
+            && let Some(cond_mut) = obj.get_mut("condition").and_then(|v| v.as_object_mut())
+            && !cond_mut.contains_key("condition_type")
+        {
+            let has_children =
+                cond_mut.contains_key("conditions") || cond_mut.contains_key("sources");
+            let has_range = cond_mut.contains_key("min") && cond_mut.contains_key("max");
+            let is_consistent = match ct_str.as_str() {
+                "range" => has_range,
+                "logical" | "logical_and" | "logical_or" | "logical_not" | "and" | "or" | "not" => {
+                    has_children
+                }
+                "comparison" => !has_children && !has_range,
+                _ => false,
+            };
+            if is_consistent {
+                cond_mut.insert("condition_type".into(), top_ct);
+            }
+        }
+    }
+
+    // Singular `action` object or top-level `notify` -> `actions` array when absent/empty.
+    let actions_empty = match obj.get("actions") {
+        None => true,
+        Some(v) if v.is_null() => true,
+        Some(v) => v.as_array().is_some_and(|a| a.is_empty()),
+    };
+    if actions_empty {
+        if let Some(mut act) = obj.remove("action").filter(|v| v.is_object()) {
+            if let Some(act_obj) = act.as_object_mut()
+                && !act_obj.contains_key("type")
+                && let Some(msg) = act_obj
+                    .remove("notify")
+                    .and_then(|v| v.as_str().map(str::to_string))
+            {
+                let sev = act_obj
+                    .remove("severity")
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "warning".to_string());
+                act_obj.insert("type".into(), json!("notify"));
+                act_obj.insert("message".into(), json!(msg));
+                act_obj.insert("severity".into(), json!(sev));
+            }
+            obj.insert("actions".into(), json!([act]));
+        } else if let Some(notify_val) = obj.remove("notify") {
+            match notify_val {
+                serde_json::Value::String(s) if !s.trim().is_empty() => {
+                    obj.insert(
+                        "actions".into(),
+                        json!([{ "type": "notify", "message": s, "severity": "warning" }]),
+                    );
+                }
+                serde_json::Value::Object(mut m) => {
+                    if let Some(msg) = m
+                        .remove("message")
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        let sev = m
+                            .remove("severity")
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .unwrap_or_else(|| "warning".to_string());
+                        obj.insert(
+                            "actions".into(),
+                            json!([{ "type": "notify", "message": msg, "severity": sev }]),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     let mut condition_devices = Vec::new();
@@ -904,6 +1118,7 @@ pub fn normalize_rule_body_json(mut val: serde_json::Value) -> serde_json::Value
             }
         }
     }
+    normalize_rule_body_sources(&mut val);
     val
 }
 
@@ -1629,5 +1844,148 @@ mod tests {
         let updated = compose_rule_update_body(&existing_rule(), &sev_only).unwrap();
         assert_eq!(updated["actions"][0]["severity"], "critical");
         assert_eq!(updated["actions"][0]["message"], "old msg");
+    }
+
+    #[test]
+    fn normalize_trigger_device_and_rule_body_sources_strip_device_type_prefix() {
+        assert_eq!(
+            normalize_trigger_device_id("room_environment_sensor:server-room-env", "co2_ppm"),
+            "server-room-env"
+        );
+        assert_eq!(
+            normalize_trigger_device_id(
+                "device:room_environment_sensor:server-room-env:co2_ppm",
+                "co2_ppm"
+            ),
+            "server-room-env"
+        );
+
+        let mut body = json!({
+            "name": "co2-check",
+            "condition": {
+                "condition_type": "logical",
+                "operator": "and",
+                "conditions": [
+                    {
+                        "condition_type": "comparison",
+                        "source": "room_environment_sensor:server-room-env:co2_ppm",
+                        "operator": "greater_than",
+                        "threshold": 1000
+                    },
+                    {
+                        "condition_type": "comparison",
+                        "source": "device:room_environment_sensor:server-room-env:co2_ppm",
+                        "operator": "greater_than",
+                        "threshold": 1000
+                    },
+                    {
+                        "condition_type": "comparison",
+                        "source": "device:s1:temp",
+                        "operator": "greater_than",
+                        "threshold": 30
+                    },
+                    {
+                        "condition_type": "comparison",
+                        "source": "extension:ext1:m",
+                        "operator": "equal",
+                        "threshold": 1
+                    },
+                    {
+                        "condition_type": "comparison",
+                        "source": "bogus:a:b",
+                        "operator": "equal",
+                        "threshold": 1
+                    }
+                ]
+            }
+        });
+        normalize_rule_body_sources(&mut body);
+        let conds = body["condition"]["conditions"].as_array().unwrap();
+        assert_eq!(conds[0]["source"], "device:server-room-env:co2_ppm");
+        assert_eq!(conds[1]["source"], "device:server-room-env:co2_ppm");
+        assert_eq!(conds[2]["source"], "device:s1:temp");
+        assert_eq!(conds[3]["source"], "extension:ext1:m");
+        assert_eq!(conds[4]["source"], "bogus:a:b");
+    }
+
+    #[test]
+    fn normalize_rule_body_handles_params_wrapper_flat_sources_action_and_fastpath_json() {
+        // 1. 1-key `params` wrapper
+        let wrapped = json!({
+            "params": {
+                "name": "loud-alarm",
+                "condition": {
+                    "condition_type": "comparison",
+                    "source": "device:front-door-camera:sound_level",
+                    "operator": "greater_than",
+                    "threshold": 60
+                },
+                "actions": [{"type": "notify", "message": "too loud", "severity": "warning"}]
+            }
+        });
+        let w = normalize_rule_body_json(wrapped);
+        assert_eq!(w["name"], "loud-alarm");
+        assert!(w.get("params").is_none());
+
+        // 2. Flat top-level `condition_type: "AND"` + `sources`
+        let flat_sources = json!({
+            "name": "crit",
+            "condition_type": "AND",
+            "sources": [
+                {"source": "device:m1:vib", "operator": "greater_than", "threshold": 15},
+                {"source": "device:m1:temp_c", "operator": "greater_than", "threshold": 80}
+            ]
+        });
+        let fs = normalize_rule_body_json(flat_sources);
+        assert!(fs.get("condition_type").is_none());
+        assert!(fs.get("sources").is_none());
+        assert_eq!(fs["condition"]["condition_type"], "logical");
+        assert_eq!(fs["condition"]["operator"], "and");
+        assert_eq!(fs["condition"]["conditions"].as_array().unwrap().len(), 2);
+
+        // 3. Stray top-level `source` + inconsistent `condition_type: "range"` + singular `action`
+        let stray = json!({
+            "name": "freezer",
+            "source": "device:freezer-c02:temp_cal",
+            "condition_type": "range",
+            "condition": {"operator": "greater_than", "threshold": -15.0},
+            "action": {"notify": "Too warm"}
+        });
+        let st = normalize_rule_body_json(stray);
+        assert!(st.get("source").is_none());
+        assert!(st.get("condition_type").is_none());
+        assert!(st.get("action").is_none());
+        assert_eq!(st["condition"]["condition_type"], "comparison");
+        assert_eq!(st["condition"]["source"], "device:freezer-c02:temp_cal");
+        assert_eq!(st["actions"][0]["type"], "notify");
+        assert_eq!(st["actions"][0]["message"], "Too warm");
+        assert_eq!(st["actions"][0]["severity"], "warning");
+
+        // 4. Flat fast-path fields + `notify` object
+        let flat_fp = json!({
+            "name": "emerg",
+            "enabled": true,
+            "trigger_device": "freezer-c-01",
+            "metric": "temp_cal",
+            "operator": "greater_than",
+            "threshold": -15,
+            "notify": {"message": "Alert"}
+        });
+        let fp = normalize_rule_body_json(flat_fp);
+        for removed in [
+            "trigger_device",
+            "metric",
+            "operator",
+            "threshold",
+            "notify",
+        ] {
+            assert!(fp.get(removed).is_none(), "expected {removed} removed");
+        }
+        assert_eq!(fp["condition"]["condition_type"], "comparison");
+        assert_eq!(fp["condition"]["source"], "device:freezer-c-01:temp_cal");
+        assert_eq!(fp["condition"]["threshold"], -15);
+        assert_eq!(fp["actions"][0]["type"], "notify");
+        assert_eq!(fp["actions"][0]["message"], "Alert");
+        assert_eq!(fp["actions"][0]["severity"], "warning");
     }
 }

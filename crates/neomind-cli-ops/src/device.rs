@@ -1274,6 +1274,104 @@ pub async fn get_latest_metrics(client: &ApiClient, id: &str) -> Result<CliRespo
     Ok(CliResponse::success(sanitized, "Latest metrics retrieved"))
 }
 
+fn filter_latest_metrics(val: &mut serde_json::Value, filter: &[String]) {
+    if filter.is_empty() {
+        return;
+    }
+    if let Some(root) = device_current_root_mut(val)
+        && let Some(metrics_obj) = root.get_mut("metrics").and_then(|v| v.as_object_mut())
+    {
+        metrics_obj.retain(|k, _| filter.iter().any(|f| f == k));
+    }
+}
+
+/// Fetch latest metrics for zero (all devices, capped at 25), one (backward-compatible
+/// single-device shape), or multiple device IDs, with optional metric filtering.
+pub async fn get_latest_metrics_multi(
+    client: &ApiClient,
+    ids: &[String],
+    metrics: &[String],
+) -> Result<CliResponse> {
+    let filter: Vec<String> = join_history_metrics(metrics)
+        .map(|s| s.split(',').map(str::to_string).collect())
+        .unwrap_or_default();
+
+    if ids.len() == 1 {
+        let mut resp = get_latest_metrics(client, &ids[0]).await?;
+        if let Some(ref mut d) = resp.data {
+            filter_latest_metrics(d, &filter);
+        }
+        return Ok(resp);
+    }
+
+    let target_ids: Vec<String> = if ids.is_empty() {
+        let data = client.get("/devices").await?;
+        let arr = data
+            .as_array()
+            .or_else(|| data.get("devices").and_then(|v| v.as_array()))
+            .or_else(|| {
+                data.get("data").and_then(|d| {
+                    d.as_array()
+                        .or_else(|| d.get("devices").and_then(|v| v.as_array()))
+                })
+            });
+        arr.map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    item.get("id")
+                        .or_else(|| item.get("device_id"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                })
+                .take(25)
+                .collect()
+        })
+        .unwrap_or_default()
+    } else {
+        ids.to_vec()
+    };
+
+    let mut items = Vec::with_capacity(target_ids.len());
+    for id in &target_ids {
+        match get_latest_metrics(client, id).await {
+            Ok(mut resp) => {
+                if let Some(mut d) = resp.data.take() {
+                    filter_latest_metrics(&mut d, &filter);
+                    items.push(d);
+                } else {
+                    items.push(json!({ "device_id": id }));
+                }
+            }
+            Err(e) => {
+                items.push(json!({ "device_id": id, "error": e.to_string() }));
+            }
+        }
+    }
+    let count = items.len();
+    Ok(CliResponse::success(
+        json!({ "count": count, "devices": items }),
+        format!("Latest metrics retrieved for {} device(s)", count),
+    ))
+}
+
+/// Parse RFC3339/ISO-8601 timestamp or Unix seconds/milliseconds into Unix seconds.
+pub fn parse_history_timestamp(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.timestamp());
+    }
+    if let Ok(num) = trimmed.parse::<i64>() {
+        if num.unsigned_abs() >= 1_000_000_000_000 {
+            return Some(num / 1000);
+        }
+        return Some(num);
+    }
+    None
+}
+
 fn join_history_metrics(metrics: &[String]) -> Option<String> {
     let mut deduped: Vec<&str> = Vec::new();
     for raw in metrics {
@@ -1300,15 +1398,69 @@ pub async fn get_telemetry_history(
     compress: bool,
     limit: Option<usize>,
 ) -> Result<CliResponse> {
+    get_telemetry_history_with_bounds(client, id, metrics, time_range, compress, limit, None, None)
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn get_telemetry_history_with_bounds(
+    client: &ApiClient,
+    id: &str,
+    metrics: &[String],
+    time_range: Option<&str>,
+    compress: bool,
+    limit: Option<usize>,
+    start: Option<&str>,
+    end: Option<&str>,
+) -> Result<CliResponse> {
     let mut path = format!("/devices/{}/telemetry", id);
     let mut params = Vec::new();
     if let Some(m) = join_history_metrics(metrics) {
         params.push(format!("metric={}", m));
     }
-    // Parse --time-range (e.g., "1h", "24h", "7d", "30d") to Unix seconds and set start
-    if let Some(tr) = time_range {
-        let end = chrono::Utc::now().timestamp();
-        let Some(start) = parse_time_range_to_timestamp(tr, end) else {
+    let parsed_start = match start {
+        Some(raw) => match parse_history_timestamp(raw) {
+            Some(ts) => Some(ts),
+            None => {
+                return Ok(CliResponse::error_with_suggestion(
+                    format!(
+                        "Invalid --start timestamp '{}': expected RFC3339 (e.g. 2026-12-14T00:00:00Z) or Unix seconds/ms",
+                        raw
+                    ),
+                    "INVALID_TIME_RANGE",
+                    "Use RFC3339 format like 2026-12-14T00:00:00Z, or Unix epoch seconds/milliseconds.",
+                ));
+            }
+        },
+        None => None,
+    };
+    let parsed_end = match end {
+        Some(raw) => match parse_history_timestamp(raw) {
+            Some(ts) => Some(ts),
+            None => {
+                return Ok(CliResponse::error_with_suggestion(
+                    format!(
+                        "Invalid --end timestamp '{}': expected RFC3339 (e.g. 2026-12-15T00:00:00Z) or Unix seconds/ms",
+                        raw
+                    ),
+                    "INVALID_TIME_RANGE",
+                    "Use RFC3339 format like 2026-12-15T00:00:00Z, or Unix epoch seconds/milliseconds.",
+                ));
+            }
+        },
+        None => None,
+    };
+    if parsed_start.is_some() || parsed_end.is_some() {
+        if let Some(s) = parsed_start {
+            params.push(format!("start={}", s));
+        }
+        if let Some(e) = parsed_end {
+            params.push(format!("end={}", e));
+        }
+    } else if let Some(tr) = time_range {
+        // Parse --time-range (e.g., "1h", "24h", "7d", "30d") to Unix seconds and set start
+        let end_ts = chrono::Utc::now().timestamp();
+        let Some(start_ts) = parse_time_range_to_timestamp(tr, end_ts) else {
             return Ok(CliResponse::error_with_suggestion(
                 format!(
                     "Invalid --time-range '{}': expected forms like 30m, 30min, 2h, 2hr, 7d, 1w, 1wk, 1mo",
@@ -1318,8 +1470,8 @@ pub async fn get_telemetry_history(
                 "Use a positive number plus unit: s/m|min/h|hr/d|day/w|wk/mo|month (e.g. --time-range 30min).",
             ));
         };
-        params.push(format!("start={}", start));
-        params.push(format!("end={}", end));
+        params.push(format!("start={}", start_ts));
+        params.push(format!("end={}", end_ts));
     }
     if compress {
         params.push("compress=true".to_string());
@@ -4577,5 +4729,20 @@ mod tests {
         let pos_devs = keys.iter().position(|k| *k == "devices").unwrap();
         let pos_metrics = keys.iter().position(|k| *k == "metric_fields").unwrap();
         assert!(pos_cmds < pos_metrics && pos_devs < pos_metrics);
+    }
+
+    #[test]
+    fn parse_history_timestamp_handles_rfc3339_secs_ms_and_invalid() {
+        assert_eq!(
+            parse_history_timestamp("2026-12-14T00:00:00Z"),
+            Some(1_797_206_400)
+        );
+        assert_eq!(parse_history_timestamp("1797206400"), Some(1_797_206_400));
+        assert_eq!(
+            parse_history_timestamp("1797206400000"),
+            Some(1_797_206_400)
+        );
+        assert_eq!(parse_history_timestamp("not-a-timestamp"), None);
+        assert_eq!(parse_history_timestamp(""), None);
     }
 }
