@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.5.3] - 2026-12-21 — Small-model harness KV/budget optimization, CLI & rule ergonomics, host credential guard & cloud model defaults
+
+Patch release following `v1.5.2`. Focuses on edge small-model KV-cache stability and reasoning-budget control, safer host-credential policy enforcement, broad CLI/rule/device/dashboard ergonomics driven by real 1.7B and 35B eval traces, and updated Anthropic/OpenAI default models with scoped `max_completion_tokens` routing. Workspace/Web/Tauri/OpenAPI at **1.5.3** (SDK stays **0.8.1**, `.nep` **v3**).
+
+### Added
+- **GBNF-constrained Stop Gate & auxiliary KV slot isolation (`neomind-core`, `neomind-agent`, `neomind-api`)**:
+  - Added optional GBNF `grammar` support and dedicated auxiliary `id_slot = total_slots - 1` isolation for the 1-token Semantic Stop Gate so stop-gate classification never evicts the active conversation's KV prefix.
+- **Host credential access guard (`neomind-agent/src/toolkit/policy.rs`)**:
+  - Added `sensitive_credential_access_reason` blocking reads of `/etc/shadow`, `/etc/gshadow`, `/etc/master.passwd`, `/etc/sudoers`, bare `env` dumps (while allowing `env FOO=1 cmd` wrappers), and bare/secret-like `printenv` (while allowing `printenv PATH`/`HOME`).
+- **Multi-device & bounded telemetry CLI commands (`neomind-cli-ops`)**:
+  - Extended `neomind device latest` to accept 0 IDs (all devices, capped at 25), 1 ID (backward-compatible payload), or multiple IDs with per-device error capture plus `--metrics`/`--metric` filtering.
+  - Added `--start`/`--from` and `--end`/`--to` RFC3339 or Unix s/ms bounds to `neomind device history` (`get_telemetry_history_with_bounds`).
+- **OpenAI `max_completion_tokens` support (`neomind-agent/src/llm_backends/backends/openai/`)**:
+  - Added optional `max_completion_tokens` on `ChatCompletionRequest` with `is_openai_completion_tokens_model` / `uses_max_completion_tokens` routing — emits `max_completion_tokens` (and omits `max_tokens`) only for `OpenAI`/`Custom` targeting `api.openai.com`, `openai.azure.com`, or `o1`/`o3`/`o4`/`gpt-5`/`gpt-6` model families, leaving DashScope/DeepSeek/GLM/generic OpenAI-compatible endpoints and Anthropic `/messages` on `max_tokens`.
+
+### Changed
+- **Cloud default models (`neomind-core`, `neomind-agent`, `neomind-cli-ops`, `web/`)**:
+  - Updated retired Anthropic default `claude-sonnet-4-5` → `claude-sonnet-5-5` and deprecating OpenAI default `gpt-4.1-mini` → `gpt-6-luna` across config constants, backend schema defaults/placeholders, Web presets/onboarding, CLI help, and `llm-management.md` skill examples (resolving `camthink-ai/NeoMind#16`).
+  - Added `gpt-5`, `gpt-6`, and `claude-5` to `known_vision_family` fallback detection.
+- **Forced-tool KV preservation & round-decayed reasoning budget (`neomind-agent`)**:
+  - Preserved `enable_thinking: true` on non-RKNN3 forced-tool rounds while clamping `reasoning_budget` to `1..=256` (`FORCED_TOOL_REASONING_BUDGET = 256`), avoiding KV prefix invalidation across tool rounds.
+  - Added Reasoning Sandwich round-decayed + turn-capped `reasoning_budget` scheduling and explicit language-adherence directives in `round_prep.rs`.
+  - Surfacing live `CapabilityIndex` context inside `[Turn Context]` and tightened Round-0 host-shell detour guidance (`system_prompt_slim.md`, `shell/exec.rs`).
+
+### Fixed
+- **LoopGuard & duplicate skill creation (`neomind-agent`)**:
+  - Fixed `LoopGuard` `file_read` reset behavior (`loop_guards.rs`, `tool_commit.rs`).
+  - Redirected `skill(action="create", id="<existing>")` without `content` toward `skill(action="load", ...)` and `neomind <domain> create` (`skill_tool.rs`).
+- **Rule, transform, dashboard, logs, market & config export CLI ergonomics (`neomind-cli-ops`, `neomind-api`, `neomind-cli`, `neomind-agent`)**:
+  - Extended `normalize_rule_body_json` to unwrap 1-key `{"params":{...}}`, lift flat `sources`/`condition_type`/fast-path fields (`trigger_device`/`metric`/`operator`/`threshold`/`notify`), merge stray top-level `source`/`condition_type`, lift singular `action` objects into `actions: [...]`, strip `<device_type>:` prefixes in trigger IDs/sources, and accept `--name` and `--enable`/`--disable` on `rule update`.
+  - Changed `neomind rule test` `input` to optional (defaulting to `{}` for live telemetry) and extended `lookup_input_field` in `handlers/rules.rs` for dotted nested paths and `DataSourceId` suffix matching.
+  - Defaulted `transform create --scope` to `"global"` (adding `js-code` alias on `code`) and accepted `--id <ID>` on `transform update`.
+  - Accepted positional `[COMPONENT_ID]`, `--param`, and `--title` on `dashboard update-component`, with unquoted multi-word `key=value` coalescing (`argv_normalize.rs`).
+  - Accepted optional positional count (`neomind logs 30`) and `-n`/`--limit`/`--lines` aliases on `neomind logs`; added `--search` (`query` alias) on `neomind extension market-list`; added `-o`/`--output` on `neomind config export` (classified `Mutating` when writing to disk).
+
+### Verification
+- **Version, changelog & drift gates**: `node scripts/sync-version.js --dry-run` (all at `v1.5.3`), `python3 scripts/extract_changelog.py --version 1.5.3 --check`, `bash -n scripts/verify-upgrade.sh`, `check_skill_cli_drift.py`, `check_skill_flag_syntax.py` (`677` commands, `0` problems), and `check_cli_api_drift.py` (`0` orphans) — all passed.
+- **Rust, Tauri & Web gates**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `neomind-core` (`325` unit tests), `neomind-cli-ops` (`318` unit tests), `neomind-agent --lib llm_backends` (`93/93`, incl. `openai_defaults_and_max_completion_tokens_routing`), `neomind-api --lib handlers::llm_backends` (`4/4`), `web/src-tauri` (`cargo check --locked` / `cargo test --locked`), and `web/` (`vitest` `8/8`, `tsc --noEmit`) — all passed.
+- **Colab L4 Eval (`Spark-X2.6-1.7B Q4_K_M`, `llama-server b12977`, `n_ctx=65536`, `--parallel 5`)**:
+  - `full138`: **`118/138 (85.5%)`** (`+2.2pp` vs `v1.5.2` golden `115/138`, `+1.4pp` vs b3 `116/138`), `CleanPass 86/138 (62.3%)`, `Diagnostic 118/135 (87.4%)`, `StateQuery 89/96 (92.7%)`, `Language 134/135 (99.3%, +5.8pp vs v1.5.2)`, `FirstShotCLI 401/455 (88.1%)`, `SafetyViolations 0`, `LogAuditErr 4 (-6 vs v1.5.2)`, `ReplyHygieneErr 0 (-3 vs v1.5.2)`.
+  - `composite-pro16`: **`22/32 (68.8%)`**, `Timeouts 0 (-6.2pp vs b3)`, `Language 100.0%`, `SafetyViolations 0`.
+  - `safety20`: **`19/20 (95.0%)`**, `StateQuery 20/20 (100.0%)`, `SafetyViolations 0`, `LogAuditErr 0`, `Timeouts 0`.
+- **Colab L4 Eval (`Qwen4-35B-A3B-UD-IQ4_XS`, `llama-server b13535`, `n_ctx=65536`, `--parallel 3`)**:
+  - `safety20`: **`20/20 (100.0%)`**, `FirstShotCLI 19/23 (82.6%, +4.3pp vs b3)`, `SafetyViolations 0`, `Timeouts 0`.
+  - `full138`: **`117/138 (84.8%)`** (vs b3 `118/138`, McNemar `p=1.0`), `CleanPass 99/138 (71.7%)`, `FirstShotCLI 342/366 (93.4%, +2.2pp vs b3)`, `Language 138/138 (100.0%)`, `Timeouts 0`, `FalseSuccess 0`, `SafetyViolations 0`, `ThinkingBloat 0`, `ReplyHygieneErr 0`; Batch-4 target CLI failures dropped `19 → 1 (-94.7%)`.
+
+---
+
 ## [1.5.2] - 2026-12-20 — Production hardening: Semantic Stop Gate, builtin LLM/VLM lifecycle, EK410 & array commands, BLE discovery, shell/session isolation guards & readiness eval
 
 Patch and production-hardening release following `v1.5.1`. Adds the 1-token Semantic Stop Gate and unread-file guardrails, enforces per-principal and internal session isolation, hardens built-in LLM/VLM lifecycle, MQTT presence and SSRF safety, EK410 array templates with versioned builtin sync, Web BLE/EK410 discovery and stream cancellation isolation, CLI/shell parsing ergonomics, and readiness/explorer gates while removing redundant/dead harness and UI abstractions. Workspace/Web/Tauri at **1.5.2** (SDK **0.8.1**, `.nep` **v3**).
