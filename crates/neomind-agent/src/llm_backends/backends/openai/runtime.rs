@@ -99,6 +99,26 @@ fn stream_header_timeout() -> std::time::Duration {
         .unwrap_or(std::time::Duration::from_secs(30))
 }
 
+fn is_openai_completion_tokens_model(model: &str) -> bool {
+    let m = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    m == "o1"
+        || m.starts_with("o1-")
+        || m == "o3"
+        || m.starts_with("o3-")
+        || m == "o4"
+        || m.starts_with("o4-")
+        || m == "gpt-5"
+        || m.starts_with("gpt-5-")
+        || m.starts_with("gpt-5.")
+        || m == "gpt-6"
+        || m.starts_with("gpt-6-")
+        || m.starts_with("gpt-6.")
+}
+
 impl CloudRuntime {
     /// Create a new cloud runtime.
     pub fn new(config: CloudConfig) -> Result<Self, LlmError> {
@@ -625,6 +645,20 @@ impl CloudRuntime {
         self.config.provider
     }
 
+    fn uses_max_completion_tokens(&self, model: &str) -> bool {
+        if !matches!(
+            self.param_provider(),
+            CloudProvider::OpenAI | CloudProvider::Custom
+        ) {
+            return false;
+        }
+        let base = self.config.get_base_url().to_ascii_lowercase();
+        if base.contains("api.openai.com") || base.contains("openai.azure.com") {
+            return true;
+        }
+        is_openai_completion_tokens_model(model)
+    }
+
     pub(crate) fn build_chat_request(
         &self,
         input: LlmInput,
@@ -632,14 +666,21 @@ impl CloudRuntime {
     ) -> ChatCompletionRequest {
         let model = input.model.unwrap_or_else(|| self.model.clone());
 
-        // Handle max_tokens for cloud APIs.
+        // Handle max_tokens / max_completion_tokens for cloud APIs.
         // MUST set explicitly — many providers (DeepSeek, GLM) default to only ~4096
         // when this field is omitted, which silently truncates tool call JSON mid-output.
+        // Newer OpenAI models (o-series, gpt-5, gpt-6) and api.openai.com require
+        // `max_completion_tokens` and reject `max_tokens` with HTTP 400.
         const MAX_TOKENS_CAP: u32 = 32768; // 32k — sufficient for agent reasoning + tool call JSON
-        let max_tokens = match input.params.max_tokens {
+        let token_limit = match input.params.max_tokens {
             Some(v) if v >= usize::MAX - 1000 => Some(MAX_TOKENS_CAP),
             Some(v) => Some((v as u32).min(MAX_TOKENS_CAP)),
             None => Some(MAX_TOKENS_CAP),
+        };
+        let (max_tokens, max_completion_tokens) = if self.uses_max_completion_tokens(&model) {
+            (None, token_limit)
+        } else {
+            (token_limit, None)
         };
 
         // DashScope (Qwen) documents `enable_thinking: bool` for hybrid
@@ -752,6 +793,7 @@ impl CloudRuntime {
             temperature: input.params.temperature,
             top_p: input.params.top_p,
             max_tokens,
+            max_completion_tokens,
             stop: input.params.stop.clone(),
             frequency_penalty: input.params.frequency_penalty,
             presence_penalty: input.params.presence_penalty,

@@ -49,6 +49,8 @@ pub(crate) fn known_vision_family(model_name: &str) -> bool {
     if m.contains("gpt-4o")
         || m.contains("gpt-4-turbo")
         || m.contains("gpt-4.1")
+        || m.contains("gpt-5")
+        || m.contains("gpt-6")
         || m.contains("gpt-4-vision")
         || (m.starts_with("gpt-4") && m.contains("vision"))
         || (m.starts_with("o1") && !m.contains("o1-preview") && !m.contains("o1-mini"))
@@ -56,7 +58,11 @@ pub(crate) fn known_vision_family(model_name: &str) -> bool {
         return true;
     }
     // Anthropic Claude 3+ and Google Gemini are universally multimodal.
-    if m.contains("claude-3") || m.contains("claude-4") || m.contains("gemini") {
+    if m.contains("claude-3")
+        || m.contains("claude-4")
+        || m.contains("claude-5")
+        || m.contains("gemini")
+    {
         return true;
     }
     // Qwen native-multimodal early-fusion series. The bare text tiers

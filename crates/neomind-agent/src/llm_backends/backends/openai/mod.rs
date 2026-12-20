@@ -77,8 +77,8 @@ impl CloudProvider {
     /// the fresh-model list so it can't resurface as a stale default.
     fn default_model(&self) -> &str {
         match self {
-            Self::OpenAI => "gpt-4.1-mini",
-            Self::Anthropic => "claude-sonnet-4-5",
+            Self::OpenAI => "gpt-6-luna",
+            Self::Anthropic => "claude-sonnet-5-5",
             Self::Google => "gemini-2.5-flash",
             Self::Grok => "grok-3-mini",
             Self::Custom => "unknown",

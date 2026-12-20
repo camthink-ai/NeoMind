@@ -1516,8 +1516,8 @@ impl LlmBackendInstanceManager {
             BackendTypeDefinition {
                 id: "openai".to_string(),
                 name: "OpenAI".to_string(),
-                description: "OpenAI API (GPT-4.1)".to_string(),
-                default_model: "gpt-4.1-mini".to_string(),
+                description: "OpenAI API".to_string(),
+                default_model: "gpt-6-luna".to_string(),
                 default_endpoint: Some("https://api.openai.com/v1".to_string()),
                 requires_api_key: true,
                 supports_streaming: true,
@@ -1528,7 +1528,7 @@ impl LlmBackendInstanceManager {
                 id: "anthropic".to_string(),
                 name: "Anthropic".to_string(),
                 description: "Anthropic Claude API".to_string(),
-                default_model: "claude-sonnet-4-5".to_string(),
+                default_model: "claude-sonnet-5-5".to_string(),
                 default_endpoint: Some("https://api.anthropic.com/v1".to_string()),
                 requires_api_key: true,
                 supports_streaming: true,
@@ -1683,8 +1683,8 @@ impl LlmBackendInstanceManager {
                         "description": "The model to use",
                         "default": match backend_type {
                             "ollama" => "qwen3.5:4b",
-                            "openai" => "gpt-4.1-mini",
-                            "anthropic" => "claude-sonnet-4-5",
+                            "openai" => "gpt-6-luna",
+                            "anthropic" => "claude-sonnet-5-5",
                             "google" => "gemini-2.5-flash",
                             "xai" => "grok-3-mini",
                             "qwen" => "qwen-plus",
@@ -1733,8 +1733,8 @@ impl LlmBackendInstanceManager {
                     "placeholders": {
                         "model": match backend_type {
                             "ollama" => "qwen3.5:4b",
-                            "openai" => "gpt-4.1-mini",
-                            "anthropic" => "claude-sonnet-4-5",
+                            "openai" => "gpt-6-luna",
+                            "anthropic" => "claude-sonnet-5-5",
                             "google" => "gemini-2.5-flash",
                             "xai" => "grok-3-mini",
                             "qwen" => "qwen-plus",

@@ -36,7 +36,7 @@ describe('CloudAiAddDialog', () => {
     onSubmit.mockResolvedValue(undefined)
     vi.mocked(api.lookupModelCapabilities).mockReset()
     vi.mocked(api.lookupModelCapabilities).mockResolvedValue({
-      model: 'gpt-4.1-mini',
+      model: 'gpt-6-luna',
       matched_registry: true,
       max_context: 1_047_576,
       supports_multimodal: true,

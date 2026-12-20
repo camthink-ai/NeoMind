@@ -95,14 +95,14 @@ neomind llm create --name deepseek --type openai \
   --model deepseek-chat --api-key sk-xxx
 
 # OpenAI
-neomind llm create --name gpt41 --type openai \
+neomind llm create --name openai --type openai \
   --endpoint https://api.openai.com/v1 \
-  --model gpt-4.1-mini --api-key sk-xxx
+  --model gpt-6-luna --api-key sk-xxx
 
 # Anthropic (/v1 optional — auto-appended)
 neomind llm create --name claude --type anthropic \
   --endpoint https://api.anthropic.com \
-  --model claude-sonnet-4-5 --api-key sk-xxx
+  --model claude-sonnet-5-5 --api-key sk-xxx
 
 # Any other OpenAI-compatible endpoint (vLLM / OpenRouter / LM Studio)
 neomind llm create --name my-vllm --type openai \

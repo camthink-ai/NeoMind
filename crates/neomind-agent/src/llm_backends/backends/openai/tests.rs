@@ -1412,3 +1412,84 @@ fn build_anthropic_request_preserves_explicit_image_base64_mime_type() {
     assert_eq!(parts[2]["source"]["media_type"], "image/jpeg");
     assert_eq!(parts[2]["source"]["data"], "ZmFrZS1qcGVn");
 }
+
+#[test]
+fn openai_defaults_and_max_completion_tokens_routing() {
+    // 1) OpenAI default model is gpt-6-luna and api.openai.com emits
+    //    max_completion_tokens (not max_tokens), including for legacy models.
+    assert_eq!(CloudProvider::OpenAI.default_model(), "gpt-6-luna");
+    let openai_default = CloudRuntime::new(CloudConfig::openai("sk-test")).expect("runtime builds");
+    assert_eq!(openai_default.model, "gpt-6-luna");
+    let req_default = openai_default.build_chat_request(LlmInput::new("hi"), false);
+    let json_default = serde_json::to_value(&req_default).expect("serialize");
+    assert_eq!(json_default["max_completion_tokens"], 32768);
+    assert!(json_default.get("max_tokens").is_none());
+
+    let openai_legacy =
+        CloudRuntime::new(CloudConfig::openai("sk-test").with_model("gpt-4.1-mini"))
+            .expect("runtime builds");
+    let req_legacy = openai_legacy.build_chat_request(LlmInput::new("hi"), false);
+    let json_legacy = serde_json::to_value(&req_legacy).expect("serialize");
+    assert_eq!(json_legacy["max_completion_tokens"], 32768);
+    assert!(json_legacy.get("max_tokens").is_none());
+
+    // 2) Non-OpenAI hosts reached via CloudConfig::openai keep max_tokens.
+    for (host, model) in [
+        ("https://open.bigmodel.cn/api/paas/v4", "glm-5"),
+        (
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen-plus",
+        ),
+        ("https://api.deepseek.com/v1", "deepseek-chat"),
+        ("http://gpu-host:8000/v1", "my-model"),
+        ("http://gpu-host:8000/v1", "gpt-oss-20b"),
+    ] {
+        let rt = CloudRuntime::new(
+            CloudConfig::openai("sk-test")
+                .with_base_url_opt(Some(host.into()))
+                .with_model(model),
+        )
+        .expect("runtime builds");
+        let req = rt.build_chat_request(LlmInput::new("hi"), false);
+        let json = serde_json::to_value(&req).expect("serialize");
+        assert_eq!(
+            json["max_tokens"], 32768,
+            "host={host} model={model} must emit max_tokens"
+        );
+        assert!(
+            json.get("max_completion_tokens").is_none(),
+            "host={host} model={model} must NOT emit max_completion_tokens"
+        );
+    }
+
+    // 3) Proxied OpenAI new-gen models emit max_completion_tokens.
+    for model in ["gpt-6-luna", "gpt-5.4-mini", "openai/o3-mini"] {
+        let rt = CloudRuntime::new(
+            CloudConfig::custom("sk-test", "https://proxy.internal/v1").with_model(model),
+        )
+        .expect("runtime builds");
+        let req = rt.build_chat_request(LlmInput::new("hi"), false);
+        let json = serde_json::to_value(&req).expect("serialize");
+        assert_eq!(
+            json["max_completion_tokens"], 32768,
+            "proxied model={model} must emit max_completion_tokens"
+        );
+        assert!(
+            json.get("max_tokens").is_none(),
+            "proxied model={model} must NOT emit max_tokens"
+        );
+    }
+
+    // 4) Anthropic defaults to claude-sonnet-5-5 and still emits max_tokens.
+    assert_eq!(
+        CloudProvider::Anthropic.default_model(),
+        "claude-sonnet-5-5"
+    );
+    let anthropic_rt =
+        CloudRuntime::new(CloudConfig::anthropic("sk-test")).expect("anthropic runtime builds");
+    assert_eq!(anthropic_rt.model, "claude-sonnet-5-5");
+    let (anthropic_req, _) = anthropic_rt.build_anthropic_request(&LlmInput::new("hi"), false);
+    let anthropic_json = serde_json::to_value(&anthropic_req).expect("serialize");
+    assert!(anthropic_json["max_tokens"].as_u64().unwrap() > 0);
+    assert!(anthropic_json.get("max_completion_tokens").is_none());
+}

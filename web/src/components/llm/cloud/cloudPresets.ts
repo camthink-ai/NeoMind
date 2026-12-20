@@ -19,8 +19,8 @@ export interface ModelCapabilityPreview {
 }
 
 export const DEFAULTS: Record<Protocol, { endpoint: string; model: string }> = {
-  openai: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
-  anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
+  openai: { endpoint: 'https://api.openai.com/v1', model: 'gpt-6-luna' },
+  anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-5' },
 }
 
 export const CLOUD_PRESETS: CloudPreset[] = [
@@ -30,7 +30,7 @@ export const CLOUD_PRESETS: CloudPreset[] = [
     defaultProtocol: 'openai',
     defaultName: 'OpenAI',
     endpoints: { openai: 'https://api.openai.com/v1' },
-    models: { openai: 'gpt-4.1-mini' },
+    models: { openai: 'gpt-6-luna' },
   },
   {
     id: 'anthropic',
@@ -38,7 +38,7 @@ export const CLOUD_PRESETS: CloudPreset[] = [
     defaultProtocol: 'anthropic',
     defaultName: 'Anthropic',
     endpoints: { anthropic: 'https://api.anthropic.com/v1' },
-    models: { anthropic: 'claude-sonnet-4-5' },
+    models: { anthropic: 'claude-sonnet-5-5' },
   },
   {
     id: 'deepseek',

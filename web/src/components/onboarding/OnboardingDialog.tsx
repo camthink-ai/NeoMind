@@ -228,8 +228,8 @@ const LLM_PROVIDERS: LlmProvider[] = [
   { id: "llamacpp", label: "llama.cpp", type: "llamacpp", endpoint: "http://127.0.0.1:8080", model: "qwen3.5-4b-q4_k_m", needsKey: false },
   // OpenAI-compatible endpoints must carry /v1 — the runtime joins
   // base + /chat/completions and only Anthropic auto-appends /v1.
-  { id: "openai", label: "OpenAI", type: "openai", endpoint: "https://api.openai.com/v1", model: "gpt-4.1-mini", needsKey: true },
-  { id: "anthropic", label: "Anthropic", type: "anthropic", endpoint: "https://api.anthropic.com", model: "claude-sonnet-4-5", needsKey: true },
+  { id: "openai", label: "OpenAI", type: "openai", endpoint: "https://api.openai.com/v1", model: "gpt-6-luna", needsKey: true },
+  { id: "anthropic", label: "Anthropic", type: "anthropic", endpoint: "https://api.anthropic.com", model: "claude-sonnet-5-5", needsKey: true },
   { id: "deepseek", label: "DeepSeek", type: "openai", endpoint: "https://api.deepseek.com/v1", model: "deepseek-chat", needsKey: true },
   { id: "glm", label: "GLM", type: "openai", endpoint: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.5-flash", needsKey: true },
   { id: "qwen", label: "Qwen", type: "openai", endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", needsKey: true },
