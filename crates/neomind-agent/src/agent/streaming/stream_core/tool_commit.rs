@@ -41,6 +41,8 @@ pub(super) fn run_tool_commit<'a>(
                 let mut round_had_recovery_success = false;
                 let mut round_had_non_edit_success = false;
                 let mut round_had_file_edit_success = false;
+                let mut round_file_write_paths: Vec<String> = Vec::new();
+                let mut round_had_non_file_write_tool = false;
                 let mut round_all_refused_by_breaker = !tool_results_executed.is_empty();
                 let mut this_round_success_sigs: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
@@ -387,11 +389,29 @@ pub(super) fn run_tool_commit<'a>(
                         && execution.result.as_ref().is_ok_and(|out| {
                             out.data.get("identical").and_then(|v| v.as_bool()) == Some(true)
                         });
+                    if real_name != "file_write" {
+                        round_had_non_file_write_tool = true;
+                    }
                     if succeeded
                         && !is_identical_noop_write
                         && matches!(real_name.as_str(), "file_edit" | "file_write")
                     {
                         round_had_file_edit_success = true;
+                        if real_name == "file_write"
+                            && let Some(path) = execution
+                                .result
+                                .as_ref()
+                                .ok()
+                                .and_then(|out| out.data.get("path").and_then(|v| v.as_str()))
+                                .or_else(|| {
+                                    exec_arguments
+                                        .get("path")
+                                        .or_else(|| exec_arguments.get("file_path"))
+                                        .and_then(|v| v.as_str())
+                                })
+                        {
+                            round_file_write_paths.push(path.to_string());
+                        }
                     }
                     let is_empty_cached_search = real_name == "file_read"
                         && execution.result.as_ref().is_ok_and(|out| {
@@ -737,7 +757,7 @@ pub(super) fn run_tool_commit<'a>(
                 {
                     last_res.push_str(super::loop_guards::all_failed_round_grounding_note());
                 }
-                let (identical_rounds, loop_decision) = rt.loop_guard.observe_round(
+                let (identical_rounds, mut loop_decision) = rt.loop_guard.observe_round(
                     rt.round_new_calls,
                     &round_progress_results,
                     CHAT_IDENTICAL_ROUNDS_LIMIT,
@@ -748,6 +768,16 @@ pub(super) fn run_tool_commit<'a>(
                     write_unknown_op,
                     round_all_refused_by_breaker,
                 );
+                let write_thrash = rt.loop_guard.observe_file_writes(
+                    &round_file_write_paths,
+                    round_had_non_file_write_tool,
+                    round_has_errors,
+                );
+                if write_thrash
+                    && matches!(loop_decision, super::loop_guards::LoopDecision::Allow)
+                {
+                    loop_decision = super::loop_guards::LoopDecision::HaltThrash;
+                }
                 let chat_repeating = !matches!(loop_decision, super::loop_guards::LoopDecision::Allow);
                 if chat_repeating {
                     {
@@ -776,7 +806,8 @@ pub(super) fn run_tool_commit<'a>(
                                     .loop_guard
                                     .consecutive_failed_rounds
                                     .max(rt.loop_guard.unverified_failure_streak)
-                                    .max(rt.loop_guard.consecutive_breaker_only_rounds);
+                                    .max(rt.loop_guard.consecutive_breaker_only_rounds)
+                                    .max(rt.loop_guard.consecutive_same_path_writes);
                                 let _ = state.task_state.halt(format!(
                                     "progress loop halt after {n} consecutive failing rounds"
                                 ));

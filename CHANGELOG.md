@@ -33,7 +33,7 @@ Patch release following `v1.5.2`. Focuses on edge small-model KV-cache stability
 
 ### Fixed
 - **LoopGuard & duplicate skill creation (`neomind-agent`)**:
-  - Fixed `LoopGuard` `file_read` reset behavior (`loop_guards.rs`, `tool_commit.rs`).
+  - Fixed `LoopGuard` `file_read` reset behavior and added same-path `file_write` rewrite-thrash halting (3 consecutive unexecuted overwrites, 5 total per turn, or 4 total after unverified failures) (`loop_guards.rs`, `tool_commit.rs`).
   - Redirected `skill(action="create", id="<existing>")` without `content` toward `skill(action="load", ...)` and `neomind <domain> create` (`skill_tool.rs`).
 - **Rule, transform, dashboard, logs, market & config export CLI ergonomics (`neomind-cli-ops`, `neomind-api`, `neomind-cli`, `neomind-agent`)**:
   - Extended `normalize_rule_body_json` to unwrap 1-key `{"params":{...}}`, lift flat `sources`/`condition_type`/fast-path fields (`trigger_device`/`metric`/`operator`/`threshold`/`notify`), merge stray top-level `source`/`condition_type`, lift singular `action` objects into `actions: [...]`, strip `<device_type>:` prefixes in trigger IDs/sources, and accept `--name` and `--enable`/`--disable` on `rule update`.

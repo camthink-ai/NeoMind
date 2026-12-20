@@ -181,6 +181,25 @@ pub(super) const THRASH_UNVERIFIED_FAILURE_LIMIT: usize = 6;
 /// round gives hybrid tasks a full round to pivot to another tool; halting on
 /// the 2nd consecutive breaker-only round stops wasted retry loops early.
 pub(super) const THRASH_BREAKER_ONLY_ROUNDS_LIMIT: usize = 2;
+/// Consecutive full-file `file_write` rounds targeting the exact same path
+/// with zero intervening non-`file_write` tool execution (`shell`, `file_read`, etc.).
+pub(super) const THRASH_CONSECUTIVE_UNEXECUTED_WRITES_LIMIT: usize = 3;
+/// Total full-file `file_write` overwrites to the exact same path in one turn
+/// (lowered to 4 when the turn already has unverified failures).
+pub(super) const THRASH_SAME_PATH_TOTAL_WRITES_LIMIT: usize = 5;
+pub(super) const THRASH_SAME_PATH_FAILED_WRITES_LIMIT: usize = 4;
+
+fn normalize_guard_file_path(path: &str) -> Option<String> {
+    let mut trimmed = path.trim();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
 
 #[derive(Default, Debug)]
 pub(super) struct LoopGuard {
@@ -192,6 +211,9 @@ pub(super) struct LoopGuard {
     pub(super) total_unverified_failures: usize,
     pub(super) last_error_sig: Option<String>,
     pub(super) had_edit_since_last_error: bool,
+    pub(super) last_unexecuted_write_path: Option<String>,
+    pub(super) consecutive_same_path_writes: usize,
+    per_path_file_writes: std::collections::HashMap<String, usize>,
 }
 
 impl LoopGuard {
@@ -287,6 +309,45 @@ impl LoopGuard {
             self.consecutive_breaker_only_rounds = 0;
         }
         self.consecutive_breaker_only_rounds >= THRASH_BREAKER_ONLY_ROUNDS_LIMIT
+    }
+
+    pub(super) fn observe_file_writes(
+        &mut self,
+        round_write_paths: &[String],
+        round_had_other_tool: bool,
+        round_has_errors: bool,
+    ) -> bool {
+        let mut unique_paths: Vec<String> = Vec::new();
+        for raw in round_write_paths {
+            if let Some(norm) = normalize_guard_file_path(raw)
+                && !unique_paths.contains(&norm)
+            {
+                unique_paths.push(norm);
+            }
+        }
+        let mut max_path_writes = 0usize;
+        for path in &unique_paths {
+            let count = self.per_path_file_writes.entry(path.clone()).or_insert(0);
+            *count += 1;
+            max_path_writes = max_path_writes.max(*count);
+        }
+        if !round_has_errors && !round_had_other_tool && unique_paths.len() == 1 {
+            let p = &unique_paths[0];
+            if self.last_unexecuted_write_path.as_deref() == Some(p.as_str()) {
+                self.consecutive_same_path_writes += 1;
+            } else {
+                self.last_unexecuted_write_path = Some(p.clone());
+                self.consecutive_same_path_writes = 1;
+            }
+        } else if round_had_other_tool || unique_paths.is_empty() {
+            self.consecutive_same_path_writes = 0;
+            self.last_unexecuted_write_path = None;
+        }
+        let failed_cap_hit = self.total_unverified_failures > 0
+            && max_path_writes >= THRASH_SAME_PATH_FAILED_WRITES_LIMIT;
+        self.consecutive_same_path_writes >= THRASH_CONSECUTIVE_UNEXECUTED_WRITES_LIMIT
+            || max_path_writes >= THRASH_SAME_PATH_TOTAL_WRITES_LIMIT
+            || failed_cap_hit
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -672,5 +733,46 @@ mod tests {
         assert_eq!(guard.consecutive_failed_rounds, 0);
         assert_eq!(guard.unverified_failure_streak, 0);
         assert_eq!(guard.total_unverified_failures, 0);
+    }
+
+    #[test]
+    fn loop_guard_halts_consecutive_unexecuted_and_excess_same_path_writes() {
+        // 1) 3 consecutive unexecuted file_write rounds to same path (with ./ normalization) trip on #3.
+        let mut g1 = LoopGuard::default();
+        assert!(!g1.observe_file_writes(&["ingest_telemetry.py".to_string()], false, false));
+        assert!(!g1.observe_file_writes(&["./ingest_telemetry.py".to_string()], false, false));
+        assert!(g1.observe_file_writes(&["ingest_telemetry.py".to_string()], false, false));
+        assert_eq!(
+            g1.consecutive_same_path_writes,
+            THRASH_CONSECUTIVE_UNEXECUTED_WRITES_LIMIT
+        );
+
+        // 2) Distinct paths never trip the consecutive unexecuted same-path guard.
+        let mut g2 = LoopGuard::default();
+        assert!(!g2.observe_file_writes(&["a.py".to_string()], false, false));
+        assert!(!g2.observe_file_writes(&["b.py".to_string()], false, false));
+        assert!(!g2.observe_file_writes(&["c.py".to_string()], false, false));
+        assert_eq!(g2.consecutive_same_path_writes, 1);
+
+        // 3) Interleaving another tool resets consecutive streak; 4 total ok writes pass, 5th trips.
+        let mut g3 = LoopGuard::default();
+        assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+        assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+        assert!(!g3.observe_file_writes(&[], true, false));
+        assert_eq!(g3.consecutive_same_path_writes, 0);
+        assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+        assert!(!g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+        assert!(g3.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+
+        // 4) With prior unverified failures, 4th write to the same path trips early.
+        let mut g4 = LoopGuard {
+            total_unverified_failures: 1,
+            ..Default::default()
+        };
+        assert!(!g4.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+        assert!(!g4.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+        assert!(!g4.observe_file_writes(&[], true, false));
+        assert!(!g4.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
+        assert!(g4.observe_file_writes(&["store_telemetry.py".to_string()], false, false));
     }
 }
