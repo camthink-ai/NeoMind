@@ -860,7 +860,7 @@ fn normalize_condition_node(cond: &mut serde_json::Value) {
         }
         return;
     }
-    if obj.contains_key("source") {
+    if obj.contains_key("source") || obj.contains_key("operator") || obj.contains_key("threshold") {
         if !obj.contains_key("condition_type") {
             if obj.contains_key("min") && obj.contains_key("max") && !obj.contains_key("operator") {
                 obj.insert("condition_type".into(), json!("range"));
@@ -898,6 +898,14 @@ pub fn normalize_rule_body_json(mut val: serde_json::Value) -> serde_json::Value
         .remove("target")
         .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty());
+
+    // Lift object-shaped top-level `condition_type` into `condition` (r2-w2-05).
+    if !obj.contains_key("condition")
+        && obj.get("condition_type").is_some_and(|v| v.is_object())
+        && let Some(cond_obj) = obj.remove("condition_type")
+    {
+        obj.insert("condition".into(), cond_obj);
+    }
 
     // Lift flat top-level `sources` / `conditions` arrays into `condition`.
     if !obj.contains_key("condition") {
@@ -1987,5 +1995,57 @@ mod tests {
         assert_eq!(fp["actions"][0]["type"], "notify");
         assert_eq!(fp["actions"][0]["message"], "Alert");
         assert_eq!(fp["actions"][0]["severity"], "warning");
+    }
+
+    #[test]
+    fn normalize_rule_body_json_fixes_r2_composite_condition_shapes() {
+        // 1. Nested children missing condition_type + logical mislabeled comparison
+        let mislabeled = json!({
+            "name": "temp_humidity_alert",
+            "condition": {
+                "condition_type": "comparison",
+                "source": "device:coldroom-01:temp_cal",
+                "operator": "and",
+                "conditions": [
+                    {"operator": "greater_than", "threshold": 4.0},
+                    {"operator": "greater_than", "threshold": 70}
+                ]
+            }
+        });
+        let m = normalize_rule_body_json(mislabeled);
+        assert_eq!(m["condition"]["condition_type"], "logical");
+        assert_eq!(m["condition"]["operator"], "and");
+        assert_eq!(
+            m["condition"]["conditions"][0]["condition_type"],
+            "comparison"
+        );
+        assert_eq!(
+            m["condition"]["conditions"][1]["condition_type"],
+            "comparison"
+        );
+
+        // 2. Object-shaped top-level `condition_type` lifted into `condition`
+        let obj_ct = json!({
+            "name": "temp_humidity_alert",
+            "source": "device:coldroom-01:temp_cal",
+            "condition_type": {
+                "operator": "and",
+                "conditions": [
+                    {"operator": "greater_than", "threshold": 4.0},
+                    {"operator": "greater_than", "threshold": 70}
+                ]
+            }
+        });
+        let o = normalize_rule_body_json(obj_ct);
+        assert!(o.get("condition_type").is_none());
+        assert_eq!(o["condition"]["condition_type"], "logical");
+        assert_eq!(
+            o["condition"]["conditions"][0]["condition_type"],
+            "comparison"
+        );
+        assert_eq!(
+            o["condition"]["conditions"][1]["condition_type"],
+            "comparison"
+        );
     }
 }

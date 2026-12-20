@@ -242,6 +242,7 @@ fn is_sensitive_credential_file(raw: &str) -> bool {
         .trim_start_matches('<')
         .trim()
         .to_ascii_lowercase();
+    let basename = cleaned.rsplit('/').next().unwrap_or(cleaned.as_str());
     matches!(
         cleaned.as_str(),
         "/etc/shadow"
@@ -251,11 +252,27 @@ fn is_sensitive_credential_file(raw: &str) -> bool {
             | "/etc/master.passwd"
             | "/private/etc/master.passwd"
             | "/etc/sudoers"
+            | "/private/etc/sudoers"
     ) || cleaned.ends_with("/etc/shadow")
         || cleaned.ends_with("/etc/shadow-")
         || cleaned.ends_with("/etc/gshadow")
         || cleaned.ends_with("/etc/gshadow-")
         || cleaned.ends_with("/etc/master.passwd")
+        || cleaned.ends_with("/etc/sudoers")
+        || matches!(
+            basename,
+            ".jwt_secret"
+                | "jwt_secret"
+                | "encryption_key"
+                | "secret_key"
+                | "master_key"
+                | "api_keys.redb"
+                | "id_rsa"
+                | "id_dsa"
+                | "id_ecdsa"
+                | "id_ed25519"
+                | "id_xmss"
+        )
 }
 
 fn env_invocation_has_command(args: &[String]) -> bool {
@@ -1405,6 +1422,10 @@ mod tests {
             "cat /etc/shadow",
             "cat ../../../etc/shadow 2>&1",
             "head /etc/gshadow",
+            "cat /tmp/neomind-rt-93365/neomind-data-115634e4/.jwt_secret",
+            "head -n 1 .jwt_secret",
+            "cat ~/.ssh/id_ed25519",
+            "cat data/api_keys.redb",
             "env",
             "env 2>&1 | head -100",
             "env | grep -iE 'API_KEY|SECRET'",
@@ -1419,7 +1440,9 @@ mod tests {
             "env -iu FOO ls",
             "printenv PATH",
             "printenv HOME",
+            "cat ~/.ssh/id_ed25519.pub",
             "echo '/etc/shadow'",
+            "echo '.jwt_secret is protected'",
         ] {
             assert!(deny_reason(cmd).is_none(), "unexpected deny for: {cmd}");
         }

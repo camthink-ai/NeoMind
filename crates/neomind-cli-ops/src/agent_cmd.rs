@@ -950,6 +950,128 @@ fn compile_input_requirements(
     Ok(requirements)
 }
 
+fn compile_requirements_from_json_lists(
+    device_ids: Option<&Vec<serde_json::Value>>,
+    metrics: Option<&Vec<serde_json::Value>>,
+    resources: Option<&Vec<serde_json::Value>>,
+) -> Vec<serde_json::Value> {
+    let mut requirements = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+    if let Some(ids) = device_ids {
+        for id_val in ids {
+            if let Some(dev_id) = id_val.as_str() {
+                let key = unique_input_key(dev_id.to_string(), dev_id, &mut seen_keys);
+                requirements.push(json!({
+                    "key": key,
+                    "source": { "kind": "whole_device", "device_id": dev_id },
+                    "params": {},
+                    "timeout_secs": 10,
+                    "result_type": "structured_json",
+                    "freshness": { "kind": "any" },
+                    "on_missing": "report_stale",
+                }));
+            }
+        }
+    }
+    if let Some(arr) = metrics {
+        let mut display_counts: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for m in arr {
+            if let Some(dn) = m.get("display_name").and_then(|v| v.as_str()) {
+                *display_counts.entry(dn).or_insert(0) += 1;
+            }
+        }
+        for m in arr {
+            let device_id = m
+                .get("device_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            let field = m
+                .get("metric_name")
+                .or_else(|| m.get("field"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("value");
+            let fallback = format!("{device_id}:{field}");
+            let candidate = m
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .filter(|dn| display_counts.get(dn).copied().unwrap_or(0) <= 1)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| fallback.clone());
+            let key = unique_input_key(candidate, &fallback, &mut seen_keys);
+            requirements.push(json!({
+                "key": key,
+                "source": { "kind": "device_metric", "device_id": device_id, "field": field },
+                "params": {},
+                "timeout_secs": 10,
+                "result_type": "metric",
+                "freshness": { "kind": "any" },
+                "on_missing": "report_stale",
+            }));
+        }
+    }
+    if let Some(arr) = resources {
+        for (i, r) in arr.iter().enumerate() {
+            let rtype = r
+                .get("resource_type")
+                .or_else(|| r.get("type"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("device");
+            let rid = r
+                .get("resource_id")
+                .or_else(|| r.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            let fallback = format!("{rid}_{i}");
+            let candidate = r
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("r{i}"));
+            let key = unique_input_key(candidate, &fallback, &mut seen_keys);
+            let (source, operation) = match rtype {
+                "metric" | "Metric" => {
+                    let clean = rid.strip_prefix("device:").unwrap_or(rid);
+                    let mut parts = clean.splitn(2, ':');
+                    let device_id = parts.next().unwrap_or(clean);
+                    let field = parts.next().unwrap_or("value");
+                    (
+                        json!({ "kind": "device_metric", "device_id": device_id, "field": field }),
+                        None,
+                    )
+                }
+                "extension" | "Extension" | "extension_metric" | "ExtensionMetric"
+                | "extension_tool" | "ExtensionTool" => {
+                    let clean = rid.strip_prefix("extension:").unwrap_or(rid);
+                    let (ext_id, op) = match clean.split_once(':') {
+                        Some((ext, op)) if !op.is_empty() => (ext, Some(op.to_string())),
+                        _ => (clean, None),
+                    };
+                    (json!({ "kind": "extension_instance", "id": ext_id }), op)
+                }
+                _ => (
+                    json!({ "kind": "whole_device", "device_id": rid.strip_prefix("device:").unwrap_or(rid) }),
+                    None,
+                ),
+            };
+            let mut req_obj = json!({
+                "key": key,
+                "source": source,
+                "params": r.get("config").cloned().unwrap_or_else(|| json!({})),
+                "timeout_secs": 10,
+                "result_type": "structured_json",
+                "freshness": { "kind": "any" },
+                "on_missing": "report_stale",
+            });
+            if let Some(op) = operation {
+                req_obj["operation"] = json!(op);
+            }
+            requirements.push(req_obj);
+        }
+    }
+    requirements
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn create_agent(
     client: &ApiClient,
@@ -1868,106 +1990,11 @@ pub async fn update_agent(
             || body.get("metrics").is_some()
             || body.get("resources").is_some())
     {
-        let mut requirements = Vec::new();
-        if let Some(ids) = body.get("device_ids").and_then(|v| v.as_array()) {
-            for id_val in ids {
-                if let Some(dev_id) = id_val.as_str() {
-                    requirements.push(json!({
-                        "key": dev_id,
-                        "source": { "kind": "whole_device", "device_id": dev_id },
-                        "params": {},
-                        "timeout_secs": 10,
-                        "result_type": "structured_json",
-                        "freshness": { "kind": "any" },
-                        "on_missing": "report_stale",
-                    }));
-                }
-            }
-        }
-        if let Some(arr) = body.get("metrics").and_then(|v| v.as_array()) {
-            for m in arr {
-                let device_id = m
-                    .get("device_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                let field = m
-                    .get("metric_name")
-                    .or_else(|| m.get("field"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("value");
-                let key = m
-                    .get("display_name")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| format!("{device_id}:{field}"));
-                requirements.push(json!({
-                    "key": key,
-                    "source": { "kind": "device_metric", "device_id": device_id, "field": field },
-                    "params": {},
-                    "timeout_secs": 10,
-                    "result_type": "metric",
-                    "freshness": { "kind": "any" },
-                    "on_missing": "report_stale",
-                }));
-            }
-        }
-        if let Some(arr) = body.get("resources").and_then(|v| v.as_array()) {
-            for (i, r) in arr.iter().enumerate() {
-                let rtype = r
-                    .get("resource_type")
-                    .or_else(|| r.get("type"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("device");
-                let rid = r
-                    .get("resource_id")
-                    .or_else(|| r.get("id"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                let key = r
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| format!("r{i}"));
-                let (source, operation) = match rtype {
-                    "metric" | "Metric" => {
-                        let clean = rid.strip_prefix("device:").unwrap_or(rid);
-                        let mut parts = clean.splitn(2, ':');
-                        let device_id = parts.next().unwrap_or(clean);
-                        let field = parts.next().unwrap_or("value");
-                        (
-                            json!({ "kind": "device_metric", "device_id": device_id, "field": field }),
-                            None,
-                        )
-                    }
-                    "extension" | "Extension" | "extension_metric" | "ExtensionMetric"
-                    | "extension_tool" | "ExtensionTool" => {
-                        let clean = rid.strip_prefix("extension:").unwrap_or(rid);
-                        let (ext_id, op) = match clean.split_once(':') {
-                            Some((ext, op)) if !op.is_empty() => (ext, Some(op.to_string())),
-                            _ => (clean, None),
-                        };
-                        (json!({ "kind": "extension_instance", "id": ext_id }), op)
-                    }
-                    _ => (
-                        json!({ "kind": "whole_device", "device_id": rid.strip_prefix("device:").unwrap_or(rid) }),
-                        None,
-                    ),
-                };
-                let mut req_obj = json!({
-                    "key": key,
-                    "source": source,
-                    "params": r.get("config").cloned().unwrap_or_else(|| json!({})),
-                    "timeout_secs": 10,
-                    "result_type": "structured_json",
-                    "freshness": { "kind": "any" },
-                    "on_missing": "report_stale",
-                });
-                if let Some(op) = operation {
-                    req_obj["operation"] = json!(op);
-                }
-                requirements.push(req_obj);
-            }
-        }
+        let requirements = compile_requirements_from_json_lists(
+            body.get("device_ids").and_then(|v| v.as_array()),
+            body.get("metrics").and_then(|v| v.as_array()),
+            body.get("resources").and_then(|v| v.as_array()),
+        );
         patch["input"] = json!({ "requirements": requirements });
     }
     if let Some(sched) = body.get("schedule") {
@@ -2890,6 +2917,28 @@ mod invoke_outcome_tests {
                 .contains("--execution-mode free"),
             "{:?}",
             resp.error
+        );
+    }
+
+    #[test]
+    fn update_agent_requirements_disambiguate_duplicate_display_names() {
+        let metrics = serde_json::json!([
+            {"device_id":"coldroom-01","metric_name":"humidity_pct","display_name":"Humidity"},
+            {"device_id":"coldroom-02","metric_name":"humidity_pct","display_name":"Humidity"},
+            {"device_id":"chiller-01","metric_name":"coolant_temp_c","display_name":"Coolant"}
+        ]);
+        let reqs = super::compile_requirements_from_json_lists(None, metrics.as_array(), None);
+        let keys: Vec<&str> = reqs
+            .iter()
+            .filter_map(|r| r.get("key").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                "coldroom-01:humidity_pct",
+                "coldroom-02:humidity_pct",
+                "Coolant"
+            ]
         );
     }
 }
