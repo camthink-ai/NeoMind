@@ -276,10 +276,11 @@ pub(super) fn run_no_tool_reply<'a>(
                                 );
                             match tokio::time::timeout(
                                 std::time::Duration::from_secs(5),
-                                rt.llm_interface.classify_plain_short(
+                                rt.llm_interface.classify_plain_short_with_grammar(
                                     super::super::turn_policy::SEMANTIC_STOP_GATE_SYSTEM_PROMPT,
                                     gate_input,
                                     8,
+                                    Some("root ::= \"STUB\" | \"DONE\""),
                                 ),
                             )
                             .await

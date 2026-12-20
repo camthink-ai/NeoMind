@@ -719,6 +719,9 @@ pub struct LlmInterface {
     /// Cross-turn TaskState prompt section (goal / confirmed / next). Set by
     /// stream entry from `AgentInternalState.task_state.to_prompt_section()`.
     task_state_prompt: Arc<RwLock<Option<String>>>,
+    /// Optional capability index providing live `### System State` device-type
+    /// counts and `NEOMIND_BOUNDARY_RULES` inside `[Turn Context]` (never `messages[0]`).
+    capability_index: Arc<RwLock<Option<Arc<crate::prompts::CapabilityIndex>>>>,
     /// Timestamp pinned at the start of a user turn so multi-round ReAct calls
     /// within the same turn emit an identical `## Current time` tail and keep
     /// llama.cpp KV-prefix cache hot.
@@ -857,6 +860,7 @@ impl LlmInterface {
             pinned_skills: Arc::new(RwLock::new(Vec::new())),
             task_state_prompt: Arc::new(RwLock::new(None)),
             turn_timestamp: Arc::new(RwLock::new(None)),
+            capability_index: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -913,6 +917,22 @@ impl LlmInterface {
             pinned_skills: Arc::new(RwLock::new(Vec::new())),
             task_state_prompt: Arc::new(RwLock::new(None)),
             turn_timestamp: Arc::new(RwLock::new(None)),
+            capability_index: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// Attach a [`crate::prompts::CapabilityIndex`] so live device-type counts
+    /// and `NEOMIND_BOUNDARY_RULES` are surfaced inside `[Turn Context]` without
+    /// mutating the static `messages[0]` KV prefix.
+    pub async fn set_capability_index(&self, index: Arc<crate::prompts::CapabilityIndex>) {
+        *self.capability_index.write().await = Some(index);
+    }
+
+    /// Attach a [`crate::prompts::CapabilityIndex`] via builder syntax.
+    pub fn with_capability_index(self, index: Arc<crate::prompts::CapabilityIndex>) -> Self {
+        Self {
+            capability_index: Arc::new(RwLock::new(Some(index))),
+            ..self
         }
     }
 
@@ -2539,6 +2559,24 @@ impl LlmInterface {
             }
         }
 
+        // Live device-type counts & optional NEOMIND_BOUNDARY_RULES — kept inside
+        // `[Turn Context]` (never `messages[0]`) so `messages[0]` stays byte-identical
+        // across turns and zero extra tokens are emitted when no devices exist.
+        if !omit_ephemeral {
+            if let Some(ci) = self.capability_index.read().await.clone() {
+                let state_snapshot = ci.build_system_state_snapshot().await;
+                let trimmed_state = state_snapshot.trim();
+                if !trimmed_state.is_empty() {
+                    sections.push(trimmed_state.to_string());
+                }
+            }
+            let boundary = crate::prompts::CapabilityIndex::boundary_rules();
+            let trimmed_boundary = boundary.trim();
+            if !trimmed_boundary.is_empty() {
+                sections.push(trimmed_boundary.to_string());
+            }
+        }
+
         // Session image album (durable /api/images/… handles + recent captions).
         if let Some(album) = self.session_album_prompt.read().await.clone() {
             let trimmed = album.trim();
@@ -2794,8 +2832,9 @@ impl LlmInterface {
             thinking_effort,
             max_context: Some(max_context),
             json_mode: None,
-            cache_prompt: Some(false), // Keep active chat Slot 0 KV intact during plain auxiliary calls
+            cache_prompt: Some(false), // Multi-slot servers route to aux slot; keeps Slot 0 KV intact
             reasoning_budget: None,
+            grammar: None,
         };
 
         let messages = vec![Message::system(system_prompt), Message::user(&user_message)];
@@ -2830,13 +2869,28 @@ impl LlmInterface {
     }
 
     /// Ultra-short, non-thinking, uncached plain completion used as a semantic stop gate.
-    /// Does not modify `last_finish_reason` or `last_stream_tool_calls`, and keeps Slot 0
-    /// KV cache untouched (`cache_prompt: Some(false)`).
+    /// Does not modify `last_finish_reason` or `last_stream_tool_calls`. On multi-slot
+    /// `llama-server` instances (`total_slots >= 2`), `cache_prompt: Some(false)` routes
+    /// to the auxiliary slot (`id_slot = total_slots - 1`) to keep Slot 0 KV intact;
+    /// on single-slot (`--parallel 1`) servers it still overwrites Slot 0 during prefill.
     pub async fn classify_plain_short(
         &self,
         system_prompt: &str,
         user_message: impl Into<String>,
         max_tokens: usize,
+    ) -> AgentResult<String> {
+        self.classify_plain_short_with_grammar(system_prompt, user_message, max_tokens, None)
+            .await
+    }
+
+    /// Like [`Self::classify_plain_short`], with an optional GBNF `grammar` constraint
+    /// forwarded to backends that support it (e.g., `llama.cpp`).
+    pub async fn classify_plain_short_with_grammar(
+        &self,
+        system_prompt: &str,
+        user_message: impl Into<String>,
+        max_tokens: usize,
+        grammar: Option<&str>,
     ) -> AgentResult<String> {
         let user_message = user_message.into();
         let _permit = self.limiter.acquire().await;
@@ -2869,6 +2923,7 @@ impl LlmInterface {
             json_mode: None,
             cache_prompt: Some(false),
             reasoning_budget: Some(0),
+            grammar: grammar.map(str::to_string),
         };
 
         let messages = vec![Message::system(system_prompt), Message::user(&user_message)];
@@ -2997,6 +3052,7 @@ impl LlmInterface {
             json_mode: None,
             cache_prompt: None,
             reasoning_budget: None,
+            grammar: None,
         };
 
         let system_msg = Message::system(&system_prompt);
@@ -3224,6 +3280,7 @@ impl LlmInterface {
             json_mode: None,
             cache_prompt: None,
             reasoning_budget: None,
+            grammar: None,
         };
 
         let system_msg = Message::system(&system_prompt);
@@ -3473,6 +3530,7 @@ impl LlmInterface {
     }
 
     /// Continue one user task with optional `ToolChoice` and RKNN3 append-only mode.
+    #[allow(dead_code)]
     pub(crate) async fn chat_stream_tool_followup_with_choice_and_mode(
         &self,
         original_request: &str,
@@ -3482,10 +3540,36 @@ impl LlmInterface {
         tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
         allow_append_only: bool,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        self.chat_stream_tool_followup_with_budget(
+            original_request,
+            round_context,
+            history,
+            thinking_override,
+            tool_choice,
+            allow_append_only,
+            1,
+            0,
+        )
+        .await
+    }
+
+    /// Continue one user task with round-decayed and turn-capped `reasoning_budget`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn chat_stream_tool_followup_with_budget(
+        &self,
+        original_request: &str,
+        round_context: &str,
+        history: &[Message],
+        thinking_override: Option<bool>,
+        tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
+        allow_append_only: bool,
+        tool_round: usize,
+        turn_thinking_chars: usize,
+    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         let message = format!(
             "Original user request:\n{original_request}\n\nTool-round context:\n{round_context}"
         );
-        self.chat_stream_internal_with_opts(
+        self.chat_stream_internal_with_opts_and_budget(
             message,
             Some(history),
             true,
@@ -3495,6 +3579,8 @@ impl LlmInterface {
             tool_choice,
             false,
             allow_append_only,
+            tool_round.max(1),
+            turn_thinking_chars,
         )
         .await
     }
@@ -3890,6 +3976,7 @@ impl LlmInterface {
             json_mode: None,
             cache_prompt: None,
             reasoning_budget: round_reasoning_budget,
+            grammar: None,
         };
 
         self.observe_send_boundary(
@@ -4028,6 +4115,7 @@ impl LlmInterface {
                                         false,
                                         retry_thinking.0,
                                     ),
+                                    grammar: None,
                                 },
                                 model: Some(model.clone()),
                                 stream: true,
@@ -4100,6 +4188,38 @@ impl LlmInterface {
         tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
         keep_full_prompt: bool,
         append_only_tool_followup: bool,
+    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        let tool_round = usize::from(task_message.is_some());
+        self.chat_stream_internal_with_opts_and_budget(
+            user_message,
+            history,
+            include_tools,
+            thinking_override,
+            task_message,
+            exclude_skill,
+            tool_choice,
+            keep_full_prompt,
+            append_only_tool_followup,
+            tool_round,
+            0,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn chat_stream_internal_with_opts_and_budget(
+        &self,
+        user_message: impl Into<String>,
+        history: Option<&[Message]>,
+        include_tools: bool,
+        thinking_override: Option<bool>,
+        task_message: Option<&str>,
+        exclude_skill: bool,
+        tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
+        keep_full_prompt: bool,
+        append_only_tool_followup: bool,
+        tool_round: usize,
+        turn_thinking_chars: usize,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         *self.last_finish_reason.lock().await = None;
         self.last_stream_tool_calls.lock().await.clear();
@@ -4418,10 +4538,11 @@ impl LlmInterface {
             tool_choice,
             Some(neomind_core::llm::backend::ToolChoice::None)
         );
-        let round_reasoning_budget = resolve_round_reasoning_budget_with_prompt_mode(
+        let round_reasoning_budget = resolve_round_reasoning_budget_decayed(
             include_tools,
             keep_full_prompt,
-            task_message.is_some(),
+            tool_round,
+            turn_thinking_chars,
             thinking_enabled,
             tool_choice_none,
         );
@@ -4441,6 +4562,7 @@ impl LlmInterface {
             json_mode: None,
             cache_prompt: None,
             reasoning_budget: round_reasoning_budget,
+            grammar: None,
         };
 
         // Outer context window (streaming layer) may have evicted the newest
@@ -4633,6 +4755,7 @@ impl LlmInterface {
                                         false,
                                         retry_thinking.0,
                                     ),
+                                    grammar: None,
                                 },
                                 model: Some(model.clone()),
                                 stream: true,
@@ -4704,6 +4827,111 @@ pub(crate) fn resolve_round_reasoning_budget_with_prompt_mode(
         return parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_SUMMARY", 0);
     }
     resolve_round_reasoning_budget(true, is_followup_round, thinking_enabled)
+}
+
+/// Floor for decayed / turn-capped thinking-on followup budgets. Must stay
+/// strictly > 0 so `llama-server` never re-triggers the `reasoning_budget: 0`
+/// stray `</think>` leak spike fixed in `01e7ae27c`.
+const REASONING_SANDWICH_FLOOR: i32 = 256;
+const DEFAULT_REASONING_BUDGET_TURN_MAX: usize = 6144;
+
+/// Pure Reasoning-Sandwich calculator:
+/// - Summary / tool-free rounds use `summary_budget` (default `0`).
+/// - Initial tool round (`tool_round == 0`) uses `initial_budget` (default `1536`).
+/// - Followup rounds decay smoothly:
+///   - `1..=3`: `base` (default `1024`)
+///   - `4..=7`: `(base / 2).max(256).min(base)` (default `512`)
+///   - `>= 8`: `(base / 4).max(256).min(base)` (default `256`)
+/// - When `turn_cap` is `Some(cap)` and `turn_thinking_chars / 3 >= cap`, clamp
+///   followup budget to `256.min(base)` (never `0` when `base > 0`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_round_reasoning_budget_decayed_with_values(
+    include_tools: bool,
+    keep_full_prompt: bool,
+    tool_round: usize,
+    turn_thinking_chars: usize,
+    thinking_enabled: Option<bool>,
+    tool_choice_none: bool,
+    summary_budget: Option<i32>,
+    initial_budget: Option<i32>,
+    followup_budget: Option<i32>,
+    turn_cap: Option<usize>,
+) -> Option<i32> {
+    let is_followup = tool_round > 0;
+    if (tool_choice_none && (is_followup || !keep_full_prompt))
+        || (!include_tools && !keep_full_prompt)
+    {
+        return summary_budget;
+    }
+    if thinking_enabled == Some(false) {
+        return None;
+    }
+    if !is_followup {
+        return initial_budget;
+    }
+    let base = followup_budget?;
+    if base <= 0 {
+        return Some(base);
+    }
+    let decayed = if tool_round <= 3 {
+        base
+    } else if tool_round <= 7 {
+        (base / 2).max(REASONING_SANDWICH_FLOOR).min(base)
+    } else {
+        (base / 4).max(REASONING_SANDWICH_FLOOR).min(base)
+    };
+    let consumed_tokens = turn_thinking_chars / 3;
+    if let Some(cap) = turn_cap
+        && consumed_tokens >= cap
+    {
+        REASONING_SANDWICH_FLOOR.min(base).into()
+    } else {
+        Some(decayed)
+    }
+}
+
+fn parse_reasoning_turn_cap(raw: Option<&str>, default_value: usize) -> Option<usize> {
+    match raw {
+        Some(v) => {
+            let trimmed = v.trim().to_ascii_lowercase();
+            if trimmed.is_empty()
+                || matches!(trimmed.as_str(), "0" | "off" | "none" | "unlimited" | "-1")
+            {
+                None
+            } else {
+                trimmed.parse::<usize>().ok().or(Some(default_value))
+            }
+        }
+        None => Some(default_value),
+    }
+}
+
+/// Env-configured wrapper for [`resolve_round_reasoning_budget_decayed_with_values`].
+pub(crate) fn resolve_round_reasoning_budget_decayed(
+    include_tools: bool,
+    keep_full_prompt: bool,
+    tool_round: usize,
+    turn_thinking_chars: usize,
+    thinking_enabled: Option<bool>,
+    tool_choice_none: bool,
+) -> Option<i32> {
+    resolve_round_reasoning_budget_decayed_with_values(
+        include_tools,
+        keep_full_prompt,
+        tool_round,
+        turn_thinking_chars,
+        thinking_enabled,
+        tool_choice_none,
+        parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_SUMMARY", 0),
+        parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_INITIAL", 1536),
+        parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_FOLLOWUP", 1024),
+        parse_reasoning_turn_cap(
+            std::env::var("NEOMIND_REASONING_BUDGET_TURN_MAX")
+                .ok()
+                .as_deref(),
+            DEFAULT_REASONING_BUDGET_TURN_MAX,
+        ),
+    )
 }
 
 /// Per-round dynamic reasoning budget (Step 2C):
@@ -6202,6 +6430,45 @@ mod tests {
             resolve_round_reasoning_budget_with_prompt_mode(true, true, false, Some(true), true),
             Some(1536)
         );
+    }
+
+    #[test]
+    fn reasoning_sandwich_decays_by_round_and_clamps_turn_cap_without_zeroing() {
+        let calc = |round: usize, chars: usize, followup: Option<i32>, cap: Option<usize>| {
+            resolve_round_reasoning_budget_decayed_with_values(
+                true,
+                false,
+                round,
+                chars,
+                Some(true),
+                false,
+                Some(0),
+                Some(1536),
+                followup,
+                cap,
+            )
+        };
+        assert_eq!(calc(0, 0, Some(1024), Some(6144)), Some(1536));
+        assert_eq!(calc(1, 0, Some(1024), Some(6144)), Some(1024));
+        assert_eq!(calc(3, 0, Some(1024), Some(6144)), Some(1024));
+        assert_eq!(calc(4, 0, Some(1024), Some(6144)), Some(512));
+        assert_eq!(calc(7, 0, Some(1024), Some(6144)), Some(512));
+        assert_eq!(calc(8, 0, Some(1024), Some(6144)), Some(256));
+        assert_eq!(calc(12, 0, Some(1024), Some(6144)), Some(256));
+        // Turn cap reached (18432 chars / 3 = 6144 tokens) clamps to 256, never 0.
+        assert_eq!(calc(2, 18_432, Some(1024), Some(6144)), Some(256));
+        // Small explicit followup budget is never raised above base.
+        assert_eq!(calc(8, 0, Some(192), Some(6144)), Some(192));
+        assert_eq!(calc(2, 18_432, Some(192), Some(6144)), Some(192));
+        // Followup = None (off/unlimited) stays None even past turn cap.
+        assert_eq!(calc(8, 30_000, None, Some(6144)), None);
+        // Turn cap disabled (None) decays strictly by round.
+        assert_eq!(calc(2, 30_000, Some(1024), None), Some(1024));
+        // Turn-cap env parser.
+        assert_eq!(parse_reasoning_turn_cap(None, 6144), Some(6144));
+        assert_eq!(parse_reasoning_turn_cap(Some("0"), 6144), None);
+        assert_eq!(parse_reasoning_turn_cap(Some("off"), 6144), None);
+        assert_eq!(parse_reasoning_turn_cap(Some("4096"), 6144), Some(4096));
     }
 
     #[tokio::test]

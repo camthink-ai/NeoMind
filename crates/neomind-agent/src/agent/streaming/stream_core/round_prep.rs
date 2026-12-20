@@ -135,8 +135,17 @@ pub(super) fn run_round_prep<'a>(
                     } else {
                         "- If you need different tools → call them in ONE batch using JSON array: [{\"name\":\"tool\",\"arguments\":{...}}]"
                     };
+                    let lang_directive = if rt.session_prefers_chinese {
+                        "reply in Simplified Chinese (简体中文)"
+                    } else if rt.user_message.is_ascii()
+                        && rt.user_message.chars().any(|c| c.is_ascii_alphabetic())
+                    {
+                        "reply in English"
+                    } else {
+                        "reply in the same language as the user"
+                    };
                     format!(
-                        "Round {} of processing (reply in the same language as the user; answer strictly from the tool results above and never fabricate missing data).\n\n\
+                        "Round {} of processing ({lang_directive}; answer strictly from the tool results above and never fabricate missing data).\n\n\
                         Previously executed tools (results are in context above):\n{}\n\n\
                         STOP AND THINK: Do you need MORE tools, or can you answer from the results above?\n\
                         {}\n\
@@ -189,15 +198,18 @@ pub(super) fn run_round_prep<'a>(
                 // Clear previous-round buffered text before starting this round's
                 // stream so backend-error fallbacks never react to stale text.
                 rt.content_before_tools.clear();
+                let turn_thinking_chars = rt.all_rounds_thinking.chars().count();
                 let round_stream_result = rt
                     .llm_interface
-                    .chat_stream_tool_followup_with_choice_and_mode(
+                    .chat_stream_tool_followup_with_budget(
                         rt.original_request_for_llm(),
                         &context_msg,
                         &history_for_llm,
                         thinking_override,
                         round_tool_choice,
                         is_generic_tool_followup,
+                        rt.tool_iteration_count,
+                        turn_thinking_chars,
                     )
                     .await;
 

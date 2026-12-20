@@ -2231,6 +2231,68 @@ async fn kv_prefix_stays_identical_through_summary_when_task_state_or_intent_cha
 }
 
 #[tokio::test]
+async fn capability_index_state_snapshot_lives_in_turn_context_not_system_prefix() {
+    use crate::context::{Resource, ResourceIndex};
+    use crate::prompts::CapabilityIndex;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    let (iface, requests) = harness(vec![
+        MockResponse::text("empty ok"),
+        MockResponse::text("devices ok"),
+    ])
+    .await;
+    let fixed = chrono::DateTime::parse_from_rfc3339("2026-11-19T12:34:56Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    iface.set_turn_timestamp_for_test(Some(fixed)).await;
+
+    let idx = Arc::new(RwLock::new(ResourceIndex::new()));
+    let ci = Arc::new(CapabilityIndex::new(Arc::clone(&idx)));
+    iface.set_capability_index(ci).await;
+
+    // Turn 1: 0 devices -> no ### System State emitted anywhere.
+    drain(iface.chat_stream_with_history("hello", &[]).await.unwrap()).await;
+
+    // Turn 2: seed 2 devices -> ### System State appears in [Turn Context],
+    // while messages[0] stays byte-identical.
+    {
+        let g = idx.write().await;
+        g.register(Resource::device("dev-1", "Temp 1", "temp_sensor"))
+            .await
+            .expect("register dev-1");
+        g.register(Resource::device("dev-2", "Cam 1", "camera"))
+            .await
+            .expect("register dev-2");
+    }
+    drain(
+        iface
+            .chat_stream_with_history("check devices", &[])
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    let sys0 = captured[0]["messages"][0]["content"].as_str().unwrap();
+    let sys1 = captured[1]["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(
+        sys0, sys1,
+        "messages[0] must stay byte-identical when device state changes"
+    );
+    assert!(!sys1.contains("### System State"));
+    assert_eq!(captured[0]["messages"].as_array().unwrap().len(), 2);
+
+    let msgs1 = captured[1]["messages"].as_array().unwrap();
+    assert_eq!(msgs1.len(), 3);
+    let tc1 = msgs1[1]["content"].as_str().unwrap();
+    assert!(tc1.starts_with("[Turn Context]\n"));
+    assert!(tc1.contains("### System State"));
+    assert!(tc1.contains("devices: 2 total"));
+}
+
+#[tokio::test]
 async fn react_round_followup_preserves_system_prompt_and_tools_prefix() {
     use neomind_core::llm::backend::ToolDefinition;
     let (iface, requests) = harness(vec![

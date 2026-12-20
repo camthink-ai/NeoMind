@@ -105,12 +105,19 @@ pub struct GenerationParams {
 
     /// Explicit per-request override for backend prompt KV-cache reuse (e.g.,
     /// llama.cpp `cache_prompt`). Set `Some(false)` on short auxiliary calls
-    /// (memory extraction, captioning, background summaries) so they do not
-    /// evict the active conversation's KV prefix on single-slot servers.
+    /// (memory extraction, captioning, background summaries). Note that on
+    /// single-slot (`--parallel 1`) `llama-server`, `cache_prompt: Some(false)`
+    /// still overwrites Slot 0 during prefill; on multi-slot servers
+    /// (`total_slots >= 2`), `llamacpp.rs` routes `Some(false)` calls to the
+    /// last slot (`id_slot = total_slots - 1`) to keep Slot 0 KV intact.
     pub cache_prompt: Option<bool>,
 
     /// Per-request thinking token budget for backends that honor it.
     pub reasoning_budget: Option<i32>,
+
+    /// Optional GBNF grammar constraint for backends that support it
+    /// (e.g., llama.cpp `grammar`). Ignored by backends without grammar support.
+    pub grammar: Option<String>,
 }
 
 impl Default for GenerationParams {
@@ -129,6 +136,7 @@ impl Default for GenerationParams {
             json_mode: None,        // Only set by structured-extraction callers
             cache_prompt: None,     // Let backend default decide
             reasoning_budget: None, // Let backend/caller default decide
+            grammar: None,          // Only set by grammar-constrained callers
         }
     }
 }

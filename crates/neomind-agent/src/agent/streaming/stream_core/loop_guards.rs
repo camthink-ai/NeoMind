@@ -559,4 +559,118 @@ mod tests {
             LoopDecision::HaltThrash
         );
     }
+
+    #[test]
+    fn passive_file_read_does_not_reset_unverified_failure_streak() {
+        let mut guard = LoopGuard::default();
+        let shell_fail = vec![("shell".to_string(), "Traceback: SyntaxError".to_string())];
+        let file_read_ok = vec![("file_read".to_string(), "1: def crc(): pass".to_string())];
+        let file_write_ok = vec![("file_write".to_string(), "{\"ok\":true}".to_string())];
+        let shell_ok = vec![("shell".to_string(), "{\"exit_code\":0}".to_string())];
+
+        // Normal file_read with zero prior failures is a no-op.
+        assert_eq!(
+            guard
+                .observe_round(1, &file_read_ok, 3, false, false, false, None, None, false)
+                .1,
+            LoopDecision::Allow
+        );
+        assert_eq!(guard.total_unverified_failures, 0);
+
+        // 1) Repeated identical error after file_read -> file_write halts at THRASH_UNVERIFIED_FAILURE_LIMIT (6).
+        let mut halted_same_at = None;
+        for cycle in 1..=THRASH_UNVERIFIED_FAILURE_LIMIT + 2 {
+            if guard
+                .observe_round(
+                    1,
+                    &shell_fail,
+                    3,
+                    true,
+                    false,
+                    false,
+                    Some("py-err-same"),
+                    None,
+                    false,
+                )
+                .1
+                == LoopDecision::HaltThrash
+            {
+                halted_same_at = Some(cycle);
+                break;
+            }
+            assert_eq!(
+                guard
+                    .observe_round(1, &file_read_ok, 3, false, false, false, None, None, false)
+                    .1,
+                LoopDecision::Allow
+            );
+            assert!(
+                guard.total_unverified_failures >= cycle,
+                "file_read must not reset total_unverified_failures"
+            );
+            assert_eq!(
+                guard
+                    .observe_round(1, &file_write_ok, 3, false, false, true, None, None, false)
+                    .1,
+                LoopDecision::Allow
+            );
+        }
+        assert_eq!(halted_same_at, Some(THRASH_UNVERIFIED_FAILURE_LIMIT));
+
+        // 2) Distinct changing errors after file_read -> file_write halt at THRASH_UNVERIFIED_FAILURE_LIMIT * 2 (12).
+        let mut distinct_guard = LoopGuard::default();
+        let mut halted_distinct_at = None;
+        for cycle in 1..=THRASH_UNVERIFIED_FAILURE_LIMIT * 2 + 2 {
+            let sig = format!("py-err-{cycle}");
+            if distinct_guard
+                .observe_round(
+                    1,
+                    &shell_fail,
+                    3,
+                    true,
+                    false,
+                    false,
+                    Some(sig.as_str()),
+                    None,
+                    false,
+                )
+                .1
+                == LoopDecision::HaltThrash
+            {
+                halted_distinct_at = Some(cycle);
+                break;
+            }
+            assert_eq!(
+                distinct_guard
+                    .observe_round(1, &file_read_ok, 3, false, false, false, None, None, false)
+                    .1,
+                LoopDecision::Allow
+            );
+            assert!(
+                distinct_guard.total_unverified_failures >= cycle,
+                "file_read must not reset total_unverified_failures"
+            );
+            assert_eq!(
+                distinct_guard
+                    .observe_round(1, &file_write_ok, 3, false, false, true, None, None, false)
+                    .1,
+                LoopDecision::Allow
+            );
+        }
+        assert_eq!(
+            halted_distinct_at,
+            Some(THRASH_UNVERIFIED_FAILURE_LIMIT * 2)
+        );
+
+        // 3) A real verified execution success still resets all counters cleanly.
+        assert_eq!(
+            guard
+                .observe_round(1, &shell_ok, 3, false, true, false, None, None, false)
+                .1,
+            LoopDecision::Allow
+        );
+        assert_eq!(guard.consecutive_failed_rounds, 0);
+        assert_eq!(guard.unverified_failure_streak, 0);
+        assert_eq!(guard.total_unverified_failures, 0);
+    }
 }

@@ -392,16 +392,36 @@ impl LlamaCppRuntime {
             if !supports_object_named
                 && matches!(choice, ToolChoice::Required | ToolChoice::Named(_))
             {
-                // llama-server's GBNF grammar for tool_choice="required" +
-                // unbounded thinking can stall small thinking models in long
-                // reasoning loops, while `reasoning_budget: 0` under
-                // `enable_thinking=true` caused a 6.8x spike in stray `</think>`
-                // leaks in Spark-X2.6 A/B eval (6 -> 41 on grace=2048). Disable
-                // thinking at the template boundary and drop `reasoning_budget`
-                // so the parser never desyncs on a forced-close tag.
-                req_body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(false);
-                if let Some(obj) = req_body.as_object_mut() {
-                    obj.remove("reasoning_budget");
+                const FORCED_TOOL_REASONING_BUDGET: u32 = 256;
+                // When the caller already enabled thinking, keep `enable_thinking: true`
+                // so llama-server preserves the KV prompt prefix instead of invalidating
+                // it mid-turn, and clamp `reasoning_budget` to a positive floor (never `0`,
+                // which caused stray `</think>` leaks on forced-close tags, and never
+                // unbounded, which stalled small thinking models).
+                let thinking_is_enabled = req_body
+                    .get("chat_template_kwargs")
+                    .and_then(|kw| kw.get("enable_thinking"))
+                    .and_then(|v| v.as_bool())
+                    == Some(true);
+                if thinking_is_enabled {
+                    let current = req_body.get("reasoning_budget").and_then(|v| v.as_u64());
+                    let bounded = match current {
+                        Some(b) if b >= 1 && b <= u64::from(FORCED_TOOL_REASONING_BUDGET) => b,
+                        _ => u64::from(FORCED_TOOL_REASONING_BUDGET),
+                    };
+                    req_body["reasoning_budget"] = serde_json::json!(bounded);
+                } else {
+                    // llama-server's GBNF grammar for tool_choice="required" +
+                    // unbounded thinking can stall small thinking models in long
+                    // reasoning loops, while `reasoning_budget: 0` under
+                    // `enable_thinking=true` caused a 6.8x spike in stray `</think>`
+                    // leaks in Spark-X2.6 A/B eval (6 -> 41 on grace=2048). Disable
+                    // thinking at the template boundary and drop `reasoning_budget`
+                    // so the parser never desyncs on a forced-close tag.
+                    req_body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(false);
+                    if let Some(obj) = req_body.as_object_mut() {
+                        obj.remove("reasoning_budget");
+                    }
                 }
                 if req_body
                     .get("max_tokens")
@@ -504,6 +524,35 @@ impl LlamaCppRuntime {
             ApiContent::Text(_) => false,
         });
         !has_image
+    }
+
+    /// Route auxiliary `cache_prompt: Some(false)` calls to the last slot on
+    /// multi-slot llama-server instances (`total_slots >= 2`) so they never
+    /// evict Slot 0's foreground conversation KV cache.
+    fn auxiliary_slot_id(&self, cache_prompt_override: Option<bool>) -> Option<usize> {
+        if self.is_rknn3 || cache_prompt_override != Some(false) {
+            return None;
+        }
+        let slots = self.capabilities_override.as_ref()?.total_slots?;
+        (slots >= 2).then_some(slots - 1)
+    }
+
+    /// Apply optional `id_slot` isolation and GBNF `grammar` constraint to a
+    /// non-RKNN3 llama-server request body.
+    fn apply_slot_and_grammar(
+        &self,
+        req_body: &mut serde_json::Value,
+        params: &neomind_core::llm::backend::GenerationParams,
+    ) {
+        if let Some(slot_id) = self.auxiliary_slot_id(params.cache_prompt) {
+            req_body["id_slot"] = serde_json::json!(slot_id);
+        }
+        if !self.is_rknn3
+            && let Some(ref grammar) = params.grammar
+            && !grammar.trim().is_empty()
+        {
+            req_body["grammar"] = serde_json::json!(grammar);
+        }
     }
 
     /// Check environment opt-in for verbatim `reasoning_content` replay
@@ -830,6 +879,7 @@ impl LlmRuntime for LlamaCppRuntime {
             "stream": false,
             "cache_prompt": cache_prompt,
         });
+        self.apply_slot_and_grammar(&mut req_body, &input.params);
         apply_thinking_override(&mut req_body, &input.params, self.is_rkllm_endpoint());
 
         if !model.is_empty() {
@@ -1137,6 +1187,7 @@ impl LlmRuntime for LlamaCppRuntime {
             "cache_prompt": cache_prompt,
             "stream_options": { "include_usage": true },
         });
+        self.apply_slot_and_grammar(&mut req_body, &input.params);
         apply_thinking_override(&mut req_body, &input.params, self.is_rkllm_endpoint());
 
         if !model.is_empty() {
@@ -2137,6 +2188,79 @@ mod tests {
         let mut body = serde_json::json!({"cache_prompt": true});
         apply_thinking_override(&mut body, &Default::default(), true);
         assert_eq!(body, serde_json::json!({"cache_prompt": true}));
+    }
+
+    #[test]
+    fn test_llamacpp_auxiliary_slot_id_and_grammar() {
+        use neomind_core::llm::backend::GenerationParams;
+        let make_rt = |total_slots: Option<usize>, is_rknn3: bool| -> LlamaCppRuntime {
+            let mut rt = LlamaCppRuntime::new(LlamaCppConfig::new("http://127.0.0.1:1")).unwrap();
+            rt.is_rknn3 = is_rknn3;
+            if total_slots.is_some() {
+                rt.capabilities_override = Some(LlamaCppCapabilities {
+                    supports_multimodal: false,
+                    supports_thinking: true,
+                    supports_tools: true,
+                    max_context: 65536,
+                    total_slots,
+                    has_concrete_model_name: true,
+                    is_rknn3,
+                });
+            }
+            rt
+        };
+
+        assert_eq!(
+            make_rt(Some(2), false).auxiliary_slot_id(Some(false)),
+            Some(1)
+        );
+        assert_eq!(
+            make_rt(Some(4), false).auxiliary_slot_id(Some(false)),
+            Some(3)
+        );
+        assert_eq!(make_rt(Some(1), false).auxiliary_slot_id(Some(false)), None);
+        assert_eq!(make_rt(None, false).auxiliary_slot_id(Some(false)), None);
+        assert_eq!(make_rt(Some(2), false).auxiliary_slot_id(None), None);
+        assert_eq!(make_rt(Some(2), false).auxiliary_slot_id(Some(true)), None);
+        assert_eq!(make_rt(Some(2), true).auxiliary_slot_id(Some(false)), None);
+
+        let mut body = serde_json::json!({"cache_prompt": false});
+        make_rt(Some(2), false).apply_slot_and_grammar(
+            &mut body,
+            &GenerationParams {
+                cache_prompt: Some(false),
+                grammar: Some("root ::= \"STUB\" | \"DONE\"".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(body["id_slot"], serde_json::json!(1));
+        assert_eq!(
+            body["grammar"],
+            serde_json::json!("root ::= \"STUB\" | \"DONE\"")
+        );
+
+        let mut rk_body = serde_json::json!({"cache_prompt": false});
+        make_rt(Some(2), true).apply_slot_and_grammar(
+            &mut rk_body,
+            &GenerationParams {
+                cache_prompt: Some(false),
+                grammar: Some("root ::= \"STUB\" | \"DONE\"".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(rk_body.get("id_slot").is_none());
+        assert!(rk_body.get("grammar").is_none());
+
+        let mut empty_g_body = serde_json::json!({"cache_prompt": true});
+        make_rt(Some(2), false).apply_slot_and_grammar(
+            &mut empty_g_body,
+            &GenerationParams {
+                grammar: Some("   ".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(empty_g_body.get("id_slot").is_none());
+        assert!(empty_g_body.get("grammar").is_none());
     }
 
     #[test]
@@ -3241,6 +3365,86 @@ mod kv_cache_hit_telemetry_tests {
             body_rk_stripped["chat_template_kwargs"]["enable_thinking"],
             false
         );
+    }
+
+    #[test]
+    fn test_llamacpp_tool_choice_required_preserves_thinking_kv_with_bounded_budget() {
+        use neomind_core::llm::backend::{ToolChoice, ToolDefinition};
+
+        let tools = vec![
+            ToolDefinition {
+                name: "shell".into(),
+                description: "run cmd".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            },
+            ToolDefinition {
+                name: "skill".into(),
+                description: "load skill".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            },
+        ];
+        let llama_rt = LlamaCppRuntime::new(LlamaCppConfig::new("sparkx2.6-1.7b"))
+            .unwrap()
+            .with_capabilities_override(false, true, true, 65536);
+
+        // 1) enable_thinking=true + reasoning_budget=1024 + Required -> keeps thinking=true, clamps to 256.
+        let mut body_clamped = serde_json::json!({
+            "chat_template_kwargs": { "enable_thinking": true },
+            "reasoning_budget": 1024
+        });
+        llama_rt.apply_tools_and_tool_choice(
+            &mut body_clamped,
+            Some(&tools),
+            Some(&ToolChoice::Required),
+        );
+        assert_eq!(
+            body_clamped["chat_template_kwargs"]["enable_thinking"],
+            true
+        );
+        assert_eq!(body_clamped["reasoning_budget"], 256);
+        assert_eq!(body_clamped["max_tokens"], 4096);
+        assert_eq!(think_grace_for_request(&body_clamped), 0);
+
+        // 2) enable_thinking=true + no reasoning_budget + Named("shell") -> keeps thinking=true, sets 256, narrows tools.
+        let mut body_named = serde_json::json!({
+            "chat_template_kwargs": { "enable_thinking": true }
+        });
+        llama_rt.apply_tools_and_tool_choice(
+            &mut body_named,
+            Some(&tools),
+            Some(&ToolChoice::Named("shell".into())),
+        );
+        assert_eq!(body_named["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(body_named["reasoning_budget"], 256);
+        let narrowed = body_named["tools"].as_array().unwrap();
+        assert_eq!(narrowed.len(), 1);
+        assert_eq!(narrowed[0]["function"]["name"], "shell");
+
+        // 3) enable_thinking=true + reasoning_budget=0 + Required -> never leaves 0, clamps to 256.
+        let mut body_zero = serde_json::json!({
+            "chat_template_kwargs": { "enable_thinking": true },
+            "reasoning_budget": 0
+        });
+        llama_rt.apply_tools_and_tool_choice(
+            &mut body_zero,
+            Some(&tools),
+            Some(&ToolChoice::Required),
+        );
+        assert_eq!(body_zero["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(body_zero["reasoning_budget"], 256);
+
+        // 4) enable_thinking=true + reasoning_budget=128 + Required -> preserves 128.
+        let mut body_small = serde_json::json!({
+            "chat_template_kwargs": { "enable_thinking": true },
+            "reasoning_budget": 128
+        });
+        llama_rt.apply_tools_and_tool_choice(
+            &mut body_small,
+            Some(&tools),
+            Some(&ToolChoice::Required),
+        );
+        assert_eq!(body_small["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(body_small["reasoning_budget"], 128);
     }
 
     #[tokio::test]

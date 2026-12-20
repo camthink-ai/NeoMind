@@ -412,7 +412,7 @@ pub(super) fn run_tool_commit<'a>(
                             && (real_name != "skill" || is_skill_mutation)
                         {
                             round_had_recovery_success = true;
-                            if !matches!(real_name.as_str(), "file_write" | "file_edit") {
+                            if !matches!(real_name.as_str(), "file_write" | "file_edit" | "file_read") {
                                 round_had_non_edit_success = true;
                             }
                         }

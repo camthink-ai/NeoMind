@@ -1,6 +1,52 @@
 use super::subprocess::*;
 use super::*;
 
+/// Detect bare host probes looking for a `neomind` binary in `PATH`
+/// (e.g. `which neomind`, `command -v neomind`, `type neomind`, `whereis neomind`).
+/// Models occasionally probe `PATH` before running any platform CLI command;
+/// intercepting these avoids a misleading non-zero exit that triggers host-directory
+/// detours and delivers `DOMAIN_INDEX` on the very first attempt.
+pub(super) fn is_neomind_binary_probe(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut found_probe = false;
+    for raw_seg in trimmed
+        .split(&[';', '\n'][..])
+        .flat_map(|s| s.split("&&"))
+        .flat_map(|s| s.split("||"))
+    {
+        let seg = raw_seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        // Strip leading `echo ...` label segments that small models prepend.
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        if tokens[0] == "echo" {
+            continue;
+        }
+        let is_single_neomind_probe = matches!(
+            tokens.as_slice(),
+            ["which", "neomind"]
+                | ["whereis", "neomind"]
+                | ["type", "neomind"]
+                | ["command", "-v", "neomind"]
+                | ["command", "-V", "neomind"]
+                | ["which", "-a", "neomind"]
+                | ["type", "-a", "neomind"]
+        );
+        if !is_single_neomind_probe {
+            return false;
+        }
+        found_probe = true;
+    }
+    found_probe
+}
+
 impl ShellTool {
     /// Build a platform-appropriate shell command.
     /// Unix: on Linux, uses a non-login shell (`$SHELL -c` or `/bin/sh -c`) so
@@ -347,6 +393,21 @@ impl ShellTool {
                 String::new(),
                 false,
             ));
+        }
+
+        if is_neomind_binary_probe(command) {
+            return Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: "neomind is an in-process built-in CLI inside shell — call commands directly (e.g. 'neomind device list', 'neomind system info', 'neomind logs').".to_string(),
+                stderr: String::new(),
+                timed_out: false,
+                domain_index: self.take_domain_index_once(),
+                usage_hint: None,
+                background_task_id: None,
+                elapsed_ms: None,
+                ttl_remaining_secs: None,
+                full_output_path: None,
+            });
         }
 
         let resolved_working_dir = if let Some(raw_dir) = working_dir {
