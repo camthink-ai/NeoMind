@@ -4197,8 +4197,14 @@ mod tests {
         .expect("comma-separated --metrics alias must parse");
         match parsed_csv.command {
             crate::dispatch::commands::Command::Device {
-                device_cmd: crate::dispatch::commands::DeviceCommand::Get { metric, .. },
-            } => assert_eq!(metric, vec!["values.battery", "values.temp_f"]),
+                device_cmd:
+                    crate::dispatch::commands::DeviceCommand::Get {
+                        metric, metrics, ..
+                    },
+            } => {
+                assert!(metric.is_empty());
+                assert_eq!(metrics.as_deref(), Some("values.battery,values.temp_f"));
+            }
             other => panic!("unexpected parsed command: {other:?}"),
         }
 

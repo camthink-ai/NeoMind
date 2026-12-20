@@ -673,6 +673,283 @@ pub fn dry_run_outcome_message(data: &serde_json::Value, agent_id: &str) -> Stri
 ///
 /// Compiles CLI flags into an [`AgentSpecDraft`]-shaped JSON body and POSTs
 /// `/agents/v2` (legacy POST `/agents` is refused on the production binary).
+/// Merge repeatable `--metrics` CLI arguments into a single string accepted
+/// by `create_agent` / `update_agent`. When multiple flags are supplied, JSON
+/// arrays/objects and `device:metric` shorthand entries are combined into a
+/// single JSON array string.
+pub fn merge_metrics_args(entries: &[String]) -> Option<String> {
+    let non_empty: Vec<&str> = entries
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    match non_empty.as_slice() {
+        [] => None,
+        [single] => Some((*single).to_string()),
+        many => {
+            let mut merged: Vec<serde_json::Value> = Vec::new();
+            for entry in many {
+                if entry.starts_with('[') || entry.starts_with('{') {
+                    match crate::json_arg::parse_json_arg(entry) {
+                        Ok(serde_json::Value::Array(arr)) => merged.extend(arr),
+                        Ok(obj @ serde_json::Value::Object(_)) => merged.push(obj),
+                        _ => return Some(non_empty.join(",")),
+                    }
+                } else {
+                    for item in entry.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Some((d, f)) = item
+                            .split_once(':')
+                            .or_else(|| item.split_once('/'))
+                            .or_else(|| item.split_once('.'))
+                        {
+                            merged.push(json!({ "device_id": d, "metric_name": f }));
+                        } else {
+                            merged.push(json!({ "metric_name": item }));
+                        }
+                    }
+                }
+            }
+            Some(serde_json::Value::Array(merged).to_string())
+        }
+    }
+}
+
+fn unique_input_key(
+    candidate: String,
+    fallback: &str,
+    seen: &mut std::collections::HashSet<String>,
+) -> String {
+    if seen.insert(candidate.clone()) {
+        return candidate;
+    }
+    if fallback != candidate && seen.insert(fallback.to_string()) {
+        return fallback.to_string();
+    }
+    let base = if fallback.is_empty() {
+        candidate.as_str()
+    } else {
+        fallback
+    };
+    let mut n = 2usize;
+    loop {
+        let next = format!("{base}_{n}");
+        if seen.insert(next.clone()) {
+            return next;
+        }
+        n += 1;
+    }
+}
+
+fn compile_input_requirements(
+    device_ids: Option<&str>,
+    metrics: Option<&str>,
+    resources: Option<&str>,
+) -> std::result::Result<Vec<serde_json::Value>, Box<CliResponse>> {
+    let mut requirements = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut parsed_device_ids: Vec<String> = Vec::new();
+    if let Some(ids) = device_ids {
+        let trimmed = ids.trim();
+        parsed_device_ids = if trimmed.starts_with('[') {
+            serde_json::from_str::<Vec<String>>(trimmed).unwrap_or_else(|_| {
+                trimmed
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .split(',')
+                    .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+        } else {
+            trimmed
+                .split(',')
+                .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        for id in &parsed_device_ids {
+            let key = unique_input_key(id.clone(), id, &mut seen_keys);
+            requirements.push(json!({
+                "key": key,
+                "source": { "kind": "whole_device", "device_id": id },
+                "params": {},
+                "timeout_secs": 10,
+                "result_type": "structured_json",
+                "freshness": { "kind": "any" },
+                "on_missing": "report_stale",
+            }));
+        }
+    }
+    let single_device_id = if parsed_device_ids.len() == 1 {
+        Some(parsed_device_ids[0].as_str())
+    } else {
+        None
+    };
+    if let Some(metrics_str) = metrics {
+        let trimmed = metrics_str.trim();
+        if trimmed.starts_with('[') || trimmed.starts_with('{') {
+            let parsed: serde_json::Value = match crate::json_arg::parse_json_arg(trimmed) {
+                Ok(v) => v,
+                Err(e) => {
+                    return Err(Box::new(CliResponse::error_with_suggestion(
+                        format!("Invalid JSON in --metrics: {e}"),
+                        "INVALID_JSON",
+                        "Pass a JSON array or shorthand `dev1:metric1,dev2:metric2`",
+                    )));
+                }
+            };
+            let metric_items: Vec<&serde_json::Value> = if let Some(arr) = parsed.as_array() {
+                arr.iter().collect()
+            } else if parsed.is_object() {
+                vec![&parsed]
+            } else {
+                vec![]
+            };
+            // Pre-count display_name occurrences so shared labels across multiple
+            // devices (e.g. "Calibrated Temp" on coldroom-01 & coldroom-02) fall
+            // back cleanly to `device_id:field` instead of 422 duplicate input key.
+            let mut display_counts: std::collections::HashMap<&str, usize> =
+                std::collections::HashMap::new();
+            for m in &metric_items {
+                if let Some(dn) = m.get("display_name").and_then(|v| v.as_str()) {
+                    *display_counts.entry(dn).or_insert(0) += 1;
+                }
+            }
+            for m in metric_items {
+                let device_id = m
+                    .get("device_id")
+                    .and_then(|v| v.as_str())
+                    .or(single_device_id)
+                    .unwrap_or("unknown");
+                let field = m
+                    .get("metric_name")
+                    .or_else(|| m.get("field"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("value");
+                let fallback = format!("{device_id}:{field}");
+                let candidate = m
+                    .get("display_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|dn| display_counts.get(dn).copied().unwrap_or(0) <= 1)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| fallback.clone());
+                let key = unique_input_key(candidate, &fallback, &mut seen_keys);
+                requirements.push(json!({
+                    "key": key,
+                    "source": { "kind": "device_metric", "device_id": device_id, "field": field },
+                    "params": {},
+                    "timeout_secs": 10,
+                    "result_type": "metric",
+                    "freshness": { "kind": "any" },
+                    "on_missing": "report_stale",
+                }));
+            }
+        } else {
+            // Shorthand: "sensor_temp:temperature,sensor_hum:humidity" OR bare metric names when a single --device-ids is provided.
+            for item in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let (device_id, field) = match item
+                    .split_once(':')
+                    .or_else(|| item.split_once('/'))
+                    .or_else(|| item.split_once('.'))
+                {
+                    Some((d, f)) => (d, f),
+                    None => match single_device_id {
+                        Some(dev) if item != dev => (dev, item),
+                        _ => (item, "*"),
+                    },
+                };
+                let source = if field == "*" {
+                    json!({ "kind": "whole_device", "device_id": device_id })
+                } else {
+                    json!({ "kind": "device_metric", "device_id": device_id, "field": field })
+                };
+                let fallback = format!("{device_id}:{field}");
+                let key = unique_input_key(fallback.clone(), &fallback, &mut seen_keys);
+                requirements.push(json!({
+                    "key": key,
+                    "source": source,
+                    "params": {},
+                    "timeout_secs": 10,
+                    "result_type": if field == "*" { "structured_json" } else { "metric" },
+                    "freshness": { "kind": "any" },
+                    "on_missing": "report_stale",
+                }));
+            }
+        }
+    }
+    if let Some(res_str) = resources {
+        let parsed: serde_json::Value = match crate::json_arg::parse_json_arg(res_str) {
+            Ok(v) => v,
+            Err(e) => {
+                return Err(Box::new(CliResponse::error_with_suggestion(
+                    format!("Invalid JSON in --resources: {e}"),
+                    "INVALID_JSON",
+                    "Pass a JSON array, e.g. --resources '[{\"resource_type\":\"device\",\"resource_id\":\"device-001\",\"name\":\"cam\"}]'",
+                )));
+            }
+        };
+        if let Some(arr) = parsed.as_array() {
+            for (i, r) in arr.iter().enumerate() {
+                let rtype = r
+                    .get("resource_type")
+                    .or_else(|| r.get("type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("device");
+                let rid = r
+                    .get("resource_id")
+                    .or_else(|| r.get("id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let fallback = format!("{rid}_{i}");
+                let candidate = r
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("r{i}"));
+                let key = unique_input_key(candidate, &fallback, &mut seen_keys);
+                let (source, operation) = match rtype {
+                    "metric" | "Metric" => {
+                        let clean = rid.strip_prefix("device:").unwrap_or(rid);
+                        let mut parts = clean.splitn(2, ':');
+                        let device_id = parts.next().unwrap_or(clean);
+                        let field = parts.next().unwrap_or("value");
+                        (
+                            json!({ "kind": "device_metric", "device_id": device_id, "field": field }),
+                            None,
+                        )
+                    }
+                    "extension" | "Extension" | "extension_metric" | "ExtensionMetric"
+                    | "extension_tool" | "ExtensionTool" => {
+                        let clean = rid.strip_prefix("extension:").unwrap_or(rid);
+                        let (id, op) = match clean.split_once(':') {
+                            Some((ext, op)) if !op.is_empty() => (ext, Some(op.to_string())),
+                            _ => (clean, None),
+                        };
+                        (json!({ "kind": "extension_instance", "id": id }), op)
+                    }
+                    _ => (
+                        json!({ "kind": "whole_device", "device_id": rid.strip_prefix("device:").unwrap_or(rid) }),
+                        None,
+                    ),
+                };
+                let mut req_obj = json!({
+                    "key": key,
+                    "source": source,
+                    "params": r.get("config").cloned().unwrap_or_else(|| json!({})),
+                    "timeout_secs": 10,
+                    "result_type": "structured_json",
+                    "freshness": { "kind": "any" },
+                    "on_missing": "report_stale",
+                });
+                if let Some(op) = operation {
+                    req_obj["operation"] = json!(op);
+                }
+                requirements.push(req_obj);
+            }
+        }
+    }
+    Ok(requirements)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn create_agent(
     client: &ApiClient,
@@ -748,7 +1025,7 @@ pub async fn create_agent(
 
     if exec_mode == "focused" && !has_resources {
         return Ok(CliResponse::error_with_suggestion(
-            "Focused mode requires --resources, --device-ids, --metrics, or --input-requirements to bind at least one source.",
+            "Focused mode requires at least one bound source (--device-ids, --metrics, --resources, or --input-requirements). For unbound/log/general agents or empty installs, pass --execution-mode free.",
             "FOCUSED_REQUIRES_RESOURCES",
             "Either bind devices (`--device-ids sensor-001`, `--metrics '[…]'`, or `--resources '[…]'`) OR switch \
              off focused with `--execution-mode free` (multi-round) / `manual` schedule for \
@@ -811,189 +1088,10 @@ pub async fn create_agent(
             Err(resp) => return Ok(resp),
         }
     } else {
-        let mut requirements = Vec::new();
-        let mut parsed_device_ids: Vec<String> = Vec::new();
-        if let Some(ids) = device_ids {
-            let trimmed = ids.trim();
-            parsed_device_ids = if trimmed.starts_with('[') {
-                serde_json::from_str::<Vec<String>>(trimmed).unwrap_or_else(|_| {
-                    trimmed
-                        .trim_matches(|c| c == '[' || c == ']')
-                        .split(',')
-                        .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-            } else {
-                trimmed
-                    .split(',')
-                    .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            };
-            for id in &parsed_device_ids {
-                requirements.push(json!({
-                    "key": id,
-                    "source": { "kind": "whole_device", "device_id": id },
-                    "params": {},
-                    "timeout_secs": 10,
-                    "result_type": "structured_json",
-                    "freshness": { "kind": "any" },
-                    "on_missing": "report_stale",
-                }));
-            }
-        }
-        let single_device_id = if parsed_device_ids.len() == 1 {
-            Some(parsed_device_ids[0].as_str())
-        } else {
-            None
+        let requirements = match compile_input_requirements(device_ids, metrics, resources) {
+            Ok(r) => r,
+            Err(resp) => return Ok(*resp),
         };
-        if let Some(metrics_str) = metrics {
-            let trimmed = metrics_str.trim();
-            if trimmed.starts_with('[') || trimmed.starts_with('{') {
-                let parsed: serde_json::Value = match crate::json_arg::parse_json_arg(trimmed) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return Ok(CliResponse::error_with_suggestion(
-                            format!("Invalid JSON in --metrics: {e}"),
-                            "INVALID_JSON",
-                            "Pass a JSON array or shorthand `dev1:metric1,dev2:metric2`",
-                        ));
-                    }
-                };
-                let metric_items: Vec<&serde_json::Value> = if let Some(arr) = parsed.as_array() {
-                    arr.iter().collect()
-                } else if parsed.is_object() {
-                    vec![&parsed]
-                } else {
-                    vec![]
-                };
-                for m in metric_items {
-                    let device_id = m
-                        .get("device_id")
-                        .and_then(|v| v.as_str())
-                        .or(single_device_id)
-                        .unwrap_or("unknown");
-                    let field = m
-                        .get("metric_name")
-                        .or_else(|| m.get("field"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("value");
-                    let key = m
-                        .get("display_name")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| format!("{device_id}:{field}"));
-                    requirements.push(json!({
-                        "key": key,
-                        "source": { "kind": "device_metric", "device_id": device_id, "field": field },
-                        "params": {},
-                        "timeout_secs": 10,
-                        "result_type": "metric",
-                        "freshness": { "kind": "any" },
-                        "on_missing": "report_stale",
-                    }));
-                }
-            } else {
-                // Shorthand: "sensor_temp:temperature,sensor_hum:humidity" OR bare metric names when a single --device-ids is provided.
-                for item in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    let (device_id, field) = match item
-                        .split_once(':')
-                        .or_else(|| item.split_once('/'))
-                        .or_else(|| item.split_once('.'))
-                    {
-                        Some((d, f)) => (d, f),
-                        None => match single_device_id {
-                            Some(dev) if item != dev => (dev, item),
-                            _ => (item, "*"),
-                        },
-                    };
-                    let source = if field == "*" {
-                        json!({ "kind": "whole_device", "device_id": device_id })
-                    } else {
-                        json!({ "kind": "device_metric", "device_id": device_id, "field": field })
-                    };
-                    requirements.push(json!({
-                        "key": format!("{device_id}:{field}"),
-                        "source": source,
-                        "params": {},
-                        "timeout_secs": 10,
-                        "result_type": if field == "*" { "structured_json" } else { "metric" },
-                        "freshness": { "kind": "any" },
-                        "on_missing": "report_stale",
-                    }));
-                }
-            }
-        }
-        if let Some(res_str) = resources {
-            let parsed: serde_json::Value = match crate::json_arg::parse_json_arg(res_str) {
-                Ok(v) => v,
-                Err(e) => {
-                    return Ok(CliResponse::error_with_suggestion(
-                        format!("Invalid JSON in --resources: {e}"),
-                        "INVALID_JSON",
-                        "Pass a JSON array, e.g. --resources '[{\"resource_type\":\"device\",\"resource_id\":\"device-001\",\"name\":\"cam\"}]'",
-                    ));
-                }
-            };
-            if let Some(arr) = parsed.as_array() {
-                for (i, r) in arr.iter().enumerate() {
-                    let rtype = r
-                        .get("resource_type")
-                        .or_else(|| r.get("type"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("device");
-                    let rid = r
-                        .get("resource_id")
-                        .or_else(|| r.get("id"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown");
-                    let key = r
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| format!("r{i}"));
-                    let (source, operation) = match rtype {
-                        "metric" | "Metric" => {
-                            let clean = rid.strip_prefix("device:").unwrap_or(rid);
-                            let mut parts = clean.splitn(2, ':');
-                            let device_id = parts.next().unwrap_or(clean);
-                            let field = parts.next().unwrap_or("value");
-                            (
-                                json!({ "kind": "device_metric", "device_id": device_id, "field": field }),
-                                None,
-                            )
-                        }
-                        "extension" | "Extension" | "extension_metric" | "ExtensionMetric"
-                        | "extension_tool" | "ExtensionTool" => {
-                            let clean = rid.strip_prefix("extension:").unwrap_or(rid);
-                            let (id, op) = match clean.split_once(':') {
-                                Some((ext, op)) if !op.is_empty() => (ext, Some(op.to_string())),
-                                _ => (clean, None),
-                            };
-                            (json!({ "kind": "extension_instance", "id": id }), op)
-                        }
-                        _ => (
-                            json!({ "kind": "whole_device", "device_id": rid.strip_prefix("device:").unwrap_or(rid) }),
-                            None,
-                        ),
-                    };
-                    let mut req_obj = json!({
-                        "key": key,
-                        "source": source,
-                        "params": r.get("config").cloned().unwrap_or_else(|| json!({})),
-                        "timeout_secs": 10,
-                        "result_type": "structured_json",
-                        "freshness": { "kind": "any" },
-                        "on_missing": "report_stale",
-                    });
-                    if let Some(op) = operation {
-                        req_obj["operation"] = json!(op);
-                    }
-                    requirements.push(req_obj);
-                }
-            }
-        }
         json!({ "requirements": requirements })
     };
 
@@ -2709,5 +2807,89 @@ mod invoke_outcome_tests {
         .expect("0-flag update must return structured CliResponse error");
         assert!(!resp.success);
         assert_eq!(resp.code.as_deref(), Some("NO_UPDATE_FIELDS"));
+    }
+
+    #[test]
+    fn multi_device_metrics_disambiguate_duplicate_display_names() {
+        let raw = r#"[
+            {"device_id":"coldroom-01","metric_name":"temp_cal","display_name":"Calibrated Temp"},
+            {"device_id":"coldroom-02","metric_name":"temp_cal","display_name":"Calibrated Temp"},
+            {"device_id":"coldroom-01","metric_name":"humidity_pct","display_name":"Humidity"}
+        ]"#;
+        let reqs =
+            super::compile_input_requirements(Some("coldroom-01,coldroom-02"), Some(raw), None)
+                .expect("compile ok");
+        let keys: Vec<&str> = reqs
+            .iter()
+            .filter_map(|r| r.get("key").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                "coldroom-01",
+                "coldroom-02",
+                "coldroom-01:temp_cal",
+                "coldroom-02:temp_cal",
+                "Humidity",
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_metrics_args_combines_json_and_shorthand() {
+        let entries = vec![
+            r#"[{"device_id":"coldroom-01","metric_name":"temp_cal"}]"#.to_string(),
+            "coldroom-02:temp_cal".to_string(),
+        ];
+        let merged = super::merge_metrics_args(&entries).expect("merged");
+        let parsed: serde_json::Value = serde_json::from_str(&merged).expect("valid json");
+        assert_eq!(parsed.as_array().unwrap().len(), 2);
+        assert_eq!(parsed[0]["device_id"], "coldroom-01");
+        assert_eq!(parsed[1]["device_id"], "coldroom-02");
+        assert_eq!(parsed[1]["metric_name"], "temp_cal");
+    }
+
+    #[tokio::test]
+    async fn focused_requires_resources_mentions_free_mode() {
+        let client = crate::ApiClient::with_base_url("http://127.0.0.1:9/api");
+        let resp = super::create_agent(
+            &client,
+            "DailyLogMonitor",
+            "Check logs",
+            None,
+            Some("cron"),
+            Some("0 8 * * *"),
+            None,
+            Some("UTC"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("returns structured error");
+        assert!(!resp.success);
+        assert_eq!(resp.code.as_deref(), Some("FOCUSED_REQUIRES_RESOURCES"));
+        assert!(
+            resp.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("--execution-mode free"),
+            "{:?}",
+            resp.error
+        );
     }
 }

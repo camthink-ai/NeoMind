@@ -235,11 +235,35 @@ pub fn output_format_for_argv(argv: &[String]) -> OutputFormat {
 ///
 /// Uses `try_parse_from` so malformed input yields [`DispatchError::Parse`]
 /// instead of `exit()`-ing the host process.
+/// Fold `rule update ... --enable true|false` into `--enable=true|false` so
+/// clap's `require_equals = true` can support both `--enable <ID>` and
+/// `<ID> --enable false`.
+pub fn normalize_argv(argv: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(argv.len());
+    let mut i = 0usize;
+    let is_rule_update = argv.windows(2).any(|w| w[0] == "rule" && w[1] == "update");
+    while i < argv.len() {
+        if is_rule_update
+            && argv[i] == "--enable"
+            && let Some(next) = argv.get(i + 1)
+            && matches!(next.as_str(), "true" | "false")
+        {
+            out.push(format!("--enable={next}"));
+            i += 2;
+            continue;
+        }
+        out.push(argv[i].clone());
+        i += 1;
+    }
+    out
+}
+
 pub async fn dispatch_with_context(
     argv: &[String],
     ctx: &DispatchContext,
 ) -> Result<CliResponse, DispatchError> {
-    let parsed = match Args::try_parse_from(argv.iter()) {
+    let normalized_argv = normalize_argv(argv);
+    let parsed = match Args::try_parse_from(normalized_argv.iter()) {
         Ok(args) => args,
         Err(e) => {
             // `--help` / `--version` arrive here as clap ERRORS

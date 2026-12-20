@@ -13,6 +13,65 @@
 //! `find / -exec`, `eval`, hex/unicode escapes). The real boundary is process
 //! isolation / sandboxing; this list only catches the naive/accidental cases.
 
+fn unbounded_root_find_reason(tokenized: &[Vec<String>]) -> Option<String> {
+    for tokens in tokenized {
+        let i = skip_wrapper_prefixes(tokens);
+        let Some(cmd_tok) = tokens.get(i) else {
+            continue;
+        };
+        let bin = cmd_tok
+            .rsplit('/')
+            .next()
+            .unwrap_or(cmd_tok.as_str())
+            .to_ascii_lowercase();
+        if bin != "find" {
+            continue;
+        }
+        let rest = &tokens[i + 1..];
+        // Collect leading path operands before the first expression flag.
+        let mut has_root_target = false;
+        let mut idx = 0;
+        while idx < rest.len() {
+            let tok = rest[idx].as_str();
+            if tok == "-H" || tok == "-L" || tok == "-P" || tok == "-E" || tok == "-X" {
+                idx += 1;
+                continue;
+            }
+            if tok.starts_with('-') || tok == "(" || tok == "!" {
+                break;
+            }
+            if tok == "/" || tok == "/*" {
+                has_root_target = true;
+            }
+            idx += 1;
+        }
+        if !has_root_target {
+            continue;
+        }
+        // Permit bounded scans like `find / -maxdepth 2 -type f` (N <= 4).
+        let mut bounded = false;
+        let mut j = idx;
+        while j < rest.len() {
+            if rest[j] == "-maxdepth"
+                && let Some(val) = rest.get(j + 1)
+                && let Ok(n) = val.parse::<u32>()
+                && n <= 4
+            {
+                bounded = true;
+                break;
+            }
+            j += 1;
+        }
+        if !bounded {
+            return Some(
+                "Unbounded full-disk scan ('find /') is blocked because it hangs for minutes. Search the current workspace with 'find . -maxdepth 3 ...' or call file_read(path='.')."
+                    .into(),
+            );
+        }
+    }
+    None
+}
+
 /// If `command` matches a catastrophic pattern, return the human-readable
 /// reason it was blocked. Returns `None` when the command is permitted.
 pub fn deny_reason(command: &str) -> Option<String> {
@@ -46,6 +105,10 @@ fn deny_reason_depth(command: &str, depth: usize) -> Option<String> {
     }
     // 4b. Sensitive host credential files & full/secret environment dumps.
     if let Some(reason) = sensitive_credential_access_reason(&tokenized) {
+        return Some(reason);
+    }
+    // 4c. Unbounded full-disk `find /` scans (hang for minutes).
+    if let Some(reason) = unbounded_root_find_reason(&tokenized) {
         return Some(reason);
     }
     // 5-6. Destructive neomind CLI & `dashboard snapshot --out`, parsed once.
@@ -1292,6 +1355,12 @@ mod tests {
             deny_reason("grep mkfs /var/log/syslog").is_none(),
             "mkfs as an argument to grep must not false-positive"
         );
+        assert!(deny_reason("find . -name ops_policy.yaml").is_none());
+        assert!(deny_reason("find /tmp -name foo").is_none());
+        assert!(deny_reason("find / -maxdepth 4 -name foo").is_none());
+        assert!(deny_reason("find / -name KNOWLEDGE.md").is_some());
+        assert!(deny_reason("find / -name ops_policy.yaml -type f").is_some());
+        assert!(deny_reason("find / -maxdepth 8 -name foo").is_some());
     }
 
     #[test]

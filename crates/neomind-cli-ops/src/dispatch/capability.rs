@@ -262,7 +262,8 @@ fn load_classify_params(
 /// unknown→mutating. Treating help as parse failure previously sent
 /// `extension commands <id> --help` through the write gate / PreferKnown.
 pub fn classify_argv(argv: &[String]) -> Result<CliSideEffect, String> {
-    match Args::try_parse_from(argv.iter()) {
+    let normalized = super::normalize_argv(argv);
+    match Args::try_parse_from(normalized.iter()) {
         Ok(args) => Ok(classify_parsed_command(&args.command)),
         Err(e) => {
             use clap::error::ErrorKind;

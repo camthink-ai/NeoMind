@@ -970,7 +970,7 @@ impl Tool for SkillTool {
                             )))
                         } else {
                             Ok(ToolOutput::error(format!(
-                                "Failed to create skill. Note: the `skill` tool is ONLY for Markdown prompt guides — to create a scheduled/event AI Agent, load `agent-management` and run `neomind agent create` via `shell`. Fix the `---` YAML frontmatter delimiters and retry `skill(action='create')` (NEVER use `file_write` to save a skill). Error: {msg}"
+                                "Failed to create skill. Note: the `skill` tool is ONLY for Markdown prompt guides — to create a scheduled/event AI Agent, load `agent-management` and run `neomind agent create` via `shell`. Fix the `---` YAML frontmatter delimiters and retry `skill(action='create')` (NEVER use `file_write` to save a skill). Minimal template:\n---\nid: my-skill-id\nname: My Skill Name\ncategory: device\ntriggers:\n  keywords: [\"keyword\"]\n---\n\n# Title\n1. Step one\n2. Verify outcome\nError: {msg}"
                             )))
                         }
                     }

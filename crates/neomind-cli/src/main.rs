@@ -38,7 +38,9 @@ async fn main() -> Result<()> {
     // IMPORTANT: This cannot catch all panic types (e.g., foreign exceptions from C/C++ code)
     neomind_core::extension::safety::install_extension_panic_hook();
 
-    let args = Args::parse();
+    let raw_argv: Vec<String> = std::env::args().collect();
+    let norm_argv = neomind_cli_ops::dispatch::normalize_argv(&raw_argv);
+    let args = Args::parse_from(norm_argv);
 
     // Build an explicit DispatchContext without mutating process env vars.
     let dispatch_ctx = neomind_cli_ops::dispatch::DispatchContext {

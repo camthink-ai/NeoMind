@@ -787,7 +787,10 @@ async def _ws_chat_async(
                         continue
                     if cancel_sent:
                         break
-                    error_msg = f"WS recv gap timeout (no event for {inner_gap:.0f}s; total elapsed {time.monotonic() - t0:.0f}s)"
+                    if time.monotonic() >= deadline:
+                        error_msg = f"chat deadline exceeded ({timeout:.0f}s)"
+                    else:
+                        error_msg = f"WS recv gap timeout (no event for {inner_gap:.0f}s; total elapsed {time.monotonic() - t0:.0f}s)"
                     break
                 except websockets.ConnectionClosed as e:
                     error_msg = f"WS connection closed: {e}"
@@ -797,6 +800,10 @@ async def _ws_chat_async(
                 try:
                     evt = json.loads(server_msg_buffer[-1])
                 except Exception:
+                    continue
+
+                evt_sid = evt.get("sessionId")
+                if evt_sid and evt_sid != session_id:
                     continue
 
                 etype = evt.get("type")
@@ -904,6 +911,9 @@ async def _ws_chat_async(
                                 else raw_tail.decode("utf-8", errors="replace")
                             )
                         except Exception:
+                            continue
+                        tail_sid = tail_evt.get("sessionId")
+                        if tail_sid and tail_sid != session_id:
                             continue
                         if tail_evt.get("type") in ("cancelled", "end", "Error"):
                             break

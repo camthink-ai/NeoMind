@@ -257,12 +257,20 @@ pub async fn run_device_cmd_with_context(
         ),
         DeviceCommand::Get {
             id,
-            metric,
+            mut metric,
+            metrics,
             commands,
-        } => (
-            get_device(&client, &id, &metric, commands).await?,
-            base_format,
-        ),
+        } => {
+            if let Some(ms) = metrics {
+                for item in ms.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    metric.push(item.to_string());
+                }
+            }
+            (
+                get_device(&client, &id, &metric, commands).await?,
+                base_format,
+            )
+        }
         DeviceCommand::Create {
             name,
             device_type,
@@ -940,9 +948,7 @@ pub async fn run_rule_cmd_with_context(
             enable,
             disable,
         } => {
-            let enabled = enabled
-                .or(enable.then_some(true))
-                .or(disable.then_some(false));
+            let enabled = enable.or(enabled).or(disable.then_some(false));
             let explicit_id = id.or(id_flag);
             let (rule_id, patch_name) = match (explicit_id, name) {
                 (Some(i), n) => (i, n),
@@ -1167,6 +1173,7 @@ pub async fn run_agent_cmd_with_context(
                 } else {
                     (schedule_type.clone(), schedule_config.clone())
                 };
+            let merged_metrics = crate::agent_cmd::merge_metrics_args(&metrics);
             create_agent(
                 &client,
                 &name,
@@ -1186,7 +1193,7 @@ pub async fn run_agent_cmd_with_context(
                 allowed_tools.as_deref(),
                 device_ids.as_deref(),
                 resources.as_deref(),
-                metrics.as_deref(),
+                merged_metrics.as_deref(),
                 commands.as_deref(),
                 max_chain_depth,
                 priority,
@@ -1234,6 +1241,7 @@ pub async fn run_agent_cmd_with_context(
                 } else {
                     (schedule_type.clone(), schedule_config.clone())
                 };
+            let merged_metrics = crate::agent_cmd::merge_metrics_args(&metrics);
             update_agent(
                 &client,
                 &id,
@@ -1254,7 +1262,7 @@ pub async fn run_agent_cmd_with_context(
                 allowed_tools.as_deref(),
                 device_ids.as_deref(),
                 resources.as_deref(),
-                metrics.as_deref(),
+                merged_metrics.as_deref(),
                 commands.as_deref(),
                 max_chain_depth,
                 priority,

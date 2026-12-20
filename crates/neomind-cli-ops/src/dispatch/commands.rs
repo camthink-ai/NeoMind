@@ -781,8 +781,11 @@ pub enum DeviceCommand {
         id: String,
         /// Return only these metric(s)' current values (repeatable or comma-separated, e.g. `--metric values.battery --metric values.image`).
         /// Omit to get all metrics.
-        #[arg(long, alias = "metrics", value_delimiter = ',')]
+        #[arg(long, value_delimiter = ',')]
         metric: Vec<String>,
+        /// Optional alias: bare `--metrics` returns all metrics; `--metrics a,b` filters to those metrics.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        metrics: Option<String>,
         /// Return only device metadata and supported commands (omit metrics).
         #[arg(long)]
         commands: bool,
@@ -904,7 +907,7 @@ pub enum DeviceCommand {
         #[arg(long, alias = "metrics", value_delimiter = ',')]
         metric: Vec<String>,
         /// Time range: "1h", "24h", "7d", "30d" (default: 24h).
-        #[arg(short, long)]
+        #[arg(short, long, aliases = ["range", "period"])]
         time_range: Option<String>,
         /// AI compression mode: lossless adaptive series (kept/fluctuated).
         /// Allows up to 90 days. Designed for AI consumption, not frontend charts.
@@ -1624,9 +1627,9 @@ pub enum RuleCommand {
         /// Enable or disable the rule (`true` / `false`). Prefer `neomind rule enable <ID>` / `disable <ID>`.
         #[arg(long)]
         enabled: Option<bool>,
-        /// Convenience flag equivalent to `--enabled true`.
-        #[arg(long, action = clap::ArgAction::SetTrue, conflicts_with_all = ["enabled", "disable", "body"])]
-        enable: bool,
+        /// Convenience flag equivalent to `--enabled true` (or pass `--enable=false` / `--enable false` to disable).
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true, conflicts_with_all = ["enabled", "disable", "body"])]
+        enable: Option<bool>,
         /// Convenience flag equivalent to `--enabled false`.
         #[arg(long, action = clap::ArgAction::SetTrue, conflicts_with_all = ["enabled", "enable", "body"])]
         disable: bool,
@@ -1681,7 +1684,7 @@ pub enum RuleCommand {
         #[arg(required = true)]
         id: String,
         /// Input data JSON (omit to evaluate against current live telemetry).
-        #[arg(short, long)]
+        #[arg(short, long, aliases = ["data", "payload"])]
         input: Option<String>,
     },
     /// Get rule execution history.
@@ -2012,10 +2015,10 @@ pub enum AgentCommand {
         /// Example: --resources '[{"resource_id":"device-001","resource_type":"device","name":"Temp Sensor"}]'
         #[arg(long)]
         resources: Option<String>,
-        /// Metrics to bind (JSON array). Each: {"device_id":"...","metric_name":"...","display_name":"..."}
+        /// Metrics to bind (JSON array, repeatable). Each: {"device_id":"...","metric_name":"...","display_name":"..."}
         /// Example: --metrics '[{"device_id":"sensor-001","metric_name":"temperature","display_name":"Temperature"}]'
         #[arg(long)]
-        metrics: Option<String>,
+        metrics: Vec<String>,
         /// Commands to bind (JSON array). Each: {"device_id":"...","command_name":"...","display_name":"...","parameters":{}}
         /// Example: --commands '[{"device_id":"switch-001","command_name":"toggle","display_name":"Toggle","parameters":{}}]'
         #[arg(long)]
@@ -2108,10 +2111,10 @@ pub enum AgentCommand {
         /// New resources JSON array. Replaces existing resources.
         #[arg(long)]
         resources: Option<String>,
-        /// Metrics to bind (JSON array). Each: {"device_id":"...","metric_name":"...","display_name":"..."}
+        /// Metrics to bind (JSON array, repeatable). Each: {"device_id":"...","metric_name":"...","display_name":"..."}
         /// Example: --metrics '[{"device_id":"sensor-001","metric_name":"temperature","display_name":"Temperature"}]'
         #[arg(long)]
-        metrics: Option<String>,
+        metrics: Vec<String>,
         /// Commands to bind (JSON array). Each: {"device_id":"...","command_name":"...","display_name":"...","parameters":{}}
         /// Example: --commands '[{"device_id":"switch-001","command_name":"toggle","display_name":"Toggle","parameters":{}}]'
         #[arg(long)]
@@ -4620,7 +4623,7 @@ mod agent_plan_preview_tests {
                     },
             } => {
                 assert!(disable);
-                assert!(!enable);
+                assert!(enable.is_none());
             }
             other => panic!("expected Rule::Update, got {other:?}"),
         }
@@ -4633,7 +4636,7 @@ mod agent_plan_preview_tests {
                         enable, disable, ..
                     },
             } => {
-                assert!(enable);
+                assert_eq!(enable, Some(true));
                 assert!(!disable);
             }
             other => panic!("expected Rule::Update, got {other:?}"),
@@ -4826,6 +4829,199 @@ mod agent_plan_preview_tests {
                 assert!(input.is_none());
             }
             other => panic!("expected Rule::Test, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn round1_cli_ergonomics_flags_parse() {
+        use super::{AgentCommand, DeviceCommand, RuleCommand};
+        let ru_false_eq =
+            Args::try_parse_from(["neomind", "rule", "update", "rule-1", "--enable=false"])
+                .expect("rule update --enable=false must parse");
+        match ru_false_eq.command {
+            Command::Rule {
+                rule_cmd: RuleCommand::Update { id, enable, .. },
+            } => {
+                assert_eq!(id.as_deref(), Some("rule-1"));
+                assert_eq!(enable, Some(false));
+            }
+            other => panic!("expected Rule::Update, got {other:?}"),
+        }
+
+        let norm = crate::dispatch::normalize_argv(&[
+            "neomind".into(),
+            "rule".into(),
+            "update".into(),
+            "rule-1".into(),
+            "--enable".into(),
+            "false".into(),
+        ]);
+        let ru_false =
+            Args::try_parse_from(&norm).expect("normalized rule update --enable false must parse");
+        match ru_false.command {
+            Command::Rule {
+                rule_cmd: RuleCommand::Update { id, enable, .. },
+            } => {
+                assert_eq!(id.as_deref(), Some("rule-1"));
+                assert_eq!(enable, Some(false));
+            }
+            other => panic!("expected Rule::Update, got {other:?}"),
+        }
+
+        let ru_bare = Args::try_parse_from(["neomind", "rule", "update", "rule-1", "--enable"])
+            .expect("rule update --enable must parse");
+        match ru_bare.command {
+            Command::Rule {
+                rule_cmd: RuleCommand::Update { id, enable, .. },
+            } => {
+                assert_eq!(id.as_deref(), Some("rule-1"));
+                assert_eq!(enable, Some(true));
+            }
+            other => panic!("expected Rule::Update, got {other:?}"),
+        }
+
+        let ru_before = Args::try_parse_from(["neomind", "rule", "update", "--enable", "rule-1"])
+            .expect("rule update --enable rule-1 must parse");
+        match ru_before.command {
+            Command::Rule {
+                rule_cmd: RuleCommand::Update { id, enable, .. },
+            } => {
+                assert_eq!(id.as_deref(), Some("rule-1"));
+                assert_eq!(enable, Some(true));
+            }
+            other => panic!("expected Rule::Update, got {other:?}"),
+        }
+
+        let rt_data = Args::try_parse_from([
+            "neomind",
+            "rule",
+            "test",
+            "rule-1",
+            "--data",
+            r#"{"temp_cal":6.2}"#,
+        ])
+        .expect("rule test --data must parse");
+        match rt_data.command {
+            Command::Rule {
+                rule_cmd: RuleCommand::Test { id, input },
+            } => {
+                assert_eq!(id, "rule-1");
+                assert_eq!(input.as_deref(), Some(r#"{"temp_cal":6.2}"#));
+            }
+            other => panic!("expected Rule::Test, got {other:?}"),
+        }
+
+        let dh = Args::try_parse_from([
+            "neomind",
+            "device",
+            "history",
+            "coldroom-01",
+            "--range",
+            "24h",
+            "--metric",
+            "temp_cal",
+        ])
+        .expect("device history --range must parse");
+        match dh.command {
+            Command::Device {
+                device_cmd:
+                    DeviceCommand::History {
+                        id,
+                        time_range,
+                        metric,
+                        ..
+                    },
+            } => {
+                assert_eq!(id, "coldroom-01");
+                assert_eq!(time_range.as_deref(), Some("24h"));
+                assert_eq!(metric, vec!["temp_cal"]);
+            }
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        let dg_bare = Args::try_parse_from(["neomind", "device", "get", "chiller-02", "--metrics"])
+            .expect("device get --metrics bare must parse");
+        match dg_bare.command {
+            Command::Device {
+                device_cmd:
+                    DeviceCommand::Get {
+                        id,
+                        metric,
+                        metrics,
+                        ..
+                    },
+            } => {
+                assert_eq!(id, "chiller-02");
+                assert!(metric.is_empty());
+                assert_eq!(metrics.as_deref(), Some(""));
+            }
+            other => panic!("expected Device::Get, got {other:?}"),
+        }
+
+        let dg_vals = Args::try_parse_from([
+            "neomind",
+            "device",
+            "get",
+            "chiller-02",
+            "--metrics",
+            "coolant_temp_c,pressure_bar",
+        ])
+        .expect("device get --metrics vals must parse");
+        match dg_vals.command {
+            Command::Device {
+                device_cmd: DeviceCommand::Get { id, metrics, .. },
+            } => {
+                assert_eq!(id, "chiller-02");
+                assert_eq!(metrics.as_deref(), Some("coolant_temp_c,pressure_bar"));
+            }
+            other => panic!("expected Device::Get, got {other:?}"),
+        }
+
+        let dg_singular = Args::try_parse_from([
+            "neomind",
+            "device",
+            "get",
+            "chiller-02",
+            "--metric",
+            "coolant_temp_c",
+        ])
+        .expect("device get --metric must parse");
+        match dg_singular.command {
+            Command::Device {
+                device_cmd:
+                    DeviceCommand::Get {
+                        id,
+                        metric,
+                        metrics,
+                        ..
+                    },
+            } => {
+                assert_eq!(id, "chiller-02");
+                assert_eq!(metric, vec!["coolant_temp_c"]);
+                assert!(metrics.is_none());
+            }
+            other => panic!("expected Device::Get, got {other:?}"),
+        }
+
+        let ac = Args::try_parse_from([
+            "neomind",
+            "agent",
+            "create",
+            "--name",
+            "m",
+            "--prompt",
+            "p",
+            "--metrics",
+            r#"[{"device_id":"coldroom-01","metric_name":"temp_cal"}]"#,
+            "--metrics",
+            "coldroom-02:temp_cal",
+        ])
+        .expect("agent create repeatable --metrics must parse");
+        match ac.command {
+            Command::Agent {
+                agent_cmd: AgentCommand::Create { metrics, .. },
+            } => assert_eq!(metrics.len(), 2),
+            other => panic!("expected Agent::Create, got {other:?}"),
         }
     }
 }

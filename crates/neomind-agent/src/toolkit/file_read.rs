@@ -199,6 +199,74 @@ impl Tool for FileReadTool {
 }
 
 impl FileReadTool {
+    fn missing_file_hint(workspace_root: &std::path::Path, resolved: &std::path::Path) -> String {
+        let base = format!("File not found: {}", resolved.display());
+        let target_name = resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        let Ok(entries) = std::fs::read_dir(workspace_root) else {
+            return base;
+        };
+        let mut top_entries: Vec<String> = Vec::new();
+        let mut exact_match: Option<String> = None;
+
+        let mut items: Vec<std::fs::DirEntry> = entries.flatten().collect();
+        items.sort_by_key(|e| e.file_name());
+        for entry in items {
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            if fname.starts_with('.') || fname.ends_with(".redb") {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if top_entries.len() < 16 {
+                top_entries.push(if ft.is_dir() {
+                    format!("{fname}/")
+                } else {
+                    fname.clone()
+                });
+            }
+            if exact_match.is_none()
+                && let Some(ref want) = target_name
+            {
+                if ft.is_file() && fname.to_ascii_lowercase() == *want {
+                    exact_match = Some(fname.clone());
+                } else if ft.is_dir()
+                    && let Ok(sub_entries) = std::fs::read_dir(entry.path())
+                {
+                    let mut subs: Vec<std::fs::DirEntry> = sub_entries.flatten().collect();
+                    subs.sort_by_key(|e| e.file_name());
+                    for sub in subs {
+                        let sname = sub.file_name().to_string_lossy().into_owned();
+                        if !sname.starts_with('.')
+                            && !sname.ends_with(".redb")
+                            && sname.to_ascii_lowercase() == *want
+                            && sub.file_type().is_ok_and(|t| t.is_file())
+                        {
+                            exact_match = Some(format!("{fname}/{sname}"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(rel) = exact_match {
+            format!(
+                "{base}. Hint: Found '{rel}' in the workspace root — retry file_read(path=\"{rel}\") (use relative paths; do not run 'find /')."
+            )
+        } else if !top_entries.is_empty() {
+            format!(
+                "{base}. Workspace root contains: [{}]. Use relative paths with file_read (do not run 'find /').",
+                top_entries.join(", ")
+            )
+        } else {
+            base
+        }
+    }
+
     fn execute_sync(validator: &PathValidator, args: Value) -> Result<ToolOutput> {
         let path_str = args["path"]
             .as_str()
@@ -225,9 +293,9 @@ impl FileReadTool {
         let resolved = validator.resolve_read_path(path_str)?;
 
         if !resolved.exists() {
-            return Ok(ToolOutput::error(format!(
-                "File not found: {}",
-                resolved.display()
+            return Ok(ToolOutput::error(Self::missing_file_hint(
+                validator.data_dir(),
+                &resolved,
             )));
         }
         let md = std::fs::metadata(&resolved).map_err(|e| {
@@ -1073,5 +1141,51 @@ mod tests {
                 .unwrap()
                 .contains("fn find_me(x: i32)")
         );
+    }
+
+    #[tokio::test]
+    async fn missing_file_suggests_workspace_match_or_lists_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("KNOWLEDGE.md"), "stale").unwrap();
+        std::fs::write(
+            dir.path().join("ops_policy.yaml"),
+            "coldroom_max_temp_c: 4.0",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("Site Docs")).unwrap();
+        std::fs::write(dir.path().join("Site Docs/shift notes.md"), "notes").unwrap();
+        std::fs::write(dir.path().join("devices.redb"), "bin").unwrap();
+
+        let tool = FileReadTool::new(dir.path().to_path_buf());
+
+        let m1 = tool
+            .execute(serde_json::json!({ "path": "knowledge/KNOWLEDGE.md" }))
+            .await
+            .unwrap();
+        assert!(!m1.success);
+        let e1 = m1.error.unwrap();
+        assert!(e1.contains("Found 'KNOWLEDGE.md'"), "{e1}");
+        assert!(e1.contains("do not run 'find /'"), "{e1}");
+
+        let m2 = tool
+            .execute(serde_json::json!({ "path": "wrong/shift notes.md" }))
+            .await
+            .unwrap();
+        assert!(!m2.success);
+        assert!(
+            m2.error
+                .unwrap()
+                .contains("Found 'Site Docs/shift notes.md'")
+        );
+
+        let m3 = tool
+            .execute(serde_json::json!({ "path": "totally_missing.txt" }))
+            .await
+            .unwrap();
+        assert!(!m3.success);
+        let e3 = m3.error.unwrap();
+        assert!(e3.contains("KNOWLEDGE.md"), "{e3}");
+        assert!(e3.contains("ops_policy.yaml"), "{e3}");
+        assert!(!e3.contains("devices.redb"), "{e3}");
     }
 }

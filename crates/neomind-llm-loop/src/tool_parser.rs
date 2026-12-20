@@ -71,6 +71,14 @@ pub fn parse_tool_calls(text: &str) -> Result<(String, Vec<ToolCall>)> {
         return result;
     }
 
+    // === PRIORITY 4b: Bare `NAME<arg_key>k</arg_key><arg_value>v</arg_value>` ===
+    // Small models occasionally omit the opening `<tool_call>` tag while still
+    // emitting valid `<arg_key>`/`<arg_value>` pairs (optionally closed by
+    // `</tool_call>`). Recover them outside fenced markdown code blocks.
+    if let Some(result) = try_parse_bare_arg_key(text) {
+        return result;
+    }
+
     // === PRIORITY 5: Hermes format ===
     // Fallback for Hermes-finetuned models (e.g. MiniCPM5-1B-Agentic-Tooluse) that
     // write the tool call into the response text instead of producing structured
@@ -644,6 +652,154 @@ fn parse_arg_key_value_params(body: &str) -> serde_json::Map<String, Value> {
     }
 
     args
+}
+
+/// Recover bare `NAME<arg_key>k</arg_key><arg_value>v</arg_value>` tool calls
+/// where the model dropped the opening `<tool_call>` tag (optionally followed
+/// by a stray `</tool_call>`). Ignores `<arg_key>` inside fenced markdown
+/// code blocks so literal examples are never executed.
+fn try_parse_bare_arg_key(text: &str) -> Option<Result<(String, Vec<ToolCall>)>> {
+    if !text.contains("<arg_key>") {
+        return None;
+    }
+    let scan_from = text
+        .find("</think>")
+        .map(|p| p + "</think>".len())
+        .unwrap_or(0);
+
+    // Precompute byte ranges of fenced ``` code blocks so we ignore them.
+    let mut fenced: Vec<(usize, usize)> = Vec::new();
+    let mut in_fence = false;
+    let mut fence_start = 0usize;
+    let mut line_off = 0usize;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            if !in_fence {
+                in_fence = true;
+                fence_start = line_off;
+            } else {
+                in_fence = false;
+                fenced.push((fence_start, line_off + line.len()));
+            }
+        }
+        line_off += line.len();
+    }
+    if in_fence {
+        fenced.push((fence_start, text.len()));
+    }
+    let in_code_fence = |pos: usize| fenced.iter().any(|&(s, e)| pos >= s && pos < e);
+
+    let mut tool_calls: Vec<ToolCall> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut cursor = scan_from;
+
+    while let Some(rel) = text[cursor..].find("<arg_key>") {
+        let arg_pos = cursor + rel;
+        if in_code_fence(arg_pos) {
+            cursor = arg_pos + "<arg_key>".len();
+            continue;
+        }
+        // Extract contiguous ASCII tool name immediately preceding `<arg_key>`.
+        let prefix = &text[scan_from..arg_pos];
+        let name_start_rel = prefix
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            .last()
+            .map(|(i, _)| i);
+        let Some(ns_rel) = name_start_rel else {
+            cursor = arg_pos + "<arg_key>".len();
+            continue;
+        };
+        let name_start = scan_from + ns_rel;
+        let name = &text[name_start..arg_pos];
+        if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            cursor = arg_pos + "<arg_key>".len();
+            continue;
+        }
+
+        // Parse consecutive `<arg_key>...</arg_key><arg_value>...</arg_value>` pairs.
+        let mut pcur = arg_pos;
+        let mut args = serde_json::Map::new();
+        while text[pcur..].trim_start().starts_with("<arg_key>") {
+            let ws_skip = text[pcur..].len() - text[pcur..].trim_start().len();
+            let ks = pcur + ws_skip + "<arg_key>".len();
+            let Some(k_end_rel) = text[ks..].find("</arg_key>") else {
+                break;
+            };
+            let key = text[ks..ks + k_end_rel].trim().to_string();
+            let after_key = ks + k_end_rel + "</arg_key>".len();
+            let after_key_ws =
+                after_key + (text[after_key..].len() - text[after_key..].trim_start().len());
+            let Some(after_val_open) = text[after_key_ws..].strip_prefix("<arg_value>") else {
+                break;
+            };
+            let val_start = text.len() - after_val_open.len();
+            let Some(v_end_rel) = text[val_start..].find("</arg_value>") else {
+                // Unclosed final value: stop at `</tool_call>` or end of text.
+                let tail_end = text[val_start..]
+                    .find("</tool_call>")
+                    .map(|r| val_start + r)
+                    .unwrap_or(text.len());
+                let raw_val = text[val_start..tail_end].trim();
+                if !key.is_empty() {
+                    let parsed_val = serde_json::from_str::<Value>(raw_val)
+                        .ok()
+                        .filter(|v| !matches!(v, Value::String(_) | Value::Null))
+                        .unwrap_or_else(|| Value::String(raw_val.to_string()));
+                    args.insert(key, parsed_val);
+                }
+                pcur = tail_end;
+                break;
+            };
+            let raw_val = text[val_start..val_start + v_end_rel].trim();
+            if !key.is_empty() {
+                let parsed_val = serde_json::from_str::<Value>(raw_val)
+                    .ok()
+                    .filter(|v| !matches!(v, Value::String(_) | Value::Null))
+                    .unwrap_or_else(|| Value::String(raw_val.to_string()));
+                args.insert(key, parsed_val);
+            }
+            pcur = val_start + v_end_rel + "</arg_value>".len();
+        }
+
+        if args.is_empty() {
+            cursor = arg_pos + "<arg_key>".len();
+            continue;
+        }
+
+        let after_ws = pcur + (text[pcur..].len() - text[pcur..].trim_start().len());
+        let span_end = if text[after_ws..].starts_with("</tool_call>") {
+            after_ws + "</tool_call>".len()
+        } else {
+            pcur
+        };
+
+        spans.push((name_start, span_end));
+        tool_calls.push(ToolCall {
+            name: name.to_string(),
+            id: Uuid::new_v4().to_string(),
+            arguments: Value::Object(args),
+            result: None,
+            round: None,
+        });
+        cursor = span_end;
+    }
+
+    if tool_calls.is_empty() {
+        return None;
+    }
+
+    let mut content = String::with_capacity(text.len());
+    let mut prev = 0usize;
+    for (s, e) in spans {
+        content.push_str(&text[prev..s]);
+        prev = e;
+    }
+    content.push_str(&text[prev..]);
+
+    Some(Ok((content.trim().to_string(), tool_calls)))
 }
 
 /// Try to parse Hermes-style tool calls emitted as *text* (rather than
@@ -1751,5 +1907,25 @@ mod string_aware_tests {
             r#"{"command":"ls -la","timeout":30}"#
         ));
         assert!(!is_degenerate_final_output(r#"{"status":"ok","count":3}"#));
+    }
+
+    #[test]
+    fn bare_arg_key_without_open_tag_recovers_tool_call_and_skips_fences() {
+        let leaked = "调用：\nshell<arg_key>command</arg_key><arg_value>neomind agent control agt_b7863b24 paused</arg_value></tool_call>";
+        let (content, calls) = parse_tool_calls(leaked).expect("parse bare arg_key");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "shell");
+        assert_eq!(
+            calls[0].arguments["command"],
+            "neomind agent control agt_b7863b24 paused"
+        );
+        assert!(!content.contains("<arg_key>"));
+        assert!(!content.contains("</tool_call>"));
+        assert_eq!(content, "调用：");
+
+        let fenced = "Example:\n```xml\nshell<arg_key>command</arg_key><arg_value>echo hi</arg_value></tool_call>\n```";
+        let (f_content, f_calls) = parse_tool_calls(fenced).expect("fenced ignored");
+        assert!(f_calls.is_empty());
+        assert_eq!(f_content, fenced);
     }
 }
