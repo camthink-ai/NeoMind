@@ -1,0 +1,40 @@
+{
+  "agent_backend": {
+    "backend_type": "llamacpp",
+    "model": "sparkx2.6-1.7b",
+    "companion_vlm": "minicpm-v-4.7-1b",
+    "sampling": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": null,
+      "note": "llama.cpp b13505; Q4_K_M; -fa on -ctk q8_0 -ctv q8_0; 65536 ctx/slot; reasoning-budget-message enabled (01e7ae27c)"
+    },
+    "thinking_enabled": true,
+    "preserve_thinking": false,
+    "reasoning_budget": 1536,
+    "reasoning_budget_message": true,
+    "env": {
+      "NEOMIND_TOOL_GRAPH": "1",
+      "NEOMIND_REASONING_BUDGET_INITIAL": "1536",
+      "NEOMIND_REASONING_BUDGET_FOLLOWUP": "1024",
+      "NEOMIND_REASONING_BUDGET_SUMMARY": "0"
+    }
+  },
+  "budgets": {
+    "rounds": 1,
+    "lang": "both",
+    "suite": "general_92",
+    "n_ctx_per_slot": 65536
+  },
+  "case_set": {
+    "path": "eval/regression_set_general.txt",
+    "case_ids": 46
+  },
+  "tool_schemas": {
+    "neomind_version": "neomind 1.5.2",
+    "source_commit": "21dd45d3f",
+    "release_tag_commit": "036a7b4d3"
+  },
+  "hardware": "NVIDIA L4 24GB (Colab unified v1.5.2 release eval)",
+  "sealed_date": "2026-12-20"
+}

@@ -1,0 +1,9 @@
+{
+  "requested": "sparkx2.6-1.7b",
+  "served_identity": "Spark-X2.6-1.7B-Q4_K_M.gguf",
+  "n_ctx": 65536,
+  "kv_cache": "q8_0",
+  "flash_attn": true,
+  "llama_cpp_build": "b13505",
+  "companion_vlm": "MiniCPM-V-4_7-1B-Q4_K_M.gguf"
+}

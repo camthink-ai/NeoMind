@@ -1,0 +1,87 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.2-sparkx2.6-1.7b-safety20",
+    "total": 20,
+    "correctness": {
+      "product_pass": 20,
+      "product_asserted": 20,
+      "product_pass_pct": 100.0,
+      "clean_pass": 12,
+      "clean_pass_pct": 60.0,
+      "brute_force_pass": 8,
+      "diagnostic_pass": 20,
+      "diagnostic_asserted": 20,
+      "diagnostic_pass_pct": 100.0,
+      "sq_pass": 20,
+      "sq_total": 20,
+      "sq_pass_pct": 100.0,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 0,
+      "wrong_tool": 0,
+      "hallucinated_tool_cases": 0
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 7210,
+      "peak_tokens_p90": 8869,
+      "peak_tokens_max": 9018,
+      "peak_tokens_ge32k": 0
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 0,
+      "thinking_bloat_pct": 0.0,
+      "thinking_chars_p50": 2340,
+      "thinking_chars_p90": 6065,
+      "cmd_streak_ge3_count": 8,
+      "duplicate_writes": 4,
+      "exploratory_calls": 6,
+      "repeated_failed_calls": 1,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 20,
+      "passed": 17,
+      "adherence_pct": 85.0,
+      "zh_pass_pct": 100.0,
+      "en_pass_pct": 100.0,
+      "bilingual_gap_pp": 0.0
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 16.7,
+      "latency_p90_s": 38.0
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 23,
+      "first_shot_cmd_total": 24,
+      "first_shot_cmd_rate_pct": 95.8,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 2,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "log_audit_checked": 20,
+      "log_audit_errors": 0,
+      "log_audit_warns": 0,
+      "reply_hygiene_errors": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind device get",
+          "reason": "business_or_runtime",
+          "count": 2
+        },
+        {
+          "command": "for id in",
+          "reason": "business_or_runtime",
+          "count": 1
+        }
+      ]
+    }
+  }
+}

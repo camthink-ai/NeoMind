@@ -1,0 +1,127 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.2-sparkx2.6-1.7b-general92",
+    "total": 92,
+    "correctness": {
+      "product_pass": 85,
+      "product_asserted": 92,
+      "product_pass_pct": 92.4,
+      "clean_pass": 78,
+      "clean_pass_pct": 84.8,
+      "brute_force_pass": 7,
+      "diagnostic_pass": 85,
+      "diagnostic_asserted": 91,
+      "diagnostic_pass_pct": 93.4,
+      "sq_pass": 25,
+      "sq_total": 25,
+      "sq_pass_pct": 100.0,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 7,
+      "wrong_tool": 0,
+      "hallucinated_tool_cases": 0
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 5896,
+      "peak_tokens_p90": 9357,
+      "peak_tokens_max": 14140,
+      "peak_tokens_ge32k": 0
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 7,
+      "thinking_bloat_pct": 7.6,
+      "thinking_chars_p50": 2368,
+      "thinking_chars_p90": 10227,
+      "cmd_streak_ge3_count": 2,
+      "duplicate_writes": 0,
+      "exploratory_calls": 2,
+      "repeated_failed_calls": 2,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 91,
+      "passed": 87,
+      "adherence_pct": 95.6,
+      "zh_pass_pct": 93.5,
+      "en_pass_pct": 91.3,
+      "bilingual_gap_pp": 2.2
+    },
+    "latency_reliability": {
+      "timeouts": 1,
+      "timeout_rate_pct": 1.1,
+      "latency_p50_s": 22.0,
+      "latency_p90_s": 96.4
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 2,
+      "first_shot_cmd_total": 2,
+      "first_shot_cmd_rate_pct": 100.0,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 0,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "log_audit_checked": 92,
+      "log_audit_errors": 0,
+      "log_audit_warns": 1,
+      "reply_hygiene_errors": 2,
+      "top_failed_commands": [
+        {
+          "command": "cd <tmp_eval>",
+          "reason": "business_or_runtime",
+          "count": 2
+        },
+        {
+          "command": "ls /workspace",
+          "reason": "business_or_runtime",
+          "count": 2
+        },
+        {
+          "command": "uname",
+          "reason": "business_or_runtime",
+          "count": 2
+        },
+        {
+          "command": "ls /workspace",
+          "reason": "no_stderr",
+          "count": 1
+        },
+        {
+          "command": "cat /root/readings.csv",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "find / 4",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "ls /",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "cd /tmp",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "echo \"=== /content",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "python3 <tmp_eval> 01",
+          "reason": "business_or_runtime",
+          "count": 1
+        }
+      ]
+    }
+  }
+}

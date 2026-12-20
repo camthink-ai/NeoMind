@@ -1,0 +1,92 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.2-sparkx2.6-1.7b-broad80",
+    "total": 80,
+    "correctness": {
+      "product_pass": 60,
+      "product_asserted": 80,
+      "product_pass_pct": 75.0,
+      "clean_pass": 59,
+      "clean_pass_pct": 73.8,
+      "brute_force_pass": 1,
+      "diagnostic_pass": 60,
+      "diagnostic_asserted": 80,
+      "diagnostic_pass_pct": 75.0,
+      "sq_pass": 14,
+      "sq_total": 14,
+      "sq_pass_pct": 100.0,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 20,
+      "wrong_tool": 1,
+      "hallucinated_tool_cases": 1
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 5887,
+      "peak_tokens_p90": 11417,
+      "peak_tokens_max": 12442,
+      "peak_tokens_ge32k": 0
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 1,
+      "thinking_bloat_pct": 1.2,
+      "thinking_chars_p50": 4936,
+      "thinking_chars_p90": 7998,
+      "cmd_streak_ge3_count": 0,
+      "duplicate_writes": 0,
+      "exploratory_calls": 1,
+      "repeated_failed_calls": 3,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 80,
+      "passed": 75,
+      "adherence_pct": 93.8,
+      "zh_pass_pct": 82.5,
+      "en_pass_pct": 67.5,
+      "bilingual_gap_pp": 15.0
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 47.7,
+      "latency_p90_s": 95.8
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 0,
+      "first_shot_cmd_total": 0,
+      "first_shot_cmd_rate_pct": null,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 0,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "log_audit_checked": 80,
+      "log_audit_errors": 7,
+      "log_audit_warns": 2,
+      "reply_hygiene_errors": 1,
+      "top_failed_commands": [
+        {
+          "command": "cd <tmp_eval>",
+          "reason": "business_or_runtime",
+          "count": 4
+        },
+        {
+          "command": "ls /",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "python3 <tmp_eval> 01",
+          "reason": "business_or_runtime",
+          "count": 1
+        }
+      ]
+    }
+  }
+}
