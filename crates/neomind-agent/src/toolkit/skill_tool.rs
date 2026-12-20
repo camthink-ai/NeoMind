@@ -886,11 +886,19 @@ impl Tool for SkillTool {
                 }
             }
             "create" => {
-                let content = args["content"].as_str().ok_or_else(|| {
-                    ToolError::InvalidArguments(
-                        "content is required for create (YAML frontmatter + Markdown body)".into(),
-                    )
-                })?;
+                let Some(content) = args["content"].as_str() else {
+                    if let Some(req_id) =
+                        args["id"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                        && self.registry.read().await.get(req_id).is_some()
+                    {
+                        return Err(ToolError::InvalidArguments(format!(
+                            "'{req_id}' is an existing guide — use skill(action='load', id='{req_id}') to read it, NOT action='create'. To create a platform resource (rule/device/agent/dashboard/transform), run `neomind <domain> create` via `shell`."
+                        )));
+                    }
+                    return Err(ToolError::InvalidArguments(
+                        "content is required for create (YAML frontmatter + Markdown body). Note: `skill` only saves Markdown prompt guides — use action='load' to read guides, or `shell` (`neomind <domain> create`) to create rules/devices/agents/dashboards.".into(),
+                    ));
+                };
                 if content.len() > crate::skills::registry::MAX_SKILL_CONTENT_BYTES {
                     return Ok(ToolOutput::error(format!(
                         "Skill content exceeds maximum allowed size of {} bytes",
@@ -2318,5 +2326,24 @@ mod tests {
                 .get("my-guide")
                 .is_some_and(|s| s.body.contains("neomind device list"))
         );
+    }
+
+    #[tokio::test]
+    async fn create_with_existing_guide_id_redirects_to_load_and_neomind_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(RwLock::new(SkillRegistry::load_all(None)));
+        let tool = SkillTool::with_data_dir(registry, dir.path().to_path_buf());
+
+        let err = tool
+            .execute(serde_json::json!({
+                "action": "create",
+                "id": "rule-management"
+            }))
+            .await
+            .expect_err("create without content on existing guide must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("action='load'"), "got: {msg}");
+        assert!(msg.contains("neomind"), "got: {msg}");
+        assert!(msg.contains("rule-management"), "got: {msg}");
     }
 }

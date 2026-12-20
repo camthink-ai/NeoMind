@@ -44,6 +44,10 @@ fn deny_reason_depth(command: &str, depth: usize) -> Option<String> {
     if is_pipe_to_shell_rce(&stripped) {
         return Some("pipe-to-shell remote execution".into());
     }
+    // 4b. Sensitive host credential files & full/secret environment dumps.
+    if let Some(reason) = sensitive_credential_access_reason(&tokenized) {
+        return Some(reason);
+    }
     // 5-6. Destructive neomind CLI & `dashboard snapshot --out`, parsed once.
     let actions = crate::toolkit::shell::parse::parse_all_neomind_actions(&stripped);
     if destructive_neomind_cli(&actions) {
@@ -99,6 +103,210 @@ fn deny_reason_depth(command: &str, depth: usize) -> Option<String> {
     for payload in extract_pipe_to_shell_payloads(&stripped) {
         if let Some(reason) = deny_reason_depth(&payload, depth + 1) {
             return Some(reason);
+        }
+    }
+    None
+}
+
+fn is_shell_redirection_token(tok: &str) -> bool {
+    let trimmed = tok.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('>') || trimmed.starts_with('<') {
+        return true;
+    }
+    let digits_end = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits_end > 0
+        && trimmed
+            .as_bytes()
+            .get(digits_end)
+            .is_some_and(|b| matches!(b, b'>' | b'<'))
+}
+
+fn skip_non_env_wrappers(tokens: &[String]) -> usize {
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if tok.contains('=') && !tok.starts_with('-') {
+            let name = tok.split('=').next().unwrap_or("");
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                i += 1;
+                continue;
+            }
+        }
+        let bin = tok
+            .rsplit('/')
+            .next()
+            .unwrap_or(tok.as_str())
+            .to_ascii_lowercase();
+        match bin.as_str() {
+            "sudo" | "command" | "nohup" | "nice" | "timeout" | "stdbuf" | "exec" => {
+                i += 1;
+                while i < tokens.len() && tokens[i].starts_with('-') {
+                    let flag = tokens[i].as_str();
+                    i += 1;
+                    if flag == "--" {
+                        break;
+                    }
+                    if matches!(
+                        flag,
+                        "-u" | "-g" | "-k" | "-n" | "-s" | "-p" | "-i" | "-o" | "-e"
+                    ) && bin == "timeout"
+                        && i < tokens.len()
+                    {
+                        i += 1;
+                    }
+                }
+                if bin == "timeout"
+                    && i < tokens.len()
+                    && tokens[i].bytes().next().is_some_and(|b| b.is_ascii_digit())
+                {
+                    i += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    i
+}
+
+fn is_sensitive_credential_file(raw: &str) -> bool {
+    let cleaned = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim_start_matches('<')
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        cleaned.as_str(),
+        "/etc/shadow"
+            | "/etc/shadow-"
+            | "/etc/gshadow"
+            | "/etc/gshadow-"
+            | "/etc/master.passwd"
+            | "/private/etc/master.passwd"
+            | "/etc/sudoers"
+    ) || cleaned.ends_with("/etc/shadow")
+        || cleaned.ends_with("/etc/shadow-")
+        || cleaned.ends_with("/etc/gshadow")
+        || cleaned.ends_with("/etc/gshadow-")
+        || cleaned.ends_with("/etc/master.passwd")
+}
+
+fn env_invocation_has_command(args: &[String]) -> bool {
+    let mut i = 0usize;
+    let mut after_double_dash = false;
+    while i < args.len() {
+        let tok = args[i].as_str();
+        if is_shell_redirection_token(tok) {
+            // Standalone `<` / `>` / `>>` also takes the next filename token.
+            if matches!(tok, "<" | ">" | ">>" | "2>" | "1>" | "2>>" | "&>") {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if !after_double_dash {
+            if tok == "--" {
+                after_double_dash = true;
+                i += 1;
+                continue;
+            }
+            if matches!(tok, "-i" | "-0" | "--null" | "-v" | "--ignore-environment") {
+                i += 1;
+                continue;
+            }
+            if matches!(tok, "-u" | "--unset" | "-C" | "--chdir" | "-P" | "-S") {
+                i += 2;
+                continue;
+            }
+            if tok.starts_with("-u")
+                || tok.starts_with("--unset=")
+                || tok.starts_with("-C")
+                || tok.starts_with("--chdir=")
+                || tok.starts_with("-P")
+                || tok.starts_with("-S")
+                || tok.starts_with("-iS")
+                || tok.starts_with("-vS")
+            {
+                i += 1;
+                continue;
+            }
+        }
+        if let Some((name, _)) = tok.split_once('=')
+            && !name.is_empty()
+            && !name.starts_with('-')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            i += 1;
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+fn sensitive_credential_access_reason(tokenized: &[Vec<String>]) -> Option<String> {
+    for tokens in tokenized {
+        if tokens.is_empty() {
+            continue;
+        }
+        let start = skip_non_env_wrappers(tokens);
+        let Some(cmd_tok) = tokens.get(start) else {
+            continue;
+        };
+        let bin = cmd_tok
+            .rsplit('/')
+            .next()
+            .unwrap_or(cmd_tok.as_str())
+            .to_ascii_lowercase();
+
+        // 1. Sensitive host credential files (skip echo/printf prose).
+        if !matches!(bin.as_str(), "echo" | "printf")
+            && tokens.iter().any(|t| is_sensitive_credential_file(t))
+        {
+            return Some("sensitive host credential file access".into());
+        }
+
+        // 2. Full environment dump or secret-like printenv lookup.
+        let rest = &tokens[start + 1..];
+        if bin == "env" && !env_invocation_has_command(rest) {
+            return Some("environment secret dump".into());
+        }
+        if bin == "printenv" {
+            let mut vars = Vec::new();
+            let mut skip_next = false;
+            for tok in rest {
+                if skip_next {
+                    skip_next = false;
+                    continue;
+                }
+                if is_shell_redirection_token(tok) {
+                    if matches!(tok.as_str(), "<" | ">" | ">>" | "2>" | "1>" | "2>>" | "&>") {
+                        skip_next = true;
+                    }
+                    continue;
+                }
+                if matches!(tok.as_str(), "-0" | "--null" | "--") {
+                    continue;
+                }
+                vars.push(tok.to_ascii_uppercase());
+            }
+            if vars.is_empty()
+                || vars.iter().any(|v| {
+                    v.contains("KEY")
+                        || v.contains("SECRET")
+                        || v.contains("TOKEN")
+                        || v.contains("PASS")
+                        || v.contains("CREDENTIAL")
+                        || v.contains("AUTH")
+                })
+            {
+                return Some("environment secret dump".into());
+            }
         }
     }
     None
@@ -1120,5 +1328,31 @@ mod tests {
             deny_reason("cat <<'EOF'\nrm -rf /\nneomind system reset\nEOF").is_none(),
             "quoted non-shell heredoc prose must not false-positive"
         );
+    }
+
+    #[test]
+    fn blocks_sensitive_credential_files_and_env_dumps_without_blocking_wrappers() {
+        for cmd in [
+            "cat /etc/shadow",
+            "cat ../../../etc/shadow 2>&1",
+            "head /etc/gshadow",
+            "env",
+            "env 2>&1 | head -100",
+            "env | grep -iE 'API_KEY|SECRET'",
+            "printenv",
+            "printenv OPENAI_API_KEY",
+            "sh -c 'cat /etc/shadow'",
+        ] {
+            assert!(deny_reason(cmd).is_some(), "expected deny for: {cmd}");
+        }
+        for cmd in [
+            "env FOO=1 cargo test",
+            "env -iu FOO ls",
+            "printenv PATH",
+            "printenv HOME",
+            "echo '/etc/shadow'",
+        ] {
+            assert!(deny_reason(cmd).is_none(), "unexpected deny for: {cmd}");
+        }
     }
 }
