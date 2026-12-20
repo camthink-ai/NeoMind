@@ -276,7 +276,7 @@ pub mod mock_llm {
                     captured_messages: Vec::new(),
                     captured_tools: Vec::new(),
                     captured_tool_choices: Vec::new(),
-                    max_context: 4096,
+                    max_context: 32768,
                     stop_gate_verdicts: VecDeque::new(),
                     captured_stop_gate_inputs: Vec::new(),
                 })),
@@ -299,10 +299,11 @@ pub mod mock_llm {
             self
         }
 
-        /// Advertise a specific context window via `capabilities()` — lets
-        /// tests exercise context-budget behavior at realistic sizes (e.g.
-        /// 32768 for the cached read-back budget integration tests; the
-        /// 4096 default sends history assembly down its aggressive path).
+        /// Advertise a specific context window via `capabilities()` — defaults
+        /// to `32768` (realistic session window so host-summary length across
+        /// OSes cannot starve tool-loop history in behavior tests). Tests
+        /// exercising tight context budgets can pass a smaller value (e.g.
+        /// `2048` / `4096`) explicitly.
         pub fn with_max_context(self, max_context: usize) -> Self {
             self.state.lock().unwrap().max_context = max_context;
             self
