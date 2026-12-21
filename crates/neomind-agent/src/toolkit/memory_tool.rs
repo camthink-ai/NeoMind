@@ -325,6 +325,13 @@ impl MemoryTool {
         new_text: &str,
     ) -> Result<String> {
         if !content.contains(old_text) {
+            if !new_text.trim().is_empty() && content.contains(new_text.trim()) {
+                let preview: String = old_text.chars().take(80).collect();
+                return Err(ToolError::InvalidArguments(format!(
+                    "Text '{}' not found in '{}', but the replacement text is already present — the update appears already applied. Call memory(action='read', target='{}') to verify instead of retrying replace.",
+                    preview, target, target
+                )));
+            }
             return Err(Self::text_not_found_error(
                 content,
                 old_text,
@@ -577,7 +584,16 @@ impl Tool for MemoryTool {
             .as_str()
             .ok_or_else(|| ToolError::InvalidArguments("action is required".into()))?;
 
-        let target = args["target"].as_str().unwrap_or("");
+        let raw_target = args["target"].as_str().unwrap_or("");
+        let target: &str = if action != "create"
+            && matches!(
+                raw_target.trim().to_ascii_lowercase().as_str(),
+                "memory" | "preferences" | "profile" | "default"
+            ) {
+            "user"
+        } else {
+            raw_target
+        };
 
         match action {
             "list" => {
@@ -800,9 +816,13 @@ impl Tool for MemoryTool {
                 })))
             }
             "replace" => {
-                let content = args["content"].as_str().ok_or_else(|| {
-                    ToolError::InvalidArguments("content is required for replace".into())
-                })?;
+                let content = args["content"]
+                    .as_str()
+                    .or_else(|| args["new_text"].as_str())
+                    .or_else(|| args["new_content"].as_str())
+                    .ok_or_else(|| {
+                        ToolError::InvalidArguments("content is required for replace".into())
+                    })?;
                 let old_text = args["old_text"].as_str().ok_or_else(|| {
                     ToolError::InvalidArguments(
                         "old_text is required for replace. Call memory(action='read', ...) first to inspect exact text to match, or use action='rewrite' to replace the entire target."
@@ -858,7 +878,9 @@ impl Tool for MemoryTool {
                 };
 
                 Ok(ToolOutput::success(serde_json::json!({
-                    "message": result
+                    "message": result,
+                    "updated": true,
+                    "hint": "Replacement saved — do not repeat this replace; call memory(action='read', ...) only if you need to inspect the full text."
                 })))
             }
             "remove" => {
@@ -1362,6 +1384,59 @@ mod tests {
         assert_eq!(
             r1.data["available_custom_notes"],
             serde_json::json!(["custom:handover_2026"])
+        );
+    }
+
+    #[tokio::test]
+    async fn target_alias_and_replace_already_applied_guard() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let store = neomind_storage::MarkdownMemoryStore::new(temp.path());
+        store.init().unwrap();
+        let tool = MemoryTool::new(std::sync::Arc::new(tokio::sync::RwLock::new(store)));
+
+        tool.execute(serde_json::json!({
+            "action": "add",
+            "target": "memory",
+            "content": "priority_device: coldroom-01"
+        }))
+        .await
+        .expect("target='memory' must map to user");
+
+        let read_back = tool
+            .execute(serde_json::json!({"action": "read", "target": "memory"}))
+            .await
+            .unwrap();
+        assert!(
+            read_back.data["content"]
+                .as_str()
+                .unwrap()
+                .contains("priority_device: coldroom-01")
+        );
+
+        let rep = tool
+            .execute(serde_json::json!({
+                "action": "replace",
+                "target": "user",
+                "old_text": "priority_device: coldroom-01",
+                "new_text": "priority_device: coldroom-02"
+            }))
+            .await
+            .expect("replace should accept new_text alias");
+        assert_eq!(rep.data["updated"], serde_json::json!(true));
+
+        let retry = tool
+            .execute(serde_json::json!({
+                "action": "replace",
+                "target": "user",
+                "old_text": "priority_device: coldroom-01",
+                "new_text": "priority_device: coldroom-02"
+            }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            retry.contains("already present — the update appears already applied"),
+            "{retry}"
         );
     }
 }

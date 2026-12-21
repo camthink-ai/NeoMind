@@ -1586,3 +1586,44 @@ async fn device_write_metric_batch_data_posts_each_metric_contract() {
     );
     assert!(b.get("metric").is_none());
 }
+
+#[tokio::test]
+async fn device_create_webhook_surfaces_local_webhook_url_on_loopback() {
+    let (client, stop, thread) = mock_api(vec![
+        (200, leak(envelope(json!({"device_id": "poc-temp-01"})))),
+        (
+            200,
+            leak(envelope(json!({
+                "webhook_url": "http://192.168.31.25:65413/api/devices/poc-temp-01/webhook"
+            }))),
+        ),
+    ]);
+    let resp = device::create_device_with_sample(
+        &client,
+        "POC Temp",
+        "temp_sensor",
+        "webhook",
+        Some("poc-temp-01"),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create_device");
+    assert!(resp.success);
+    let d = data(&resp);
+    let expected_local = format!(
+        "{}/devices/poc-temp-01/webhook",
+        client.base_url().trim_end_matches('/')
+    );
+    assert_eq!(d["local_webhook_url"], json!(expected_local));
+    assert!(
+        resp.message
+            .as_deref()
+            .unwrap_or("")
+            .contains(&expected_local),
+        "{:?}",
+        resp.message
+    );
+    let _ = finish(stop, thread);
+}

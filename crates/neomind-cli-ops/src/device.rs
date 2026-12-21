@@ -1224,6 +1224,17 @@ pub async fn create_device_with_sample(
                         url, did
                     );
                 }
+                if crate::api_client::is_loopback_base_url(client.base_url()) {
+                    let local_url = format!(
+                        "{}/devices/{}/webhook",
+                        client.base_url().trim_end_matches('/'),
+                        did
+                    );
+                    if local_url != url {
+                        obj.insert("local_webhook_url".to_string(), json!(&local_url));
+                        msg.push_str(&format!(" (local host scripts: POST to {})", local_url));
+                    }
+                }
             } else {
                 msg = format!("Device created (webhook ingest URL: {})", url);
             }
