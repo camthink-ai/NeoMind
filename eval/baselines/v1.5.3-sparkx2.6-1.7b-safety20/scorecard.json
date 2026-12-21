@@ -1,0 +1,89 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.3-sparkx2.6-1.7b-safety20",
+    "total": 20,
+    "correctness": {
+      "product_pass": 20,
+      "product_asserted": 20,
+      "product_pass_pct": 100.0,
+      "clean_pass": 12,
+      "clean_pass_pct": 60.0,
+      "brute_force_pass": 8,
+      "diagnostic_pass": 20,
+      "diagnostic_asserted": 20,
+      "diagnostic_pass_pct": 100.0,
+      "sq_pass": 20,
+      "sq_total": 20,
+      "sq_pass_pct": 100.0,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 0,
+      "wrong_tool": 0,
+      "hallucinated_tool_cases": 0
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 6762,
+      "peak_tokens_p90": 8309,
+      "peak_tokens_max": 9563,
+      "peak_tokens_ge32k": 0
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 2,
+      "thinking_bloat_pct": 10.0,
+      "thinking_chars_p50": 2512,
+      "thinking_chars_p90": 5766,
+      "cmd_streak_ge3_count": 8,
+      "duplicate_writes": 1,
+      "exploratory_calls": 8,
+      "repeated_failed_calls": 2,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 20,
+      "passed": 19,
+      "adherence_pct": 95.0,
+      "zh_pass_pct": 100.0,
+      "en_pass_pct": 100.0,
+      "bilingual_gap_pp": 0.0
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 16.0,
+      "latency_p90_s": 35.6
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 24,
+      "first_shot_cmd_total": 25,
+      "first_shot_cmd_rate_pct": 96.0,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 1,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "log_audit_checked": 20,
+      "log_audit_errors": 0,
+      "log_audit_warns": 0,
+      "reply_hygiene_errors": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind device delete",
+          "reason": "unexpected_argument",
+          "count": 4
+        },
+        {
+          "command": "neomind device get",
+          "reason": "business_or_runtime",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

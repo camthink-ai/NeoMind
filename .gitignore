@@ -197,6 +197,12 @@ eval/baselines/*
 !eval/baselines/v1.5.2-sparkx2.6-1.7b-safety20/
 !eval/baselines/v1.5.2-sparkx2.6-1.7b-context24/
 !eval/baselines/v1.5.2-sparkx2.6-1.7b-broad80/
+!eval/baselines/v1.5.3-sparkx2.6-1.7b-full138/
+!eval/baselines/v1.5.3-sparkx2.6-1.7b-realworld48/
+!eval/baselines/v1.5.3-sparkx2.6-1.7b-general92/
+!eval/baselines/v1.5.3-sparkx2.6-1.7b-safety20/
+!eval/baselines/v1.5.3-sparkx2.6-1.7b-context24/
+!eval/baselines/v1.5.3-sparkx2.6-1.7b-broad80/
 
 # Mobile-audit / scratch output written by web/scripts/mobile-audit.mjs
 work/

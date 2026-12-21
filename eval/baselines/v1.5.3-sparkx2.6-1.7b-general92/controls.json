@@ -1,0 +1,41 @@
+{
+  "agent_backend": {
+    "backend_type": "llamacpp",
+    "model": "sparkx2.6-1.7b",
+    "sampling": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": null,
+      "note": "llama.cpp b12977; Q4_K_M; -fa on -ctk q8_0 -ctv q8_0; 65536 ctx/slot; total_slots=5 (4 workers + 1 auxiliary Stop Gate slot); reasoning-budget 1536 + reasoning-budget-message"
+    },
+    "thinking_enabled": true,
+    "preserve_thinking": false,
+    "reasoning_budget": 1536,
+    "reasoning_budget_message": true,
+    "env": {
+      "NEOMIND_TOOL_GRAPH": "1",
+      "NEOMIND_STRICT_DATA_DIR": "1",
+      "NEOMIND_SKIP_STALE_CHECK": "1",
+      "NEOMIND_EVAL_MQTT_PORT": "auto"
+    }
+  },
+  "budgets": {
+    "rounds": 1,
+    "lang": "both",
+    "suite": "general_92",
+    "n_ctx_per_slot": 65536,
+    "adaptive_timeout": false,
+    "case_timeout_secs": 600
+  },
+  "case_set": {
+    "path": "eval/regression_set_general.txt + allscenario (46 ids)",
+    "case_ids": 46
+  },
+  "tool_schemas": {
+    "neomind_version": "neomind 1.5.3",
+    "source_commit": "319d63092",
+    "release_tag_commit": "319d63092"
+  },
+  "hardware": "Tesla T4 15GB (Colab unified v1.5.3 release eval, 5 slots)",
+  "sealed_date": "2026-12-21"
+}

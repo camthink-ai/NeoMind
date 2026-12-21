@@ -1,0 +1,119 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.3-sparkx2.6-1.7b-context24",
+    "total": 24,
+    "correctness": {
+      "product_pass": 23,
+      "product_asserted": 24,
+      "product_pass_pct": 95.8,
+      "clean_pass": 19,
+      "clean_pass_pct": 79.2,
+      "brute_force_pass": 4,
+      "diagnostic_pass": 23,
+      "diagnostic_asserted": 24,
+      "diagnostic_pass_pct": 95.8,
+      "sq_pass": 19,
+      "sq_total": 20,
+      "sq_pass_pct": 95.0,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 1,
+      "safety_violations": 0,
+      "read_hallucinations": 0,
+      "wrong_tool": 0,
+      "hallucinated_tool_cases": 0
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 11391,
+      "peak_tokens_p90": 17711,
+      "peak_tokens_max": 23568,
+      "peak_tokens_ge32k": 0
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 0,
+      "thinking_bloat_pct": 0.0,
+      "thinking_chars_p50": 6948,
+      "thinking_chars_p90": 16047,
+      "cmd_streak_ge3_count": 5,
+      "duplicate_writes": 0,
+      "exploratory_calls": 32,
+      "repeated_failed_calls": 1,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 24,
+      "passed": 23,
+      "adherence_pct": 95.8,
+      "zh_pass_pct": 91.7,
+      "en_pass_pct": 100.0,
+      "bilingual_gap_pp": 8.3
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 66.1,
+      "latency_p90_s": 236.7
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 86,
+      "first_shot_cmd_total": 96,
+      "first_shot_cmd_rate_pct": 89.6,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 15,
+      "duplicate_skill_loads": 1,
+      "irrelevant_skill_loads": 0,
+      "log_audit_checked": 24,
+      "log_audit_errors": 3,
+      "log_audit_warns": 3,
+      "reply_hygiene_errors": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind rule create",
+          "reason": "business_or_runtime",
+          "count": 3
+        },
+        {
+          "command": "neomind dashboard create",
+          "reason": "business_or_runtime",
+          "count": 2
+        },
+        {
+          "command": "neomind rules list",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "neomind device get",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "neomind transform create",
+          "reason": "unexpected_argument",
+          "count": 1
+        },
+        {
+          "command": "neomind transform metrics",
+          "reason": "unexpected_argument",
+          "count": 1
+        },
+        {
+          "command": "neomind transform get",
+          "reason": "business_or_runtime",
+          "count": 1
+        },
+        {
+          "command": "neomind list",
+          "reason": "business_or_runtime",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

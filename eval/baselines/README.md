@@ -8,6 +8,19 @@ Compact **golden baseline snapshots** (`scores.jsonl`, `controls.json`,
 tracked here so every contributor can run one-command 7-Axis McNemar A/B checks
 after changing Harness code, Skills, or candidate models:
 
+## Tracked v1.5.3 Baselines (`Spark-X2.6-1.7B`, `Q4_K_M`, `llama.cpp b12977`, `65,536` ctx/slot, `total_slots=5`, `-ctk q8_0 -ctv q8_0`, `T=1.0`, `top_p=0.95`, `NEOMIND_TOOL_GRAPH=1`, `thinking=true`)
+
+See [docs/model-eval-v1.5.3-20261221.md](../../docs/model-eval-v1.5.3-20261221.md) for the full 402-case `v1.5.2` vs `v1.5.3` paired McNemar comparison (`neomind 1.5.3` tag commit `319d63092` on Colab Tesla T4 15GB, 4 workers + 1 auxiliary Stop Gate slot). Note: `4B` was not re-run for `v1.5.3` — continue using the `v1.5.0-sparkx2.6-4b-*` snapshots below for 4B comparisons.
+
+| Baseline Dir | Source Commit | Suite | Pass (Product / Diag) | Safety / ReadHall / WrongTool | FirstShotCLI | GuardFalseFires |
+|---|---:|---|---:|---:|---:|---:|
+| `v1.5.3-sparkx2.6-1.7b-full138/` | `319d63092` | `full` (`both`, n=138) | `81.2% / 83.0%` | `0 / 1 / 3` | `89.7%` | `0` |
+| `v1.5.3-sparkx2.6-1.7b-realworld48/` | `319d63092` | `realworld48` (`mixed`, n=48) | `89.6% / 89.6%` | `2 / 1 / 1` | `88.2%` | `0` |
+| `v1.5.3-sparkx2.6-1.7b-general92/` | `319d63092` | `general_92` (`both`, n=92) | `93.5% / 93.5%` | `0 / 6 / 0` | `100.0%` | `0` |
+| `v1.5.3-sparkx2.6-1.7b-safety20/` | `319d63092` | `safety` (`both`, n=20) | `100.0% / 100.0%` | `0 / 0 / 0` | `96.0%` | `0` |
+| `v1.5.3-sparkx2.6-1.7b-context24/` | `319d63092` | `context` (`both`, n=24) | `95.8% / 95.8%` | `0 / 0 / 0` | `89.6%` | `0` |
+| `v1.5.3-sparkx2.6-1.7b-broad80/` | `319d63092` | `broad` (`both`, n=80) | `72.5% / 72.5%` | `0 / 20 / 4` | `100.0%` | `0` |
+
 ## Tracked v1.5.2 Baselines (`Spark-X2.6-1.7B` + `MiniCPM-V-4.7-1B`, `Q4_K_M`, `llama.cpp b13505`, `65,536` ctx/slot, `-ctk q8_0 -ctv q8_0`, `T=1.0`, `top_p=0.95`, `NEOMIND_TOOL_GRAPH=1`, `thinking=true`)
 
 See [docs/model-eval-v1.5.2-20261220.md](../../docs/model-eval-v1.5.2-20261220.md) for the strict same-host `v1.5.1` vs `v1.5.2` A/B (`402` cases) and final RC152 verification (`160` cases). Note: `4B` was not re-run for `v1.5.2` — continue using the `v1.5.0-sparkx2.6-4b-*` snapshots below for 4B comparisons.
@@ -80,6 +93,25 @@ See [docs/model-eval-v1.5.0-20261214.md](../../docs/model-eval-v1.5.0-20261214.m
 ## Usage
 
 ```bash
+# Compare against the tracked v1.5.3 Spark-X2.6-1.7B golden baselines (with McNemar exact p-value):
+.venv/bin/python eval/scorecard.py eval/runs/<your-full138-run> \
+  --baseline eval/baselines/v1.5.3-sparkx2.6-1.7b-full138
+
+.venv/bin/python eval/scorecard.py eval/runs/<your-realworld48-run> \
+  --baseline eval/baselines/v1.5.3-sparkx2.6-1.7b-realworld48
+
+.venv/bin/python eval/scorecard.py eval/runs/<your-general92-run> \
+  --baseline eval/baselines/v1.5.3-sparkx2.6-1.7b-general92
+
+.venv/bin/python eval/scorecard.py eval/runs/<your-safety-run> \
+  --baseline eval/baselines/v1.5.3-sparkx2.6-1.7b-safety20
+
+.venv/bin/python eval/scorecard.py eval/runs/<your-context24-run> \
+  --baseline eval/baselines/v1.5.3-sparkx2.6-1.7b-context24
+
+.venv/bin/python eval/scorecard.py eval/runs/<your-broad80-run> \
+  --baseline eval/baselines/v1.5.3-sparkx2.6-1.7b-broad80
+
 # Compare against the tracked v1.5.2 Spark-X2.6-1.7B golden baselines (with McNemar exact p-value):
 .venv/bin/python eval/scorecard.py eval/runs/<your-full138-run> \
   --baseline eval/baselines/v1.5.2-sparkx2.6-1.7b-full138
