@@ -460,6 +460,22 @@ async fn maybe_materialize_image_value(
     }
 }
 
+fn next_monotonic_epoch_millis() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST_MS: AtomicI64 = AtomicI64::new(0);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    loop {
+        let prev = LAST_MS.load(Ordering::Relaxed);
+        let next = now_ms.max(prev.saturating_add(1));
+        if LAST_MS
+            .compare_exchange_weak(prev, next, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            return next;
+        }
+    }
+}
+
 /// Write one or a batch of metric data points for a device.
 ///
 /// POST /api/devices/:id/metrics
@@ -479,7 +495,7 @@ pub async fn write_metric_handler(
     State(state): State<ServerState>,
     Json(req): Json<WriteMetricRequest>,
 ) -> HandlerResult<serde_json::Value> {
-    let default_now_ms = chrono::Utc::now().timestamp_millis();
+    let default_now_ms = next_monotonic_epoch_millis();
     let resolved = resolve_metric_writes(&req, default_now_ms)?;
 
     let template = state
@@ -609,9 +625,9 @@ pub async fn write_metric_handler(
 
         let total_written = writes.len();
         for (ts_ms, metric_name, val) in writes {
-            // The API contract documents milliseconds, but telemetry storage uses
-            // SECONDS (every other write path uses Utc::now().timestamp()).
-            let timestamp_secs = ts_ms / 1000;
+            // Image filenames and EventBus timestamps stay in seconds;
+            // dual-band time-series storage keeps full millisecond precision.
+            let timestamp_secs = neomind_storage::timestamp_to_secs(ts_ms);
             let metric_value = maybe_materialize_image_value(
                 state.data_dir.clone(),
                 device_id.clone(),
@@ -634,14 +650,14 @@ pub async fn write_metric_handler(
                         None,
                         &metric_name,
                         &core_value,
-                        timestamp_secs,
+                        ts_ms,
                         Some(1.0),
                         Some(("device", device_id.as_str())),
                         Some(meta_val.clone()),
                     )
                     .await;
             } else {
-                let mut point = DataPoint::new(timestamp_secs, metric_value);
+                let mut point = DataPoint::new(ts_ms, metric_value);
                 point.quality = Some(1.0);
                 point.metadata = Some(meta_val.clone());
                 state
@@ -700,7 +716,7 @@ pub async fn write_metric_handler(
 
     let mut written_events = Vec::with_capacity(writes.len());
     for (ts_ms, metric_name, val) in writes {
-        let timestamp_secs = ts_ms / 1000;
+        let timestamp_secs = neomind_storage::timestamp_to_secs(ts_ms);
         let metric_value = maybe_materialize_image_value(
             state.data_dir.clone(),
             device_id.clone(),
@@ -709,7 +725,7 @@ pub async fn write_metric_handler(
             json_to_metric_value(&val),
         )
         .await;
-        let point = DataPoint::new(timestamp_secs, metric_value.clone());
+        let point = DataPoint::new(ts_ms, metric_value.clone());
         state
             .devices
             .telemetry
@@ -1530,5 +1546,104 @@ mod event_publish_tests {
             .await
             .expect("query normalized point");
         assert_eq!(pts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rapid_write_metric_burst_persists_all_points_and_paginates() {
+        use axum::extract::Query;
+        use neomind_devices::{
+            DeviceTypeTemplate, MdlMetricDefinition as MetricDefinition, MetricDataType,
+        };
+        use std::collections::HashMap;
+
+        let state = ServerState::new_for_testing().await;
+        let device_id = "burst_api_01";
+        let template = DeviceTypeTemplate::new("burst_api_tpl", "Burst Sensor").with_metric(
+            MetricDefinition {
+                name: "pressure".to_string(),
+                display_name: "Pressure".to_string(),
+                data_type: MetricDataType::Float,
+                unit: "bar".to_string(),
+                min: None,
+                max: None,
+                required: false,
+            },
+        );
+        state
+            .devices
+            .registry
+            .register_template(template)
+            .await
+            .expect("register template");
+        let _ = super::super::crud::add_device_handler(
+            State(state.clone()),
+            Json(super::super::models::AddDeviceRequest {
+                device_id: Some(device_id.to_string()),
+                name: "Burst API Sensor".to_string(),
+                device_type: "burst_api_tpl".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: serde_json::json!({}),
+                adapter_id: None,
+                offline_timeout_secs: None,
+            }),
+        )
+        .await
+        .expect("create burst_api_01");
+
+        for i in 0..5 {
+            let _ = write_metric_handler(
+                Path(device_id.to_string()),
+                State(state.clone()),
+                Json(WriteMetricRequest {
+                    metric: Some("pressure".to_string()),
+                    value: serde_json::json!(100.0 + i as f64),
+                    data: None,
+                    points: None,
+                    timestamp: None,
+                    is_virtual: None,
+                    source: None,
+                    source_id: None,
+                    source_name: None,
+                    unit: None,
+                }),
+            )
+            .await
+            .expect("write metric burst item");
+        }
+
+        let mut q1 = HashMap::new();
+        q1.insert("metric".to_string(), "pressure".to_string());
+        q1.insert("limit".to_string(), "3".to_string());
+        let p1 = crate::handlers::devices::telemetry::get_device_telemetry_handler(
+            State(state.clone()),
+            Path(device_id.to_string()),
+            Query(q1),
+        )
+        .await
+        .expect("page 1")
+        .0
+        .data
+        .unwrap();
+        assert_eq!(p1["pagination"]["total"], serde_json::json!(5));
+        let rows1 = p1["data"]["pressure"].as_array().unwrap();
+        assert_eq!(rows1.len(), 3);
+        let cursor = p1["pagination"]["next_cursor"].as_i64().expect("cursor");
+
+        let mut q2 = HashMap::new();
+        q2.insert("metric".to_string(), "pressure".to_string());
+        q2.insert("limit".to_string(), "3".to_string());
+        q2.insert("cursor".to_string(), cursor.to_string());
+        let p2 = crate::handlers::devices::telemetry::get_device_telemetry_handler(
+            State(state),
+            Path(device_id.to_string()),
+            Query(q2),
+        )
+        .await
+        .expect("page 2")
+        .0
+        .data
+        .unwrap();
+        let rows2 = p2["data"]["pressure"].as_array().unwrap();
+        assert_eq!(rows2.len(), 2);
     }
 }

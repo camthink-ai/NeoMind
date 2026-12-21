@@ -83,14 +83,15 @@ pub struct WeekKey {
 }
 
 impl WeekKey {
-    /// Resolve the UTC ISO week for `ts` when `ts >= 0` falls in `1970..=2100`.
+    /// Resolve the UTC ISO week for `ts` (seconds or milliseconds) when it falls in `1970..=2100`.
     /// Negative or out-of-range sentinel timestamps (e.g. `i64::MIN`/`i64::MAX`)
     /// return `None` and stay in the legacy database handle cleanly.
     pub fn from_timestamp(ts: i64) -> Option<Self> {
-        if ts < 0 {
+        let ts_secs = super::timestamp_to_secs(ts);
+        if ts_secs < 0 {
             return None;
         }
-        let dt = DateTime::from_timestamp(ts, 0)?;
+        let dt = DateTime::from_timestamp(ts_secs, 0)?;
         let iso = dt.iso_week();
         let year = iso.year();
         if !(1969..=2100).contains(&year) {
@@ -107,10 +108,12 @@ impl WeekKey {
     /// far-future timestamps stay in the legacy database instead of spawning
     /// unbounded un-evictable shard files.
     pub(super) fn from_bounded_timestamp(ts: i64, now_ts: i64) -> Option<Self> {
-        if ts < MIN_SHARD_TIMESTAMP || ts > now_ts.saturating_add(7 * 86_400) {
+        let ts_secs = super::timestamp_to_secs(ts);
+        let now_secs = super::timestamp_to_secs(now_ts);
+        if ts_secs < MIN_SHARD_TIMESTAMP || ts_secs > now_secs.saturating_add(7 * 86_400) {
             return None;
         }
-        Self::from_timestamp(ts)
+        Self::from_timestamp(ts_secs)
     }
 
     /// Current UTC ISO week.
@@ -387,12 +390,22 @@ impl ShardManager {
         if start > end {
             return Vec::new();
         }
+        let start_s = if start == i64::MIN {
+            i64::MIN
+        } else {
+            super::timestamp_to_secs(start)
+        };
+        let end_s = if end == i64::MAX {
+            i64::MAX
+        } else {
+            super::timestamp_to_secs(end)
+        };
         let keys: Vec<WeekKey> = self
             .known_shards
             .read()
             .iter()
             .copied()
-            .filter(|wk| wk.bounds().is_some_and(|(s, e)| e >= start && s <= end))
+            .filter(|wk| wk.bounds().is_some_and(|(s, e)| e >= start_s && s <= end_s))
             .collect();
         let mut out = Vec::with_capacity(keys.len());
         for wk in keys {

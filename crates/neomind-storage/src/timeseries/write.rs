@@ -229,9 +229,22 @@ fn write_encoded_groups_to_db(
         {
             let mut catalog = write_txn.open_table(SERIES_CATALOG_TABLE)?;
             for (source_id, metric, encoded) in groups {
-                if let Some(batch_max_ts) = encoded.iter().map(|(ts, _)| *ts).max() {
+                if let Some(batch_max_ts) = encoded
+                    .iter()
+                    .map(|(ts, _)| *ts)
+                    .max_by_key(|ts| (timestamp_sort_key(*ts), *ts))
+                {
                     let merged = match catalog.get((*source_id, *metric))? {
-                        Some(prev) => prev.value().max(batch_max_ts),
+                        Some(prev) => {
+                            let prev_ts = prev.value();
+                            if (timestamp_sort_key(batch_max_ts), batch_max_ts)
+                                >= (timestamp_sort_key(prev_ts), prev_ts)
+                            {
+                                batch_max_ts
+                            } else {
+                                prev_ts
+                            }
+                        }
                         None => batch_max_ts,
                     };
                     catalog.insert((*source_id, *metric), merged)?;
@@ -316,12 +329,20 @@ impl TimeSeriesStore {
         // Update metrics info for every group (mirrors write_batch_sync).
         for ((source_id, metric), points) in groups.iter() {
             let metric_key = format!("{}:{}", source_id, metric);
-            let last_ts = points.iter().map(|p| p.timestamp).max().unwrap_or(0);
+            let last_ts = points
+                .iter()
+                .map(|p| p.timestamp)
+                .max_by_key(|ts| (timestamp_sort_key(*ts), *ts))
+                .unwrap_or(0);
             let n = points.len() as u64;
             self.metrics_info
                 .entry(metric_key)
                 .and_modify(|entry| {
-                    entry.last_update = entry.last_update.max(last_ts);
+                    if (timestamp_sort_key(last_ts), last_ts)
+                        >= (timestamp_sort_key(entry.last_update), entry.last_update)
+                    {
+                        entry.last_update = last_ts;
+                    }
                     entry.point_count += n;
                 })
                 .or_insert_with(|| MetricInfo {
@@ -364,11 +385,19 @@ impl TimeSeriesStore {
 
         // Update metrics info
         let metric_key = format!("{}:{}", source_id, metric);
-        let last_ts = points.iter().map(|p| p.timestamp).max().unwrap_or(0);
+        let last_ts = points
+            .iter()
+            .map(|p| p.timestamp)
+            .max_by_key(|ts| (timestamp_sort_key(*ts), *ts))
+            .unwrap_or(0);
         self.metrics_info
             .entry(metric_key)
             .and_modify(|entry| {
-                entry.last_update = entry.last_update.max(last_ts);
+                if (timestamp_sort_key(last_ts), last_ts)
+                    >= (timestamp_sort_key(entry.last_update), entry.last_update)
+                {
+                    entry.last_update = last_ts;
+                }
                 entry.point_count += points.len() as u64;
             })
             .or_insert_with(|| MetricInfo {
@@ -405,7 +434,10 @@ impl TimeSeriesStore {
         // (query_latest prefers the cache absolutely). Refuse to regress;
         // the disk write itself is unaffected.
         if let Some(existing) = self.latest_cache.get(&key)
-            && existing.point.timestamp > point.timestamp
+            && (
+                timestamp_sort_key(existing.point.timestamp),
+                existing.point.timestamp,
+            ) > (timestamp_sort_key(point.timestamp), point.timestamp)
         {
             return;
         }
@@ -429,7 +461,10 @@ impl TimeSeriesStore {
         let now = Utc::now().timestamp();
         // max-by-timestamp, not points.last(): backfill batches arrive in
         // arbitrary order, and the cache must hold the LATEST point.
-        let newest = points.iter().max_by_key(|p| p.timestamp).cloned();
+        let newest = points
+            .iter()
+            .max_by_key(|p| (timestamp_sort_key(p.timestamp), p.timestamp))
+            .cloned();
         let last_ts = newest.as_ref().map(|p| p.timestamp).unwrap_or(now);
         let count = points.len();
         let (src, met) = (source_id.to_string(), metric.to_string());
@@ -466,7 +501,11 @@ impl TimeSeriesStore {
         self.metrics_info
             .entry(metric_key)
             .and_modify(|entry| {
-                entry.last_update = entry.last_update.max(last_ts);
+                if (timestamp_sort_key(last_ts), last_ts)
+                    >= (timestamp_sort_key(entry.last_update), entry.last_update)
+                {
+                    entry.last_update = last_ts;
+                }
                 entry.point_count += count as u64;
             })
             .or_insert_with(|| MetricInfo {

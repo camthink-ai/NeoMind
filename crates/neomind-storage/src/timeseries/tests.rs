@@ -2019,3 +2019,150 @@ async fn sharded_pagination_dedup_aggregate_and_bounded_timestamps() {
     );
     assert!(live_clone.with_read(|_| Ok(())).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn test_same_second_ms_writes_and_mixed_band_queries() {
+    let store = TimeSeriesStore::memory().unwrap();
+    let now_s = Utc::now().timestamp();
+    let base_ms = now_s * 1_000;
+
+    // 1. Five distinct ms points inside the exact same Unix second.
+    for i in 0..5 {
+        store
+            .write(
+                "device:wh-1",
+                "temp",
+                DataPoint::new(base_ms + i, 20.0 + i as f64),
+            )
+            .await
+            .unwrap();
+    }
+    store.flush().unwrap();
+
+    let fwd = store
+        .query_range("device:wh-1", "temp", now_s - 60, now_s + 60, None)
+        .await
+        .unwrap();
+    assert_eq!(fwd.points.len(), 5);
+    assert_eq!(fwd.points[0].timestamp, base_ms);
+    assert_eq!(fwd.points[4].timestamp, base_ms + 4);
+
+    let rev = store
+        .query_range_rev("device:wh-1", "temp", now_s - 60, now_s + 60, Some(3), 0)
+        .await
+        .unwrap();
+    assert_eq!(rev.total_count, Some(5));
+    assert_eq!(rev.points.len(), 3);
+    assert_eq!(rev.points[0].timestamp, base_ms + 4);
+    assert_eq!(rev.points[2].timestamp, base_ms + 2);
+
+    let agg = store
+        .aggregate_range("device:wh-1", "temp", now_s - 60, now_s + 60)
+        .await
+        .unwrap();
+    assert_eq!(agg.count, 5);
+    assert_eq!(agg.first_value, Some(serde_json::json!(20.0)));
+    assert_eq!(agg.last_value, Some(serde_json::json!(24.0)));
+
+    let latest = store
+        .query_latest("device:wh-1", "temp")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.timestamp, base_ms + 4);
+
+    let bucketed = store
+        .query_range_bucketed("device:wh-1", "temp", now_s - 60, now_s + 60, 10)
+        .await
+        .unwrap();
+    assert_eq!(bucketed.points.len(), 5);
+
+    // 2. Mixed legacy seconds + new ms points interleave chronologically.
+    let old_s = now_s - 120;
+    let mid_s = now_s - 30;
+    let newer_s = now_s + 10;
+    store
+        .write("device:mix", "v", DataPoint::new(old_s, 1.0))
+        .await
+        .unwrap();
+    store
+        .write(
+            "device:mix",
+            "v",
+            DataPoint::new((now_s - 60) * 1_000 + 250, 2.0),
+        )
+        .await
+        .unwrap();
+    store
+        .write("device:mix", "v", DataPoint::new(mid_s, 3.0))
+        .await
+        .unwrap();
+    store
+        .write("device:mix", "v", DataPoint::new(base_ms + 500, 4.0))
+        .await
+        .unwrap();
+    store.flush().unwrap();
+
+    let mixed_fwd = store
+        .query_range("device:mix", "v", now_s - 200, now_s + 60, None)
+        .await
+        .unwrap();
+    let vals: Vec<f64> = mixed_fwd
+        .points
+        .iter()
+        .map(|p| p.as_f64().unwrap())
+        .collect();
+    assert_eq!(vals, vec![1.0, 2.0, 3.0, 4.0]);
+
+    // When a second-granularity point is chronologically newer than ms, latest picks it.
+    store
+        .write("device:mix", "v", DataPoint::new(newer_s, 5.0))
+        .await
+        .unwrap();
+    store.flush().unwrap();
+    store.clear_cache();
+    let latest_mix = store
+        .query_latest("device:mix", "v")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest_mix.timestamp, newer_s);
+
+    // Retention delete_range with second cutoff purges expired rows from BOTH bands.
+    let removed = store
+        .delete_range("device:mix", "v", i64::MIN, now_s - 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        removed, 3,
+        "should purge old_s, (now_s-60)*1000+250, and mid_s"
+    );
+    let remaining = store
+        .query_range("device:mix", "v", i64::MIN, i64::MAX, None)
+        .await
+        .unwrap();
+    assert_eq!(remaining.points.len(), 2);
+}
+
+#[tokio::test]
+async fn test_ms_timestamp_routes_to_same_weekly_shard_as_seconds() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("telemetry.redb");
+    let store = TimeSeriesStore::open(&path).unwrap();
+    let now_s = Utc::now().timestamp();
+    let wk_sec = WeekKey::from_timestamp(now_s).unwrap();
+    let wk_ms = WeekKey::from_timestamp(now_s * 1_000 + 321).unwrap();
+    assert_eq!(wk_sec, wk_ms);
+
+    store
+        .write("device:sh", "m", DataPoint::new(now_s * 1_000 + 111, 42.0))
+        .await
+        .unwrap();
+    store.flush().unwrap();
+    let pts = store
+        .query_range("device:sh", "m", now_s - 30, now_s + 30, None)
+        .await
+        .unwrap();
+    assert_eq!(pts.points.len(), 1);
+    assert_eq!(pts.points[0].timestamp, now_s * 1_000 + 111);
+}

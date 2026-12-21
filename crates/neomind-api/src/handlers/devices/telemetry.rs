@@ -136,9 +136,10 @@ pub async fn get_device_telemetry_handler(
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or_else(|| chrono::Utc::now().timestamp()); // now in seconds
 
-    // Validate time range
+    // Validate time range (normalize ms bounds to seconds so ms queries work seamlessly)
     const MAX_TIME_RANGE_SECS: i64 = 30 * 86400;
-    let time_range = end - start;
+    let time_range =
+        neomind_storage::timestamp_to_secs(end) - neomind_storage::timestamp_to_secs(start);
     if time_range < 0 {
         return Err(ErrorResponse::bad_request(
             "Invalid time range: end must be after start",
@@ -607,12 +608,26 @@ pub async fn get_device_telemetry_handler(
                             // `range_total` is the exact count in the scanned window, not
                             // `all_points.len()` (that length is capped by fetch_limit).
                             let boundary = cursor_ts
-                                .map(|ct| all_points.iter().filter(|(ts, _)| *ts >= ct).count())
+                                .map(|ct| {
+                                    let ct_key = (neomind_storage::timestamp_sort_key(ct), ct);
+                                    all_points
+                                        .iter()
+                                        .filter(|(ts, _)| {
+                                            (neomind_storage::timestamp_sort_key(*ts), *ts)
+                                                >= ct_key
+                                        })
+                                        .count()
+                                })
                                 .unwrap_or(0);
                             let total = range_total.saturating_sub(boundary);
                             let paginated: Vec<_> = all_points
                                 .into_iter()
-                                .filter(|(ts, _)| cursor_ts.is_none_or(|ct| *ts < ct))
+                                .filter(|(ts, _)| {
+                                    cursor_ts.is_none_or(|ct| {
+                                        (neomind_storage::timestamp_sort_key(*ts), *ts)
+                                            < (neomind_storage::timestamp_sort_key(ct), ct)
+                                    })
+                                })
                                 .rev() // newest first without sorting
                                 .take(limit)
                                 .map(|(timestamp, value)| {
@@ -652,7 +667,19 @@ pub async fn get_device_telemetry_handler(
                                 Ok((all_points, total_from_db)) => {
                                     let boundary = cursor_ts
                                         .map(|ct| {
-                                            all_points.iter().filter(|p| p.timestamp >= ct).count()
+                                            let ct_key =
+                                                (neomind_storage::timestamp_sort_key(ct), ct);
+                                            all_points
+                                                .iter()
+                                                .filter(|p| {
+                                                    (
+                                                        neomind_storage::timestamp_sort_key(
+                                                            p.timestamp,
+                                                        ),
+                                                        p.timestamp,
+                                                    ) >= ct_key
+                                                })
+                                                .count()
                                         })
                                         .unwrap_or(0);
                                     let total = total_from_db
@@ -663,7 +690,16 @@ pub async fn get_device_telemetry_handler(
                                     // Same cursor boundary filter as the primary path.
                                     let paginated: Vec<_> = all_points
                                         .into_iter()
-                                        .filter(|p| cursor_ts.is_none_or(|ct| p.timestamp < ct))
+                                        .filter(|p| {
+                                            cursor_ts.is_none_or(|ct| {
+                                                (
+                                                    neomind_storage::timestamp_sort_key(
+                                                        p.timestamp,
+                                                    ),
+                                                    p.timestamp,
+                                                ) < (neomind_storage::timestamp_sort_key(ct), ct)
+                                            })
+                                        })
                                         .rev()
                                         .take(limit)
                                         .map(|p| {
@@ -1421,20 +1457,21 @@ pub async fn analyze_metric_timestamps_handler(
         }));
     }
 
-    // Extract and sort timestamps
+    // Extract and sort timestamps chronologically across sec/ms bands
     let mut timestamps: Vec<i64> = points.iter().map(|p| p.timestamp).collect();
-    timestamps.sort();
+    timestamps.sort_by_key(|ts| (neomind_storage::timestamp_sort_key(*ts), *ts));
 
     // Safe: we already checked points is not empty, so timestamps has at least one element
     let oldest = timestamps.first().expect("timestamps should not be empty");
     let newest = timestamps.last().expect("timestamps should not be empty");
     let count = timestamps.len();
 
-    // Calculate gaps
+    // Calculate gaps in seconds
     let mut gaps = Vec::new();
     let mut largest_gap_seconds = 0i64;
     for i in 1..timestamps.len() {
-        let gap = timestamps[i] - timestamps[i - 1];
+        let gap = neomind_storage::timestamp_to_secs(timestamps[i])
+            - neomind_storage::timestamp_to_secs(timestamps[i - 1]);
         if gap > largest_gap_seconds {
             largest_gap_seconds = gap;
         }
@@ -1445,14 +1482,14 @@ pub async fn analyze_metric_timestamps_handler(
     }
 
     // Convert timestamps to readable format
-    let oldest_readable = chrono::DateTime::<chrono::Utc>::from_timestamp(*oldest, 0)
+    let oldest_readable = neomind_storage::timestamp_to_datetime(*oldest)
         .map(|d| d.to_rfc3339())
         .unwrap_or_else(|| "?".to_string());
-    let newest_readable = chrono::DateTime::<chrono::Utc>::from_timestamp(*newest, 0)
+    let newest_readable = neomind_storage::timestamp_to_datetime(*newest)
         .map(|d| d.to_rfc3339())
         .unwrap_or_else(|| "?".to_string());
 
-    let gap_from_now = now - newest;
+    let gap_from_now = now - neomind_storage::timestamp_to_secs(*newest);
 
     ok(json!({
         "device_id": device_id,
@@ -1475,9 +1512,9 @@ pub async fn analyze_metric_timestamps_handler(
             "gaps": gaps.iter().take(10).map(|(start, end, gap)| {
                 json!({
                     "start": start,
-                    "start_readable": chrono::DateTime::<chrono::Utc>::from_timestamp(*start, 0).map(|d| d.to_rfc3339()).unwrap_or("?".to_string()),
+                    "start_readable": neomind_storage::timestamp_to_datetime(*start).map(|d| d.to_rfc3339()).unwrap_or("?".to_string()),
                     "end": end,
-                    "end_readable": chrono::DateTime::<chrono::Utc>::from_timestamp(*end, 0).map(|d| d.to_rfc3339()).unwrap_or("?".to_string()),
+                    "end_readable": neomind_storage::timestamp_to_datetime(*end).map(|d| d.to_rfc3339()).unwrap_or("?".to_string()),
                     "gap_seconds": gap,
                     "gap_minutes": gap / 60,
                 })
@@ -1486,12 +1523,12 @@ pub async fn analyze_metric_timestamps_handler(
         "sample_points": {
             "first_5": points.iter().take(5).map(|p| json!({
                 "timestamp": p.timestamp,
-                "readable": chrono::DateTime::<chrono::Utc>::from_timestamp(p.timestamp, 0).map(|d| d.to_rfc3339()).unwrap_or("?".to_string()),
+                "readable": neomind_storage::timestamp_to_datetime(p.timestamp).map(|d| d.to_rfc3339()).unwrap_or("?".to_string()),
                 "value": p.value,
             })).collect::<Vec<_>>(),
             "last_5": points.iter().skip(points.len().saturating_sub(5)).map(|p| json!({
                 "timestamp": p.timestamp,
-                "readable": chrono::DateTime::<chrono::Utc>::from_timestamp(p.timestamp, 0).map(|d| d.to_rfc3339()).unwrap_or("?".to_string()),
+                "readable": neomind_storage::timestamp_to_datetime(p.timestamp).map(|d| d.to_rfc3339()).unwrap_or("?".to_string()),
                 "value": p.value,
             })).collect::<Vec<_>>(),
         },

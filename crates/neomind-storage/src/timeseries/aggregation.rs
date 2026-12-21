@@ -41,6 +41,7 @@ impl TimeSeriesStore {
         let mut first_entry: Option<(i64, serde_json::Value)> = None;
         let mut last_entry: Option<(i64, serde_json::Value)> = None;
 
+        let bands = dual_band_ranges(start, end);
         if dbs.len() <= 1 {
             if let Some(db) = dbs.first() {
                 db.with_read(|db_guard| -> Result<(), Error> {
@@ -48,97 +49,109 @@ impl TimeSeriesStore {
                     let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
                         return Ok(());
                     };
-                    let start_key = (source_id, metric, start);
-                    let end_key = (source_id, metric, end);
-                    for result in table.range(start_key..=end_key)? {
-                        let (_key, value) = result?;
-                        let point = match decode_datapoint(value.value()) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                tracing::warn!(
-                                    "aggregate_range: failed to deserialize data point: {}",
-                                    e
-                                );
-                                continue;
+                    for &(band_start, band_end) in &bands {
+                        let start_key = (source_id, metric, band_start);
+                        let end_key = (source_id, metric, band_end);
+                        for result in table.range(start_key..=end_key)? {
+                            let (_key, value) = result?;
+                            let point = match decode_datapoint(value.value()) {
+                                Ok(p) => p,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "aggregate_range: failed to deserialize data point: {}",
+                                        e
+                                    );
+                                    continue;
+                                }
+                            };
+                            count += 1;
+                            let pt_key = (timestamp_sort_key(point.timestamp), point.timestamp);
+                            if first_entry
+                                .as_ref()
+                                .is_none_or(|(ts, _)| pt_key < (timestamp_sort_key(*ts), *ts))
+                            {
+                                first_entry = Some((point.timestamp, point.value.clone()));
                             }
-                        };
-                        count += 1;
-                        if first_entry
-                            .as_ref()
-                            .is_none_or(|(ts, _)| point.timestamp < *ts)
-                        {
-                            first_entry = Some((point.timestamp, point.value.clone()));
-                        }
-                        if last_entry
-                            .as_ref()
-                            .is_none_or(|(ts, _)| point.timestamp >= *ts)
-                        {
-                            last_entry = Some((point.timestamp, point.value.clone()));
-                        }
-                        if let Some(n) = point.value.as_f64() {
-                            sum += n;
-                            min_val = min_val.min(n);
-                            max_val = max_val.max(n);
-                            has_numeric = true;
+                            if last_entry
+                                .as_ref()
+                                .is_none_or(|(ts, _)| pt_key >= (timestamp_sort_key(*ts), *ts))
+                            {
+                                last_entry = Some((point.timestamp, point.value.clone()));
+                            }
+                            if let Some(n) = point.value.as_f64() {
+                                sum += n;
+                                min_val = min_val.min(n);
+                                max_val = max_val.max(n);
+                                has_numeric = true;
+                            }
                         }
                     }
                     Ok(())
                 })?;
             }
         } else {
-            // Bounded-memory chunked k-way merge across legacy + shards so
-            // overlapping timestamps are deduplicated (latest DB wins).
+            // Bounded-memory chunked k-way merge across legacy + shards and both
+            // timestamp bands so overlapping raw timestamps are deduplicated
+            // (latest DB wins) while seconds/ms points interleave chronologically.
             use std::cmp::Reverse;
             use std::collections::{BinaryHeap, VecDeque};
 
             const CHUNK: usize = 1024;
             struct DbCursor {
+                db_idx: usize,
                 next_start: i64,
+                band_end: i64,
                 exhausted: bool,
                 buf: VecDeque<DataPoint>,
             }
-            let mut cursors: Vec<DbCursor> = dbs
-                .iter()
-                .map(|_| DbCursor {
-                    next_start: start,
-                    exhausted: false,
-                    buf: VecDeque::new(),
-                })
-                .collect();
+            let mut cursors: Vec<DbCursor> = Vec::with_capacity(dbs.len() * bands.len());
+            for db_idx in 0..dbs.len() {
+                for &(band_start, band_end) in &bands {
+                    cursors.push(DbCursor {
+                        db_idx,
+                        next_start: band_start,
+                        band_end,
+                        exhausted: false,
+                        buf: VecDeque::new(),
+                    });
+                }
+            }
 
-            let refill = |idx: usize, cur: &mut DbCursor| -> Result<(), Error> {
-                if cur.exhausted || cur.next_start > end {
+            let refill = |cur: &mut DbCursor| -> Result<(), Error> {
+                if cur.exhausted || cur.next_start > cur.band_end {
                     cur.exhausted = true;
                     return Ok(());
                 }
                 let start_k = cur.next_start;
-                let got = dbs[idx].with_read(|db_guard| -> Result<Vec<DataPoint>, Error> {
-                    let read_txn = db_guard.begin_read()?;
-                    let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
-                        return Ok(Vec::new());
-                    };
-                    let mut pts = Vec::with_capacity(CHUNK);
-                    for res in
-                        table.range((source_id, metric, start_k)..=(source_id, metric, end))?
-                    {
-                        let (_k, v) = res?;
-                        match decode_datapoint(v.value()) {
-                            Ok(pt) => pts.push(pt),
-                            Err(e) => tracing::warn!(
-                                "aggregate_range: failed to deserialize data point: {}",
-                                e
-                            ),
+                let end_k = cur.band_end;
+                let got =
+                    dbs[cur.db_idx].with_read(|db_guard| -> Result<Vec<DataPoint>, Error> {
+                        let read_txn = db_guard.begin_read()?;
+                        let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
+                            return Ok(Vec::new());
+                        };
+                        let mut pts = Vec::with_capacity(CHUNK);
+                        for res in table
+                            .range((source_id, metric, start_k)..=(source_id, metric, end_k))?
+                        {
+                            let (_k, v) = res?;
+                            match decode_datapoint(v.value()) {
+                                Ok(pt) => pts.push(pt),
+                                Err(e) => tracing::warn!(
+                                    "aggregate_range: failed to deserialize data point: {}",
+                                    e
+                                ),
+                            }
+                            if pts.len() >= CHUNK {
+                                break;
+                            }
                         }
-                        if pts.len() >= CHUNK {
-                            break;
-                        }
-                    }
-                    Ok(pts)
-                })?;
+                        Ok(pts)
+                    })?;
                 match got {
                     Some(pts) if !pts.is_empty() => {
-                        let last_ts = pts.last().map(|p| p.timestamp).unwrap_or(end);
-                        if pts.len() < CHUNK || last_ts >= end {
+                        let last_ts = pts.last().map(|p| p.timestamp).unwrap_or(end_k);
+                        if pts.len() < CHUNK || last_ts >= end_k {
                             cur.exhausted = true;
                         } else {
                             cur.next_start = last_ts + 1;
@@ -150,27 +163,32 @@ impl TimeSeriesStore {
                 Ok(())
             };
 
-            let mut heap: BinaryHeap<(Reverse<i64>, usize)> = BinaryHeap::new();
-            for (idx, cur) in cursors.iter_mut().enumerate() {
-                refill(idx, cur)?;
+            let mut heap: BinaryHeap<(Reverse<(i64, i64)>, usize, usize)> = BinaryHeap::new();
+            for (cur_idx, cur) in cursors.iter_mut().enumerate() {
+                refill(cur)?;
                 if let Some(front) = cur.buf.front() {
-                    heap.push((Reverse(front.timestamp), idx));
+                    heap.push((
+                        Reverse((timestamp_sort_key(front.timestamp), front.timestamp)),
+                        cur.db_idx,
+                        cur_idx,
+                    ));
                 }
             }
 
-            let mut pending_ts: Option<i64> = None;
+            let mut pending_key: Option<(i64, i64)> = None;
             let mut pending_pt: Option<DataPoint> = None;
             let mut fold_point = |point: DataPoint| {
                 count += 1;
+                let pt_key = (timestamp_sort_key(point.timestamp), point.timestamp);
                 if first_entry
                     .as_ref()
-                    .is_none_or(|(ts, _)| point.timestamp < *ts)
+                    .is_none_or(|(ts, _)| pt_key < (timestamp_sort_key(*ts), *ts))
                 {
                     first_entry = Some((point.timestamp, point.value.clone()));
                 }
                 if last_entry
                     .as_ref()
-                    .is_none_or(|(ts, _)| point.timestamp >= *ts)
+                    .is_none_or(|(ts, _)| pt_key >= (timestamp_sort_key(*ts), *ts))
                 {
                     last_entry = Some((point.timestamp, point.value.clone()));
                 }
@@ -182,27 +200,31 @@ impl TimeSeriesStore {
                 }
             };
 
-            while let Some((Reverse(ts), idx)) = heap.pop() {
-                let pt = cursors[idx]
+            while let Some((Reverse(sort_pair), _db_idx, cur_idx)) = heap.pop() {
+                let pt = cursors[cur_idx]
                     .buf
                     .pop_front()
                     .expect("non-empty cursor buffer");
-                if cursors[idx].buf.is_empty() && !cursors[idx].exhausted {
-                    refill(idx, &mut cursors[idx])?;
+                if cursors[cur_idx].buf.is_empty() && !cursors[cur_idx].exhausted {
+                    refill(&mut cursors[cur_idx])?;
                 }
-                if let Some(next) = cursors[idx].buf.front() {
-                    heap.push((Reverse(next.timestamp), idx));
+                if let Some(next) = cursors[cur_idx].buf.front() {
+                    heap.push((
+                        Reverse((timestamp_sort_key(next.timestamp), next.timestamp)),
+                        cursors[cur_idx].db_idx,
+                        cur_idx,
+                    ));
                 }
 
-                if pending_ts == Some(ts) {
-                    // BinaryHeap<(Reverse<i64>, usize)> pops smallest `ts` first, and on
-                    // ties pops largest `idx` (newest shard) first — keep that winning point.
+                if pending_key == Some(sort_pair) {
+                    // Heap pops smallest `(sort_key, raw_ts)` first, and on ties
+                    // pops largest `db_idx` (newest shard) first — keep that winning point.
                     continue;
                 }
                 if let Some(prev) = pending_pt.take() {
                     fold_point(prev);
                 }
-                pending_ts = Some(ts);
+                pending_key = Some(sort_pair);
                 pending_pt = Some(pt);
             }
             if let Some(last) = pending_pt.take() {

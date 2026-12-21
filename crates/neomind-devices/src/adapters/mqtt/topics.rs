@@ -140,39 +140,64 @@ pub(crate) fn sanitize_auto_device_id(id: String) -> Option<String> {
 /// would otherwise be buried behind newer points or immediately purged by
 /// retention (while historical backfills within 180 days stay intact).
 pub(crate) fn normalize_epoch_seconds(raw: i64) -> Option<i64> {
-    const MAX_FUTURE_SKEW_SECS: i64 = 300;
-    const MAX_PAST_SKEW_SECS: i64 = 180 * 86_400;
+    normalize_epoch_millis(raw).map(|ms| ms / 1_000)
+}
 
-    // unit detection by magnitude: ns ~1e18 (>1e17), ms ~1e12 (>1e11),
-    // s ~1e9 (>1e8). Thresholds sit well below current epochs and well
-    // above the next-smaller unit, so boundary years can't cross.
-    let secs = if raw > 100_000_000_000_000_000 {
-        raw / 1_000_000_000
-    } else if raw > 100_000_000_000 {
+/// Normalize a raw epoch value to MILLISECONDS with unit auto-detection
+/// (ns/us/ms/s), a 5-minute future guard, and a 180-day stale-past guard.
+pub(crate) fn normalize_epoch_millis(raw: i64) -> Option<i64> {
+    const MAX_FUTURE_SKEW_MS: i64 = 300 * 1_000;
+    const MAX_PAST_SKEW_MS: i64 = 180 * 86_400 * 1_000;
+
+    // unit detection by magnitude: ns ~1e18 (>1e17), us ~1e15 (>1e14),
+    // ms ~1e12 (>1e11), s ~1e9 (>1e8).
+    let ms = if raw > 100_000_000_000_000_000 {
+        raw / 1_000_000
+    } else if raw > 100_000_000_000_000 {
         raw / 1_000
-    } else if raw > 100_000_000 {
+    } else if raw > 100_000_000_000 {
         raw
+    } else if raw > 100_000_000 {
+        raw.saturating_mul(1_000)
     } else {
         return None; // implausibly small — not an epoch
     };
-    let now = chrono::Utc::now().timestamp();
-    if secs > now + MAX_FUTURE_SKEW_SECS {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    if ms > now_ms + MAX_FUTURE_SKEW_MS {
         tracing::debug!(
-            secs,
-            now,
+            ms,
+            now_ms,
             "Rejecting future client timestamp; falling back to receipt time"
         );
         return None; // > 5 min in the future — reject (clock skew / garbage)
     }
-    if secs < now - MAX_PAST_SKEW_SECS {
+    if ms < now_ms - MAX_PAST_SKEW_MS {
         tracing::debug!(
-            secs,
-            now,
+            ms,
+            now_ms,
             "Rejecting stale past client timestamp (>180d); falling back to receipt time"
         );
         return None; // > 180 days stale past — unsynced RTC falls back to receipt time
     }
-    Some(secs)
+    Some(ms)
+}
+
+/// Return a strictly monotonic millisecond epoch timestamp so rapid
+/// back-to-back writes within the same millisecond never overwrite each other.
+pub(crate) fn next_monotonic_epoch_millis() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST_MS: AtomicI64 = AtomicI64::new(0);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    loop {
+        let prev = LAST_MS.load(Ordering::Relaxed);
+        let next = now_ms.max(prev.saturating_add(1));
+        if LAST_MS
+            .compare_exchange_weak(prev, next, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            return next;
+        }
+    }
 }
 
 /// Extract a client-supplied timestamp from an uplink JSON payload.

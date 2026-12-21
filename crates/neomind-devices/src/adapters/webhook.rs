@@ -425,15 +425,15 @@ impl WebhookAdapter {
         self.check_rate_limit(&device_id).await?;
 
         // [unit detection] Senders disagree on epoch units — a raw ms value
-        // used to be stored as-is (year-58,000 seconds: the point became
-        // invisible to every window query). Route through the same
-        // magnitude-based normalizer + future guard the MQTT path uses;
-        // implausible values fall back to server time instead of poisoning
-        // the series.
-        let timestamp = payload
+        // used to be stored as-is (year-58,000 seconds). Route through the
+        // magnitude-based millisecond normalizer + future/stale guards so
+        // rapid same-second webhook bursts keep distinct sub-second points in
+        // dual-band time-series storage, while events/images keep seconds.
+        let timestamp_ms = payload
             .timestamp
-            .and_then(crate::adapters::mqtt::normalize_epoch_seconds)
-            .unwrap_or_else(|| chrono::Utc::now().timestamp());
+            .and_then(crate::adapters::mqtt::normalize_epoch_millis)
+            .unwrap_or_else(crate::adapters::mqtt::next_monotonic_epoch_millis);
+        let timestamp = timestamp_ms / 1_000;
 
         // Match MQTT's rule: for unknown/unregistered devices, emit throttled
         // `DeviceDiscovered` ONLY — do NOT write to `TimeSeriesStorage`, do NOT
@@ -548,7 +548,7 @@ impl WebhookAdapter {
                     &device_id,
                     &metric.name,
                     metric.value,
-                    timestamp,
+                    timestamp_ms,
                     payload.quality,
                 )
                 .await;
@@ -654,11 +654,14 @@ impl WebhookAdapter {
         timestamp: i64,
         quality: Option<f32>,
     ) -> MetricValue {
+        // Keep image filenames in Unix seconds; store telemetry points at the
+        // caller's full resolution (ms from webhook ingest).
+        let image_ts = neomind_storage::timestamp_to_secs(timestamp);
         // Convert Binary to URL before storage + event bus (fork point)
         let value = Self::convert_binary_to_url(
             device_id,
             metric_name,
-            timestamp,
+            image_ts,
             value,
             self.data_dir.clone(),
         )
@@ -1294,5 +1297,72 @@ mod tests {
             }
         }
         assert_eq!(announced, vec!["battery", "frame"]);
+    }
+
+    #[tokio::test]
+    async fn rapid_same_second_webhook_burst_persists_all_points() {
+        let adapter = make_adapter_with_config(WebhookAdapterConfig::new("burst"));
+        let storage =
+            Arc::new(crate::telemetry::TimeSeriesStorage::memory().expect("memory timeseries"));
+        adapter.set_telemetry_storage(storage.clone()).await;
+
+        {
+            let reg = adapter.device_registry.read().await;
+            reg.register_template(crate::registry::DeviceTypeTemplate::new("sensor", "Sensor"))
+                .await
+                .expect("register template");
+            reg.register_device(crate::registry::DeviceConfig {
+                device_id: "wh-burst-01".to_string(),
+                name: "Burst Sensor".to_string(),
+                device_type: "sensor".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: crate::registry::ConnectionConfig::new(),
+                adapter_id: Some("burst".to_string()),
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .expect("register device");
+        }
+
+        // 5 back-to-back calls without sleep or explicit timestamp
+        for i in 0..5 {
+            let payload = WebhookPayload {
+                device_id: None,
+                timestamp: None,
+                data: serde_json::json!({ "temp": 20.0 + i as f64 }),
+                quality: Some(1.0),
+            };
+            adapter
+                .process_webhook("wh-burst-01".into(), payload, None, None, None)
+                .await
+                .expect("implicit webhook write");
+        }
+
+        // 3 calls with explicit millisecond timestamps inside the same second
+        let now_s = chrono::Utc::now().timestamp();
+        for i in 0..3 {
+            let payload = WebhookPayload {
+                device_id: None,
+                timestamp: Some(now_s * 1_000 + 100 + i),
+                data: serde_json::json!({ "temp": 30.0 + i as f64 }),
+                quality: Some(1.0),
+            };
+            adapter
+                .process_webhook("wh-burst-01".into(), payload, None, None, None)
+                .await
+                .expect("explicit ms webhook write");
+        }
+
+        storage.flush().expect("flush");
+        let pts = storage
+            .query("device:wh-burst-01", "temp", now_s - 60, now_s + 60)
+            .await
+            .expect("query burst points");
+        assert_eq!(
+            pts.len(),
+            8,
+            "all 8 same-second webhook points must survive"
+        );
     }
 }

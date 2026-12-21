@@ -153,10 +153,10 @@ fn fmt_relative_ts(ts: i64) -> String {
 }
 
 pub(crate) fn fmt_ts_range(start_ts: i64, end_ts: i64) -> String {
-    let start_dt = chrono::DateTime::from_timestamp(start_ts, 0)
+    let start_dt = super::timestamp_to_datetime(start_ts)
         .map(|dt| dt.format("%m-%d %H:%M").to_string())
         .unwrap_or_else(|| start_ts.to_string());
-    let end_dt = chrono::DateTime::from_timestamp(end_ts, 0)
+    let end_dt = super::timestamp_to_datetime(end_ts)
         .map(|dt| dt.format("%m-%d %H:%M").to_string())
         .unwrap_or_else(|| end_ts.to_string());
     format!("{}~{}", start_dt, end_dt)

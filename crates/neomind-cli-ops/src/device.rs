@@ -1649,10 +1649,11 @@ fn summarize_image_history(data: &serde_json::Value, device_id: &str) -> serde_j
         let mut url_points: Vec<(i64, String)> = Vec::new();
         for point in points.iter() {
             if let Some(ts) = point.get("timestamp").and_then(|v| v.as_i64()) {
-                if earliest_ts.is_none_or(|e| ts < e) {
+                let ts_key = (ts_to_ms(ts), ts);
+                if earliest_ts.is_none_or(|e| ts_key < (ts_to_ms(e), e)) {
                     earliest_ts = Some(ts);
                 }
-                if latest_ts.is_none_or(|l| ts >= l) {
+                if latest_ts.is_none_or(|l| ts_key >= (ts_to_ms(l), l)) {
                     latest_ts = Some(ts);
                     latest_value = point.get("value").cloned();
                 }
@@ -1663,7 +1664,11 @@ fn summarize_image_history(data: &serde_json::Value, device_id: &str) -> serde_j
                 }
             }
         }
-        url_points.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        url_points.sort_by(|a, b| {
+            (ts_to_ms(a.0), a.0)
+                .cmp(&(ts_to_ms(b.0), b.0))
+                .then_with(|| a.1.cmp(&b.1))
+        });
         url_points.dedup();
 
         // Page-level truncation. An attributable total is authoritative:
@@ -1689,12 +1694,16 @@ fn summarize_image_history(data: &serde_json::Value, device_id: &str) -> serde_j
                 .map(|_| false)
         };
 
-        // Interval in true milliseconds. The old formula divided
-        // second-resolution timestamps and mislabeled the result as ms —
-        // and with newest-first pages (l < e) clamped to a constant 0.
+        // Interval in true milliseconds (supports both ms and legacy s timestamps).
         let interval_avg_ms = match (earliest_ts, latest_ts) {
-            (Some(e), Some(l)) if page_count > 1 && l > e => {
-                Some(((l - e) * 1000) / (page_count as i64 - 1))
+            (Some(e), Some(l)) if page_count > 1 => {
+                let e_ms = ts_to_ms(e);
+                let l_ms = ts_to_ms(l);
+                if l_ms > e_ms {
+                    Some((l_ms - e_ms) / (page_count as i64 - 1))
+                } else {
+                    None
+                }
             }
             _ => None,
         };
@@ -1816,14 +1825,24 @@ fn is_image_value(s: &str) -> bool {
     false
 }
 
-/// Format a second-resolution Unix timestamp as an RFC 3339 string for
-/// human-readable display in summary notes. Point timestamps are SECONDS —
-/// feeding them to `from_timestamp_millis` rendered 1970-01-xx dates.
+/// Normalize Unix seconds or milliseconds to comparable milliseconds.
+fn ts_to_ms(ts: i64) -> i64 {
+    if ts < 100_000_000_000 {
+        ts.saturating_mul(1_000)
+    } else {
+        ts
+    }
+}
+
+/// Format a Unix timestamp (seconds or milliseconds) as an RFC 3339 string.
 /// Falls back to the raw integer if the timestamp is out of range.
-fn format_ts(ts_s: i64) -> String {
-    chrono::DateTime::from_timestamp(ts_s, 0)
-        .map(|dt| dt.to_rfc3339())
-        .unwrap_or_else(|| ts_s.to_string())
+fn format_ts(ts: i64) -> String {
+    let dt = if ts >= 100_000_000_000 {
+        chrono::DateTime::from_timestamp_millis(ts)
+    } else {
+        chrono::DateTime::from_timestamp(ts, 0)
+    };
+    dt.map(|d| d.to_rfc3339()).unwrap_or_else(|| ts.to_string())
 }
 
 /// Parse a human-readable time range string (e.g., "1h", "24h", "7d", "30d") to a start timestamp.

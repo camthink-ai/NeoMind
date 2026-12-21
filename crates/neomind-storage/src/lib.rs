@@ -61,7 +61,10 @@ pub mod timeseries;
 // Re-exports
 pub use error::{Error, Result};
 
-pub use timeseries::{DataPoint, TelemetryStorageStats, TimeSeriesStore, compress_series_adaptive};
+pub use timeseries::{
+    DataPoint, EPOCH_MS_THRESHOLD, TelemetryStorageStats, TimeSeriesStore,
+    compress_series_adaptive, timestamp_sort_key, timestamp_to_datetime, timestamp_to_secs,
+};
 
 pub use session::{
     PendingStreamState, PersistedOperationRecord, SessionMessage, SessionMessageImage,

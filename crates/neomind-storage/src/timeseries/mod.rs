@@ -112,8 +112,106 @@ impl DataPoint {
 
     /// Get timestamp as DateTime.
     pub fn as_datetime(&self) -> DateTime<Utc> {
-        DateTime::from_timestamp(self.timestamp, 0).unwrap_or_default()
+        timestamp_to_datetime(self.timestamp).unwrap_or_default()
     }
+}
+
+/// Threshold separating Unix seconds (~1e9) from Unix milliseconds (~1e12).
+/// Matches the 1973-03-03 epoch boundary (`100_000_000_000`).
+pub const EPOCH_MS_THRESHOLD: i64 = 100_000_000_000;
+
+/// Smallest plausible Unix-seconds epoch timestamp (1973-03-03). Values below
+/// this threshold are treated as synthetic unit-test integers rather than real
+/// wall-clock epochs.
+pub const EPOCH_SEC_MIN: i64 = 100_000_000;
+
+/// Normalize a timestamp (seconds or milliseconds) to Unix seconds.
+#[inline]
+pub fn timestamp_to_secs(ts: i64) -> i64 {
+    if ts >= EPOCH_MS_THRESHOLD {
+        ts / 1_000
+    } else {
+        ts
+    }
+}
+
+/// Normalize a timestamp (seconds or milliseconds) to a comparable millisecond
+/// sort key. Real Unix-second timestamps are scaled by 1000 so legacy second
+/// points and new millisecond points interleave in strict chronological order.
+#[inline]
+pub fn timestamp_sort_key(ts: i64) -> i64 {
+    if (EPOCH_SEC_MIN..EPOCH_MS_THRESHOLD).contains(&ts) {
+        ts.saturating_mul(1_000)
+    } else {
+        ts
+    }
+}
+
+/// Convert a timestamp (seconds or milliseconds) to `DateTime<Utc>`.
+#[inline]
+pub fn timestamp_to_datetime(ts: i64) -> Option<DateTime<Utc>> {
+    if ts >= EPOCH_MS_THRESHOLD {
+        DateTime::from_timestamp_millis(ts)
+    } else {
+        DateTime::from_timestamp(ts, 0)
+    }
+}
+
+/// Split an inclusive query/delete window `[start, end]` into disjoint
+/// redb key ranges covering both the legacy Unix-seconds band and the
+/// Unix-milliseconds band. Synthetic small timestamps (`< EPOCH_SEC_MIN`)
+/// and full unbounded scans `(i64::MIN, i64::MAX)` stay a single range.
+pub(crate) fn dual_band_ranges(start: i64, end: i64) -> Vec<(i64, i64)> {
+    if start > end {
+        return Vec::new();
+    }
+    if start == i64::MIN && end == i64::MAX {
+        return vec![(i64::MIN, i64::MAX)];
+    }
+    if start < EPOCH_SEC_MIN && end < EPOCH_SEC_MIN {
+        return vec![(start, end)];
+    }
+
+    let sec_start = if start == i64::MIN {
+        i64::MIN
+    } else if start >= EPOCH_MS_THRESHOLD {
+        start.saturating_add(999) / 1_000
+    } else {
+        start
+    };
+    let sec_end = if end == i64::MAX {
+        EPOCH_MS_THRESHOLD - 1
+    } else if end >= EPOCH_MS_THRESHOLD {
+        end / 1_000
+    } else {
+        end.min(EPOCH_MS_THRESHOLD - 1)
+    };
+
+    let ms_start = if start == i64::MIN || start < EPOCH_SEC_MIN {
+        EPOCH_MS_THRESHOLD
+    } else if start >= EPOCH_MS_THRESHOLD {
+        start
+    } else {
+        start.saturating_mul(1_000)
+    };
+    let ms_end = if end == i64::MAX {
+        i64::MAX
+    } else if end >= EPOCH_MS_THRESHOLD {
+        end
+    } else if end < EPOCH_SEC_MIN {
+        EPOCH_MS_THRESHOLD - 1
+    } else {
+        end.saturating_mul(1_000).saturating_add(999)
+    };
+
+    let mut out = Vec::with_capacity(2);
+    if sec_start <= sec_end {
+        out.push((sec_start, sec_end));
+    }
+    if ms_start <= ms_end {
+        out.push((ms_start, ms_end));
+    }
+    out
 }
 
 /// Time series bucket for aggregating data.
@@ -860,7 +958,17 @@ impl TimeSeriesStore {
     pub(super) fn dbs_for_range(&self, start: i64, end: i64) -> Vec<shards::DbHandle> {
         let mut dbs = vec![shards::DbHandle::Legacy(Arc::clone(&self.db))];
         if let Some(ref sm) = self.shards {
-            for (_wk, shard_db) in sm.shards_overlapping(start, end) {
+            let start_s = if start == i64::MIN {
+                i64::MIN
+            } else {
+                timestamp_to_secs(start)
+            };
+            let end_s = if end == i64::MAX {
+                i64::MAX
+            } else {
+                timestamp_to_secs(end)
+            };
+            for (_wk, shard_db) in sm.shards_overlapping(start_s, end_s) {
                 dbs.push(shard_db);
             }
         }

@@ -77,13 +77,29 @@ pub struct SetRuleStatusRequest {
     pub enabled: bool,
 }
 
-fn lookup_input_field<'a>(
+fn lookup_input_for_source<'a>(
     obj: &'a serde_json::Map<String, serde_json::Value>,
+    source_key: &str,
+    query_source_key: &str,
     metric: &str,
+    allow_generic_value: bool,
 ) -> Option<&'a serde_json::Value> {
-    for key in ["value", "input"] {
-        if let Some(v) = obj.get(key) {
-            return Some(v);
+    if !source_key.is_empty()
+        && let Some(v) = obj.get(source_key)
+    {
+        return Some(v);
+    }
+    if !query_source_key.is_empty()
+        && query_source_key != source_key
+        && let Some(v) = obj.get(query_source_key)
+    {
+        return Some(v);
+    }
+    if allow_generic_value {
+        for key in ["value", "input"] {
+            if let Some(v) = obj.get(key) {
+                return Some(v);
+            }
         }
     }
     if !metric.is_empty() {
@@ -125,22 +141,481 @@ fn lookup_input_field<'a>(
     None
 }
 
-fn extract_input_number_for_metric(body: &serde_json::Value, metric: &str) -> Option<f64> {
-    if let Some(obj) = body.as_object()
-        && let Some(v) = lookup_input_field(obj, metric)
-    {
-        return v.as_f64();
-    }
-    body.as_f64()
+#[cfg_attr(not(test), allow(dead_code))]
+fn lookup_input_field<'a>(
+    obj: &'a serde_json::Map<String, serde_json::Value>,
+    metric: &str,
+) -> Option<&'a serde_json::Value> {
+    lookup_input_for_source(obj, "", "", metric, true)
 }
 
-fn extract_input_text_for_metric(body: &serde_json::Value, metric: &str) -> Option<String> {
-    if let Some(obj) = body.as_object()
-        && let Some(v) = lookup_input_field(obj, metric)
-    {
-        return v.as_str().map(str::to_string);
+fn extract_input_for_source(
+    body: &serde_json::Value,
+    source_key: &str,
+    query_source_key: &str,
+    metric: &str,
+    allow_generic_value: bool,
+) -> (Option<f64>, Option<String>) {
+    if let Some(obj) = body.as_object() {
+        if let Some(v) = lookup_input_for_source(
+            obj,
+            source_key,
+            query_source_key,
+            metric,
+            allow_generic_value,
+        ) {
+            return (v.as_f64(), v.as_str().map(str::to_string));
+        }
+        return (None, None);
     }
-    body.as_str().map(str::to_string)
+    if allow_generic_value {
+        return (body.as_f64(), body.as_str().map(str::to_string));
+    }
+    (None, None)
+}
+
+fn collect_condition_leaf_metrics(cond: &RuleCondition, out: &mut Vec<String>) {
+    match cond {
+        RuleCondition::Comparison { source, .. } | RuleCondition::Range { source, .. } => {
+            let key = source.field_path.clone();
+            if !out.contains(&key) {
+                out.push(key);
+            }
+        }
+        RuleCondition::Logical { conditions, .. } => {
+            for sub in conditions {
+                collect_condition_leaf_metrics(sub, out);
+            }
+        }
+    }
+}
+
+fn logical_operator_label(op: neomind_rules::LogicalOperator) -> &'static str {
+    match op {
+        neomind_rules::LogicalOperator::And => "and",
+        neomind_rules::LogicalOperator::Or => "or",
+        neomind_rules::LogicalOperator::Not => "not",
+    }
+}
+
+struct RuleConditionTestOutcome {
+    condition_met: bool,
+    value_used: Option<neomind_rules::RuleValue>,
+    value_source: &'static str,
+    matched_input: bool,
+    operator: String,
+    threshold: Option<f64>,
+    range_min: Option<f64>,
+    range_max: Option<f64>,
+    sub_results: Option<Vec<serde_json::Value>>,
+    detail: serde_json::Value,
+}
+
+fn eval_rule_condition_for_test<'a>(
+    state: &'a ServerState,
+    condition: &'a RuleCondition,
+    body: Option<&'a serde_json::Value>,
+    allow_generic_value: bool,
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<RuleConditionTestOutcome, ErrorResponse>>
+            + Send
+            + 'a,
+    >,
+> {
+    Box::pin(async move {
+        match condition {
+            RuleCondition::Logical {
+                operator,
+                conditions,
+            } => {
+                if conditions.is_empty() {
+                    return Err(ErrorResponse::bad_request(
+                        "Cannot test logical condition with no sub-conditions.",
+                    ));
+                }
+                let mut child_outcomes = Vec::with_capacity(conditions.len());
+                for sub in conditions {
+                    child_outcomes
+                        .push(eval_rule_condition_for_test(state, sub, body, false).await?);
+                }
+                let condition_met = match operator {
+                    neomind_rules::LogicalOperator::And => {
+                        child_outcomes.iter().all(|c| c.condition_met)
+                    }
+                    neomind_rules::LogicalOperator::Or => {
+                        child_outcomes.iter().any(|c| c.condition_met)
+                    }
+                    neomind_rules::LogicalOperator::Not => {
+                        !child_outcomes.iter().any(|c| c.condition_met)
+                    }
+                };
+                let mut distinct_sources: Vec<&'static str> = Vec::new();
+                let mut matched_input = false;
+                let mut sub_results = Vec::with_capacity(child_outcomes.len());
+                for c in child_outcomes {
+                    matched_input |= c.matched_input;
+                    if !distinct_sources.contains(&c.value_source) {
+                        distinct_sources.push(c.value_source);
+                    }
+                    sub_results.push(c.detail);
+                }
+                let value_source = if distinct_sources.len() == 1 {
+                    distinct_sources[0]
+                } else {
+                    "mixed"
+                };
+                let op_label = logical_operator_label(*operator);
+                let detail = json!({
+                    "condition_type": "logical",
+                    "operator": op_label,
+                    "value_source": value_source,
+                    "condition_met": condition_met,
+                    "sub_results": sub_results,
+                });
+                Ok(RuleConditionTestOutcome {
+                    condition_met,
+                    value_used: None,
+                    value_source,
+                    matched_input,
+                    operator: op_label.to_string(),
+                    threshold: None,
+                    range_min: None,
+                    range_max: None,
+                    sub_results: Some(sub_results),
+                    detail,
+                })
+            }
+            RuleCondition::Comparison {
+                source,
+                operator,
+                threshold,
+                threshold_value,
+            } => {
+                eval_leaf_condition_for_test(
+                    state,
+                    source,
+                    Some((*operator, *threshold, threshold_value.as_deref())),
+                    None,
+                    body,
+                    allow_generic_value,
+                )
+                .await
+            }
+            RuleCondition::Range { source, min, max } => {
+                eval_leaf_condition_for_test(
+                    state,
+                    source,
+                    None,
+                    Some((*min, *max)),
+                    body,
+                    allow_generic_value,
+                )
+                .await
+            }
+        }
+    })
+}
+
+async fn eval_leaf_condition_for_test(
+    state: &ServerState,
+    source: &neomind_core::datasource::DataSourceId,
+    comparison: Option<(ComparisonOperator, f64, Option<&str>)>,
+    range: Option<(f64, f64)>,
+    body: Option<&serde_json::Value>,
+    allow_generic_value: bool,
+) -> Result<RuleConditionTestOutcome, ErrorResponse> {
+    let metric = source.field_path.clone();
+    let source_key = source.storage_key();
+
+    // For Device sources, resolve device name → device ID.
+    // Extension/Transform sources use the ID as-is.
+    let query_source = if source.source_type == neomind_core::datasource::DataSourceType::Device {
+        let device_id = match state
+            .devices
+            .service
+            .get_device_by_name(&source.source_id)
+            .await
+        {
+            Some(device) => {
+                tracing::debug!(
+                    source_name = %source.source_id,
+                    resolved_device_id = %device.device_id,
+                    "Resolved device name to device ID"
+                );
+                device.device_id
+            }
+            None => source.source_id.clone(),
+        };
+        neomind_core::datasource::DataSourceId::device(&device_id, &source.field_path)
+    } else {
+        source.clone()
+    };
+    let query_source_key = query_source.storage_key();
+
+    let (input_value, input_text) = body
+        .map(|b| {
+            extract_input_for_source(
+                b,
+                &source_key,
+                &query_source_key,
+                &metric,
+                allow_generic_value,
+            )
+        })
+        .unwrap_or((None, None));
+
+    // Get current value from the value provider
+    let mut current_value = state
+        .automation
+        .rule_engine
+        .get_value_provider()
+        .get_by_source(&query_source);
+
+    // User-supplied test input takes priority over live/historical data.
+    let mut used_input_value = false;
+    if let Some(n) = input_value {
+        current_value = Some(neomind_rules::RuleValue::Number(n));
+        used_input_value = true;
+    } else if let Some(s) = input_text {
+        current_value = Some(neomind_rules::RuleValue::Text(s));
+        used_input_value = true;
+    }
+
+    // Virtual-metric shortcut (on-demand evaluation).
+    if current_value.is_none()
+        && query_source.source_type == neomind_core::datasource::DataSourceType::Device
+        && neomind_rules::VIRTUAL_METRICS.contains(&query_source.field_path.as_str())
+    {
+        if query_source.field_path == neomind_rules::DEVICE_ONLINE_METRIC {
+            let status = state
+                .devices
+                .service
+                .get_device_connection_status(&query_source.source_id)
+                .await;
+            let val = if matches!(status, neomind_devices::ConnectionStatus::Connected) {
+                1.0
+            } else {
+                0.0
+            };
+            current_value = Some(neomind_rules::RuleValue::Number(val));
+        } else if query_source.field_path == neomind_rules::DEVICE_TRANSPORT_CONNECTED_METRIC {
+            let connected = state
+                .devices
+                .service
+                .get_all_device_statuses()
+                .await
+                .get(&query_source.source_id)
+                .map(|s| s.transport_connected)
+                .unwrap_or(false);
+            current_value = Some(neomind_rules::RuleValue::Number(if connected {
+                1.0
+            } else {
+                0.0
+            }));
+        } else if query_source.field_path == "__last_seen_age_secs" {
+            let last_seen = state
+                .devices
+                .service
+                .get_device_last_seen(&query_source.source_id)
+                .await;
+            if last_seen > 0 {
+                let age = (chrono::Utc::now().timestamp() - last_seen).max(0) as f64;
+                let offline_timeout = state
+                    .devices
+                    .service
+                    .effective_offline_timeout(&query_source.source_id)
+                    as f64;
+                let metric_value = if age >= offline_timeout { age } else { 0.0 };
+                current_value = Some(neomind_rules::RuleValue::Number(metric_value));
+            } else {
+                return Err(ErrorResponse::bad_request(format!(
+                    "Cannot test rule: device '{}' has never reported data (last_seen=0), \
+                     so `__last_seen_age_secs` is undefined. Wait for the device to publish \
+                     at least one telemetry point, then retry.",
+                    query_source.source_id
+                ))
+                .with_hint(
+                    "1. Verify the device is online and publishing: neomind device get <ID>\n\
+                     2. Send a test data point: neomind device write-metric <ID> --metric <METRIC> --value <VALUE>\n\
+                     3. Then retry the rule test.",
+                ));
+            }
+        }
+    } else if current_value.is_none()
+        && query_source.source_type == neomind_core::datasource::DataSourceType::Extension
+        && query_source.field_path == neomind_rules::EXTENSION_ONLINE_METRIC
+    {
+        let running = state
+            .extensions
+            .runtime
+            .list()
+            .await
+            .iter()
+            .any(|e| e.metadata.id == query_source.source_id && e.is_running);
+        current_value = Some(neomind_rules::RuleValue::Number(if running {
+            1.0
+        } else {
+            0.0
+        }));
+    }
+
+    let telemetry_source_id = match query_source.source_type {
+        neomind_core::datasource::DataSourceType::Device => {
+            format!("device:{}", query_source.source_id)
+        }
+        neomind_core::datasource::DataSourceType::Extension => {
+            format!("extension:{}", query_source.source_id)
+        }
+        neomind_core::datasource::DataSourceType::Transform => {
+            format!("transform:{}", query_source.source_id)
+        }
+        neomind_core::datasource::DataSourceType::Ai => {
+            format!("ai:{}", query_source.source_id)
+        }
+        neomind_core::datasource::DataSourceType::System => {
+            format!("system:{}", query_source.source_id)
+        }
+    };
+    let metric_variants = vec![
+        metric.clone(),
+        format!("values.{}", metric),
+        format!("value.{}", metric),
+        format!("data.{}", metric),
+        format!("telemetry.{}", metric),
+    ];
+
+    let mut telemetry_value: Option<neomind_rules::RuleValue> = None;
+    let mut historical_source = "none";
+
+    if current_value.is_none() {
+        for metric_variant in &metric_variants {
+            let result = state
+                .devices
+                .telemetry
+                .latest(&telemetry_source_id, metric_variant)
+                .await;
+            match result {
+                Ok(Some(point)) => {
+                    telemetry_value = match &point.value {
+                        neomind_devices::MetricValue::Float(v) => {
+                            Some(neomind_rules::RuleValue::Number(*v))
+                        }
+                        neomind_devices::MetricValue::Integer(v) => {
+                            Some(neomind_rules::RuleValue::Number(*v as f64))
+                        }
+                        neomind_devices::MetricValue::Boolean(v) => {
+                            Some(neomind_rules::RuleValue::Number(if *v { 1.0 } else { 0.0 }))
+                        }
+                        neomind_devices::MetricValue::String(s) => {
+                            Some(neomind_rules::RuleValue::Text(s.clone()))
+                        }
+                        _ => None,
+                    };
+                    if telemetry_value.is_some() {
+                        historical_source = "historical";
+                        break;
+                    }
+                }
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to query time series for {}/{}: {}",
+                        telemetry_source_id,
+                        metric_variant,
+                        e
+                    );
+                    continue;
+                }
+            }
+        }
+    }
+
+    let is_current = current_value.is_some();
+    let used_value = current_value.or(telemetry_value);
+    let value_source = if used_input_value {
+        "input"
+    } else if is_current {
+        "current"
+    } else {
+        historical_source
+    };
+
+    let Some(rv) = used_value.as_ref() else {
+        return Err(ErrorResponse::bad_request(format!(
+            "Cannot test rule: source '{}' has no data for metric '{}'.",
+            query_source_key, metric
+        ))
+        .with_hint(
+            "The data source must have produced data at least once before testing rules.\n\
+             1. Check source status: neomind device get <ID> / neomind extension get <ID>\n\
+             2. Send test data: neomind device write-metric <ID> --metric <METRIC> --value <VALUE>\n\
+             3. Or pass `--input` with test values, then retry: neomind rule test <RULE_ID>",
+        ));
+    };
+
+    let (condition_met, op_label, threshold_opt, range_min, range_max, detail) =
+        if let Some((op, threshold, threshold_value)) = comparison {
+            let met = match rv {
+                neomind_rules::RuleValue::Number(v) => op.evaluate(*v, threshold),
+                neomind_rules::RuleValue::Text(s) => {
+                    let fallback = threshold.to_string();
+                    let t = threshold_value.unwrap_or(&fallback);
+                    op.evaluate_str(s, t)
+                }
+            };
+            let sym = op.symbol().to_string();
+            let detail = json!({
+                "condition_type": "comparison",
+                "source": query_source_key,
+                "metric": metric,
+                "operator": sym,
+                "threshold": threshold,
+                "value_used": rv,
+                "value_source": value_source,
+                "condition_met": met,
+            });
+            (met, sym, Some(threshold), None, None, detail)
+        } else if let Some((min, max)) = range {
+            let met = rv
+                .as_number()
+                .map(|v| v >= min && v <= max)
+                .unwrap_or(false);
+            let detail = json!({
+                "condition_type": "range",
+                "source": query_source_key,
+                "metric": metric,
+                "operator": "between",
+                "range_min": min,
+                "range_max": max,
+                "value_used": rv,
+                "value_source": value_source,
+                "condition_met": met,
+            });
+            (
+                met,
+                "between".to_string(),
+                None,
+                Some(min),
+                Some(max),
+                detail,
+            )
+        } else {
+            unreachable!("leaf condition must be comparison or range");
+        };
+
+    Ok(RuleConditionTestOutcome {
+        condition_met,
+        value_used: used_value,
+        value_source,
+        matched_input: used_input_value,
+        operator: op_label,
+        threshold: threshold_opt,
+        range_min,
+        range_max,
+        sub_results: None,
+        detail,
+    })
 }
 
 /// Convert ComparisonOperator to symbol string for frontend
@@ -1051,312 +1526,78 @@ pub async fn test_rule_handler(
         .as_ref()
         .ok_or_else(|| ErrorResponse::bad_request("Cannot test rule: no condition defined"))?;
 
-    let (source, operator, threshold, threshold_value) = match condition {
-        RuleCondition::Comparison {
-            source,
-            operator,
-            threshold,
-            threshold_value,
-        } => (
-            source.clone(),
-            *operator,
-            *threshold,
-            threshold_value.clone(),
-        ),
-        RuleCondition::Range {
-            source,
-            min: _,
-            max,
-        } => (source.clone(), ComparisonOperator::GreaterThan, *max, None),
-        RuleCondition::Logical { .. } => {
-            return Err(ErrorResponse::bad_request(
-                "Cannot test logical (compound) conditions directly. Test individual sub-conditions instead.",
-            ));
-        }
-    };
+    let is_logical = matches!(condition, RuleCondition::Logical { .. });
+    let body_json = body.as_ref().map(|b| &b.0);
+    let non_empty_input_obj = body_json
+        .and_then(|v| v.as_object())
+        .filter(|obj| !obj.is_empty());
 
-    let metric = source.field_path.clone();
-
-    let input_value: Option<f64> = body
-        .as_ref()
-        .and_then(|b| extract_input_number_for_metric(&b.0, &metric));
-    let input_text: Option<String> = body
-        .as_ref()
-        .and_then(|b| extract_input_text_for_metric(&b.0, &metric));
-    if input_value.is_none()
-        && input_text.is_none()
-        && let Some(b) = body.as_ref()
-        && let Some(obj) = b.0.as_object()
-        && !obj.is_empty()
-    {
-        let keys: Vec<&String> = obj.keys().collect();
-        return Err(ErrorResponse::bad_request(format!(
-            "Test input keys {:?} did not match rule metric '{}' (or 'value'/'input') with a valid numeric/string test value.",
-            keys, metric
-        ))
-        .with_hint(format!(
-            "Pass `{{\"{}\": <value>}}` or `{{\"value\": <value>}}` to `--input` (pass `{{}}` to test against live telemetry).",
-            metric
-        )));
-    }
-
-    tracing::debug!(
-        source = %source.storage_key(),
-        source_type = ?source.source_type,
-        metric = %metric,
-        "Extracted source from condition"
-    );
-
-    // For Device sources, resolve device name → device ID.
-    // Extension/Transform sources use the ID as-is.
-    let query_source = if source.source_type == neomind_core::datasource::DataSourceType::Device {
-        let device_id = match state
-            .devices
-            .service
-            .get_device_by_name(&source.source_id)
-            .await
-        {
-            Some(device) => {
-                tracing::debug!(
-                    source_name = %source.source_id,
-                    resolved_device_id = %device.device_id,
-                    "Resolved device name to device ID"
-                );
-                device.device_id
+    // Fast-fail before live lookup if a non-empty input object matches zero leaf metrics/sources.
+    if let Some(obj) = non_empty_input_obj {
+        let mut leaf_sources: Vec<(String, String, String)> = Vec::new();
+        fn collect_sources(cond: &RuleCondition, out: &mut Vec<(String, String, String)>) {
+            match cond {
+                RuleCondition::Comparison { source, .. } | RuleCondition::Range { source, .. } => {
+                    out.push((
+                        source.storage_key(),
+                        source.source_id.clone(),
+                        source.field_path.clone(),
+                    ));
+                }
+                RuleCondition::Logical { conditions, .. } => {
+                    for sub in conditions {
+                        collect_sources(sub, out);
+                    }
+                }
             }
-            None => source.source_id.clone(),
-        };
-        neomind_core::datasource::DataSourceId::device(&device_id, &source.field_path)
-    } else {
-        source.clone()
-    };
-
-    // Get current value from the value provider
-    let mut current_value = state
-        .automation
-        .rule_engine
-        .get_value_provider()
-        .get_by_source(&query_source);
-
-    // User-supplied test input takes priority over live/historical data.
-    // This is the whole point of `rule test --input`: what-if evaluation
-    // without needing to publish real telemetry.
-    let mut used_input_value = false;
-    if let Some(n) = input_value {
-        current_value = Some(neomind_rules::RuleValue::Number(n));
-        used_input_value = true;
-    } else if let Some(s) = input_text.clone() {
-        current_value = Some(neomind_rules::RuleValue::Text(s));
-        used_input_value = true;
-    }
-
-    // Virtual-metric shortcut: when testing a rule that references a virtual
-    // metric like `__last_seen_age_secs`, the emitter may not have ticked yet
-    // (it runs on a 60s schedule) and the metric is never persisted to
-    // telemetry storage. Compute the value on-demand so users can test rules
-    // immediately after creation without waiting for the next emitter tick.
-    //
-    // Semantic mirrors the emitter: metric = 0 while the device is considered
-    // online (age < effective_offline_timeout), actual age once offline.
-    if current_value.is_none()
-        && query_source.source_type == neomind_core::datasource::DataSourceType::Device
-        && neomind_rules::VIRTUAL_METRICS.contains(&query_source.field_path.as_str())
-    {
-        if query_source.field_path == neomind_rules::DEVICE_ONLINE_METRIC {
-            let status = state
-                .devices
-                .service
-                .get_device_connection_status(&query_source.source_id)
-                .await;
-            let val = if matches!(status, neomind_devices::ConnectionStatus::Connected) {
-                1.0
-            } else {
-                0.0
+        }
+        collect_sources(condition, &mut leaf_sources);
+        let mut any_match = false;
+        for (src_key, src_id, metric) in &leaf_sources {
+            let resolved_key = match state.devices.service.get_device_by_name(src_id).await {
+                Some(dev) => neomind_core::datasource::DataSourceId::device(&dev.device_id, metric)
+                    .storage_key(),
+                None => src_key.clone(),
             };
-            current_value = Some(neomind_rules::RuleValue::Number(val));
-        } else if query_source.field_path == neomind_rules::DEVICE_TRANSPORT_CONNECTED_METRIC {
-            let connected = state
-                .devices
-                .service
-                .get_all_device_statuses()
-                .await
-                .get(&query_source.source_id)
-                .map(|s| s.transport_connected)
-                .unwrap_or(false);
-            current_value = Some(neomind_rules::RuleValue::Number(if connected {
-                1.0
-            } else {
-                0.0
-            }));
-        } else if query_source.field_path == "__last_seen_age_secs" {
-            let last_seen = state
-                .devices
-                .service
-                .get_device_last_seen(&query_source.source_id)
-                .await;
-            if last_seen > 0 {
-                let age = (chrono::Utc::now().timestamp() - last_seen).max(0) as f64;
-                let offline_timeout = state
-                    .devices
-                    .service
-                    .effective_offline_timeout(&query_source.source_id)
-                    as f64;
-                let metric_value = if age >= offline_timeout { age } else { 0.0 };
-                tracing::debug!(
-                    device_id = %query_source.source_id,
-                    age,
-                    offline_timeout,
-                    metric_value,
-                    "Virtual metric computed on-demand for rule test"
-                );
-                current_value = Some(neomind_rules::RuleValue::Number(metric_value));
-            } else {
-                return Err(ErrorResponse::bad_request(format!(
-                    "Cannot test rule: device '{}' has never reported data (last_seen=0), \
-                     so `__last_seen_age_secs` is undefined. Wait for the device to publish \
-                     at least one telemetry point, then retry.",
-                    query_source.source_id
-                )).with_hint(
-                    "1. Verify the device is online and publishing: neomind device get <ID>\n\
-                     2. Send a test data point: neomind device write-metric <ID> --metric <METRIC> --value <VALUE>\n\
-                     3. Then retry the rule test."
-                ));
-            }
-        }
-    } else if current_value.is_none()
-        && query_source.source_type == neomind_core::datasource::DataSourceType::Extension
-        && query_source.field_path == neomind_rules::EXTENSION_ONLINE_METRIC
-    {
-        let running = state
-            .extensions
-            .runtime
-            .list()
-            .await
-            .iter()
-            .any(|e| e.metadata.id == query_source.source_id && e.is_running);
-        current_value = Some(neomind_rules::RuleValue::Number(if running {
-            1.0
-        } else {
-            0.0
-        }));
-    }
-
-    // Fallback: query historical data from time series storage.
-    // Try multiple common metric prefixes in case the field path differs from storage key.
-    let telemetry_source_id = match query_source.source_type {
-        neomind_core::datasource::DataSourceType::Device => {
-            format!("device:{}", query_source.source_id)
-        }
-        neomind_core::datasource::DataSourceType::Extension => {
-            format!("extension:{}", query_source.source_id)
-        }
-        neomind_core::datasource::DataSourceType::Transform => {
-            format!("transform:{}", query_source.source_id)
-        }
-        neomind_core::datasource::DataSourceType::Ai => {
-            format!("ai:{}", query_source.source_id)
-        }
-        neomind_core::datasource::DataSourceType::System => {
-            format!("system:{}", query_source.source_id)
-        }
-    };
-    let metric_variants = vec![
-        metric.clone(),
-        format!("values.{}", metric),
-        format!("value.{}", metric),
-        format!("data.{}", metric),
-        format!("telemetry.{}", metric),
-    ];
-
-    let mut telemetry_value: Option<neomind_rules::RuleValue> = None;
-    let mut value_source = "none";
-
-    for metric_variant in &metric_variants {
-        tracing::debug!(
-            "Trying to query time series for {}/{}",
-            telemetry_source_id,
-            metric_variant
-        );
-        let result = state
-            .devices
-            .telemetry
-            .latest(&telemetry_source_id, metric_variant)
-            .await;
-
-        match result {
-            Ok(Some(point)) => {
-                telemetry_value = match &point.value {
-                    neomind_devices::MetricValue::Float(v) => {
-                        Some(neomind_rules::RuleValue::Number(*v))
-                    }
-                    neomind_devices::MetricValue::Integer(v) => {
-                        Some(neomind_rules::RuleValue::Number(*v as f64))
-                    }
-                    neomind_devices::MetricValue::Boolean(v) => {
-                        Some(neomind_rules::RuleValue::Number(if *v { 1.0 } else { 0.0 }))
-                    }
-                    neomind_devices::MetricValue::String(s) => {
-                        Some(neomind_rules::RuleValue::Text(s.clone()))
-                    }
-                    // Non-scalar types: skip (can't be used in rule conditions)
-                    _ => None,
-                };
-                value_source = "historical";
-                tracing::debug!(
-                    "Found data for {}/{} with value {:?}",
-                    telemetry_source_id,
-                    metric_variant,
-                    point.value
-                );
+            if let Some(v) =
+                lookup_input_for_source(obj, src_key, &resolved_key, metric, !is_logical)
+                && (v.as_f64().is_some() || v.as_str().is_some())
+            {
+                any_match = true;
                 break;
             }
-            Ok(None) => {
-                continue;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Failed to query time series for {}/{}: {}",
-                    telemetry_source_id,
-                    metric_variant,
-                    e
-                );
-                continue;
-            }
+        }
+        if !any_match && !leaf_sources.is_empty() {
+            let keys: Vec<&String> = obj.keys().collect();
+            let mut expected = Vec::new();
+            collect_condition_leaf_metrics(condition, &mut expected);
+            let example = if is_logical {
+                let pairs: Vec<String> = expected
+                    .iter()
+                    .map(|m| format!("\"{m}\": <value>"))
+                    .collect();
+                format!("{{{}}}", pairs.join(", "))
+            } else {
+                format!(
+                    "{{\"{}\": <value>}}` or `{{\"value\": <value>}}",
+                    expected[0]
+                )
+            };
+            return Err(ErrorResponse::bad_request(format!(
+                "Test input keys {:?} did not match rule metric(s) {:?}{} with a valid numeric/string test value.",
+                keys,
+                expected,
+                if is_logical { "" } else { " (or 'value'/'input')" }
+            ))
+            .with_hint(format!(
+                "Pass `{}` to `--input` (pass `{{}}` to test against live telemetry).",
+                example
+            )));
         }
     }
 
-    // Determine value source before moving current_value
-    let is_current = current_value.is_some();
-
-    // Use current value if available, otherwise use historical value
-    let used_value = current_value.or(telemetry_value);
-
-    let condition_met = if let Some(rv) = used_value.as_ref() {
-        match condition {
-            RuleCondition::Comparison { .. } => match rv {
-                neomind_rules::RuleValue::Number(v) => operator.evaluate(*v, threshold),
-                neomind_rules::RuleValue::Text(s) => {
-                    let fallback = threshold.to_string();
-                    let t = threshold_value.as_deref().unwrap_or(&fallback);
-                    operator.evaluate_str(s, t)
-                }
-            },
-            RuleCondition::Range { min, max, .. } => rv
-                .as_number()
-                .map(|v| v >= *min && v <= *max)
-                .unwrap_or(false),
-            RuleCondition::Logical { .. } => unreachable!(), // Returned error above
-        }
-    } else {
-        return Err(ErrorResponse::bad_request(
-            format!("Cannot test rule: source '{}' has no data for metric '{}'.", query_source.storage_key(), metric)
-        ).with_hint(
-            "The data source must have produced data at least once before testing rules.\n\
-             1. Check source status: neomind device get <ID> / neomind extension get <ID>\n\
-             2. Send test data: neomind device write-metric <ID> --metric <METRIC> --value <VALUE>\n\
-             3. Then retry: neomind rule test <RULE_ID>"
-        ));
-    };
+    let outcome = eval_rule_condition_for_test(&state, condition, body_json, !is_logical).await?;
+    let condition_met = outcome.condition_met;
 
     // If execute=true and condition is met, actually execute the rule actions
     let execution_result = if execute_actions && condition_met {
@@ -1374,22 +1615,21 @@ pub async fn test_rule_handler(
         "rule_id": id,
         "rule_name": rule.name,
         "condition_met": condition_met,
-        "value_used": used_value,
-        "value_source": if used_input_value { "input" } else if is_current { "current" } else { value_source },
-        "threshold": match condition {
-            RuleCondition::Range { .. } => serde_json::Value::Null,
-            _ => json!(threshold),
-        },
-        "operator": match condition {
-            RuleCondition::Range { .. } => "between",
-            _ => operator.symbol(),
-        },
+        "value_used": outcome.value_used,
+        "value_source": outcome.value_source,
+        "threshold": outcome.threshold,
+        "operator": outcome.operator,
     });
 
     // Add range bounds for Range conditions
-    if let RuleCondition::Range { min, max, .. } = condition {
+    if let (Some(min), Some(max)) = (outcome.range_min, outcome.range_max) {
         response["range_min"] = json!(min);
         response["range_max"] = json!(max);
+    }
+
+    // Add per-sub-condition breakdown for Logical conditions
+    if let Some(sub_results) = outcome.sub_results {
+        response["sub_results"] = json!(sub_results);
     }
 
     // Add execution result if actions were executed
@@ -3060,5 +3300,235 @@ mod online_virtual_metric_tests {
             lookup_input_field(unrelated.as_object().unwrap(), "values.temp_cal"),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn test_rule_handler_evaluates_logical_and_or_not_and_range() {
+        use neomind_core::datasource::DataSourceId;
+        use neomind_rules::LogicalOperator;
+
+        let state = ServerState::new_for_testing().await;
+        let temp_src = DataSourceId::device("coldroom-02", "temp_cal");
+        let hum_src = DataSourceId::device("coldroom-02", "humidity_pct");
+        state
+            .automation
+            .value_provider
+            .update_from_data_source_id(&temp_src, 5.0)
+            .await;
+        state
+            .automation
+            .value_provider
+            .update_from_data_source_id(&hum_src, 60.0)
+            .await;
+
+        let mut and_rule = CompiledRule::new("Temp and Humidity");
+        and_rule.cooldown = Duration::from_secs(0);
+        and_rule.condition = Some(RuleCondition::Logical {
+            operator: LogicalOperator::And,
+            conditions: vec![
+                RuleCondition::Comparison {
+                    source: temp_src.clone(),
+                    operator: ComparisonOperator::GreaterThan,
+                    threshold: 4.0,
+                    threshold_value: None,
+                },
+                RuleCondition::Comparison {
+                    source: hum_src.clone(),
+                    operator: ComparisonOperator::GreaterThan,
+                    threshold: 70.0,
+                    threshold_value: None,
+                },
+            ],
+        });
+        and_rule.trigger = neomind_rules::RuleTrigger::from_condition(&and_rule.condition);
+        and_rule.finalize();
+        let and_id = and_rule.id.clone();
+        state
+            .automation
+            .rule_engine
+            .add_rule(and_rule)
+            .await
+            .unwrap();
+
+        // 1. Live values: temp=5 (>4 true), humidity=60 (>70 false) -> AND is false
+        let live_and = test_rule_handler(
+            State(state.clone()),
+            Path(and_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(json!({}))),
+        )
+        .await
+        .expect("AND live test")
+        .0
+        .data
+        .unwrap();
+        assert_eq!(live_and["condition_met"], false);
+        assert_eq!(live_and["operator"], "and");
+        assert_eq!(live_and["value_source"], "current");
+        assert_eq!(live_and["sub_results"].as_array().unwrap().len(), 2);
+
+        // 2. Partial override: override humidity to 80, keep live temp=5 -> mixed, true
+        let partial_and = test_rule_handler(
+            State(state.clone()),
+            Path(and_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(json!({ "humidity_pct": 80.0 }))),
+        )
+        .await
+        .expect("AND partial override")
+        .0
+        .data
+        .unwrap();
+        assert_eq!(partial_and["condition_met"], true);
+        assert_eq!(partial_and["value_source"], "mixed");
+        assert_eq!(partial_and["sub_results"][0]["value_source"], "current");
+        assert_eq!(partial_and["sub_results"][1]["value_source"], "input");
+
+        // 3. Unmatched key on compound rule must return 400
+        let err = test_rule_handler(
+            State(state.clone()),
+            Path(and_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(json!({ "unrelated": 42 }))),
+        )
+        .await
+        .expect_err("unmatched key must fail");
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+
+        // 4. Two devices sharing same metric name disambiguated by full source key
+        let d1 = DataSourceId::device("room-a", "temp");
+        let d2 = DataSourceId::device("room-b", "temp");
+        let mut cross_or = CompiledRule::new("Cross Device OR");
+        cross_or.cooldown = Duration::from_secs(0);
+        cross_or.condition = Some(RuleCondition::Logical {
+            operator: LogicalOperator::Or,
+            conditions: vec![
+                RuleCondition::Comparison {
+                    source: d1,
+                    operator: ComparisonOperator::GreaterThan,
+                    threshold: 30.0,
+                    threshold_value: None,
+                },
+                RuleCondition::Comparison {
+                    source: d2,
+                    operator: ComparisonOperator::GreaterThan,
+                    threshold: 30.0,
+                    threshold_value: None,
+                },
+            ],
+        });
+        cross_or.trigger = neomind_rules::RuleTrigger::from_condition(&cross_or.condition);
+        cross_or.finalize();
+        let or_id = cross_or.id.clone();
+        state
+            .automation
+            .rule_engine
+            .add_rule(cross_or)
+            .await
+            .unwrap();
+
+        let or_resp = test_rule_handler(
+            State(state.clone()),
+            Path(or_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(json!({
+                "device:room-a:temp": 20.0,
+                "device:room-b:temp": 35.0
+            }))),
+        )
+        .await
+        .expect("cross-device OR")
+        .0
+        .data
+        .unwrap();
+        assert_eq!(or_resp["condition_met"], true);
+        assert_eq!(or_resp["operator"], "or");
+        assert_eq!(or_resp["sub_results"][0]["condition_met"], false);
+        assert_eq!(or_resp["sub_results"][1]["condition_met"], true);
+
+        // 5. NOT condition
+        let mut not_rule = CompiledRule::new("Not Hot");
+        not_rule.cooldown = Duration::from_secs(0);
+        not_rule.condition = Some(RuleCondition::Logical {
+            operator: LogicalOperator::Not,
+            conditions: vec![RuleCondition::Comparison {
+                source: temp_src.clone(),
+                operator: ComparisonOperator::GreaterThan,
+                threshold: 4.0,
+                threshold_value: None,
+            }],
+        });
+        not_rule.trigger = neomind_rules::RuleTrigger::from_condition(&not_rule.condition);
+        not_rule.finalize();
+        let not_id = not_rule.id.clone();
+        state
+            .automation
+            .rule_engine
+            .add_rule(not_rule)
+            .await
+            .unwrap();
+
+        let not_false = test_rule_handler(
+            State(state.clone()),
+            Path(not_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(json!({ "temp_cal": 6.0 }))),
+        )
+        .await
+        .expect("NOT false")
+        .0
+        .data
+        .unwrap();
+        assert_eq!(not_false["condition_met"], false);
+        assert_eq!(not_false["operator"], "not");
+
+        let not_true = test_rule_handler(
+            State(state.clone()),
+            Path(not_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(json!({ "temp_cal": 2.0 }))),
+        )
+        .await
+        .expect("NOT true")
+        .0
+        .data
+        .unwrap();
+        assert_eq!(not_true["condition_met"], true);
+
+        // 6. Range condition checks both min and max
+        let mut range_rule = CompiledRule::new("In Range");
+        range_rule.cooldown = Duration::from_secs(0);
+        range_rule.condition = Some(RuleCondition::Range {
+            source: temp_src,
+            min: 2.0,
+            max: 8.0,
+        });
+        range_rule.trigger = neomind_rules::RuleTrigger::from_condition(&range_rule.condition);
+        range_rule.finalize();
+        let range_id = range_rule.id.clone();
+        state
+            .automation
+            .rule_engine
+            .add_rule(range_rule)
+            .await
+            .unwrap();
+
+        for (val, expected) in [(1.0, false), (5.0, true), (9.0, false)] {
+            let r = test_rule_handler(
+                State(state.clone()),
+                Path(range_id.to_string()),
+                Query(std::collections::HashMap::new()),
+                Some(axum::Json(json!({ "temp_cal": val }))),
+            )
+            .await
+            .expect("range test")
+            .0
+            .data
+            .unwrap();
+            assert_eq!(r["condition_met"], expected, "val={val}");
+            assert_eq!(r["operator"], "between");
+            assert_eq!(r["range_min"], json!(2.0));
+            assert_eq!(r["range_max"], json!(8.0));
+        }
     }
 }

@@ -192,6 +192,9 @@ impl VirtualMetricPublisher {
         metadata: Option<serde_json::Value>,
         persist_to_storage: bool,
     ) {
+        // Events keep Unix seconds while time-series storage preserves the
+        // caller's full precision (including millisecond timestamps).
+        let event_ts = neomind_storage::timestamp_to_secs(timestamp);
         // Events: primary namespace, then alias namespace.
         let _ = self
             .event_bus
@@ -199,7 +202,7 @@ impl VirtualMetricPublisher {
                 device_id: primary_ns.to_string(),
                 metric: metric.to_string(),
                 value: value.clone(),
-                timestamp,
+                timestamp: event_ts,
                 quality,
                 is_virtual: Some(true),
             })
@@ -211,7 +214,7 @@ impl VirtualMetricPublisher {
                     device_id: alias.to_string(),
                     metric: metric.to_string(),
                     value: value.clone(),
-                    timestamp,
+                    timestamp: event_ts,
                     quality,
                     is_virtual: Some(true),
                 })

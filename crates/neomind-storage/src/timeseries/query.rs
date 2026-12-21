@@ -59,27 +59,34 @@ impl TimeSeriesStore {
                 }));
         }
 
-        let start_key = (source_id, metric, start);
-        let end_key = (source_id, metric, end);
-        let mut merged: std::collections::BTreeMap<i64, DataPoint> =
+        let bands = dual_band_ranges(start, end);
+        let mut merged: std::collections::BTreeMap<(i64, i64), DataPoint> =
             std::collections::BTreeMap::new();
         let mut seen_extra = false;
 
-        // Ordered [legacy, shard_oldest..shard_newest] so shard entries overwrite identical ts.
+        // Ordered [legacy, shard_oldest..shard_newest] so shard entries overwrite identical raw keys.
         for db in dbs {
             db.with_read(|db_guard| -> Result<(), Error> {
                 let read_txn = db_guard.begin_read()?;
                 let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
                     return Ok(());
                 };
-                for (per_db_collected, result) in table.range(start_key..=end_key)?.enumerate() {
-                    let (_key, value) = result?;
-                    if limit.is_some_and(|n| per_db_collected >= n) {
-                        seen_extra = true;
-                        break;
+                for &(band_start, band_end) in &bands {
+                    let start_key = (source_id, metric, band_start);
+                    let end_key = (source_id, metric, band_end);
+                    for (per_db_collected, result) in table.range(start_key..=end_key)?.enumerate()
+                    {
+                        let (_key, value) = result?;
+                        if limit.is_some_and(|n| per_db_collected >= n) {
+                            seen_extra = true;
+                            break;
+                        }
+                        let point = decode_datapoint(value.value())?;
+                        merged.insert(
+                            (timestamp_sort_key(point.timestamp), point.timestamp),
+                            point,
+                        );
                     }
-                    let point = decode_datapoint(value.value())?;
-                    merged.insert(point.timestamp, point);
                 }
                 Ok(())
             })?;
@@ -128,29 +135,67 @@ impl TimeSeriesStore {
             });
         };
 
-        let start_key = (source_id, metric, start);
-        let end_key = (source_id, metric, end);
-        let cap = limit.map(|n| n.min(5000)).unwrap_or(0);
-        let mut points = Vec::with_capacity(cap);
-        let mut collected = 0usize;
-        let mut total_count = 0u32;
+        let bands = dual_band_ranges(start, end);
+        if bands.len() <= 1 {
+            let Some(&(band_start, band_end)) = bands.first() else {
+                return Ok(TimeSeriesResult {
+                    source_id: source_id.to_string(),
+                    metric: metric.to_string(),
+                    points: Vec::new(),
+                    total_count: limit.map(|_| 0),
+                });
+            };
+            let start_key = (source_id, metric, band_start);
+            let end_key = (source_id, metric, band_end);
+            let cap = limit.map(|n| n.min(5000)).unwrap_or(0);
+            let mut points = Vec::with_capacity(cap);
+            let mut collected = 0usize;
+            let mut total_count = 0u32;
 
-        for result in table.range(start_key..=end_key)? {
-            total_count += 1;
-            let (_key, value) = result?;
-            if limit.is_none_or(|n| collected < n) {
-                points.push(decode_datapoint(value.value())?);
-                collected += 1;
-            } else {
-                break;
+            for result in table.range(start_key..=end_key)? {
+                total_count += 1;
+                let (_key, value) = result?;
+                if limit.is_none_or(|n| collected < n) {
+                    points.push(decode_datapoint(value.value())?);
+                    collected += 1;
+                } else {
+                    break;
+                }
+            }
+
+            return Ok(TimeSeriesResult {
+                source_id: source_id.to_string(),
+                metric: metric.to_string(),
+                points,
+                total_count: limit.map(|_| total_count as usize),
+            });
+        }
+
+        let mut merged: std::collections::BTreeMap<(i64, i64), DataPoint> =
+            std::collections::BTreeMap::new();
+        for &(band_start, band_end) in &bands {
+            let start_key = (source_id, metric, band_start);
+            let end_key = (source_id, metric, band_end);
+            for result in table.range(start_key..=end_key)? {
+                let (_key, value) = result?;
+                let point = decode_datapoint(value.value())?;
+                merged.insert(
+                    (timestamp_sort_key(point.timestamp), point.timestamp),
+                    point,
+                );
             }
         }
+        let total = merged.len();
+        let points: Vec<DataPoint> = match limit {
+            Some(n) => merged.into_values().take(n).collect(),
+            None => merged.into_values().collect(),
+        };
 
         Ok(TimeSeriesResult {
             source_id: source_id.to_string(),
             metric: metric.to_string(),
             points,
-            total_count: limit.map(|_| total_count as usize),
+            total_count: limit.map(|_| total),
         })
     }
 }
@@ -185,28 +230,34 @@ impl TimeSeriesStore {
         let dbs = self.all_dbs();
         let (src, met) = (source_id.to_string(), metric.to_string());
         tokio::task::spawn_blocking(move || -> Result<Vec<DataPoint>, Error> {
-            let mut merged: std::collections::BTreeMap<i64, DataPoint> =
+            let mut merged: std::collections::BTreeMap<(i64, i64), DataPoint> =
                 std::collections::BTreeMap::new();
+            let bands = [
+                (i64::MIN, EPOCH_MS_THRESHOLD - 1),
+                (EPOCH_MS_THRESHOLD, i64::MAX),
+            ];
             for db in &dbs {
                 db.with_read(|db_guard| -> Result<(), Error> {
                     let read_txn = db_guard.begin_read()?;
                     let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
                         return Ok(());
                     };
-                    for (per_db, result) in table
-                        .range(
-                            (src.as_str(), met.as_str(), i64::MIN)
-                                ..=(src.as_str(), met.as_str(), i64::MAX),
-                        )?
-                        .rev()
-                        .enumerate()
-                    {
-                        if per_db >= n {
-                            break;
+                    for &(b_start, b_end) in &bands {
+                        for (per_db, result) in table
+                            .range(
+                                (src.as_str(), met.as_str(), b_start)
+                                    ..=(src.as_str(), met.as_str(), b_end),
+                            )?
+                            .rev()
+                            .enumerate()
+                        {
+                            if per_db >= n {
+                                break;
+                            }
+                            let (_key, value) = result?;
+                            let pt = decode_datapoint(value.value())?;
+                            merged.insert((timestamp_sort_key(pt.timestamp), pt.timestamp), pt);
                         }
-                        let (_key, value) = result?;
-                        let pt = decode_datapoint(value.value())?;
-                        merged.insert(pt.timestamp, pt);
                     }
                     Ok(())
                 })?;
@@ -242,11 +293,10 @@ impl TimeSeriesStore {
                 }));
         }
 
-        let start_key = (source_id, metric, start);
-        let end_key = (source_id, metric, end);
-        // Pass 1: key-only scan across DBs (no `decode_datapoint`) so pagination
-        // avoids loading/decoding every point in `[start, end]` into RAM.
-        let mut winning_db_by_ts: std::collections::BTreeMap<i64, usize> =
+        let bands = dual_band_ranges(start, end);
+        // Pass 1: key-only scan across DBs and timestamp bands (no `decode_datapoint`)
+        // so pagination avoids loading/decoding every point in `[start, end]` into RAM.
+        let mut winning_db_by_ts: std::collections::BTreeMap<(i64, i64), (usize, i64)> =
             std::collections::BTreeMap::new();
         for (db_idx, db) in dbs.iter().enumerate() {
             db.with_read(|db_guard| -> Result<(), Error> {
@@ -254,16 +304,22 @@ impl TimeSeriesStore {
                 let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
                     return Ok(());
                 };
-                for result in table.range(start_key..=end_key)? {
-                    let (key, _value) = result?;
-                    winning_db_by_ts.insert(key.value().2, db_idx);
+                for &(band_start, band_end) in &bands {
+                    let start_key = (source_id, metric, band_start);
+                    let end_key = (source_id, metric, band_end);
+                    for result in table.range(start_key..=end_key)? {
+                        let (key, _value) = result?;
+                        let raw_ts = key.value().2;
+                        winning_db_by_ts
+                            .insert((timestamp_sort_key(raw_ts), raw_ts), (db_idx, raw_ts));
+                    }
                 }
                 Ok(())
             })?;
         }
 
         let total_count = winning_db_by_ts.len();
-        let page_targets: Vec<(i64, usize)> = match limit {
+        let page_targets: Vec<((i64, i64), (usize, i64))> = match limit {
             Some(n) => winning_db_by_ts
                 .into_iter()
                 .rev()
@@ -276,8 +332,8 @@ impl TimeSeriesStore {
         // Pass 2: group requested timestamps by DB and decode ONLY the page rows.
         let mut by_db: std::collections::BTreeMap<usize, Vec<i64>> =
             std::collections::BTreeMap::new();
-        for (ts, db_idx) in &page_targets {
-            by_db.entry(*db_idx).or_default().push(*ts);
+        for &(_sort_pair, (db_idx, raw_ts)) in &page_targets {
+            by_db.entry(db_idx).or_default().push(raw_ts);
         }
 
         let mut decoded_by_key: std::collections::HashMap<(i64, usize), DataPoint> =
@@ -288,9 +344,9 @@ impl TimeSeriesStore {
                 let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
                     return Ok(());
                 };
-                for ts in ts_list {
-                    if let Some(val) = table.get((source_id, metric, ts))? {
-                        decoded_by_key.insert((ts, db_idx), decode_datapoint(val.value())?);
+                for raw_ts in ts_list {
+                    if let Some(val) = table.get((source_id, metric, raw_ts))? {
+                        decoded_by_key.insert((raw_ts, db_idx), decode_datapoint(val.value())?);
                     }
                 }
                 Ok(())
@@ -299,7 +355,7 @@ impl TimeSeriesStore {
 
         let points: Vec<DataPoint> = page_targets
             .into_iter()
-            .filter_map(|(ts, db_idx)| decoded_by_key.remove(&(ts, db_idx)))
+            .filter_map(|(_sort_pair, (db_idx, raw_ts))| decoded_by_key.remove(&(raw_ts, db_idx)))
             .collect();
 
         Ok(TimeSeriesResult {
@@ -329,24 +385,76 @@ impl TimeSeriesStore {
             });
         };
 
-        let start_key = (source_id, metric, start);
-        let end_key = (source_id, metric, end);
-        let cap = limit.map(|n| n.min(5000)).unwrap_or(0);
-        let mut points = Vec::with_capacity(cap);
-        let mut collected = 0usize;
-        let mut skipped = 0usize;
-        let mut total_count = 0u32;
+        let bands = dual_band_ranges(start, end);
+        if bands.len() <= 1 {
+            let Some(&(band_start, band_end)) = bands.first() else {
+                return Ok(TimeSeriesResult {
+                    source_id: source_id.to_string(),
+                    metric: metric.to_string(),
+                    points: Vec::new(),
+                    total_count: Some(0),
+                });
+            };
+            let start_key = (source_id, metric, band_start);
+            let end_key = (source_id, metric, band_end);
+            let cap = limit.map(|n| n.min(5000)).unwrap_or(0);
+            let mut points = Vec::with_capacity(cap);
+            let mut collected = 0usize;
+            let mut skipped = 0usize;
+            let mut total_count = 0u32;
 
-        for result in table.range(start_key..=end_key)?.rev() {
-            total_count += 1;
-            if skipped < offset {
-                skipped += 1;
-                continue;
+            for result in table.range(start_key..=end_key)?.rev() {
+                total_count += 1;
+                if skipped < offset {
+                    skipped += 1;
+                    continue;
+                }
+                if limit.is_none_or(|n| collected < n) {
+                    let (_key, value) = result?;
+                    points.push(decode_datapoint(value.value())?);
+                    collected += 1;
+                }
             }
-            if limit.is_none_or(|n| collected < n) {
-                let (_key, value) = result?;
-                points.push(decode_datapoint(value.value())?);
-                collected += 1;
+
+            return Ok(TimeSeriesResult {
+                source_id: source_id.to_string(),
+                metric: metric.to_string(),
+                points,
+                total_count: Some(total_count as usize),
+            });
+        }
+
+        let mut keys: Vec<((i64, i64), i64)> = Vec::new();
+        for &(band_start, band_end) in &bands {
+            let start_key = (source_id, metric, band_start);
+            let end_key = (source_id, metric, band_end);
+            for result in table.range(start_key..=end_key)? {
+                let (key, _value) = result?;
+                let raw_ts = key.value().2;
+                keys.push(((timestamp_sort_key(raw_ts), raw_ts), raw_ts));
+            }
+        }
+        keys.sort_by_key(|(sort_pair, _)| *sort_pair);
+        let total_count = keys.len();
+        let page_targets: Vec<i64> = match limit {
+            Some(n) => keys
+                .into_iter()
+                .rev()
+                .skip(offset)
+                .take(n)
+                .map(|(_, raw_ts)| raw_ts)
+                .collect(),
+            None => keys
+                .into_iter()
+                .rev()
+                .skip(offset)
+                .map(|(_, raw_ts)| raw_ts)
+                .collect(),
+        };
+        let mut points = Vec::with_capacity(page_targets.len());
+        for raw_ts in page_targets {
+            if let Some(val) = table.get((source_id, metric, raw_ts))? {
+                points.push(decode_datapoint(val.value())?);
             }
         }
 
@@ -354,7 +462,7 @@ impl TimeSeriesStore {
             source_id: source_id.to_string(),
             metric: metric.to_string(),
             points,
-            total_count: Some(total_count as usize),
+            total_count: Some(total_count),
         })
     }
 }
@@ -500,8 +608,11 @@ impl TimeSeriesStore {
             if let Some(Some(pt)) = db.with_read(|db_guard| {
                 Self::query_latest_uncached_impl(db_guard, source_id, metric)
             })? {
-                // `>=` ensures later shard entries overwrite legacy entries at identical timestamps.
-                if best.as_ref().is_none_or(|b| pt.timestamp >= b.timestamp) {
+                // `>=` ensures chronologically newer (and shard on ties) wins.
+                if best.as_ref().is_none_or(|b| {
+                    (timestamp_sort_key(pt.timestamp), pt.timestamp)
+                        >= (timestamp_sort_key(b.timestamp), b.timestamp)
+                }) {
                     best = Some(pt);
                 }
             }
@@ -519,17 +630,36 @@ impl TimeSeriesStore {
         let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
             return Ok(None);
         };
-        let start_key = (source_id, metric, i64::MIN);
-        let end_key = (source_id, metric, i64::MAX);
-        let latest = table
-            .range(start_key..=end_key)?
+        let sec_latest = table
+            .range((source_id, metric, i64::MIN)..=(source_id, metric, EPOCH_MS_THRESHOLD - 1))?
             .next_back()
             .map(|result| -> Result<DataPoint, Error> {
                 let (_key, value) = result?;
                 decode_datapoint(value.value())
             })
             .transpose()?;
-        Ok(latest)
+        let ms_latest = table
+            .range((source_id, metric, EPOCH_MS_THRESHOLD)..=(source_id, metric, i64::MAX))?
+            .next_back()
+            .map(|result| -> Result<DataPoint, Error> {
+                let (_key, value) = result?;
+                decode_datapoint(value.value())
+            })
+            .transpose()?;
+        Ok(match (sec_latest, ms_latest) {
+            (Some(s), Some(m)) => {
+                if (timestamp_sort_key(m.timestamp), m.timestamp)
+                    >= (timestamp_sort_key(s.timestamp), s.timestamp)
+                {
+                    Some(m)
+                } else {
+                    Some(s)
+                }
+            }
+            (Some(s), None) => Some(s),
+            (None, Some(m)) => Some(m),
+            (None, None) => None,
+        })
     }
 }
 impl TimeSeriesStore {
@@ -583,21 +713,53 @@ impl TimeSeriesStore {
                                 return Ok(());
                             };
                             for metric in &miss_list {
-                                let start_key = (&*src, &**metric, i64::MIN);
-                                let end_key = (&*src, &**metric, i64::MAX);
-                                if let Some(latest) = table
-                                    .range(start_key..=end_key)?
+                                let sec_latest = table
+                                    .range(
+                                        (&*src, &**metric, i64::MIN)
+                                            ..=(&*src, &**metric, EPOCH_MS_THRESHOLD - 1),
+                                    )?
                                     .next_back()
                                     .map(|result| -> Result<DataPoint, Error> {
                                         let (_key, value) = result?;
                                         decode_datapoint(value.value())
                                     })
-                                    .transpose()?
-                                {
+                                    .transpose()?;
+                                let ms_latest = table
+                                    .range(
+                                        (&*src, &**metric, EPOCH_MS_THRESHOLD)
+                                            ..=(&*src, &**metric, i64::MAX),
+                                    )?
+                                    .next_back()
+                                    .map(|result| -> Result<DataPoint, Error> {
+                                        let (_key, value) = result?;
+                                        decode_datapoint(value.value())
+                                    })
+                                    .transpose()?;
+                                let latest = match (sec_latest, ms_latest) {
+                                    (Some(s), Some(m)) => {
+                                        if (timestamp_sort_key(m.timestamp), m.timestamp)
+                                            >= (timestamp_sort_key(s.timestamp), s.timestamp)
+                                        {
+                                            Some(m)
+                                        } else {
+                                            Some(s)
+                                        }
+                                    }
+                                    (Some(s), None) => Some(s),
+                                    (None, Some(m)) => Some(m),
+                                    (None, None) => None,
+                                };
+                                if let Some(latest) = latest {
                                     found
                                         .entry(metric.clone())
                                         .and_modify(|cur| {
-                                            if latest.timestamp >= cur.timestamp {
+                                            if (
+                                                timestamp_sort_key(latest.timestamp),
+                                                latest.timestamp,
+                                            ) >= (
+                                                timestamp_sort_key(cur.timestamp),
+                                                cur.timestamp,
+                                            ) {
                                                 *cur = latest.clone();
                                             }
                                         })
@@ -651,6 +813,7 @@ impl TimeSeriesStore {
         start: i64,
         end: i64,
     ) -> Result<usize, Error> {
+        let bands = dual_band_ranges(start, end);
         let dbs = self.dbs_for_range(start, end);
         let src = source_id.to_string();
         let met = metric.to_string();
@@ -659,75 +822,79 @@ impl TimeSeriesStore {
             let mut total_count = 0usize;
 
             for db in dbs {
-                while let Some(batch_count) = db.with_read(|db_guard| -> Result<usize, Error> {
-                    let write_txn = db_guard.begin_write()?;
-                    let has_ts = write_txn
-                        .list_tables()?
-                        .any(|h| redb::TableHandle::name(&h) == "timeseries");
-                    if !has_ts {
-                        drop(write_txn);
-                        return Ok(0);
-                    }
-                    let mut batch_count = 0usize;
-                    let series_empty_after;
-
-                    {
-                        let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
-                        let start_key = (src.as_str(), met.as_str(), start);
-                        let end_key = (src.as_str(), met.as_str(), end);
-
-                        let mut keys_batch: Vec<(String, String, i64)> =
-                            Vec::with_capacity(DELETE_BATCH_SIZE);
-                        for result in table.range(start_key..=end_key)? {
-                            let (key_ref, _val_ref) = result?;
-                            let did: &str = key_ref.value().0;
-                            let met_k: &str = key_ref.value().1;
-                            let ts: i64 = key_ref.value().2;
-                            keys_batch.push((did.to_string(), met_k.to_string(), ts));
-                            if keys_batch.len() >= DELETE_BATCH_SIZE {
-                                break;
+                for &(band_start, band_end) in &bands {
+                    while let Some(batch_count) =
+                        db.with_read(|db_guard| -> Result<usize, Error> {
+                            let write_txn = db_guard.begin_write()?;
+                            let has_ts = write_txn
+                                .list_tables()?
+                                .any(|h| redb::TableHandle::name(&h) == "timeseries");
+                            if !has_ts {
+                                drop(write_txn);
+                                return Ok(0);
                             }
-                        }
+                            let mut batch_count = 0usize;
+                            let series_empty_after;
 
-                        if keys_batch.is_empty() {
-                            drop(table);
-                            drop(write_txn);
-                            return Ok(0);
-                        }
+                            {
+                                let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
+                                let start_key = (src.as_str(), met.as_str(), band_start);
+                                let end_key = (src.as_str(), met.as_str(), band_end);
 
-                        for key in &keys_batch {
-                            table.remove((key.0.as_str(), key.1.as_str(), key.2))?;
-                            batch_count += 1;
-                        }
+                                let mut keys_batch: Vec<(String, String, i64)> =
+                                    Vec::with_capacity(DELETE_BATCH_SIZE);
+                                for result in table.range(start_key..=end_key)? {
+                                    let (key_ref, _val_ref) = result?;
+                                    let did: &str = key_ref.value().0;
+                                    let met_k: &str = key_ref.value().1;
+                                    let ts: i64 = key_ref.value().2;
+                                    keys_batch.push((did.to_string(), met_k.to_string(), ts));
+                                    if keys_batch.len() >= DELETE_BATCH_SIZE {
+                                        break;
+                                    }
+                                }
 
-                        series_empty_after = table
-                            .range(
-                                (src.as_str(), met.as_str(), i64::MIN)
-                                    ..=(src.as_str(), met.as_str(), i64::MAX),
-                            )?
-                            .next()
-                            .is_none();
-                    }
+                                if keys_batch.is_empty() {
+                                    drop(table);
+                                    drop(write_txn);
+                                    return Ok(0);
+                                }
 
-                    if series_empty_after
-                        && write_txn
-                            .list_tables()?
-                            .any(|h| redb::TableHandle::name(&h) == "series_catalog")
+                                for key in &keys_batch {
+                                    table.remove((key.0.as_str(), key.1.as_str(), key.2))?;
+                                    batch_count += 1;
+                                }
+
+                                series_empty_after = table
+                                    .range(
+                                        (src.as_str(), met.as_str(), i64::MIN)
+                                            ..=(src.as_str(), met.as_str(), i64::MAX),
+                                    )?
+                                    .next()
+                                    .is_none();
+                            }
+
+                            if series_empty_after
+                                && write_txn
+                                    .list_tables()?
+                                    .any(|h| redb::TableHandle::name(&h) == "series_catalog")
+                            {
+                                let mut catalog = write_txn.open_table(SERIES_CATALOG_TABLE)?;
+                                catalog.remove((src.as_str(), met.as_str()))?;
+                            }
+
+                            write_txn.commit()?;
+                            Ok(batch_count)
+                        })?
                     {
-                        let mut catalog = write_txn.open_table(SERIES_CATALOG_TABLE)?;
-                        catalog.remove((src.as_str(), met.as_str()))?;
-                    }
+                        if batch_count == 0 {
+                            break;
+                        }
+                        total_count += batch_count;
 
-                    write_txn.commit()?;
-                    Ok(batch_count)
-                })? {
-                    if batch_count == 0 {
-                        break;
-                    }
-                    total_count += batch_count;
-
-                    if batch_count < DELETE_BATCH_SIZE {
-                        break;
+                        if batch_count < DELETE_BATCH_SIZE {
+                            break;
+                        }
                     }
                 }
             }
@@ -937,7 +1104,13 @@ impl TimeSeriesStore {
                                 .insert(metric.to_string());
                             metric_last_ts
                                 .entry(format!("{}:{}", sid, metric))
-                                .and_modify(|cur| *cur = (*cur).max(last_ts))
+                                .and_modify(|cur| {
+                                    if (timestamp_sort_key(last_ts), last_ts)
+                                        >= (timestamp_sort_key(*cur), *cur)
+                                    {
+                                        *cur = last_ts;
+                                    }
+                                })
                                 .or_insert(last_ts);
                         }
                     }
@@ -955,7 +1128,9 @@ impl TimeSeriesStore {
             self.metrics_info
                 .entry(metric_key)
                 .and_modify(|info| {
-                    if last_update > info.last_update {
+                    if (timestamp_sort_key(last_update), last_update)
+                        > (timestamp_sort_key(info.last_update), info.last_update)
+                    {
                         info.last_update = last_update;
                     }
                 })
@@ -1028,8 +1203,19 @@ impl TimeSeriesStore {
         end: i64,
         target_count: usize,
     ) -> Result<TimeSeriesResult, Error> {
-        let range = end.saturating_sub(start);
-        if range <= 0 || target_count == 0 {
+        let is_epoch = start >= EPOCH_SEC_MIN || end >= EPOCH_SEC_MIN;
+        let bucket_range_start = if is_epoch {
+            timestamp_to_secs(start)
+        } else {
+            start
+        };
+        let bucket_range_end = if is_epoch {
+            timestamp_to_secs(end)
+        } else {
+            end
+        };
+        let range = bucket_range_end.saturating_sub(bucket_range_start);
+        if range < 0 || (range == 0 && !is_epoch) || target_count == 0 {
             return Ok(TimeSeriesResult {
                 source_id: source_id.to_string(),
                 metric: metric.to_string(),
@@ -1038,8 +1224,7 @@ impl TimeSeriesStore {
             });
         }
 
-        let start_key = (source_id, metric, start);
-        let end_key = (source_id, metric, end);
+        let bands = dual_band_ranges(start, end);
 
         let mut total_count = 0usize;
         for db in dbs {
@@ -1048,9 +1233,13 @@ impl TimeSeriesStore {
                 let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
                     return Ok(());
                 };
-                for result in table.range(start_key..=end_key)? {
-                    let _ = result?;
-                    total_count += 1;
+                for &(band_start, band_end) in &bands {
+                    let start_key = (source_id, metric, band_start);
+                    let end_key = (source_id, metric, band_end);
+                    for result in table.range(start_key..=end_key)? {
+                        let _ = result?;
+                        total_count += 1;
+                    }
                 }
                 Ok(())
             })?;
@@ -1066,7 +1255,7 @@ impl TimeSeriesStore {
         }
 
         if total_count <= target_count {
-            let mut merged: std::collections::BTreeMap<i64, DataPoint> =
+            let mut merged: std::collections::BTreeMap<(i64, i64), DataPoint> =
                 std::collections::BTreeMap::new();
             for db in dbs {
                 db.with_read(|db_guard| -> Result<(), Error> {
@@ -1074,14 +1263,21 @@ impl TimeSeriesStore {
                     let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
                         return Ok(());
                     };
-                    for result in table.range(start_key..=end_key)? {
-                        let (_key, value) = result?;
-                        match decode_datapoint(value.value()) {
-                            Ok(point) => {
-                                merged.insert(point.timestamp, point);
-                            }
-                            Err(e) => {
-                                tracing::warn!("query_range_bucketed: deserialize error: {}", e)
+                    for &(band_start, band_end) in &bands {
+                        let start_key = (source_id, metric, band_start);
+                        let end_key = (source_id, metric, band_end);
+                        for result in table.range(start_key..=end_key)? {
+                            let (_key, value) = result?;
+                            match decode_datapoint(value.value()) {
+                                Ok(point) => {
+                                    merged.insert(
+                                        (timestamp_sort_key(point.timestamp), point.timestamp),
+                                        point,
+                                    );
+                                }
+                                Err(e) => {
+                                    tracing::warn!("query_range_bucketed: deserialize error: {}", e)
+                                }
                             }
                         }
                     }
@@ -1098,10 +1294,12 @@ impl TimeSeriesStore {
             });
         }
 
-        let raw_bucket = (range as f64 / target_count as f64).ceil() as i64;
+        let effective_range = range.max(1);
+        let raw_bucket = (effective_range as f64 / target_count as f64).ceil() as i64;
         let bucket_size = snap_bucket_size(raw_bucket);
-        let aligned_start = (start / bucket_size) * bucket_size;
-        let actual_buckets = ((end - aligned_start) as f64 / bucket_size as f64).ceil() as usize;
+        let aligned_start = (bucket_range_start / bucket_size) * bucket_size;
+        let actual_buckets =
+            ((bucket_range_end - aligned_start) as f64 / bucket_size as f64).ceil() as usize;
         let actual_buckets = actual_buckets.max(1);
         let mut buckets: Vec<Option<DataPoint>> = vec![None; actual_buckets];
 
@@ -1111,27 +1309,36 @@ impl TimeSeriesStore {
                 let Some(table) = Self::open_ts_table_ro(&read_txn)? else {
                     return Ok(());
                 };
-                for result in table.range(start_key..=end_key)? {
-                    let (key, value) = result?;
-                    let (_, _, ts) = key.value();
-                    let offset = ts.saturating_sub(aligned_start);
-                    let idx = if bucket_size > 0 {
-                        (offset / bucket_size) as usize
-                    } else {
-                        0
-                    };
-                    let idx = idx.min(actual_buckets - 1);
-                    match decode_datapoint(value.value()) {
-                        Ok(point) => {
-                            if buckets[idx]
-                                .as_ref()
-                                .is_none_or(|cur| point.timestamp >= cur.timestamp)
-                            {
-                                buckets[idx] = Some(point);
+                for &(band_start, band_end) in &bands {
+                    let start_key = (source_id, metric, band_start);
+                    let end_key = (source_id, metric, band_end);
+                    for result in table.range(start_key..=end_key)? {
+                        let (key, value) = result?;
+                        let (_, _, raw_ts) = key.value();
+                        let bucket_ts = if is_epoch {
+                            timestamp_to_secs(raw_ts)
+                        } else {
+                            raw_ts
+                        };
+                        let offset = bucket_ts.saturating_sub(aligned_start);
+                        let idx = if bucket_size > 0 {
+                            (offset / bucket_size) as usize
+                        } else {
+                            0
+                        };
+                        let idx = idx.min(actual_buckets - 1);
+                        match decode_datapoint(value.value()) {
+                            Ok(point) => {
+                                if buckets[idx].as_ref().is_none_or(|cur| {
+                                    (timestamp_sort_key(point.timestamp), point.timestamp)
+                                        >= (timestamp_sort_key(cur.timestamp), cur.timestamp)
+                                }) {
+                                    buckets[idx] = Some(point);
+                                }
                             }
-                        }
-                        Err(e) => {
-                            tracing::warn!("query_range_bucketed: deserialize error: {}", e)
+                            Err(e) => {
+                                tracing::warn!("query_range_bucketed: deserialize error: {}", e)
+                            }
                         }
                     }
                 }
