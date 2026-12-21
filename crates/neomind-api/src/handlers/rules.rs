@@ -1448,12 +1448,13 @@ pub async fn set_rule_status_handler(
         .rule_engine
         .set_enabled(&rule_id, req.enabled)
         .await
-        .map_err(|e| {
-            ErrorResponse::internal(format!(
+        .map_err(|e| match e {
+            neomind_rules::RuleError::NotFound(_) => ErrorResponse::not_found("Rule"),
+            other => ErrorResponse::internal(format!(
                 "Failed to {} rule: {}",
                 if req.enabled { "enable" } else { "disable" },
-                e
-            ))
+                other
+            )),
         })?;
 
     // Also update in persistent store
@@ -3530,5 +3531,41 @@ mod online_virtual_metric_tests {
             assert_eq!(r["range_min"], json!(2.0));
             assert_eq!(r["range_max"], json!(8.0));
         }
+    }
+
+    #[tokio::test]
+    async fn set_rule_status_handler_returns_404_for_missing_or_deleted_rule() {
+        let state = ServerState::new_for_testing().await;
+        let missing_id = RuleId::new().to_string();
+
+        for enabled in [false, true] {
+            let err = set_rule_status_handler(
+                State(state.clone()),
+                Path(missing_id.clone()),
+                Json(SetRuleStatusRequest { enabled }),
+            )
+            .await
+            .expect_err("missing rule must return 404");
+            assert_eq!(err.status, axum::http::StatusCode::NOT_FOUND);
+            assert_eq!(err.code, "NOT_FOUND");
+        }
+
+        let rule = CompiledRule::new("temp-rule-to-delete");
+        let rule_id = rule.id.to_string();
+        state.automation.rule_engine.add_rule(rule).await.unwrap();
+
+        let _ = delete_rule_handler(State(state.clone()), Path(rule_id.clone()))
+            .await
+            .expect("delete rule should succeed");
+
+        let err = set_rule_status_handler(
+            State(state),
+            Path(rule_id),
+            Json(SetRuleStatusRequest { enabled: false }),
+        )
+        .await
+        .expect_err("deleted rule must return 404");
+        assert_eq!(err.status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(err.code, "NOT_FOUND");
     }
 }

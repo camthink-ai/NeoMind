@@ -371,7 +371,7 @@ impl RuleEngine {
                 rule.updated_at = Utc::now();
                 Ok(())
             }
-            None => Err(RuleError::Validation(format!("Rule not found: {}", id))),
+            None => Err(RuleError::NotFound(id.to_string())),
         }
     }
 
@@ -677,10 +677,7 @@ impl RuleEngine {
             rules.get(rule_id).cloned()
         };
         let Some(rule) = rule else {
-            return Err(RuleError::Validation(format!(
-                "Rule not found: {}",
-                rule_id
-            )));
+            return Err(RuleError::NotFound(rule_id.to_string()));
         };
 
         if !rule.enabled {

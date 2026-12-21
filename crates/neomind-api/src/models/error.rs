@@ -191,19 +191,24 @@ impl From<neomind_devices::DeviceError> for ErrorResponse {
 
 impl From<neomind_rules::RuleError> for ErrorResponse {
     fn from(e: neomind_rules::RuleError) -> Self {
-        let msg = format!("{}", e);
-        let hint = match &msg {
-            m if m.contains("Rule name not found") || m.contains("name") => {
-                "Rule 'name' is required in JSON body. Example: {\"name\": \"High Temp Alert\", \"condition\": {...}, \"actions\": [...]}".to_string()
+        match e {
+            neomind_rules::RuleError::NotFound(id) => Self::not_found(format!("Rule '{}'", id)),
+            neomind_rules::RuleError::Validation(_) => {
+                let msg = format!("{}", e);
+                let hint = match &msg {
+                    m if m.contains("Rule name not found") || m.contains("name") => {
+                        "Rule 'name' is required in JSON body. Example: {\"name\": \"High Temp Alert\", \"condition\": {...}, \"actions\": [...]}".to_string()
+                    }
+                    m if m.contains("condition") || m.contains("threshold") => {
+                        "Condition uses JSON format with 'condition_type': 'comparison' (source, operator, threshold), 'range' (source, min, max), or 'logical' (operator, conditions).\n\
+                         Operators: greater_than, less_than, greater_equal, less_equal, equal, not_equal\n\
+                         Source format: \"device:<id>:<metric>\" or \"extension:<id>:<metric>\"".to_string()
+                    }
+                    _ => "Provide a valid JSON rule object. Required: 'name'. Condition types: 'comparison', 'range', 'logical'. Action types: 'notify', 'execute', 'trigger_agent'.".to_string(),
+                };
+                Self::validation(format!("Rule error: {}", e)).with_hint(hint)
             }
-            m if m.contains("condition") || m.contains("threshold") => {
-                "Condition uses JSON format with 'condition_type': 'comparison' (source, operator, threshold), 'range' (source, min, max), or 'logical' (operator, conditions).\n\
-                 Operators: greater_than, less_than, greater_equal, less_equal, equal, not_equal\n\
-                 Source format: \"device:<id>:<metric>\" or \"extension:<id>:<metric>\"".to_string()
-            }
-            _ => "Provide a valid JSON rule object. Required: 'name'. Condition types: 'comparison', 'range', 'logical'. Action types: 'notify', 'execute', 'trigger_agent'.".to_string(),
-        };
-        Self::validation(format!("Rule error: {}", e)).with_hint(hint)
+        }
     }
 }
 
@@ -321,5 +326,13 @@ mod tests {
             !hint.contains("Operators: >,"),
             "symbol operator list must be replaced with canonical names: {hint}"
         );
+    }
+
+    #[test]
+    fn rule_not_found_maps_to_404() {
+        let err = ErrorResponse::from(neomind_rules::RuleError::NotFound("abc".into()));
+        assert_eq!(err.status, StatusCode::NOT_FOUND);
+        assert_eq!(err.code, "NOT_FOUND");
+        assert_eq!(err.message, "Rule 'abc' not found");
     }
 }
