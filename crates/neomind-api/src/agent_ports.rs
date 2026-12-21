@@ -1965,7 +1965,10 @@ impl SourceReadPort for HostSourceReadPort {
                     reason: "device has no telemetry data".into(),
                 });
             }
-            let observed = batch.values().map(|p| p.timestamp).max();
+            let observed = batch
+                .values()
+                .map(|p| p.timestamp)
+                .max_by_key(|ts| neomind_storage::timestamp_sort_key(*ts));
             return Ok(SourceReadResult {
                 source_id: source_key.clone(),
                 binding_proof: format!("{source_key}:*"),

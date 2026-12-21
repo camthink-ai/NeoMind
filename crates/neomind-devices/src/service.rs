@@ -19,6 +19,13 @@ use super::telemetry::TimeSeriesStorage;
 use neomind_core::EventBus;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Event metadata `source` prefix indicating the producer already persisted the
+/// `DeviceMetric` directly into `TimeSeriesStorage`. `DeviceService`'s EventBus
+/// listener still refreshes device online status / `last_seen`, while skipping
+/// a redundant second storage write (preventing duplicate 10-digit second rows
+/// alongside 13-digit millisecond writes).
+pub const TELEMETRY_PERSISTED_SOURCE_PREFIX: &str = "persisted:";
+
 /// Callback type for routing commands to extensions.
 /// Receives (extension_id, device_id, command_name, params) and returns Ok(()) on success.
 pub type ExtensionCommandRouter =
@@ -512,7 +519,7 @@ impl DeviceService {
                 )
             };
             let mut rx = event_bus.subscribe_filtered(filter);
-            while let Some((event, _)) = rx.recv().await {
+            while let Some((event, metadata)) = rx.recv().await {
                 match event {
                     neomind_core::NeoMindEvent::DeviceOnline { device_id, .. } => {
                         if registry.get_device(&device_id).is_none() {
@@ -654,6 +661,9 @@ impl DeviceService {
                         let virtual_metric = neomind_core::NeoMindEvent::is_virtual_device_metric(
                             is_virtual, &metric,
                         );
+                        let already_persisted = metadata
+                            .source
+                            .starts_with(TELEMETRY_PERSISTED_SOURCE_PREFIX);
                         let ts_storage = telemetry_storage.read().await;
                         if let Some(storage) = ts_storage.as_ref() {
                             if virtual_metric {
@@ -661,6 +671,13 @@ impl DeviceService {
                                     device_id = %device_id,
                                     metric = %metric,
                                     "virtual metric already stored by its publisher — skipping bus-consumer write"
+                                );
+                            } else if already_persisted {
+                                tracing::trace!(
+                                    device_id = %device_id,
+                                    metric = %metric,
+                                    source = %metadata.source,
+                                    "metric already persisted directly by producer — skipping bus-consumer write"
                                 );
                             } else if bus_null {
                                 tracing::debug!(
@@ -1080,7 +1097,7 @@ impl DeviceService {
                         .latest(&format!("device:{}", device_id), &metrics[0])
                         .await
                     {
-                        let ts = latest.timestamp;
+                        let ts = neomind_storage::timestamp_to_secs(latest.timestamp);
                         tracing::debug!(
                             "Migrating last_seen for {} → {} from telemetry",
                             device_id,

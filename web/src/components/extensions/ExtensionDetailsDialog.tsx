@@ -1212,7 +1212,7 @@ export function ExtensionDetailsDialog({
                               {data.slice(0, 50).map((point, i) => (
                                 <tr key={i} className="hover:bg-muted-20">
                                   <td className="px-3 py-1.5 tabular-nums text-muted-foreground">
-                                    {new Date(point.timestamp * 1000).toLocaleString()}
+                                    {new Date(point.timestamp > 1e11 ? point.timestamp : point.timestamp * 1000).toLocaleString()}
                                   </td>
                                   <td className="px-3 py-1.5 text-right font-mono tabular-nums text-foreground">
                                     {typeof point.value === 'number' ? point.value.toFixed(2) : String(point.value)}

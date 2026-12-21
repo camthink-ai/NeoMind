@@ -182,7 +182,8 @@ export function aggregateData(
       if (points.length < 2) return 0
       const first = points[0]
       const last = points[points.length - 1]
-      const timeDiff = last.timestamp - first.timestamp
+      const toSec = (t: number) => (t > 1e11 ? t / 1000 : t)
+      const timeDiff = toSec(last.timestamp) - toSec(first.timestamp)
       if (timeDiff <= 0) return 0
       return (last.value - first.value) / timeDiff  // Rate per second
     }

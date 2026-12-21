@@ -738,15 +738,27 @@ impl WebhookAdapter {
                 MetricValue::Null => neomind_core::MetricValue::Json(serde_json::json!(null)),
             };
 
-            bus.publish(NeoMindEvent::DeviceMetric {
+            let event = NeoMindEvent::DeviceMetric {
                 device_id,
                 metric: metric_name,
                 value: core_value,
                 timestamp,
                 quality,
                 is_virtual: None,
-            })
-            .await;
+            };
+            let persisted = self.telemetry_storage.read().await.is_some();
+            if persisted {
+                bus.publish_with_source(
+                    event,
+                    format!(
+                        "{}webhook",
+                        crate::service::TELEMETRY_PERSISTED_SOURCE_PREFIX
+                    ),
+                )
+                .await;
+            } else {
+                bus.publish(event).await;
+            }
         }
     }
 
@@ -1363,6 +1375,83 @@ mod tests {
             pts.len(),
             8,
             "all 8 same-second webhook points must survive"
+        );
+    }
+
+    #[tokio::test]
+    async fn webhook_burst_with_live_device_service_creates_no_duplicate_second_points() {
+        let registry = Arc::new(DeviceRegistry::new());
+        let event_bus = neomind_core::EventBus::new();
+        let storage =
+            Arc::new(crate::telemetry::TimeSeriesStorage::memory().expect("memory timeseries"));
+        let service = crate::service::DeviceService::new(registry.clone(), event_bus.clone());
+        service.set_telemetry_storage(storage.clone()).await;
+        service.start().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let adapter = WebhookAdapter::new(
+            WebhookAdapterConfig::new("nodup"),
+            Some(Arc::new(event_bus)),
+            registry.clone(),
+        );
+        adapter.set_telemetry_storage(storage.clone()).await;
+
+        registry
+            .register_template(crate::registry::DeviceTypeTemplate::new("sensor", "Sensor"))
+            .await
+            .expect("register template");
+        registry
+            .register_device(crate::registry::DeviceConfig {
+                device_id: "wh-nodup-01".to_string(),
+                name: "NoDup Sensor".to_string(),
+                device_type: "sensor".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: crate::registry::ConnectionConfig::new(),
+                adapter_id: Some("nodup".to_string()),
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .expect("register device");
+
+        let now_s = chrono::Utc::now().timestamp();
+        for i in 0..5 {
+            let payload = WebhookPayload {
+                device_id: None,
+                timestamp: None,
+                data: serde_json::json!({ "temp": 20.0 + i as f64 }),
+                quality: Some(1.0),
+            };
+            adapter
+                .process_webhook("wh-nodup-01".into(), payload, None, None, None)
+                .await
+                .expect("webhook write");
+        }
+
+        // Let DeviceService's EventBus listener process all 5 events.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        storage.flush().expect("flush");
+
+        let pts = storage
+            .query("device:wh-nodup-01", "temp", now_s - 60, now_s + 60)
+            .await
+            .expect("query points");
+        assert_eq!(
+            pts.len(),
+            5,
+            "live DeviceService listener must NOT insert duplicate 10-digit second rows: {pts:?}"
+        );
+        assert!(
+            pts.iter()
+                .all(|p| p.timestamp >= neomind_storage::EPOCH_MS_THRESHOLD),
+            "every point must remain in the ms band"
+        );
+        let status = service.get_device_status("wh-nodup-01").await;
+        assert_eq!(status.status, ConnectionStatus::Connected);
+        assert!(
+            status.last_seen > 0 && status.last_seen < neomind_storage::EPOCH_MS_THRESHOLD,
+            "last_seen must still refresh in Unix seconds, got {}",
+            status.last_seen
         );
     }
 }

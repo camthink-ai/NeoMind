@@ -83,9 +83,13 @@ fn timestamp_format_helper(
         handlebars::RenderErrorReason::ParamNotFoundForIndex("timestamp_format", 0)
     })?;
     let ts = param.value().as_i64().unwrap_or(0);
-    let dt = chrono::DateTime::from_timestamp(ts, 0)
-        .unwrap_or_default()
-        .to_rfc3339();
+    let dt = if ts >= 100_000_000_000 {
+        chrono::DateTime::from_timestamp_millis(ts)
+    } else {
+        chrono::DateTime::from_timestamp(ts, 0)
+    }
+    .unwrap_or_default()
+    .to_rfc3339();
     out.write(&dt)?;
     Ok(())
 }
@@ -118,5 +122,29 @@ mod tests {
         let template = Some("Temperature: {{value}} from {{source_id}}".to_string());
         let result = renderer.render(&template, &ctx).unwrap();
         assert_eq!(result, "Temperature: 25.5 from device:s1:temp");
+    }
+
+    #[test]
+    fn test_timestamp_format_handles_seconds_and_millis() {
+        let renderer = TemplateRenderer::new();
+        let template = Some("{{timestamp_format timestamp}}".to_string());
+        let sec_ctx = TemplateContext {
+            source_id: "device:s1:temp".to_string(),
+            value: json!(25.5),
+            timestamp: 1_700_000_000,
+        };
+        let ms_ctx = TemplateContext {
+            source_id: "device:s1:temp".to_string(),
+            value: json!(25.5),
+            timestamp: 1_700_000_000_123,
+        };
+        assert_eq!(
+            renderer.render(&template, &sec_ctx).unwrap(),
+            "2023-11-14T22:13:20+00:00"
+        );
+        assert_eq!(
+            renderer.render(&template, &ms_ctx).unwrap(),
+            "2023-11-14T22:13:20.123+00:00"
+        );
     }
 }

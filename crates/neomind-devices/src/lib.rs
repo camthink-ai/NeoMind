@@ -54,7 +54,10 @@ pub use mdl_format::{CommandDefinition, MetricDefinition as MdlMetricDefinition}
 pub use registry::{
     ConnectionConfig, DeviceConfig, DeviceRegistry, DeviceTypeMode, DeviceTypeTemplate,
 };
-pub use service::{CommandDelivery, CommandStatus, DeviceService, ExtensionCommandRouterFn};
+pub use service::{
+    CommandDelivery, CommandStatus, DeviceService, ExtensionCommandRouterFn,
+    TELEMETRY_PERSISTED_SOURCE_PREFIX,
+};
 pub use telemetry::{DataPoint, TimeSeriesStorage};
 
 #[cfg(feature = "embedded-broker")]

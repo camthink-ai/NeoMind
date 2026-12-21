@@ -765,14 +765,17 @@ pub async fn write_metric_handler(
         for (timestamp_secs, metric_name, metric_value) in &written_events {
             let core_value = metric_publish::devices_to_core(metric_value);
             let _ = bus
-                .publish(neomind_core::NeoMindEvent::DeviceMetric {
-                    device_id: device_id.clone(),
-                    metric: metric_name.clone(),
-                    value: core_value,
-                    timestamp: *timestamp_secs,
-                    quality: None,
-                    is_virtual: Some(false),
-                })
+                .publish_with_source(
+                    neomind_core::NeoMindEvent::DeviceMetric {
+                        device_id: device_id.clone(),
+                        metric: metric_name.clone(),
+                        value: core_value,
+                        timestamp: *timestamp_secs,
+                        quality: None,
+                        is_virtual: Some(false),
+                    },
+                    format!("{}api", neomind_devices::TELEMETRY_PERSISTED_SOURCE_PREFIX),
+                )
                 .await;
         }
     }
@@ -1645,5 +1648,104 @@ mod event_publish_tests {
         .unwrap();
         let rows2 = p2["data"]["pressure"].as_array().unwrap();
         assert_eq!(rows2.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn write_metric_burst_with_live_device_service_creates_no_duplicate_points() {
+        use axum::extract::Query;
+        use neomind_devices::{
+            DeviceTypeTemplate, MdlMetricDefinition as MetricDefinition, MetricDataType,
+        };
+        use std::collections::HashMap;
+
+        let state = ServerState::new_for_testing().await;
+        state.devices.service.start().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let device_id = "nodup_api_01";
+        let template = DeviceTypeTemplate::new("nodup_api_tpl", "NoDup Sensor").with_metric(
+            MetricDefinition {
+                name: "vib".to_string(),
+                display_name: "Vibration".to_string(),
+                data_type: MetricDataType::Float,
+                unit: "mm/s".to_string(),
+                min: None,
+                max: None,
+                required: false,
+            },
+        );
+        state
+            .devices
+            .registry
+            .register_template(template)
+            .await
+            .expect("register template");
+        let _ = super::super::crud::add_device_handler(
+            State(state.clone()),
+            Json(super::super::models::AddDeviceRequest {
+                device_id: Some(device_id.to_string()),
+                name: "NoDup API Sensor".to_string(),
+                device_type: "nodup_api_tpl".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: serde_json::json!({}),
+                adapter_id: None,
+                offline_timeout_secs: None,
+            }),
+        )
+        .await
+        .expect("create nodup_api_01");
+
+        for val in [50.0, 52.0, 54.0, 56.0, 58.0, 60.0] {
+            let _ = write_metric_handler(
+                Path(device_id.to_string()),
+                State(state.clone()),
+                Json(WriteMetricRequest {
+                    metric: Some("vib".to_string()),
+                    value: serde_json::json!(val),
+                    data: None,
+                    points: None,
+                    timestamp: None,
+                    is_virtual: None,
+                    source: None,
+                    source_id: None,
+                    source_name: None,
+                    unit: None,
+                }),
+            )
+            .await
+            .expect("write metric burst item");
+        }
+
+        // Wait for DeviceService EventBus consumer to process all 6 events.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        let mut q = HashMap::new();
+        q.insert("metric".to_string(), "vib".to_string());
+        q.insert("limit".to_string(), "20".to_string());
+        let resp = crate::handlers::devices::telemetry::get_device_telemetry_handler(
+            State(state.clone()),
+            Path(device_id.to_string()),
+            Query(q),
+        )
+        .await
+        .expect("history query")
+        .0
+        .data
+        .unwrap();
+        assert_eq!(resp["pagination"]["total"], serde_json::json!(6));
+        let rows = resp["data"]["vib"].as_array().unwrap();
+        assert_eq!(
+            rows.len(),
+            6,
+            "live DeviceService listener must NOT insert duplicate 10-digit rows: {rows:?}"
+        );
+        assert!(
+            rows.iter().all(|r| {
+                r["timestamp"]
+                    .as_i64()
+                    .is_some_and(|ts| ts >= neomind_storage::EPOCH_MS_THRESHOLD)
+            }),
+            "every returned timestamp must be in ms band: {rows:?}"
+        );
     }
 }

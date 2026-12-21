@@ -169,6 +169,35 @@ fn unsupported_media_type(received: Option<&str>) -> ErrorResponse {
     )
 }
 
+/// Wrap a JSON payload that lacks a `data` envelope into `WebhookPayload`.
+/// When a flat object carries a plausible epoch `timestamp` alongside metric
+/// fields (e.g. `{"value": 10.1, "timestamp": 1797822747001}`), lift it into
+/// `WebhookPayload.timestamp` instead of persisting `"timestamp"` as a metric.
+fn wrap_bare_webhook_payload(payload: serde_json::Value) -> WebhookPayload {
+    if let serde_json::Value::Object(mut obj) = payload {
+        let ts = obj
+            .get("timestamp")
+            .and_then(|v| v.as_i64())
+            .filter(|&t| t > 100_000_000);
+        if ts.is_some() && obj.len() > 1 {
+            obj.remove("timestamp");
+        }
+        WebhookPayload {
+            device_id: None,
+            timestamp: ts,
+            quality: None,
+            data: serde_json::Value::Object(obj),
+        }
+    } else {
+        WebhookPayload {
+            device_id: None,
+            timestamp: None,
+            quality: None,
+            data: payload,
+        }
+    }
+}
+
 /// Tolerant body parser — see [`content_type`] for the dispatch table.
 ///
 /// `device_id_override` is injected by callers that already know the device_id
@@ -245,21 +274,11 @@ fn parse_body(
                 ))
             })?
         } else {
-            WebhookPayload {
-                device_id: None,
-                timestamp: None,
-                quality: None,
-                data: payload,
-            }
+            wrap_bare_webhook_payload(payload)
         }
     } else {
         // Top-level scalar (string/number/array) — wrap under data.
-        WebhookPayload {
-            device_id: None,
-            timestamp: None,
-            quality: None,
-            data: payload,
-        }
+        wrap_bare_webhook_payload(payload)
     };
 
     if let Some(id) = device_id_override {
@@ -763,20 +782,10 @@ fn parse_json_payload(
                 ))
             })?
         } else {
-            WebhookPayload {
-                device_id: None,
-                timestamp: None,
-                quality: None,
-                data: v,
-            }
+            wrap_bare_webhook_payload(v)
         }
     } else {
-        WebhookPayload {
-            device_id: None,
-            timestamp: None,
-            quality: None,
-            data: v,
-        }
+        wrap_bare_webhook_payload(v)
     };
     if let Some(id) = device_id_override {
         p.device_id = Some(id.to_string());
@@ -1404,5 +1413,26 @@ mod tests {
             parse_multipart_body(&json_body, "B", None).is_err(),
             "oversized multipart JSON part must be rejected"
         );
+    }
+
+    #[test]
+    fn flat_webhook_json_lifts_epoch_timestamp_out_of_metrics() {
+        let body = Bytes::from_static(br#"{"value": 10.1, "timestamp": 1797822747001}"#);
+        let parsed = parse_body(
+            body,
+            Some("application/json".to_string()),
+            Some("application/json".to_string()),
+            0,
+            Some("r4-wh-ms"),
+        )
+        .expect("flat json with timestamp parses");
+        assert_eq!(parsed.timestamp, Some(1797822747001));
+        assert_eq!(parsed.data, serde_json::json!({ "value": 10.1 }));
+
+        // Multipart metadata path uses the same helper.
+        let parsed2 = parse_json_payload(br#"{"temp": 22.5, "timestamp": 1797822747}"#, Some("d1"))
+            .expect("flat metadata parses");
+        assert_eq!(parsed2.timestamp, Some(1797822747));
+        assert_eq!(parsed2.data, serde_json::json!({ "temp": 22.5 }));
     }
 }
