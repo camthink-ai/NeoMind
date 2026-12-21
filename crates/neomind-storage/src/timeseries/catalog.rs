@@ -2,7 +2,7 @@
 
 use redb::{Database, ReadableTable, TableDefinition};
 
-use super::{TIMESERIES_TABLE, TimeSeriesStore};
+use super::{EPOCH_MS_THRESHOLD, TIMESERIES_TABLE, TimeSeriesStore, timestamp_sort_key};
 use crate::Error;
 
 /// Companion catalog table: `(source_id, metric) -> latest timestamp seen in this DB`.
@@ -28,6 +28,37 @@ pub(super) fn mark_catalog_ready_new_db(db: &Database) -> Result<(), Error> {
     }
     write_txn.commit()?;
     Ok(())
+}
+
+/// Find the chronologically newest raw timestamp for `(sid, metric)` across both
+/// legacy Unix-second keys and Unix-millisecond keys.
+fn latest_raw_ts_in_table(
+    table: &redb::Table<'_, (&str, &str, i64), &[u8]>,
+    sid: &str,
+    metric: &str,
+) -> Result<Option<i64>, Error> {
+    let sec_ts = table
+        .range((sid, metric, i64::MIN)..=(sid, metric, EPOCH_MS_THRESHOLD - 1))?
+        .next_back()
+        .transpose()?
+        .map(|(k, _)| k.value().2);
+    let ms_ts = table
+        .range((sid, metric, EPOCH_MS_THRESHOLD)..=(sid, metric, i64::MAX))?
+        .next_back()
+        .transpose()?
+        .map(|(k, _)| k.value().2);
+    Ok(match (sec_ts, ms_ts) {
+        (Some(s), Some(m)) => {
+            if (timestamp_sort_key(m), m) >= (timestamp_sort_key(s), s) {
+                Some(m)
+            } else {
+                Some(s)
+            }
+        }
+        (Some(s), None) => Some(s),
+        (None, Some(m)) => Some(m),
+        (None, None) => None,
+    })
 }
 
 /// Check if `TIMESERIES_META_TABLE[CATALOG_READY_KEY] == 1`; if not, run a single
@@ -65,15 +96,8 @@ pub(super) fn ensure_series_catalog_ready(db: &Database) -> Result<(), Error> {
                 let (sid, metric, first_ts) = key.value();
                 let sid_owned = sid.to_string();
                 let metric_owned = metric.to_string();
-                let last_ts = table
-                    .range(
-                        (sid_owned.as_str(), metric_owned.as_str(), i64::MIN)
-                            ..=(sid_owned.as_str(), metric_owned.as_str(), i64::MAX),
-                    )?
-                    .next_back()
-                    .transpose()?
-                    .map(|(k, _)| k.value().2)
-                    .unwrap_or(first_ts);
+                let last_ts =
+                    latest_raw_ts_in_table(&table, &sid_owned, &metric_owned)?.unwrap_or(first_ts);
                 entries.push((sid_owned.clone(), metric_owned.clone(), last_ts));
                 cursor = table
                     .range((
@@ -232,15 +256,8 @@ impl TimeSeriesStore {
                             if !old_still_has {
                                 removals.push((old_src, met.clone()));
                             }
-                            if let Some(last) = table
-                                .range(
-                                    (new_src.as_str(), met.as_str(), i64::MIN)
-                                        ..=(new_src.as_str(), met.as_str(), i64::MAX),
-                                )?
-                                .next_back()
-                                .transpose()?
-                            {
-                                updates.push((new_src, met, last.0.value().2));
+                            if let Some(last_ts) = latest_raw_ts_in_table(&table, &new_src, &met)? {
+                                updates.push((new_src, met, last_ts));
                             }
                         }
                         drop(table);
@@ -252,7 +269,13 @@ impl TimeSeriesStore {
                             let cur = cat
                                 .get((new_src.as_str(), met.as_str()))?
                                 .map(|g| g.value());
-                            let merged = cur.map_or(ts, |c| c.max(ts));
+                            let merged = cur.map_or(ts, |c| {
+                                if (timestamp_sort_key(ts), ts) >= (timestamp_sort_key(c), c) {
+                                    ts
+                                } else {
+                                    c
+                                }
+                            });
                             cat.insert((new_src.as_str(), met.as_str()), merged)?;
                         }
                     }

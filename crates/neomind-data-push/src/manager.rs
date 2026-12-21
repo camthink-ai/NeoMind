@@ -441,10 +441,15 @@ async fn latest_context_from_filter(
             continue;
         };
 
-        if best
-            .as_ref()
-            .is_none_or(|current| candidate.timestamp > current.timestamp)
-        {
+        if best.as_ref().is_none_or(|current| {
+            (
+                neomind_storage::timestamp_sort_key(candidate.timestamp),
+                candidate.timestamp,
+            ) > (
+                neomind_storage::timestamp_sort_key(current.timestamp),
+                current.timestamp,
+            )
+        }) {
             best = Some(candidate);
         }
     }
@@ -481,10 +486,15 @@ async fn query_latest_for_pattern(
             continue;
         };
 
-        if best
-            .as_ref()
-            .is_none_or(|current| candidate.timestamp > current.timestamp)
-        {
+        if best.as_ref().is_none_or(|current| {
+            (
+                neomind_storage::timestamp_sort_key(candidate.timestamp),
+                candidate.timestamp,
+            ) > (
+                neomind_storage::timestamp_sort_key(current.timestamp),
+                current.timestamp,
+            )
+        }) {
             best = Some(candidate);
         }
     }
@@ -861,5 +871,67 @@ mod tests {
         assert!(!err.contains("sup3rsecret"), "leaked password: {err}");
         assert!(!err.contains("tok123"), "leaked token: {err}");
         assert!(!err.contains("k456"), "leaked api_key: {err}");
+    }
+
+    #[tokio::test]
+    async fn test_latest_context_orders_mixed_seconds_and_millis_chronologically() {
+        let telemetry = TimeSeriesStorage::memory().unwrap();
+        // Older ms metric (1700000010.500) vs newer second metric (1700000020)
+        telemetry
+            .write(
+                "device:mix1",
+                "temp_ms",
+                DataPoint::new(1_700_000_010_500, MetricValue::Integer(1)),
+            )
+            .await
+            .unwrap();
+        telemetry
+            .write(
+                "device:mix1",
+                "temp_sec",
+                DataPoint::new(1_700_000_020, MetricValue::Integer(2)),
+            )
+            .await
+            .unwrap();
+        // Older second metric (1700000010) vs newer ms metric (1700000030.250)
+        telemetry
+            .write(
+                "device:mix2",
+                "temp_sec",
+                DataPoint::new(1_700_000_010, MetricValue::Integer(3)),
+            )
+            .await
+            .unwrap();
+        telemetry
+            .write(
+                "device:mix2",
+                "temp_ms",
+                DataPoint::new(1_700_000_030_250, MetricValue::Integer(4)),
+            )
+            .await
+            .unwrap();
+        telemetry.flush().unwrap();
+
+        let filter1 = DataSourceFilter {
+            source_patterns: vec!["device:mix1:*".to_string()],
+            only_changes: false,
+        };
+        let ctx1 = latest_context_from_filter(&telemetry, &filter1)
+            .await
+            .unwrap()
+            .expect("mix1 latest");
+        assert_eq!(ctx1.source_id, "device:mix1:temp_sec");
+        assert_eq!(ctx1.value, json!(2));
+
+        let filter_both = DataSourceFilter {
+            source_patterns: vec!["device:mix1:*".to_string(), "device:mix2:*".to_string()],
+            only_changes: false,
+        };
+        let ctx_both = latest_context_from_filter(&telemetry, &filter_both)
+            .await
+            .unwrap()
+            .expect("both latest");
+        assert_eq!(ctx_both.source_id, "device:mix2:temp_ms");
+        assert_eq!(ctx_both.value, json!(4));
     }
 }

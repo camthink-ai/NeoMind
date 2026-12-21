@@ -62,8 +62,9 @@ pub mod timeseries;
 pub use error::{Error, Result};
 
 pub use timeseries::{
-    DataPoint, EPOCH_MS_THRESHOLD, TelemetryStorageStats, TimeSeriesStore,
-    compress_series_adaptive, timestamp_sort_key, timestamp_to_datetime, timestamp_to_secs,
+    DataPoint, EPOCH_MS_THRESHOLD, EPOCH_SEC_MIN, TelemetryStorageStats, TimeSeriesStore,
+    compress_series_adaptive, next_monotonic_epoch_millis, timestamp_sort_key,
+    timestamp_to_datetime, timestamp_to_secs,
 };
 
 pub use session::{

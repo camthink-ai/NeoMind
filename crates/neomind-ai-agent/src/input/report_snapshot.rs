@@ -60,6 +60,21 @@ pub fn anchor_from_params(params: &Value) -> Option<SameReportAnchor> {
     })
 }
 
+/// Compare two SameReport timestamps across mixed legacy-second and
+/// millisecond storage units. Same-unit values keep exact equality so two
+/// distinct millisecond frames in the same second never alias; mixed-unit
+/// values compare at second granularity so Webhook ms points still bind to
+/// second-resolution `anchor_ts` / event timestamps.
+fn same_report_ts_matches(a: i64, b: i64) -> bool {
+    let a_is_ms = a >= neomind_storage::EPOCH_MS_THRESHOLD;
+    let b_is_ms = b >= neomind_storage::EPOCH_MS_THRESHOLD;
+    if a_is_ms == b_is_ms {
+        a == b
+    } else {
+        neomind_storage::timestamp_to_secs(a) == neomind_storage::timestamp_to_secs(b)
+    }
+}
+
 /// Validate that `image` belongs to `anchor.report_id` (PR #39 exact-match rules).
 pub fn bind_image_to_report(
     anchor: &SameReportAnchor,
@@ -73,7 +88,7 @@ pub fn bind_image_to_report(
         };
     }
     if let Some(ts) = anchor.anchor_ts
-        && image.timestamp != ts
+        && !same_report_ts_matches(image.timestamp, ts)
     {
         return FrameBinding::Unconfirmed {
             reason: format!(
@@ -115,7 +130,7 @@ pub fn image_point_belongs_to_report_id(
     }
     report
         .iter()
-        .filter(|p| p.name == "_raw" && p.timestamp == image.timestamp)
+        .filter(|p| p.name == "_raw" && same_report_ts_matches(p.timestamp, image.timestamp))
         .any(|raw| raw_envelope_links_image_to_id(&raw.value, &image.value, report_id))
 }
 
@@ -299,5 +314,34 @@ mod tests {
             !binding.is_confirmed(),
             "sibling report_id alone must not bind: {binding:?}"
         );
+    }
+
+    #[test]
+    fn webhook_ms_image_matches_second_anchor_ts() {
+        let anchor_sec = SameReportAnchor {
+            report_id: "cam-ms".into(),
+            anchor_ts: Some(1_797_824_956),
+        };
+        let same_sec_img = ReportMetricPoint {
+            name: "image_data".into(),
+            timestamp: 1_797_824_956_123,
+            value: json!({ "image_url": "/api/images/x.jpg", "report_id": "cam-ms" }),
+            metadata: None,
+        };
+        assert!(bind_image_to_report(&anchor_sec, "image_data", &same_sec_img, &[]).is_confirmed());
+
+        let next_sec_img = ReportMetricPoint {
+            timestamp: 1_797_824_957_123,
+            ..same_sec_img.clone()
+        };
+        assert!(
+            !bind_image_to_report(&anchor_sec, "image_data", &next_sec_img, &[]).is_confirmed()
+        );
+
+        let anchor_ms = SameReportAnchor {
+            report_id: "cam-ms".into(),
+            anchor_ts: Some(1_797_824_956_500),
+        };
+        assert!(!bind_image_to_report(&anchor_ms, "image_data", &same_sec_img, &[]).is_confirmed());
     }
 }

@@ -88,4 +88,15 @@ describe('millisecond telemetry timestamp handling', () => {
     expect(aligned!.series[0].data).toEqual([10, null, 20])
     expect(aligned!.series[1].data).toEqual([100, 150, 200])
   })
+
+  it('picks chronologically newer second timestamp over older ms timestamp', () => {
+    const toEpochMs = (ts: number) => (ts >= 1e8 && ts < 1e11 ? ts * 1000 : ts)
+    const olderMs = 1797824956081
+    const newerSec = 1797824960
+    const candidates = [olderMs, newerSec]
+    const newest = candidates.reduce((best, cur) => (toEpochMs(cur) > toEpochMs(best) ? cur : best))
+    expect(newest).toBe(newerSec)
+    expect(toEpochMs(olderMs)).toBe(olderMs)
+    expect(toEpochMs(newerSec)).toBe(newerSec * 1000)
+  })
 })

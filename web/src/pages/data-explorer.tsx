@@ -81,7 +81,7 @@ function formatTime(timestamp?: number): string {
 }
 
 function _formatDateTime(timestamp: number): string {
-  const ms = timestamp < 1e12 ? timestamp * 1000 : timestamp
+  const ms = toEpochMs(timestamp)
   const d = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
@@ -830,7 +830,7 @@ export function DataExplorerPage() {
                       const labelFmt = (ts: number) => {
                         // Telemetry timestamps are unix seconds; the ×1000
                         // heuristic matches formatTimestamp in this file.
-                        const d = new Date(ts < 1e12 ? ts * 1000 : ts)
+                        const d = new Date(toEpochMs(ts))
                         const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
                         return historyRange === '7d' || historyRange === '24h'
                           ? `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hm}`

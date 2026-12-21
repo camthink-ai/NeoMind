@@ -200,10 +200,14 @@ export function useTelemetrySource(
         // Discard stale results if config changed while fetching
         if (fetchGenerationRef.current !== currentGeneration) return
 
+        const toEpochMs = (ts: number) => (ts >= 1e8 && ts < 1e11 ? ts * 1000 : ts)
         const latestCandidates = results
           .map(r => r.latestTimestamp)
           .filter((ts): ts is number => typeof ts === 'number' && ts > 0)
-        currentState.setLatestTimestamp?.(latestCandidates.length > 0 ? Math.max(...latestCandidates) : null)
+        const newestLatest = latestCandidates.length > 0
+          ? latestCandidates.reduce((best, cur) => (toEpochMs(cur) > toEpochMs(best) ? cur : best))
+          : null
+        currentState.setLatestTimestamp?.(newestLatest)
 
         let finalData: unknown
         const pm = currentState.optionsRef.current.preserveMultiple

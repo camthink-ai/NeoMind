@@ -55,7 +55,7 @@ export function EmptyState({
     (latestTimestamp && latestTimestamp > 0
       ? t('defaultStates.latestDataAt').replace(
           '{{time}}',
-          new Date(latestTimestamp > 1e12 ? latestTimestamp : latestTimestamp * 1000).toLocaleString()
+          new Date(latestTimestamp >= 1e11 ? latestTimestamp : latestTimestamp * 1000).toLocaleString()
         )
       : undefined)
   const resolvedAction =

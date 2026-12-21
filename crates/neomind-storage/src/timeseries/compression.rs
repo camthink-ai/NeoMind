@@ -37,7 +37,7 @@ pub fn compress_series_adaptive(
         .unwrap_or("")
         .trim()
         .to_string();
-    let duration_secs = last_ts - first_ts;
+    let duration_secs = (timestamp_to_secs(last_ts) - timestamp_to_secs(first_ts)).max(0);
 
     // Phase 1: identify runs of consecutive equal values
     let mut runs: Vec<(usize, usize, serde_json::Value)> = Vec::new();

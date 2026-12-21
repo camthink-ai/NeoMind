@@ -185,19 +185,7 @@ pub(crate) fn normalize_epoch_millis(raw: i64) -> Option<i64> {
 /// Return a strictly monotonic millisecond epoch timestamp so rapid
 /// back-to-back writes within the same millisecond never overwrite each other.
 pub(crate) fn next_monotonic_epoch_millis() -> i64 {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    static LAST_MS: AtomicI64 = AtomicI64::new(0);
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    loop {
-        let prev = LAST_MS.load(Ordering::Relaxed);
-        let next = now_ms.max(prev.saturating_add(1));
-        if LAST_MS
-            .compare_exchange_weak(prev, next, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
-            return next;
-        }
-    }
+    neomind_storage::next_monotonic_epoch_millis()
 }
 
 /// Extract a client-supplied timestamp from an uplink JSON payload.

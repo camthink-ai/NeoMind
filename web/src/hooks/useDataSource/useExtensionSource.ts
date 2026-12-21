@@ -246,10 +246,14 @@ export function useExtensionSource(
         if (results.length > 1) finalData = results.map((r) => r.data)
         else finalData = results[0]?.data ?? null
 
+        const toEpochMs = (ts: number) => (ts >= 1e8 && ts < 1e11 ? ts * 1000 : ts)
         const extLatestCandidates = results
           .map(r => (r as { latestTimestamp?: number | null }).latestTimestamp)
           .filter((ts): ts is number => typeof ts === 'number' && ts > 0)
-        currentState.setLatestTimestamp?.(extLatestCandidates.length > 0 ? Math.max(...extLatestCandidates) : null)
+        const newestExtLatest = extLatestCandidates.length > 0
+          ? extLatestCandidates.reduce((best, cur) => (toEpochMs(cur) > toEpochMs(best) ? cur : best))
+          : null
+        currentState.setLatestTimestamp?.(newestExtLatest)
 
         // NOTE: Do NOT wrap scalar values into [{ timestamp: now, value }] before
         // the merge — using `now` as timestamp makes the merge think fetched data

@@ -157,19 +157,42 @@ pub fn timestamp_to_datetime(ts: i64) -> Option<DateTime<Utc>> {
     }
 }
 
+/// Return a strictly monotonic millisecond epoch timestamp so rapid
+/// back-to-back writes within the same millisecond never overwrite each other.
+pub fn next_monotonic_epoch_millis() -> i64 {
+    static LAST_MS: AtomicI64 = AtomicI64::new(0);
+    let now_ms = Utc::now().timestamp_millis();
+    loop {
+        let prev = LAST_MS.load(Ordering::Relaxed);
+        let next = now_ms.max(prev.saturating_add(1));
+        if LAST_MS
+            .compare_exchange_weak(prev, next, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            return next;
+        }
+    }
+}
+
 /// Split an inclusive query/delete window `[start, end]` into disjoint
 /// redb key ranges covering both the legacy Unix-seconds band and the
 /// Unix-milliseconds band. Synthetic small timestamps (`< EPOCH_SEC_MIN`)
-/// and full unbounded scans `(i64::MIN, i64::MAX)` stay a single range.
+/// stay a single range. Full unbounded scans `(i64::MIN, i64::MAX)` split
+/// into the two strictly monotonic disjoint bands so chronological merging
+/// and k-way heaps remain exact on mixed legacy+ms series.
 pub(crate) fn dual_band_ranges(start: i64, end: i64) -> Vec<(i64, i64)> {
-    if start > end {
-        return Vec::new();
-    }
     if start == i64::MIN && end == i64::MAX {
-        return vec![(i64::MIN, i64::MAX)];
+        return vec![
+            (i64::MIN, EPOCH_MS_THRESHOLD - 1),
+            (EPOCH_MS_THRESHOLD, i64::MAX),
+        ];
     }
     if start < EPOCH_SEC_MIN && end < EPOCH_SEC_MIN {
-        return vec![(start, end)];
+        return if start <= end {
+            vec![(start, end)]
+        } else {
+            Vec::new()
+        };
     }
 
     let sec_start = if start == i64::MIN {
@@ -182,7 +205,7 @@ pub(crate) fn dual_band_ranges(start: i64, end: i64) -> Vec<(i64, i64)> {
     let sec_end = if end == i64::MAX {
         EPOCH_MS_THRESHOLD - 1
     } else if end >= EPOCH_MS_THRESHOLD {
-        end / 1_000
+        (end / 1_000).min(EPOCH_MS_THRESHOLD - 1)
     } else {
         end.min(EPOCH_MS_THRESHOLD - 1)
     };
@@ -958,17 +981,7 @@ impl TimeSeriesStore {
     pub(super) fn dbs_for_range(&self, start: i64, end: i64) -> Vec<shards::DbHandle> {
         let mut dbs = vec![shards::DbHandle::Legacy(Arc::clone(&self.db))];
         if let Some(ref sm) = self.shards {
-            let start_s = if start == i64::MIN {
-                i64::MIN
-            } else {
-                timestamp_to_secs(start)
-            };
-            let end_s = if end == i64::MAX {
-                i64::MAX
-            } else {
-                timestamp_to_secs(end)
-            };
-            for (_wk, shard_db) in sm.shards_overlapping(start_s, end_s) {
+            for (_wk, shard_db) in sm.shards_overlapping(start, end) {
                 dbs.push(shard_db);
             }
         }

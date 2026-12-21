@@ -1165,7 +1165,12 @@ fn build_nested_batch_payload(buffer: &[(String, serde_json::Value, i64)]) -> se
     let mut global_max_ts: i64 = 0;
 
     for (source_id, value, ts) in buffer.iter() {
-        if *ts > global_max_ts {
+        if (neomind_storage::timestamp_sort_key(*ts), *ts)
+            > (
+                neomind_storage::timestamp_sort_key(global_max_ts),
+                global_max_ts,
+            )
+        {
             global_max_ts = *ts;
         }
         // source_id = "{type}:{id}:{field}" → at most 3 colon-separated parts.

@@ -877,15 +877,18 @@ fn normalize_condition_node(cond: &mut serde_json::Value, default_prefix: Option
         let raw_op = obj
             .get("operator")
             .and_then(|v| v.as_str())
-            .unwrap_or("and")
+            .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        let logical_op = match raw_op.as_str() {
-            "or" | "any" | "combined" | "||" => "or",
-            "not" | "!" => "not",
-            _ => "and",
+        let logical_op: Option<&str> = match raw_op.as_str() {
+            "" | "and" | "all" | "&&" => Some("and"),
+            "or" | "any" | "combined" | "||" => Some("or"),
+            "not" | "!" => Some("not"),
+            _ => None,
         };
-        obj.insert("operator".into(), json!(logical_op));
+        if let Some(op) = logical_op {
+            obj.insert("operator".into(), json!(op));
+        }
         let own_prefix = obj
             .remove("source")
             .and_then(|v| v.as_str().and_then(extract_source_prefix));

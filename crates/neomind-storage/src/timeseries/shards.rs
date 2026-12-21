@@ -387,9 +387,6 @@ impl ShardManager {
 
     /// Shards sorted oldest -> newest whose week bounds overlap `[start, end]`.
     pub(super) fn shards_overlapping(&self, start: i64, end: i64) -> Vec<(WeekKey, DbHandle)> {
-        if start > end {
-            return Vec::new();
-        }
         let start_s = if start == i64::MIN {
             i64::MIN
         } else {
@@ -400,6 +397,9 @@ impl ShardManager {
         } else {
             super::timestamp_to_secs(end)
         };
+        if start_s > end_s {
+            return Vec::new();
+        }
         let keys: Vec<WeekKey> = self
             .known_shards
             .read()

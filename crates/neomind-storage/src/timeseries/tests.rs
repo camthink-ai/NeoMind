@@ -2235,3 +2235,142 @@ async fn test_query_aggregated_buckets_mixed_seconds_and_milliseconds() {
     assert_eq!(buckets[1].max, Some(30.0));
     assert_eq!(buckets[1].avg, Some(20.0));
 }
+
+#[tokio::test]
+async fn test_dual_band_production_upgrade_edge_cases() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("telemetry.redb");
+    let store = TimeSeriesStore::open(&path).unwrap();
+
+    // Place an OLDER ms point and a NEWER second point across the store.
+    let now_s = Utc::now().timestamp();
+    let old_ms = (now_s - 120) * 1_000 + 250;
+    let newer_s = now_s - 10;
+
+    store
+        .write("device:upg", "temp", DataPoint::new(old_ms, 11.0))
+        .await
+        .unwrap();
+    store
+        .write("device:upg", "temp", DataPoint::new(newer_s, 22.0))
+        .await
+        .unwrap();
+    store.flush().unwrap();
+    store.clear_cache();
+
+    // 1. Full unbounded scan (i64::MIN..=i64::MAX) splits into two monotonic bands:
+    //    query_range returns strict chronological order [old_ms, newer_s].
+    let fwd = store
+        .query_range("device:upg", "temp", i64::MIN, i64::MAX, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fwd.points.iter().map(|p| p.timestamp).collect::<Vec<_>>(),
+        vec![old_ms, newer_s]
+    );
+
+    // 2. query_range_rev over unbounded scan paginates strictly newest-first.
+    let rev_p1 = store
+        .query_range_rev("device:upg", "temp", i64::MIN, i64::MAX, Some(1), 0)
+        .await
+        .unwrap();
+    assert_eq!(rev_p1.total_count, Some(2));
+    assert_eq!(rev_p1.points[0].timestamp, newer_s);
+
+    let rev_p2 = store
+        .query_range_rev("device:upg", "temp", i64::MIN, i64::MAX, Some(1), 1)
+        .await
+        .unwrap();
+    assert_eq!(rev_p2.total_count, Some(2));
+    assert_eq!(rev_p2.points[0].timestamp, old_ms);
+
+    // 3. aggregate_range over unbounded scan preserves exact first/last values.
+    let agg = store
+        .aggregate_range("device:upg", "temp", i64::MIN, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(agg.count, 2);
+    assert_eq!(agg.first_value, Some(serde_json::json!(11.0)));
+    assert_eq!(agg.last_value, Some(serde_json::json!(22.0)));
+
+    // 4. Mixed-unit window (start in ms, end in seconds) must NOT return empty.
+    let mixed_win = store
+        .query_range(
+            "device:upg",
+            "temp",
+            (now_s - 300) * 1_000,
+            now_s + 10,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        mixed_win
+            .points
+            .iter()
+            .map(|p| p.timestamp)
+            .collect::<Vec<_>>(),
+        vec![old_ms, newer_s]
+    );
+
+    // 5. Huge end bounds (>= 1e14 / i64::MAX - 1) produce strictly disjoint bands
+    //    and zero duplicate rows in query_range_rev.
+    for huge_end in [100_000_000_000_000_i64, i64::MAX - 1] {
+        let bands = dual_band_ranges(now_s - 300, huge_end);
+        assert_eq!(bands.len(), 2, "huge_end={huge_end} bands={bands:?}");
+        assert!(bands[0].1 < bands[1].0, "bands must not overlap: {bands:?}");
+        let rev_huge = store
+            .query_range_rev("device:upg", "temp", now_s - 300, huge_end, None, 0)
+            .await
+            .unwrap();
+        assert_eq!(rev_huge.total_count, Some(2));
+        assert_eq!(rev_huge.points.len(), 2);
+    }
+
+    // 6. compress_series_adaptive duration handles pure ms and mixed s/ms points.
+    let ms_only = vec![
+        DataPoint::new(1_700_000_000_000, 1.0),
+        DataPoint::new(1_700_000_005_000, 2.0),
+    ];
+    let c_ms = compress_series_adaptive(&ms_only, "device:upg", "temp");
+    assert_eq!(c_ms["duration"], "0h0m5s");
+
+    let mixed_pts = vec![
+        DataPoint::new(1_700_000_000, 1.0),
+        DataPoint::new(1_700_000_010_500, 2.0),
+    ];
+    let c_mix = compress_series_adaptive(&mixed_pts, "device:upg", "temp");
+    assert_eq!(c_mix["duration"], "0h0m10s");
+
+    // 7. ensure_series_catalog_ready backfill picks chronologically newer sec point
+    //    over an older ms point when rebuilding catalog on a legacy DB.
+    let raw_db = Database::builder()
+        .create_with_backend(redb::backends::InMemoryBackend::new())
+        .unwrap();
+    {
+        let w = raw_db.begin_write().unwrap();
+        {
+            let mut tbl = w.open_table(TIMESERIES_TABLE).unwrap();
+            let old_p = DataPoint::new(old_ms, 11.0);
+            let new_p = DataPoint::new(newer_s, 22.0);
+            tbl.insert(
+                ("device:cat", "m", old_ms),
+                encode_datapoint(&old_p).unwrap().as_slice(),
+            )
+            .unwrap();
+            tbl.insert(
+                ("device:cat", "m", newer_s),
+                encode_datapoint(&new_p).unwrap().as_slice(),
+            )
+            .unwrap();
+        }
+        w.commit().unwrap();
+    }
+    ensure_series_catalog_ready(&raw_db).unwrap();
+    let r = raw_db.begin_read().unwrap();
+    let cat = r.open_table(SERIES_CATALOG_TABLE).unwrap();
+    assert_eq!(
+        cat.get(("device:cat", "m")).unwrap().unwrap().value(),
+        newer_s
+    );
+}

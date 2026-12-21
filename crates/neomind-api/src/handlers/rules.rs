@@ -129,13 +129,20 @@ fn lookup_input_for_source<'a>(
                 return cur;
             }
         }
-        // Full DataSourceId key match: e.g. `{"device:freezer-c-02:temp_cal": -13.5}` for `temp_cal`.
-        let suffix = format!(":{metric}");
-        if let Some((_, v)) = obj
-            .iter()
-            .find(|(k, _)| k.matches(':').count() >= 2 && k.ends_with(&suffix))
-        {
-            return Some(v);
+        // Full DataSourceId key match for single-leaf rules only:
+        // e.g. `{"device:freezer-c-02:temp_cal": -13.5}` for `temp_cal`.
+        // Never enable on compound (`Logical`) rules where multiple devices
+        // share the same metric name — exact source_key / query_source_key
+        // already matched above, and fuzzy suffix matching would cross-contaminate
+        // a partial-override test onto another device's leaf condition.
+        if allow_generic_value {
+            let suffix = format!(":{metric}");
+            if let Some((_, v)) = obj
+                .iter()
+                .find(|(k, _)| k.matches(':').count() >= 2 && k.ends_with(&suffix))
+            {
+                return Some(v);
+            }
         }
     }
     None
@@ -3567,5 +3574,71 @@ mod online_virtual_metric_tests {
         .expect_err("deleted rule must return 404");
         assert_eq!(err.status, axum::http::StatusCode::NOT_FOUND);
         assert_eq!(err.code, "NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn test_rule_handler_cross_device_partial_input_does_not_contaminate_sibling() {
+        use neomind_core::datasource::DataSourceId;
+        use neomind_rules::LogicalOperator;
+
+        let state = ServerState::new_for_testing().await;
+        let s1 = DataSourceId::device("coldroom-01", "temp_cal");
+        let s2 = DataSourceId::device("coldroom-02", "temp_cal");
+        state
+            .automation
+            .value_provider
+            .update_from_data_source_id(&s1, 5.0)
+            .await;
+        state
+            .automation
+            .value_provider
+            .update_from_data_source_id(&s2, 5.0)
+            .await;
+
+        let mut rule = CompiledRule::new("Cross-device AND");
+        rule.cooldown = Duration::from_secs(0);
+        rule.condition = Some(RuleCondition::Logical {
+            operator: LogicalOperator::And,
+            conditions: vec![
+                RuleCondition::Comparison {
+                    source: s1,
+                    operator: ComparisonOperator::GreaterThan,
+                    threshold: 15.0,
+                    threshold_value: None,
+                },
+                RuleCondition::Comparison {
+                    source: s2,
+                    operator: ComparisonOperator::GreaterThan,
+                    threshold: 15.0,
+                    threshold_value: None,
+                },
+            ],
+        });
+        rule.trigger = neomind_rules::RuleTrigger::from_condition(&rule.condition);
+        rule.finalize();
+        let rule_id = rule.id.to_string();
+        state.automation.rule_engine.add_rule(rule).await.unwrap();
+
+        let res = test_rule_handler(
+            State(state),
+            Path(rule_id),
+            Query(std::collections::HashMap::new()),
+            Some(axum::Json(json!({ "device:coldroom-01:temp_cal": 25.0 }))),
+        )
+        .await
+        .expect("partial cross-device override should succeed")
+        .0
+        .data
+        .unwrap();
+
+        assert_eq!(res["condition_met"], false);
+        assert_eq!(res["value_source"], "mixed");
+        let subs = res["sub_results"].as_array().unwrap();
+        assert_eq!(subs[0]["value_source"], "input");
+        assert_eq!(subs[0]["value_used"], json!(25.0));
+        assert_eq!(subs[0]["condition_met"], true);
+        assert_eq!(subs[1]["value_source"], "current");
+        assert_eq!(subs[1]["value_used"], json!(5.0));
+        assert_eq!(subs[1]["condition_met"], false);
     }
 }

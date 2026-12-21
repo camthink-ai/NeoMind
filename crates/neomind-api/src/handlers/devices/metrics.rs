@@ -234,12 +234,16 @@ pub struct WriteMetricRequest {
 
 const MAX_WRITE_METRIC_POINTS: usize = 500;
 
-/// Normalize plausible 10-digit Unix second timestamps (`>= 1_000_000_000` and
-/// `< 10_000_000_000`, years 2001–2286) into milliseconds so callers that pass
-/// Unix seconds do not accidentally write timestamps in the year 1970.
+/// Normalize a raw epoch value (ns / us / ms / s) into milliseconds so callers
+/// that pass Unix seconds, microseconds, or nanoseconds land in the expected
+/// millisecond band while small synthetic unit-test integers stay untouched.
 fn normalize_timestamp_ms(ts: i64) -> i64 {
-    if (1_000_000_000..10_000_000_000).contains(&ts) {
-        ts.saturating_mul(1000)
+    if ts > 100_000_000_000_000_000 {
+        ts / 1_000_000
+    } else if ts > 100_000_000_000_000 {
+        ts / 1_000
+    } else if (neomind_storage::EPOCH_SEC_MIN..neomind_storage::EPOCH_MS_THRESHOLD).contains(&ts) {
+        ts.saturating_mul(1_000)
     } else {
         ts
     }
@@ -365,9 +369,12 @@ fn resolve_metric_writes(
         let mut writes = Vec::new();
         let mut metric_set = std::collections::BTreeSet::new();
         let mut ts_set = std::collections::BTreeSet::new();
-        for pt in points {
-            let ts_ms =
-                normalize_timestamp_ms(pt.timestamp.or(req.timestamp).unwrap_or(default_now_ms));
+        for (idx, pt) in points.iter().enumerate() {
+            let raw_ts = pt
+                .timestamp
+                .or(req.timestamp)
+                .unwrap_or_else(|| default_now_ms.saturating_add(idx as i64));
+            let ts_ms = normalize_timestamp_ms(raw_ts);
             ts_set.insert(ts_ms);
             for (m, v) in extract_batch_entries(&pt.data)? {
                 metric_set.insert(m.clone());
@@ -460,22 +467,6 @@ async fn maybe_materialize_image_value(
     }
 }
 
-fn next_monotonic_epoch_millis() -> i64 {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    static LAST_MS: AtomicI64 = AtomicI64::new(0);
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    loop {
-        let prev = LAST_MS.load(Ordering::Relaxed);
-        let next = now_ms.max(prev.saturating_add(1));
-        if LAST_MS
-            .compare_exchange_weak(prev, next, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
-            return next;
-        }
-    }
-}
-
 /// Write one or a batch of metric data points for a device.
 ///
 /// POST /api/devices/:id/metrics
@@ -495,7 +486,7 @@ pub async fn write_metric_handler(
     State(state): State<ServerState>,
     Json(req): Json<WriteMetricRequest>,
 ) -> HandlerResult<serde_json::Value> {
-    let default_now_ms = next_monotonic_epoch_millis();
+    let default_now_ms = neomind_storage::next_monotonic_epoch_millis();
     let resolved = resolve_metric_writes(&req, default_now_ms)?;
 
     let template = state
