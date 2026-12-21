@@ -317,10 +317,11 @@ export function toNumberArray(data: unknown, fallback: number[] = []): number[] 
     // For telemetry data, sort by timestamp ascending first
     let sortedData = data
     if (hasTimestamps && data.length > 1) {
+      const toComparableTs = (ts: number): number => (ts >= 1e8 && ts < 1e11 ? ts * 1000 : ts)
       sortedData = [...data].sort((a, b) => {
-        const at = (a as Record<string, unknown>).timestamp ?? 0
-        const bt = (b as Record<string, unknown>).timestamp ?? 0
-        return (at as number) - (bt as number)  // ascending: oldest first
+        const at = Number((a as Record<string, unknown>).timestamp ?? 0)
+        const bt = Number((b as Record<string, unknown>).timestamp ?? 0)
+        return toComparableTs(at) - toComparableTs(bt)  // ascending: oldest first
       })
     }
 

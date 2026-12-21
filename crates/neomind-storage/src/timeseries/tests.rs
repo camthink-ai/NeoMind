@@ -2166,3 +2166,72 @@ async fn test_ms_timestamp_routes_to_same_weekly_shard_as_seconds() {
     assert_eq!(pts.points.len(), 1);
     assert_eq!(pts.points[0].timestamp, now_s * 1_000 + 111);
 }
+
+#[tokio::test]
+async fn test_query_aggregated_buckets_mixed_seconds_and_milliseconds() {
+    let store = TimeSeriesStore::memory().unwrap();
+    let bucket_size = 3600_i64;
+    let base_bucket = (Utc::now().timestamp() / bucket_size) * bucket_size;
+
+    // 3 points in the current hour bucket: 1 second-band + 2 ms-band
+    store
+        .write(
+            "device:agg_mix",
+            "temp",
+            DataPoint::new(base_bucket + 10, 10.0),
+        )
+        .await
+        .unwrap();
+    store
+        .write(
+            "device:agg_mix",
+            "temp",
+            DataPoint::new((base_bucket + 20) * 1_000 + 250, 20.0),
+        )
+        .await
+        .unwrap();
+    store
+        .write(
+            "device:agg_mix",
+            "temp",
+            DataPoint::new((base_bucket + 20) * 1_000 + 750, 30.0),
+        )
+        .await
+        .unwrap();
+
+    // 1 ms-band point in the previous hour bucket
+    store
+        .write(
+            "device:agg_mix",
+            "temp",
+            DataPoint::new((base_bucket - 100) * 1_000 + 500, 5.0),
+        )
+        .await
+        .unwrap();
+    store.flush().unwrap();
+
+    let buckets = store
+        .query_aggregated(
+            "device:agg_mix",
+            "temp",
+            base_bucket - bucket_size,
+            base_bucket + bucket_size,
+            bucket_size,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(buckets.len(), 2);
+    assert_eq!(buckets[0].start, base_bucket - bucket_size);
+    assert_eq!(buckets[0].end, base_bucket);
+    assert_eq!(buckets[0].count, 1);
+    assert_eq!(buckets[0].sum, Some(5.0));
+
+    assert_eq!(buckets[1].start, base_bucket);
+    assert_eq!(buckets[1].end, base_bucket + bucket_size);
+    assert_eq!(buckets[1].count, 3);
+    assert_eq!(buckets[1].sum, Some(60.0));
+    assert_eq!(buckets[1].min, Some(10.0));
+    assert_eq!(buckets[1].max, Some(30.0));
+    assert_eq!(buckets[1].avg, Some(20.0));
+}

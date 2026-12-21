@@ -1068,10 +1068,14 @@ export async function fetchDerivedMetricLatest(sourceKey: string, metricId: stri
     )
     const points = Array.isArray(response?.data) ? response.data : []
     if (points.length === 0) return
+    const toEpochMs = (t: number) => (t >= 1e8 && t < 1e11 ? t * 1000 : t)
     let latest = points[0]
+    let latestMs = typeof latest?.timestamp === 'number' ? toEpochMs(latest.timestamp) : -Infinity
     for (const pt of points) {
-      if ((pt?.timestamp ?? -Infinity) >= (latest?.timestamp ?? -Infinity)) {
+      const ptMs = typeof pt?.timestamp === 'number' ? toEpochMs(pt.timestamp) : -Infinity
+      if (ptMs >= latestMs) {
         latest = pt
+        latestMs = ptMs
       }
     }
     if (latest && latest.value !== undefined) {

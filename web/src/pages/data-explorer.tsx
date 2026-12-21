@@ -64,9 +64,13 @@ function SourceTypeBadge({ type }: { type: string }) {
   )
 }
 
+function toEpochMs(timestamp: number): number {
+  return timestamp >= 1e8 && timestamp < 1e11 ? timestamp * 1000 : timestamp
+}
+
 function formatTime(timestamp?: number): string {
   if (!timestamp) return '-'
-  const ms = timestamp < 1e12 ? timestamp * 1000 : timestamp
+  const ms = toEpochMs(timestamp)
   const d = new Date(ms)
   const now = new Date()
   const isToday = d.toDateString() === now.toDateString()
@@ -817,7 +821,7 @@ export function DataExplorerPage() {
                     const numeric = (selectedSource.data_type === 'integer' || selectedSource.data_type === 'float')
                     const points = numeric
                       ? chartData
-                          .map(p => ({ ts: p.timestamp, v: typeof p.value === 'number' ? p.value : Number(p.value) }))
+                          .map(p => ({ ts: toEpochMs(p.timestamp), v: typeof p.value === 'number' ? p.value : Number(p.value) }))
                           .filter(p => Number.isFinite(p.v))
                           .sort((a, b) => a.ts - b.ts)
                       : []
@@ -915,7 +919,7 @@ export function DataExplorerPage() {
                     // The server already returns this page's window in ASC order
                     // (newest-first pagination with offset) — reverse for display
                     // so page 1 leads with the newest records.
-                    const pagedHistoryData = [...tableData].sort((a, b) => b.timestamp - a.timestamp)
+                    const pagedHistoryData = [...tableData].sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp))
                     return (
                       <>
                       <ResponsiveTable

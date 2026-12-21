@@ -516,11 +516,12 @@ export class DataMapper {
   static mapToTimeSeries(data: unknown[], config?: DataMappingConfig): TimeSeriesPoint[] {
     const points = this.mapToDataPoints(data, config)
 
-    // Sort by timestamp if available
+    // Sort by timestamp if available (normalize real-epoch seconds to ms so mixed s/ms sort chronologically)
     if (points.some(p => p.timestamp !== undefined)) {
+      const toComparableTs = (ts: number): number => (ts >= 1e8 && ts < 1e11 ? ts * 1000 : ts)
       return points
         .filter(p => p.timestamp !== undefined)
-        .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
+        .sort((a, b) => toComparableTs(a.timestamp ?? 0) - toComparableTs(b.timestamp ?? 0))
         .map(p => ({
           timestamp: p.timestamp ?? 0,
           value: p.value,

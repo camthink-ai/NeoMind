@@ -269,7 +269,8 @@ impl TimeSeriesStore {
             std::collections::HashMap::new();
 
         for point in result.points {
-            let bucket_key = (point.timestamp / bucket_size_secs) * bucket_size_secs;
+            let ts_secs = timestamp_to_secs(point.timestamp);
+            let bucket_key = (ts_secs / bucket_size_secs) * bucket_size_secs;
             let bucket_end = bucket_key + bucket_size_secs;
             buckets
                 .entry(bucket_key)

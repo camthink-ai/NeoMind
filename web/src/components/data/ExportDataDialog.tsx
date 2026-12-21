@@ -29,9 +29,10 @@ function formatDateTimeDisplay(date: Date): string {
   return format(date, 'yyyy-MM-dd HH:mm:ss')
 }
 
-/** Format Unix seconds to human-readable "yyyy-MM-dd HH:mm:ss" */
-function formatTimestamp(unixSeconds: number): string {
-  return formatDateTimeDisplay(new Date(unixSeconds * 1000))
+/** Format Unix seconds or milliseconds to human-readable "yyyy-MM-dd HH:mm:ss" */
+function formatTimestamp(unixTs: number): string {
+  const ms = unixTs >= 1e11 ? unixTs : unixTs * 1000
+  return formatDateTimeDisplay(new Date(ms))
 }
 
 /** Sanitize string for use in filenames */

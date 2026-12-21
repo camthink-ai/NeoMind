@@ -50,11 +50,12 @@ export function alignMultiSource(
   const hasAnyTimestamps = sourceTimeValues.some(arr => arr.length > 0)
   if (!hasAnyTimestamps) return null
 
-  // Collect all unique timestamps, sorted ascending
+  // Collect all unique timestamps, sorted ascending (canonicalize real-epoch seconds to ms)
+  const toCanonicalTs = (ts: number): number => (ts >= 1e8 && ts < 1e11 ? ts * 1000 : ts)
   const allTimestamps = new Set<number>()
   for (const points of sourceTimeValues) {
     for (const p of points) {
-      if (p.timestamp !== undefined) allTimestamps.add(p.timestamp)
+      if (p.timestamp !== undefined) allTimestamps.add(toCanonicalTs(p.timestamp))
     }
   }
   const sortedTimestamps = Array.from(allTimestamps).sort((a, b) => a - b)
@@ -67,7 +68,7 @@ export function alignMultiSource(
   const series = sources.map((ds, idx) => {
     const tsMap = new Map<number, number>()
     for (const p of sourceTimeValues[idx]) {
-      if (p.timestamp !== undefined) tsMap.set(p.timestamp, p.value)
+      if (p.timestamp !== undefined) tsMap.set(toCanonicalTs(p.timestamp), p.value)
     }
     return {
       name: getSeriesName(ds, idx),

@@ -101,7 +101,10 @@ export async function resolveDataSourceData(
               .map((p) =>
                 typeof p === 'number'
                   ? { t: NaN, v: p }
-                  : { t: (p.timestamp as number) * 1000, v: Number(p.value) }
+                  : {
+                      t: (p.timestamp as number) >= 1e11 ? (p.timestamp as number) : (p.timestamp as number) * 1000,
+                      v: Number(p.value),
+                    }
               )
               .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v))
               .sort((a, b) => a.t - b.t)

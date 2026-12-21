@@ -285,12 +285,12 @@ export function parseISODate(isoString: string): Date {
 }
 
 /**
- * Convert a Unix timestamp (seconds) to Date
- * @param timestamp - Unix timestamp in seconds
+ * Convert a Unix timestamp (seconds or milliseconds) to Date
+ * @param timestamp - Unix timestamp in seconds or milliseconds
  * @returns Date object
  */
 export function fromUnixTimestamp(timestamp: number): Date {
-  return new Date(timestamp * 1000)
+  return new Date(timestamp >= 1e11 ? timestamp : timestamp * 1000)
 }
 
 /**

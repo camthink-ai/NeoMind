@@ -121,7 +121,7 @@ function toImageHistoryItems(data: unknown): ImageHistoryItem[] {
       if (at === undefined && bt === undefined) return a - b
       if (at === undefined) return 1
       if (bt === undefined) return -1
-      const diff = (bt as number) - (at as number)
+      const diff = toEpochMs(bt as number) - toEpochMs(at as number)
       return diff !== 0 ? diff : a - b
     })
     return indices.map(i => result[i])
@@ -178,9 +178,12 @@ import {
   normalizeDataSourceForImages,
 } from './imageHistoryHelpers'
 
+const toEpochMs = (ts: number): number => (ts >= 1e8 && ts < 1e11 ? ts * 1000 : ts)
+
 function formatTimestamp(timestamp: string | number | undefined, locale?: string): string {
   if (!timestamp) return ''
-  const date = new Date(timestamp)
+  const normalized = typeof timestamp === 'number' ? toEpochMs(timestamp) : timestamp
+  const date = new Date(normalized)
   if (isNaN(date.getTime())) return String(timestamp)
   return date.toLocaleTimeString(locale || undefined, {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
