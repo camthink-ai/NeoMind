@@ -47,7 +47,7 @@ pub async fn process_multimodal_stream_events_with_safeguards(
     const MAX_CHAT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
     const CHAT_IMAGE_MAX_DIM: u32 = 1280;
     let images_data_dir = neomind_core::paths::data_dir();
-    let images_dir = images_data_dir.join("images");
+    let images_dir = neomind_core::paths::images_dir_for(&images_data_dir);
     let mut parts = vec![ContentPart::text(&user_message)];
     let mut resolved_mimes: Vec<Option<String>> = vec![None; images.len()];
     let mut persisted_handles: Vec<Option<String>> = vec![None; images.len()];

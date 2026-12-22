@@ -11,6 +11,7 @@ pub mod middleware;
 pub mod paths;
 pub mod router;
 pub mod state;
+pub mod storage_guard;
 pub mod system_context;
 pub mod system_metrics;
 pub mod types;
@@ -426,8 +427,61 @@ pub async fn run_with_shutdown(
         let agent_store = state.agents.agent_store.clone();
         let telemetry_storage = state.devices.telemetry.clone();
         let retention_shutdown = state.shutdown_token.clone();
+        let data_dir_for_retention = state.data_dir.clone();
+
+        // Configure S3-compatible image offloading runtime (non-blocking; never
+        // blocks or fails server startup if misconfigured).
+        {
+            let img_cfg =
+                neomind_storage::SettingsStore::open(data_dir_for_retention.join("settings.redb"))
+                    .ok()
+                    .and_then(|s| s.load_image_storage_config().ok().flatten())
+                    .unwrap_or_else(neomind_storage::ImageStorageConfig::from_env_or_default);
+            if img_cfg.enabled {
+                match img_cfg.to_s3_client_config() {
+                    Ok((client_cfg, policy)) => {
+                        let endpoint = client_cfg.endpoint.clone();
+                        let bucket = client_cfg.bucket.clone();
+                        let images_dir =
+                            neomind_core::paths::images_dir_for(&data_dir_for_retention);
+                        match neomind_core::s3::configure_runtime(
+                            Some((client_cfg, policy)),
+                            images_dir,
+                        ) {
+                            Ok(()) => tracing::info!(
+                                category = "storage",
+                                endpoint = %endpoint,
+                                bucket = %bucket,
+                                delete_local = policy.delete_local_after_upload,
+                                "S3 image offloading runtime started (write/read only — S3 lifecycle not managed)"
+                            ),
+                            Err(e) => {
+                                neomind_core::s3::shutdown_runtime();
+                                tracing::warn!(
+                                    category = "storage",
+                                    error = %e,
+                                    "Failed to start S3 image offloading runtime"
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        neomind_core::s3::shutdown_runtime();
+                        tracing::warn!(
+                            category = "storage",
+                            error = %e,
+                            "Invalid S3 image storage configuration; offloading disabled"
+                        );
+                    }
+                }
+            } else {
+                neomind_core::s3::shutdown_runtime();
+            }
+        }
+
         tokio::spawn(async move {
             use neomind_storage::SettingsStore;
+            const WATERMARK_CHECK_INTERVAL: Duration = Duration::from_secs(600);
 
             // Wait for server to initialize and for deferred persistent
             // telemetry.redb load to resolve so retention shares the singleton
@@ -438,6 +492,7 @@ pub async fn run_with_shutdown(
             }
             telemetry_storage.wait_for_storage_load().await;
 
+            let mut last_full_run: Option<std::time::Instant> = None;
             loop {
                 if retention_shutdown.is_cancelled() {
                     break;
@@ -445,7 +500,7 @@ pub async fn run_with_shutdown(
                 // Load config on each cycle so runtime changes take effect.
                 // [observability] Both reopen failures used to be silent —
                 // retention could no-op forever with no trace of why.
-                let config = SettingsStore::open_default()
+                let config = SettingsStore::open(data_dir_for_retention.join("settings.redb"))
                     .map(|s| s.get_retention_config())
                     .unwrap_or_else(|e| {
                         tracing::warn!(
@@ -456,72 +511,58 @@ pub async fn run_with_shutdown(
                         Default::default()
                     });
 
-                let interval_secs = config.interval_hours * 3600;
+                let full_interval = Duration::from_secs(config.interval_hours.max(1) * 3600);
+                let run_time_based = last_full_run
+                    .map(|t| t.elapsed() >= full_interval)
+                    .unwrap_or(true);
 
                 if config.enabled {
-                    let policy = config.to_retention_policy();
+                    let images_dir = neomind_core::paths::images_dir_for(&data_dir_for_retention);
                     let ts_store = telemetry_storage.inner_store();
+
+                    let should_run = if run_time_based {
+                        true
+                    } else if let Some(min_pct) = config.min_free_disk_percent
+                        && min_pct > 0
                     {
-                        ts_store.set_retention_policy(policy).await;
-                        match ts_store.apply_retention().await {
-                            Ok(result) => {
-                                if result.points_removed > 0 {
-                                    tracing::info!(
-                                        points_removed = result.points_removed,
-                                        metrics_cleaned = result.metrics_cleaned.len(),
-                                        "Retention cleanup completed"
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = %e, "Retention cleanup failed");
-                            }
-                        }
-                    }
-
-                    // Clean up expired image files. Files still referenced by a
-                    // conversation or agent journal survive — deleting them on the
-                    // image schedule turned history markdown into 404s.
-                    if let Some(image_retention_hours) = config.image_retention {
-                        // Canonical data dir (paths::data_dir treats an
-                        // EMPTY env var as unset; a raw env read here treated
-                        // it as "" and joined "./images").
-                        let images_dir = neomind_core::paths::data_dir().join("images");
-
-                        let protected =
-                            crate::server::image_cleanup::collect_referenced_image_files(
-                                &session_store,
-                                &agent_store,
-                            )
-                            .await;
-
-                        match crate::server::image_cleanup::cleanup_expired_images_with_protection(
-                            &images_dir,
-                            image_retention_hours,
-                            &protected,
-                        )
+                        let d_path = data_dir_for_retention.clone();
+                        let i_path = images_dir.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let d_low =
+                                storage_guard::probe_partition_for_path(&d_path, Some(min_pct))
+                                    .is_some_and(|i| i.below_watermark);
+                            let i_low =
+                                storage_guard::probe_partition_for_path(&i_path, Some(min_pct))
+                                    .is_some_and(|i| i.below_watermark);
+                            d_low || i_low
+                        })
                         .await
-                        {
-                            Ok((files_deleted, dirs_cleaned)) => {
-                                if files_deleted > 0 || dirs_cleaned > 0 {
-                                    tracing::info!(
-                                        files_deleted = files_deleted,
-                                        dirs_cleaned = dirs_cleaned,
-                                        retention_hours = image_retention_hours,
-                                        "Image retention cleanup completed"
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = %e, "Image retention cleanup failed");
-                            }
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
+
+                    if should_run {
+                        let _ = storage_guard::run_storage_cleanup_cycle(
+                            &data_dir_for_retention,
+                            &images_dir,
+                            &config,
+                            &ts_store,
+                            &session_store,
+                            &agent_store,
+                            run_time_based,
+                        )
+                        .await;
+                        if run_time_based {
+                            last_full_run = Some(std::time::Instant::now());
                         }
                     }
                 }
 
+                let sleep_dur = WATERMARK_CHECK_INTERVAL.min(full_interval);
                 tokio::select! {
                     _ = retention_shutdown.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
+                    _ = tokio::time::sleep(sleep_dur) => {}
                 }
             }
         });

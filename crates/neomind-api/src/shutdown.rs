@@ -73,6 +73,7 @@ pub async fn cleanup_resources(state: &ServerState) {
     // Ensure all shutdown-aware background tasks, WS/SSE streams, schedulers,
     // watchdogs, and the TLS proxy are signalled to terminate.
     state.shutdown_token.cancel();
+    neomind_core::s3::shutdown_runtime();
 
     // Immediately pre-mark all isolated extensions as stopping before slower
     // shutdown stages run, so a group SIGTERM from systemd never logs false

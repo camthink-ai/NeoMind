@@ -3002,6 +3002,15 @@ pub enum SettingsCommand {
         /// Retention limit in hours for system metrics (`system:*`; 0 = disable persistence, e.g. 168=7d, 336=14d, 720=30d).
         #[arg(long)]
         system_metrics_retention: Option<u64>,
+        /// Maximum images directory footprint in MiB (`0` clears the cap).
+        #[arg(long)]
+        max_images_mb: Option<u64>,
+        /// Maximum telemetry storage footprint in MiB (`0` clears the cap).
+        #[arg(long)]
+        max_telemetry_mb: Option<u64>,
+        /// Minimum free disk percentage watermark (1..=50; `0` disables watermark eviction).
+        #[arg(long)]
+        min_free_disk_percent: Option<u8>,
     },
     /// Trigger a manual data cleanup now.
     ///

@@ -159,6 +159,57 @@ const ALLOWED_IMAGE_EXTENSIONS: &[&str] =
 /// Allowed MIME subtypes in data URLs (the part after "image/").
 const ALLOWED_DATA_MIME_SUBTYPES: &[&str] = &["png", "jpeg", "jpg", "gif", "webp", "bmp", "tiff"];
 
+async fn resolve_internal_image_url(
+    url: &str,
+    max_size: usize,
+) -> Result<(Vec<u8>, String), ImageIoError> {
+    use neomind_devices::image_storage::{ImageStorageError, read_internal_image_url};
+
+    let url_owned = url.to_string();
+    let data_dir = neomind_core::paths::data_dir();
+    let (bytes, mime) = tokio::task::spawn_blocking(move || {
+        read_internal_image_url(&url_owned, &data_dir)
+    })
+    .await
+    .map_err(|e| ImageIoError::Execution(format!("Failed to join image read task: {e}")))?
+    .map_err(|e| match e {
+        ImageStorageError::InvalidPathComponent(_) => {
+            ImageIoError::PermissionDenied(e.to_string())
+        }
+        ImageStorageError::IoError(io_err) => {
+            let hint = if matches!(io_err.kind(), std::io::ErrorKind::IsADirectory)
+                || io_err.to_string().contains("Is a directory")
+            {
+                " (target is a directory, not an image file — pass a full image file URL/path)"
+            } else if matches!(io_err.kind(), std::io::ErrorKind::NotFound) {
+                " (image file not found — verify the exact image URL/path returned by a tool or upload)"
+            } else {
+                ""
+            };
+            ImageIoError::InvalidArguments(format!(
+                "Failed to read /api/images/ URL {url}: {io_err}{hint}"
+            ))
+        }
+        ImageStorageError::UnknownFileType => {
+            ImageIoError::InvalidArguments(format!("Unrecognized image file for {url}"))
+        }
+        ImageStorageError::TooLarge(_) => ImageIoError::InvalidArguments(format!(
+            "Image file too large for /api/images/ URL {url}: {e}"
+        )),
+    })?;
+
+    tracing::info!(url = %url, size = bytes.len(), "Resolved /api/images/ URL");
+
+    if bytes.len() > max_size {
+        return Err(ImageIoError::InvalidArguments(format!(
+            "Image file too large: {} bytes (max {})",
+            bytes.len(),
+            max_size
+        )));
+    }
+    Ok((bytes, mime.to_string()))
+}
+
 /// Resolve image input from various formats to raw bytes + MIME type.
 ///
 /// Accepts:
@@ -204,11 +255,9 @@ pub async fn resolve_image(
             .or_else(|| trimmed.strip_prefix("$NEOMIND_IMAGES_DIR"))
         {
             if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
-                let base = std::env::var_os("NEOMIND_IMAGES_DIR")
-                    .filter(|s| !s.is_empty())
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| neomind_core::paths::data_dir().join("images"));
-                Some(base.join(strip_sep(rest)).display().to_string())
+                let base = neomind_core::paths::images_dir();
+                let rel = strip_sep(rest);
+                Some((base.join(rel).display().to_string(), Some(rel.to_string())))
             } else {
                 None
             }
@@ -218,7 +267,7 @@ pub async fn resolve_image(
         {
             if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
                 let base = neomind_core::paths::data_dir();
-                Some(base.join(strip_sep(rest)).display().to_string())
+                Some((base.join(strip_sep(rest)).display().to_string(), None))
             } else {
                 None
             }
@@ -226,12 +275,46 @@ pub async fn resolve_image(
             None
         }
     };
-    if let Some(ref local_path) = expanded_env_path {
-        let bytes = read_local_image(local_path, max_size)?;
-        let mime = detect_mime_from_bytes(&bytes)
-            .unwrap_or("image/jpeg")
-            .to_string();
-        return Ok((bytes, mime));
+    if let Some((local_path, images_rel)) = expanded_env_path {
+        let local_path_for_read = local_path.clone();
+        let read_res =
+            tokio::task::spawn_blocking(move || read_local_image(&local_path_for_read, max_size))
+                .await
+                .map_err(|e| {
+                    ImageIoError::Execution(format!("Failed to join image read task: {e}"))
+                })?;
+        match read_res {
+            Ok(bytes) => {
+                let mime = detect_mime_from_bytes(&bytes)
+                    .unwrap_or("image/jpeg")
+                    .to_string();
+                return Ok((bytes, mime));
+            }
+            Err(local_err) => {
+                if let Some(rel) = images_rel
+                    && !rel.is_empty()
+                    && !matches!(local_err, ImageIoError::PermissionDenied(_))
+                    && !rel.contains('\0')
+                    && !std::path::Path::new(&rel).components().any(|c| {
+                        matches!(
+                            c,
+                            std::path::Component::ParentDir | std::path::Component::RootDir
+                        )
+                    })
+                    && matches!(
+                        std::fs::symlink_metadata(&local_path),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                    )
+                {
+                    let internal_url = format!("/api/images/{}", rel.replace('\\', "/"));
+                    if let Ok(resolved) = resolve_internal_image_url(&internal_url, max_size).await
+                    {
+                        return Ok(resolved);
+                    }
+                }
+                return Err(local_err);
+            }
+        }
     }
 
     // 1. Data URL: data:image/png;base64,... (case-insensitive prefix)
@@ -305,53 +388,7 @@ pub async fn resolve_image(
     // 3. Handle NeoMind internal image URLs (/api/images/<device>/<metric>/<ts>.<ext>)
     //    This MUST come before local file path check because these URLs start with '/'
     if input.starts_with("/api/images/") {
-        // Delegate to the shared read-side helper in neomind-devices (next to
-        // save_image_binary). Avoids read_local_image (canonicalize + system-
-        // path/extension/magic gate meant for arbitrary local paths); the
-        // helper centralizes path construction + traversal guard + MIME.
-        use neomind_devices::image_storage::{ImageStorageError, read_internal_image_url};
-
-        let data_dir = neomind_core::paths::data_dir()
-            .to_string_lossy()
-            .to_string();
-
-        let (bytes, mime) = read_internal_image_url(input, std::path::Path::new(&data_dir))
-            .map_err(|e| match e {
-                ImageStorageError::InvalidPathComponent(_) => {
-                    ImageIoError::PermissionDenied(e.to_string())
-                }
-                ImageStorageError::IoError(io_err) => {
-                    let hint = if matches!(io_err.kind(), std::io::ErrorKind::IsADirectory)
-                        || io_err.to_string().contains("Is a directory")
-                    {
-                        " (target is a directory, not an image file — pass a full image file URL/path)"
-                    } else if matches!(io_err.kind(), std::io::ErrorKind::NotFound) {
-                        " (image file not found — verify the exact image URL/path returned by a tool or upload)"
-                    } else {
-                        ""
-                    };
-                    ImageIoError::InvalidArguments(format!(
-                        "Failed to read /api/images/ URL {input}: {io_err}{hint}"
-                    ))
-                }
-                ImageStorageError::UnknownFileType => {
-                    ImageIoError::InvalidArguments(format!("Unrecognized image file for {input}"))
-                }
-                ImageStorageError::TooLarge(_) => ImageIoError::InvalidArguments(format!(
-                    "Image file too large for /api/images/ URL {input}: {e}"
-                )),
-            })?;
-
-        tracing::info!(url = %input, size = bytes.len(), "Resolved /api/images/ URL");
-
-        if bytes.len() > max_size {
-            return Err(ImageIoError::InvalidArguments(format!(
-                "Image file too large: {} bytes (max {})",
-                bytes.len(),
-                max_size
-            )));
-        }
-        return Ok((bytes, mime.to_string()));
+        return resolve_internal_image_url(input, max_size).await;
     }
 
     // 4. Block non-http URL schemes with a clear error
@@ -484,10 +521,7 @@ pub fn read_local_image(path_str: &str, max_size: usize) -> Result<Vec<u8>, Imag
     // (e.g. `/var/lib/neomind/data/images/...` or `/opt/neomind/data/...` on Linux),
     // excluding `<data_dir>/memory`.
     let data_dir_canon = std::fs::canonicalize(neomind_core::paths::data_dir()).ok();
-    let images_dir_canon = std::env::var_os("NEOMIND_IMAGES_DIR")
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .and_then(|p| std::fs::canonicalize(p).ok());
+    let images_dir_canon = std::fs::canonicalize(neomind_core::paths::images_dir()).ok();
     let in_neomind_memory = data_dir_canon
         .as_deref()
         .is_some_and(|dd| canonical.starts_with(dd.join("memory")));
@@ -1300,6 +1334,100 @@ mod tests {
             // SAFETY: Test-scoped environment override serialized within the test harness.
             unsafe { std::env::remove_var("NEOMIND_DATA_DIR") };
             let _ = crate::testing_helpers::cleanup_test_image_dir(&test_data_dir);
+        }
+
+        #[serial_test::serial]
+        #[tokio::test]
+        async fn resolve_image_env_images_dir_rejects_traversal_and_falls_back_to_s3() {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+
+            const TINY_PNG: &[u8] = &[
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+                0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+                0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+                0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x05, 0xFE,
+                0xD4, 0xEF, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+            ];
+
+            let temp_data = std::env::temp_dir()
+                .join(format!("neomind_test_env_s3_data_{}", uuid::Uuid::new_v4()));
+            let temp_imgs = temp_data.join("images");
+            std::fs::create_dir_all(&temp_imgs).unwrap();
+
+            // SAFETY: Test-scoped environment override serialized via #[serial].
+            unsafe {
+                std::env::set_var("NEOMIND_DATA_DIR", temp_data.to_str().unwrap());
+                std::env::set_var("NEOMIND_IMAGES_DIR", temp_imgs.to_str().unwrap());
+            }
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 2048];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        if req.starts_with("GET /test-bucket/cam1/img/offloaded.png ") {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+                                TINY_PNG.len()
+                            );
+                            let _ = sock.write_all(head.as_bytes()).await;
+                            let _ = sock.write_all(TINY_PNG).await;
+                        } else {
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    });
+                }
+            });
+
+            neomind_core::s3::configure_runtime(
+                Some((
+                    neomind_core::s3::S3ClientConfig {
+                        endpoint: format!("http://{addr}"),
+                        region: "us-east-1".to_string(),
+                        bucket: "test-bucket".to_string(),
+                        prefix: String::new(),
+                        access_key_id: "AK".to_string(),
+                        secret_access_key: "SK".to_string(),
+                        force_path_style: true,
+                    },
+                    neomind_core::s3::S3OffloadPolicy::default(),
+                )),
+                temp_imgs.clone(),
+            )
+            .unwrap();
+
+            let client = make_client();
+            let traversal =
+                resolve_image("$NEOMIND_IMAGES_DIR/../secret.png", &client, 1024 * 1024).await;
+            assert!(matches!(traversal, Err(ImageIoError::PermissionDenied(_))));
+
+            let (bytes, mime) = resolve_image(
+                "$NEOMIND_IMAGES_DIR/cam1/img/offloaded.png",
+                &client,
+                1024 * 1024,
+            )
+            .await
+            .expect("missing $NEOMIND_IMAGES_DIR file should fall back to S3");
+            assert_eq!(mime, "image/png");
+            assert_eq!(bytes, TINY_PNG);
+
+            let _ = neomind_core::s3::configure_runtime(None, temp_imgs);
+            srv.abort();
+            // SAFETY: Test-scoped environment cleanup serialized via #[serial].
+            unsafe {
+                std::env::remove_var("NEOMIND_IMAGES_DIR");
+                std::env::remove_var("NEOMIND_DATA_DIR");
+            }
+            let _ = std::fs::remove_dir_all(&temp_data);
         }
     }
 }

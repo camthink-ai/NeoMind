@@ -1143,6 +1143,7 @@ use catalog::{CATALOG_READY_KEY, DEVICE_PREFIX_MIGRATED_KEY, TIMESERIES_META_TAB
 use catalog::{SERIES_CATALOG_TABLE, ensure_series_catalog_ready, mark_catalog_ready_new_db};
 pub use compression::*;
 pub(crate) use encoding::{decode_datapoint, encode_datapoint};
+pub use retention::QuotaEvictionResult;
 pub(crate) use retention::*;
 pub use shards::{TelemetryStorageStats, WeekKey};
 

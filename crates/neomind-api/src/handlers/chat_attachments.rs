@@ -332,6 +332,18 @@ impl TurnAttachmentCollector {
                 }
                 Some(format!("/api/images/{clean}"))
             };
+            let custom_images_prefix = neomind_core::paths::images_dir()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let custom_images_prefix = custom_images_prefix.trim_end_matches('/');
+            if !custom_images_prefix.is_empty()
+                && let Some(rest) = normalized
+                    .strip_prefix(custom_images_prefix)
+                    .and_then(|r| r.strip_prefix('/'))
+                && let Some(url) = normalize_rel(rest)
+            {
+                return url;
+            }
             if let Some(pos) = normalized.rfind("/images/")
                 && let Some(url) = normalize_rel(&normalized[pos + "/images/".len()..])
             {
@@ -723,18 +735,25 @@ pub async fn finalize_turn_attachments(
     //    markdown image(s) inline, keep only un-inlined `Produced` outputs so
     //    exploratory `Queried` thumbnails do not clutter the footer.
     let inlined_images = extract_markdown_image_urls(final_content);
-    let has_valid_inlined_image = inlined_images
-        .iter()
-        .any(|u| super::images::is_served_image_present(&state.data_dir, u));
-    let mut image_candidates: Vec<ImageCandidate> = collector
-        .images
-        .into_values()
-        .filter(|img| {
-            super::images::is_served_image_present(&state.data_dir, &img.url)
-                && !inlined_images.contains(&img.url)
-                && (!has_valid_inlined_image || img.origin == ImageOrigin::Produced)
-        })
-        .collect();
+    let mut has_valid_inlined_image = false;
+    for u in &inlined_images {
+        if super::images::is_served_image_present_async(&state.data_dir, u).await {
+            has_valid_inlined_image = true;
+            break;
+        }
+    }
+    let mut image_candidates: Vec<ImageCandidate> = Vec::new();
+    for img in collector.images.into_values() {
+        if inlined_images.contains(&img.url) {
+            continue;
+        }
+        if has_valid_inlined_image && img.origin != ImageOrigin::Produced {
+            continue;
+        }
+        if super::images::is_served_image_present_async(&state.data_dir, &img.url).await {
+            image_candidates.push(img);
+        }
+    }
     image_candidates.sort_by_key(|c| c.order);
 
     let mut media: Vec<ChatAttachment> = image_candidates

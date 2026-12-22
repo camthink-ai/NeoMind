@@ -700,7 +700,7 @@ fn materialize_data_url(s: &str, device_id: &str, metric_name: &str) -> Option<S
 
     // Resolve data_dir from env (set by the server/dispatch context)
     let data_dir = crate::auto_auth::data_dir_for_paths();
-    let images_dir = std::path::Path::new(&data_dir).join("images");
+    let images_dir = neomind_core::paths::images_dir_for(std::path::Path::new(&data_dir));
     if std::fs::create_dir_all(&images_dir).is_err() {
         return None;
     }

@@ -681,7 +681,7 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
     use neomind_core::llm::backend::{GenerationParams, LlmInput};
     use neomind_core::message::{Content, ContentPart, Message, MessageRole};
 
-    let images_dir = neomind_core::paths::data_dir().join("images");
+    let images_dir = neomind_core::paths::images_dir();
     let mut captions = Vec::with_capacity(images.len());
     let mut paths = Vec::with_capacity(images.len());
     for img in images {
@@ -919,7 +919,9 @@ impl SessionManager {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hasher);
         let name = format!("chat-{:016x}.{}", hasher.finish(), ext);
-        std::fs::write(images_dir.join(&name), &bytes).ok()?;
+        let full_path = images_dir.join(&name);
+        std::fs::write(&full_path, &bytes).ok()?;
+        neomind_core::s3::notify_image_saved(&name, &full_path, parsed.mime_type);
         tracing::debug!(file = %name, bytes = bytes.len(), "Persisted chat image to file");
         Some(format!("/api/images/{}", name))
     }
@@ -948,7 +950,7 @@ impl SessionManager {
     fn agent_messages_to_session_messages(
         messages: &[AgentMessage],
     ) -> Vec<neomind_storage::SessionMessage> {
-        let images_dir = neomind_core::paths::data_dir().join("images");
+        let images_dir = neomind_core::paths::images_dir();
         // Convert AgentMessage to SessionMessage
         let session_messages: Vec<neomind_storage::SessionMessage> = messages
             .iter()

@@ -3,7 +3,9 @@
 //! `crate::server::paths` imports stay valid and the migration history is
 //! discoverable from the API crate).
 
-pub use neomind_core::paths::{data_dir, store_path};
+pub use neomind_core::paths::{
+    data_dir, has_custom_images_dir, images_dir, images_dir_for, store_path,
+};
 
 /// Path of the extension record store (see the core module docs for the
 /// legacy-compat semantics).

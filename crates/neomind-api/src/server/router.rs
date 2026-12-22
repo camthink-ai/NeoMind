@@ -1439,6 +1439,19 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             "/api/settings/web-search/test",
             post(settings::test_web_search_config),
         )
+        // S3-compatible image offloading configuration & connectivity test (admin only).
+        .route(
+            "/api/settings/image-storage",
+            get(settings::get_image_storage_config),
+        )
+        .route(
+            "/api/settings/image-storage",
+            put(settings::update_image_storage_config),
+        )
+        .route(
+            "/api/settings/image-storage/test",
+            post(settings::test_image_storage_config),
+        )
         // Standalone llama.cpp runtime management (admin only for the
         // mutating endpoints — they download and swap executables, the same
         // sensitivity class as the self-upgrade above; the read-only

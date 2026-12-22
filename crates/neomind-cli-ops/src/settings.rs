@@ -63,14 +63,42 @@ pub fn merge_retention_update(
     image_retention: Option<u64>,
     system_metrics_retention: Option<u64>,
 ) -> Result<serde_json::Value> {
+    merge_retention_update_with_quotas(
+        existing,
+        enabled,
+        interval_hours,
+        default_retention,
+        image_retention,
+        system_metrics_retention,
+        None,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn merge_retention_update_with_quotas(
+    existing: Option<&serde_json::Value>,
+    enabled: Option<bool>,
+    interval_hours: Option<u64>,
+    default_retention: Option<u64>,
+    image_retention: Option<u64>,
+    system_metrics_retention: Option<u64>,
+    max_images_mb: Option<u64>,
+    max_telemetry_mb: Option<u64>,
+    min_free_disk_percent: Option<u8>,
+) -> Result<serde_json::Value> {
     if enabled.is_none()
         && interval_hours.is_none()
         && default_retention.is_none()
         && image_retention.is_none()
         && system_metrics_retention.is_none()
+        && max_images_mb.is_none()
+        && max_telemetry_mb.is_none()
+        && min_free_disk_percent.is_none()
     {
         anyhow::bail!(
-            "specify at least one flag (--enabled, --interval-hours, --default-retention, --image-retention, or --system-metrics-retention)"
+            "specify at least one flag (--enabled, --interval-hours, --default-retention, --image-retention, --system-metrics-retention, --max-images-mb, --max-telemetry-mb, or --min-free-disk-percent)"
         );
     }
 
@@ -106,6 +134,27 @@ pub fn merge_retention_update(
     {
         body["system_metrics_retention"] = json!(s);
     }
+    if let Some(v) = max_images_mb {
+        body["max_images_mb"] = if v == 0 {
+            serde_json::Value::Null
+        } else {
+            json!(v)
+        };
+    }
+    if let Some(v) = max_telemetry_mb {
+        body["max_telemetry_mb"] = if v == 0 {
+            serde_json::Value::Null
+        } else {
+            json!(v)
+        };
+    }
+    if let Some(v) = min_free_disk_percent {
+        body["min_free_disk_percent"] = if v == 0 {
+            serde_json::Value::Null
+        } else {
+            json!(v)
+        };
+    }
     Ok(body)
 }
 
@@ -118,14 +167,44 @@ pub async fn update_retention(
     image_retention: Option<u64>,
     system_metrics_retention: Option<u64>,
 ) -> Result<CliResponse> {
+    update_retention_with_quotas(
+        client,
+        enabled,
+        interval_hours,
+        default_retention,
+        image_retention,
+        system_metrics_retention,
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Update data retention settings including optional storage quotas and disk watermark.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_retention_with_quotas(
+    client: &ApiClient,
+    enabled: Option<bool>,
+    interval_hours: Option<u64>,
+    default_retention: Option<u64>,
+    image_retention: Option<u64>,
+    system_metrics_retention: Option<u64>,
+    max_images_mb: Option<u64>,
+    max_telemetry_mb: Option<u64>,
+    min_free_disk_percent: Option<u8>,
+) -> Result<CliResponse> {
     let existing = client.get("/settings/retention").await.ok();
-    let body = merge_retention_update(
+    let body = merge_retention_update_with_quotas(
         existing.as_ref(),
         enabled,
         interval_hours,
         default_retention,
         image_retention,
         system_metrics_retention,
+        max_images_mb,
+        max_telemetry_mb,
+        min_free_disk_percent,
     )?;
     let data = client.put("/settings/retention", &body).await?;
     Ok(CliResponse::success(data, "Retention settings updated"))
@@ -177,5 +256,31 @@ mod tests {
         let err = merge_retention_update(Some(&existing), None, None, None, None, None)
             .expect_err("all-none must error");
         assert!(err.to_string().contains("specify at least one flag"));
+    }
+
+    #[test]
+    fn merge_retention_with_quotas_sets_and_clears_caps() {
+        let existing = json!({
+            "enabled": true,
+            "interval_hours": 1,
+            "default_retention": 720,
+            "max_images_mb": 2048,
+            "min_free_disk_percent": 15,
+        });
+        let updated = merge_retention_update_with_quotas(
+            Some(&existing),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(0),
+            Some(1024),
+            Some(20),
+        )
+        .expect("quota update");
+        assert_eq!(updated["max_images_mb"], serde_json::Value::Null);
+        assert_eq!(updated["max_telemetry_mb"], 1024);
+        assert_eq!(updated["min_free_disk_percent"], 20);
     }
 }

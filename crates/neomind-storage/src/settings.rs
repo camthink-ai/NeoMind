@@ -23,6 +23,7 @@ pub const KEY_AGENT_DEFAULTS: &str = "agent_defaults";
 pub const KEY_DEVICE_DEFAULTS: &str = "device_defaults";
 pub const KEY_BACKUP_CONFIG: &str = "backup_config";
 pub const KEY_WEB_SEARCH_CONFIG: &str = "web_search_config";
+pub const KEY_IMAGE_STORAGE_CONFIG: &str = "image_storage_config";
 
 /// Default global timezone (IANA format)
 pub const DEFAULT_GLOBAL_TIMEZONE: &str = "Asia/Shanghai";
@@ -420,6 +421,156 @@ fn default_web_search_provider() -> String {
     "auto".to_string()
 }
 
+fn default_s3_region() -> String {
+    "us-east-1".to_string()
+}
+
+fn default_s3_force_path_style() -> bool {
+    true
+}
+
+fn default_s3_delete_local_after_upload() -> bool {
+    true
+}
+
+fn default_s3_local_grace_secs() -> u64 {
+    60
+}
+
+/// Persistent S3-compatible object storage configuration for image offloading.
+///
+/// NeoMind only writes (`PUT`) and reads back (`GET`/`HEAD`) objects — it never
+/// deletes objects in S3, leaving bucket lifecycle/retention to the operator.
+/// `secret_access_key` is sealed at rest with `CryptoService` via `SettingsStore`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ImageStorageConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default = "default_s3_region")]
+    pub region: String,
+    #[serde(default)]
+    pub bucket: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub access_key_id: Option<String>,
+    #[serde(default)]
+    pub secret_access_key: Option<String>,
+    #[serde(default = "default_s3_force_path_style")]
+    pub force_path_style: bool,
+    #[serde(default = "default_s3_delete_local_after_upload")]
+    pub delete_local_after_upload: bool,
+    #[serde(default = "default_s3_local_grace_secs")]
+    pub local_grace_secs: u64,
+}
+
+impl Default for ImageStorageConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: None,
+            region: default_s3_region(),
+            bucket: None,
+            prefix: None,
+            access_key_id: None,
+            secret_access_key: None,
+            force_path_style: default_s3_force_path_style(),
+            delete_local_after_upload: default_s3_delete_local_after_upload(),
+            local_grace_secs: default_s3_local_grace_secs(),
+        }
+    }
+}
+
+impl ImageStorageConfig {
+    /// Seed from `NEOMIND_S3_*` environment variables when nothing has been
+    /// persisted in `settings.redb` yet.
+    pub fn from_env_or_default() -> Self {
+        let non_empty_env = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let parse_bool = |name: &str, default: bool| match non_empty_env(name) {
+            None => default,
+            Some(v) => match v.to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => true,
+                "0" | "false" | "no" | "off" => false,
+                other => {
+                    tracing::warn!(
+                        env = name,
+                        value = other,
+                        default,
+                        "Unrecognized boolean value for S3 env var; falling back to default"
+                    );
+                    default
+                }
+            },
+        };
+        let endpoint = non_empty_env("NEOMIND_S3_ENDPOINT");
+        let bucket = non_empty_env("NEOMIND_S3_BUCKET");
+        let access_key_id = non_empty_env("NEOMIND_S3_ACCESS_KEY_ID");
+        let secret_access_key = non_empty_env("NEOMIND_S3_SECRET_ACCESS_KEY");
+        let enabled = parse_bool("NEOMIND_S3_ENABLED", false);
+        let region = non_empty_env("NEOMIND_S3_REGION").unwrap_or_else(default_s3_region);
+        let prefix = non_empty_env("NEOMIND_S3_PREFIX");
+        let force_path_style =
+            parse_bool("NEOMIND_S3_FORCE_PATH_STYLE", default_s3_force_path_style());
+        let delete_local_after_upload = parse_bool(
+            "NEOMIND_S3_DELETE_LOCAL",
+            default_s3_delete_local_after_upload(),
+        );
+        let local_grace_secs = non_empty_env("NEOMIND_S3_LOCAL_GRACE_SECS")
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|v| v.min(86_400))
+            .unwrap_or_else(default_s3_local_grace_secs);
+
+        Self {
+            enabled,
+            endpoint,
+            region,
+            bucket,
+            prefix,
+            access_key_id,
+            secret_access_key,
+            force_path_style,
+            delete_local_after_upload,
+            local_grace_secs,
+        }
+    }
+
+    /// Validate and convert into runtime [`neomind_core::s3::S3ClientConfig`]
+    /// + [`neomind_core::s3::S3OffloadPolicy`].
+    pub fn to_s3_client_config(
+        &self,
+    ) -> std::result::Result<
+        (
+            neomind_core::s3::S3ClientConfig,
+            neomind_core::s3::S3OffloadPolicy,
+        ),
+        String,
+    > {
+        let client_cfg = neomind_core::s3::S3ClientConfig {
+            endpoint: self.endpoint.clone().unwrap_or_default(),
+            region: self.region.clone(),
+            bucket: self.bucket.clone().unwrap_or_default(),
+            prefix: self.prefix.clone().unwrap_or_default(),
+            access_key_id: self.access_key_id.clone().unwrap_or_default(),
+            secret_access_key: self.secret_access_key.clone().unwrap_or_default(),
+            force_path_style: self.force_path_style,
+        }
+        .normalized()
+        .map_err(|e| e.to_string())?;
+        let policy = neomind_core::s3::S3OffloadPolicy {
+            delete_local_after_upload: self.delete_local_after_upload,
+            local_grace_secs: self.local_grace_secs.min(86_400),
+        };
+        Ok((client_cfg, policy))
+    }
+}
+
 /// Persistent web search provider configuration (Settings → Preferences).
 /// API keys are sealed at rest with `CryptoService` via `SettingsStore`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -497,6 +648,20 @@ pub struct RetentionConfig {
     /// stored system points on cleanup; `None` keeps forever.
     #[serde(default = "default_retention_system_metrics")]
     pub system_metrics_retention: Option<u64>,
+
+    /// Maximum on-disk footprint for the images directory in MiB (`None` = unlimited).
+    #[serde(default)]
+    pub max_images_mb: Option<u64>,
+
+    /// Maximum on-disk footprint for telemetry storage (legacy + weekly shards) in MiB (`None` = unlimited).
+    #[serde(default)]
+    pub max_telemetry_mb: Option<u64>,
+
+    /// Minimum free disk space percentage watermark (1..=50, default 15, `None` = disabled).
+    /// When a partition holding data or images drops below this threshold, oldest unprotected
+    /// images and oldest closed weekly telemetry shards are evicted automatically.
+    #[serde(default = "default_retention_min_free_disk_percent")]
+    pub min_free_disk_percent: Option<u8>,
 }
 
 /// Agent execution defaults (configurable via /api/settings/agent).
@@ -661,6 +826,10 @@ fn default_retention_system_metrics() -> Option<u64> {
     Some(336) // 14 days
 }
 
+fn default_retention_min_free_disk_percent() -> Option<u8> {
+    Some(15)
+}
+
 impl Default for RetentionConfig {
     fn default() -> Self {
         Self {
@@ -670,6 +839,9 @@ impl Default for RetentionConfig {
             image_retention: default_retention_image(),
             session_retention_hours: None, // sessions keep forever unless opted in
             system_metrics_retention: default_retention_system_metrics(),
+            max_images_mb: None,
+            max_telemetry_mb: None,
+            min_free_disk_percent: default_retention_min_free_disk_percent(),
         }
     }
 }
@@ -1539,6 +1711,39 @@ impl SettingsStore {
         }
     }
 
+    /// Save S3-compatible image storage configuration (seals `secret_access_key` at rest).
+    pub fn save_image_storage_config(&self, config: &ImageStorageConfig) -> Result<(), Error> {
+        let mut sealed = config.clone();
+        sealed.secret_access_key = crate::secret::seal(&self.crypto, &config.secret_access_key);
+
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(SETTINGS_TABLE)?;
+            let value =
+                serde_json::to_vec(&sealed).map_err(|e| Error::Serialization(e.to_string()))?;
+            table.insert(KEY_IMAGE_STORAGE_CONFIG, value.as_slice())?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    /// Load S3-compatible image storage configuration (unseals `secret_access_key`).
+    pub fn load_image_storage_config(&self) -> Result<Option<ImageStorageConfig>, Error> {
+        let read_txn = self.db.begin_read()?;
+        let table = read_txn.open_table(SETTINGS_TABLE)?;
+
+        match table.get(KEY_IMAGE_STORAGE_CONFIG)? {
+            Some(data) => {
+                let mut config: ImageStorageConfig = serde_json::from_slice(data.value())
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                config.secret_access_key =
+                    crate::secret::unseal(&self.crypto, config.secret_access_key.take());
+                Ok(Some(config))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Get retention configuration, returning defaults if not set.
     pub fn get_retention_config(&self) -> RetentionConfig {
         self.load_retention_config()
@@ -2035,6 +2240,24 @@ mod broker_security_tests {
             parsed.to_retention_policy().system_metrics_retention_hours,
             Some(336)
         );
+        assert_eq!(parsed.max_images_mb, None);
+        assert_eq!(parsed.max_telemetry_mb, None);
+        assert_eq!(parsed.min_free_disk_percent, Some(15));
+    }
+
+    #[test]
+    fn retention_config_round_trips_explicit_quota_values() {
+        let cfg = RetentionConfig {
+            max_images_mb: Some(2048),
+            max_telemetry_mb: Some(1024),
+            min_free_disk_percent: None,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let parsed: RetentionConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.max_images_mb, Some(2048));
+        assert_eq!(parsed.max_telemetry_mb, Some(1024));
+        assert_eq!(parsed.min_free_disk_percent, None);
     }
 
     #[test]
@@ -2063,5 +2286,46 @@ mod broker_security_tests {
             reloaded.summary_instance_id.as_deref(),
             Some(BUILTIN_INSTANCE_ID)
         );
+    }
+
+    #[test]
+    fn image_storage_config_seals_secret_at_rest_and_defaults_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path().join("settings.redb")).unwrap();
+        let cfg = ImageStorageConfig {
+            enabled: true,
+            endpoint: Some("http://127.0.0.1:9000".to_string()),
+            region: "us-east-1".to_string(),
+            bucket: Some("neomind".to_string()),
+            prefix: Some("edge-1".to_string()),
+            access_key_id: Some("minioadmin".to_string()),
+            secret_access_key: Some("super-secret-s3-key".to_string()),
+            force_path_style: true,
+            delete_local_after_upload: true,
+            local_grace_secs: 30,
+        };
+        store.save_image_storage_config(&cfg).unwrap();
+
+        let read_txn = store.db.begin_read().unwrap();
+        let table = read_txn.open_table(SETTINGS_TABLE).unwrap();
+        let raw = table.get(KEY_IMAGE_STORAGE_CONFIG).unwrap().unwrap();
+        let raw_str = std::str::from_utf8(raw.value()).unwrap();
+        assert!(
+            !raw_str.contains("super-secret-s3-key"),
+            "secret_access_key must be sealed at rest"
+        );
+        drop(raw);
+        drop(table);
+        drop(read_txn);
+
+        let loaded = store.load_image_storage_config().unwrap().unwrap();
+        assert_eq!(loaded, cfg);
+
+        let minimal: ImageStorageConfig = serde_json::from_str("{}").unwrap();
+        assert!(!minimal.enabled);
+        assert_eq!(minimal.region, "us-east-1");
+        assert!(minimal.force_path_style);
+        assert!(minimal.delete_local_after_upload);
+        assert_eq!(minimal.local_grace_secs, 60);
     }
 }

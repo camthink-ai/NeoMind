@@ -4464,6 +4464,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
+ "hmac",
  "libc",
  "libloading 0.8.9",
  "neomind-extension-sdk",

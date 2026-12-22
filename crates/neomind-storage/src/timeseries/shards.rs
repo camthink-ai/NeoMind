@@ -438,6 +438,19 @@ impl ShardManager {
             .collect()
     }
 
+    /// Closed historical shards (`< current_week`) sorted oldest -> newest with on-disk file size.
+    pub(super) fn closed_shards_with_sizes(&self, current_week: WeekKey) -> Vec<(WeekKey, u64)> {
+        self.closed_weeks_before(current_week)
+            .into_iter()
+            .map(|wk| {
+                let bytes = std::fs::metadata(self.shard_dir.join(wk.filename()))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                (wk, bytes)
+            })
+            .collect()
+    }
+
     /// Open `key` if known (for retention inspection).
     pub(super) fn open_known(&self, key: WeekKey) -> Result<Option<DbHandle>, Error> {
         self.get_or_open_known(key)

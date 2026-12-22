@@ -48,39 +48,66 @@ pub async fn get_image_handler(
     serve_image_request(&state.data_dir, &path).await
 }
 
-/// Resolve + validate a raw HTTP `/api/images/<subpath>` parameter (strict:
-/// no whitespace trimming and no duplicate `/api/images/` prefix stripping).
-fn resolve_served_image_subpath(
-    data_dir: &std::path::Path,
+/// Validate raw HTTP `/api/images/<subpath>` layout and segment safety
+/// without touching disk (shared by local and S3 fallback paths).
+fn validate_served_image_subpath(
     subpath: &str,
-) -> Result<std::path::PathBuf, (StatusCode, &'static str)> {
+) -> Result<(Vec<&str>, &str), (StatusCode, &'static str)> {
     // 1. Split path into components and validate structure. Both the flat
     //    tool-output layout (`<filename>`) and the structured snapshot layout
     //    (`<device_id>/<metric>/<filename>`) are accepted.
     let components: Vec<&str> = subpath.split('/').collect();
 
-    let rel: &[&str] = match components.len() {
-        1 | 3 => &components,
+    match components.len() {
+        1 | 3 => {}
         _ => {
             return Err((
                 StatusCode::BAD_REQUEST,
                 "invalid path format, expected: /api/images/<filename> or /api/images/device_id/metric/timestamp.ext",
             ));
         }
-    };
+    }
 
     // 2. Validate path components to prevent traversal
-    if rel.len() == 3 && (!is_safe_component(rel[0]) || !is_safe_component(rel[1])) {
+    if components.len() == 3
+        && (!is_safe_component(components[0]) || !is_safe_component(components[1]))
+    {
         return Err((StatusCode::BAD_REQUEST, "invalid device_id or metric"));
     }
 
-    let filename = rel[rel.len() - 1];
+    let filename = components[components.len() - 1];
     if !is_safe_filename(filename) {
         return Err((StatusCode::BAD_REQUEST, "invalid filename"));
     }
 
-    // 3. Build file path: <data_dir>/images/[<device_id>/<metric>/]<filename>
-    let images_dir = data_dir.join("images");
+    Ok((components, filename))
+}
+
+enum LocalImageLookup {
+    Found(std::path::PathBuf),
+    Missing(&'static str),
+    Invalid(StatusCode, &'static str),
+    Rejected,
+}
+
+fn is_bin_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+}
+
+/// Resolve + validate a raw HTTP `/api/images/<subpath>` parameter (strict:
+/// no whitespace trimming and no duplicate `/api/images/` prefix stripping),
+/// distinguishing genuinely missing local files from security rejections so
+/// rejected symlinks never fall through to S3.
+fn lookup_served_image_subpath(data_dir: &std::path::Path, subpath: &str) -> LocalImageLookup {
+    let (rel, _) = match validate_served_image_subpath(subpath) {
+        Ok(v) => v,
+        Err((status, msg)) => return LocalImageLookup::Invalid(status, msg),
+    };
+
+    // 3. Build file path: <images_dir>/[<device_id>/<metric>/]<filename>
+    let images_dir = neomind_core::paths::images_dir_for(data_dir);
     let mut file_path = images_dir.clone();
     for component in rel {
         file_path = file_path.join(component);
@@ -90,22 +117,39 @@ fn resolve_served_image_subpath(
     //    images_dir. This defeats symlinks: if `images_dir/...` is a
     //    symlink to `/etc/passwd`, canonicalize() resolves it and the
     //    starts_with check fails.
-    let canon_images = images_dir
-        .canonicalize()
-        .map_err(|_| (StatusCode::NOT_FOUND, "images dir not present"))?;
-    let canon_file = file_path
-        .canonicalize()
-        .map_err(|_| (StatusCode::NOT_FOUND, "image not found"))?;
+    let canon_images = match images_dir.canonicalize() {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return LocalImageLookup::Missing("images dir not present");
+        }
+        Err(_) => return LocalImageLookup::Rejected,
+    };
+    let canon_file = match file_path.canonicalize() {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A dangling symlink exists as a symlink entry and must be rejected
+            // rather than falling through to S3.
+            if std::fs::symlink_metadata(&file_path).is_ok_and(|m| m.file_type().is_symlink()) {
+                tracing::warn!(
+                    path = %subpath,
+                    "rejected dangling symlink under images dir"
+                );
+                return LocalImageLookup::Rejected;
+            }
+            return LocalImageLookup::Missing("image not found");
+        }
+        Err(_) => return LocalImageLookup::Rejected,
+    };
     if !canon_file.starts_with(&canon_images) {
         // Symlink escape attempt.
         tracing::warn!(
             path = %subpath,
             "rejected image path outside images dir"
         );
-        return Err((StatusCode::NOT_FOUND, "image not found"));
+        return LocalImageLookup::Rejected;
     }
     if !canon_file.is_file() {
-        return Err((StatusCode::NOT_FOUND, "image not found"));
+        return LocalImageLookup::Rejected;
     }
     if !canon_file
         .file_name()
@@ -117,10 +161,23 @@ fn resolve_served_image_subpath(
             resolved = %canon_file.display(),
             "rejected image symlink target with disallowed filename or extension"
         );
-        return Err((StatusCode::NOT_FOUND, "image not found"));
+        return LocalImageLookup::Rejected;
     }
 
-    Ok(canon_file)
+    LocalImageLookup::Found(canon_file)
+}
+
+#[cfg(test)]
+fn resolve_served_image_subpath(
+    data_dir: &std::path::Path,
+    subpath: &str,
+) -> Result<std::path::PathBuf, (StatusCode, &'static str)> {
+    match lookup_served_image_subpath(data_dir, subpath) {
+        LocalImageLookup::Found(p) => Ok(p),
+        LocalImageLookup::Missing(msg) => Err((StatusCode::NOT_FOUND, msg)),
+        LocalImageLookup::Invalid(status, msg) => Err((status, msg)),
+        LocalImageLookup::Rejected => Err((StatusCode::NOT_FOUND, "image not found")),
+    }
 }
 
 /// Resolve + validate an `/api/images/` URL or sub-path to its canonical file path.
@@ -140,7 +197,9 @@ pub(crate) fn resolve_served_image_path(
 }
 
 /// Return true if `url` is a safe `/api/images/...` renderable image URL whose
-/// backing regular file exists under `<data_dir>/images/` (excluding `.bin`).
+/// backing regular file exists under `<data_dir>/images/` (excluding `.bin`),
+/// falling back to a synchronous S3 `HEAD` when genuinely missing locally.
+#[cfg(test)]
 pub(crate) fn is_served_image_present(data_dir: &std::path::Path, url: &str) -> bool {
     let trimmed = url.trim();
     let Some(subpath) = trimmed.strip_prefix("/api/images/") else {
@@ -149,38 +208,121 @@ pub(crate) fn is_served_image_present(data_dir: &std::path::Path, url: &str) -> 
     if trimmed.to_ascii_lowercase().ends_with(".bin") {
         return false;
     }
-    match resolve_served_image_subpath(data_dir, subpath) {
-        Ok(canon_file) => !canon_file
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("bin")),
-        Err(_) => false,
+    match lookup_served_image_subpath(data_dir, subpath) {
+        LocalImageLookup::Found(canon_file) => !is_bin_path(&canon_file),
+        LocalImageLookup::Missing(_) => {
+            validate_served_image_subpath(subpath).is_ok()
+                && neomind_core::s3::head_object_sync_for_data_dir(data_dir, subpath)
+        }
+        LocalImageLookup::Invalid(_, _) | LocalImageLookup::Rejected => false,
     }
 }
 
-/// Parse + validate an `/api/images/` sub-path, then serve the file.
+/// Async counterpart of `is_served_image_present` that never blocks Tokio
+/// worker threads on local filesystem checks or S3 `HEAD` fallbacks.
+pub(crate) async fn is_served_image_present_async(data_dir: &std::path::Path, url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some(subpath) = trimmed.strip_prefix("/api/images/") else {
+        return false;
+    };
+    if trimmed.to_ascii_lowercase().ends_with(".bin") {
+        return false;
+    }
+    let data_dir_owned = data_dir.to_path_buf();
+    let subpath_owned = subpath.to_string();
+    let lookup = tokio::task::spawn_blocking(move || {
+        lookup_served_image_subpath(&data_dir_owned, &subpath_owned)
+    })
+    .await;
+    match lookup {
+        Ok(LocalImageLookup::Found(canon_file)) => !is_bin_path(&canon_file),
+        Ok(LocalImageLookup::Missing(_)) => {
+            if validate_served_image_subpath(subpath).is_err() {
+                return false;
+            }
+            let Some(client) = neomind_core::s3::active_client_for_data_dir(data_dir) else {
+                return false;
+            };
+            matches!(client.head_object(subpath).await, Ok(true))
+        }
+        _ => false,
+    }
+}
+
+/// Parse + validate an `/api/images/` sub-path, then serve the file (falling
+/// back to S3 only when the local copy is genuinely missing, never on security
+/// rejection).
 ///
 /// Split from the HTTP handler so tests can exercise both path layouts
 /// without constructing a full `ServerState`.
 async fn serve_image_request(data_dir: &std::path::Path, path: &str) -> Response {
+    enum ReadOutcome {
+        Local(String, Vec<u8>),
+        Missing(&'static str),
+        Error(StatusCode, &'static str),
+    }
+
     let data_dir_owned = data_dir.to_path_buf();
     let path_owned = path.to_string();
     let read_res = tokio::task::spawn_blocking(move || {
-        let canon_file = resolve_served_image_subpath(&data_dir_owned, &path_owned)?;
-        let filename = canon_file
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        let bytes =
-            std::fs::read(&canon_file).map_err(|_| (StatusCode::NOT_FOUND, "image not found"))?;
-        Ok::<(String, Vec<u8>), (StatusCode, &'static str)>((filename, bytes))
+        match lookup_served_image_subpath(&data_dir_owned, &path_owned) {
+            LocalImageLookup::Found(canon_file) => {
+                let filename = canon_file
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                match std::fs::read(&canon_file) {
+                    Ok(bytes) => ReadOutcome::Local(filename, bytes),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        ReadOutcome::Missing("image not found")
+                    }
+                    Err(_) => ReadOutcome::Error(StatusCode::NOT_FOUND, "image not found"),
+                }
+            }
+            LocalImageLookup::Missing(msg) => ReadOutcome::Missing(msg),
+            LocalImageLookup::Invalid(status, msg) => ReadOutcome::Error(status, msg),
+            LocalImageLookup::Rejected => {
+                ReadOutcome::Error(StatusCode::NOT_FOUND, "image not found")
+            }
+        }
     })
     .await;
 
     let (filename, bytes) = match read_res {
-        Ok(Ok(pair)) => pair,
-        Ok(Err((status, msg))) => return (status, msg).into_response(),
+        Ok(ReadOutcome::Local(filename, bytes)) => (filename, bytes),
+        Ok(ReadOutcome::Missing(msg)) => {
+            let Ok((_, validated_name)) = validate_served_image_subpath(path) else {
+                return (StatusCode::NOT_FOUND, msg).into_response();
+            };
+            let Some(client) = neomind_core::s3::active_client_for_data_dir(data_dir) else {
+                return (StatusCode::NOT_FOUND, msg).into_response();
+            };
+            match client
+                .get_object(
+                    path,
+                    neomind_devices::image_storage::MAX_INTERNAL_IMAGE_BYTES,
+                )
+                .await
+            {
+                Ok(Some((s3_bytes, _))) => (validated_name.to_string(), s3_bytes),
+                Ok(None) => return (StatusCode::NOT_FOUND, "image not found").into_response(),
+                Err(neomind_core::s3::S3Error::TooLarge(_)) => {
+                    return (StatusCode::PAYLOAD_TOO_LARGE, "image too large").into_response();
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        category = "storage",
+                        path = %path,
+                        error = %e,
+                        "S3 image fetch failed"
+                    );
+                    return (StatusCode::BAD_GATEWAY, "upstream image fetch failed")
+                        .into_response();
+                }
+            }
+        }
+        Ok(ReadOutcome::Error(status, msg)) => return (status, msg).into_response(),
         Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "read failed").into_response(),
     };
 
@@ -536,5 +678,40 @@ mod tests {
                 .status(),
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lookup_separates_missing_files_from_rejected_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("images");
+        std::fs::create_dir_all(&images).unwrap();
+
+        let outside = dir.path().join("outside.png");
+        std::fs::write(&outside, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, images.join("escape.png")).unwrap();
+
+        std::fs::write(images.join("secret.json"), b"{}").unwrap();
+        std::os::unix::fs::symlink(images.join("secret.json"), images.join("badext.png")).unwrap();
+
+        std::os::unix::fs::symlink(dir.path().join("gone.png"), images.join("dangling.png"))
+            .unwrap();
+
+        assert!(matches!(
+            lookup_served_image_subpath(dir.path(), "genuinely-missing.png"),
+            LocalImageLookup::Missing(_)
+        ));
+        assert!(matches!(
+            lookup_served_image_subpath(dir.path(), "escape.png"),
+            LocalImageLookup::Rejected
+        ));
+        assert!(matches!(
+            lookup_served_image_subpath(dir.path(), "badext.png"),
+            LocalImageLookup::Rejected
+        ));
+        assert!(matches!(
+            lookup_served_image_subpath(dir.path(), "dangling.png"),
+            LocalImageLookup::Rejected
+        ));
     }
 }

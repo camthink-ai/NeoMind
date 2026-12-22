@@ -71,7 +71,11 @@ impl PathValidator {
     }
 
     pub fn new(data_dir: PathBuf) -> Self {
-        let extra_dirs = Self::load_extra_dirs();
+        let mut extra_dirs = Self::load_extra_dirs();
+        let resolved_images = neomind_core::paths::images_dir_for(&data_dir);
+        if !resolved_images.starts_with(&data_dir) && !extra_dirs.contains(&resolved_images) {
+            extra_dirs.push(resolved_images);
+        }
         Self {
             data_dir,
             extra_dirs,
@@ -313,10 +317,7 @@ impl PathValidator {
             .or_else(|| trimmed.strip_prefix("$NEOMIND_IMAGES_DIR"))
             && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\'))
         {
-            let images_base = std::env::var_os("NEOMIND_IMAGES_DIR")
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| self.data_dir.join("images"));
+            let images_base = neomind_core::paths::images_dir_for(&self.data_dir);
             let sub = strip_sep(rest);
             return Ok(if sub.is_empty() {
                 images_base
@@ -535,10 +536,16 @@ impl PathValidator {
     /// Fails closed (denies) if canonicalization fails.
     fn is_path_allowed(&self, resolved: &Path) -> bool {
         for dir in self.allowed_dirs() {
+            let Some(canon_dir) = dir
+                .canonicalize()
+                .ok()
+                .or_else(|| Self::canonicalize_with_nonexistent_tail(dir))
+            else {
+                continue;
+            };
             // Case 1: File exists — canonicalize both and check prefix
             if resolved.exists() {
-                if let (Ok(canon_resolved), Ok(canon_dir)) =
-                    (resolved.canonicalize(), dir.canonicalize())
+                if let Ok(canon_resolved) = resolved.canonicalize()
                     && canon_resolved.starts_with(&canon_dir)
                 {
                     return true;
@@ -549,8 +556,7 @@ impl PathValidator {
             // Case 2: File doesn't exist — walk up to find longest existing ancestor,
             // canonicalize it to resolve symlinks, then verify containment.
             if let Some(ancestor) = Self::find_existing_ancestor(resolved)
-                && let (Ok(canon_ancestor), Ok(canon_dir)) =
-                    (ancestor.canonicalize(), dir.canonicalize())
+                && let Ok(canon_ancestor) = ancestor.canonicalize()
                 && canon_ancestor.starts_with(&canon_dir)
             {
                 return true;

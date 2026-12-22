@@ -1878,14 +1878,20 @@ pub async fn run_settings_cmd_with_context(
             default_retention,
             image_retention,
             system_metrics_retention,
+            max_images_mb,
+            max_telemetry_mb,
+            min_free_disk_percent,
         } => {
-            let resp = crate::settings::update_retention(
+            let resp = crate::settings::update_retention_with_quotas(
                 &client,
                 enabled,
                 interval_hours,
                 default_retention,
                 image_retention,
                 system_metrics_retention,
+                max_images_mb,
+                max_telemetry_mb,
+                min_free_disk_percent,
             )
             .await?;
             (resp, base_format)

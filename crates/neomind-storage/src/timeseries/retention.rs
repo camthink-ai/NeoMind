@@ -314,6 +314,144 @@ impl TimeSeriesStore {
             metrics_cleaned: metrics_cleaned.into_iter().collect(),
         })
     }
+
+    /// Enforce an on-disk telemetry storage cap by dropping the oldest closed
+    /// weekly shards (`< current UTC ISO week`) in `O(1)` file unlinks.
+    ///
+    /// Never drops the active current-week shard or the legacy single-file DB,
+    /// avoiding destructive loss of live data and heavy in-place compaction
+    /// wear on edge eMMC flash.
+    pub async fn enforce_storage_quota(
+        &self,
+        max_bytes: u64,
+    ) -> Result<QuotaEvictionResult, Error> {
+        if self
+            .retention_in_progress
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::Acquire,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            tracing::debug!("enforce_storage_quota: another cleanup run is in progress, skipping");
+            return Ok(QuotaEvictionResult {
+                remaining_bytes: self.storage_stats().total_bytes,
+                ..Default::default()
+            });
+        }
+
+        struct RetentionGuard<'a>(&'a AtomicBool);
+        impl Drop for RetentionGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let _guard = RetentionGuard(&self.retention_in_progress);
+
+        let mut remaining = self.storage_stats().total_bytes;
+        if remaining <= max_bytes {
+            return Ok(QuotaEvictionResult {
+                remaining_bytes: remaining,
+                ..Default::default()
+            });
+        }
+
+        let mut shards_dropped = 0usize;
+        let mut bytes_reclaimed = 0u64;
+        let mut points_removed = 0u64;
+        let mut dropped_series: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+
+        if let Some(ref sm) = self.shards {
+            let candidates = sm.closed_shards_with_sizes(WeekKey::current_utc());
+            for (wk, shard_bytes) in candidates {
+                if remaining <= max_bytes {
+                    break;
+                }
+                let sm_clone = Arc::clone(sm);
+                let dropped = tokio::task::spawn_blocking(
+                    move || -> Result<Option<(Vec<(String, String)>, u64)>, Error> {
+                        sm_clone.try_drop_shard_if(wk, |db_guard| {
+                            ensure_series_catalog_ready(db_guard)?;
+                            let read_txn = db_guard.begin_read()?;
+                            let mut live_series = Vec::new();
+                            if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
+                                for res in cat.iter()? {
+                                    let (k, _) = res?;
+                                    let (sid, met) = k.value();
+                                    live_series.push((sid.to_string(), met.to_string()));
+                                }
+                            }
+                            let point_count = match read_txn.open_table(TIMESERIES_TABLE) {
+                                Ok(t) => t.len()?,
+                                Err(redb::TableError::TableDoesNotExist(_)) => 0,
+                                Err(e) => {
+                                    return Err(Error::Storage(format!(
+                                        "Failed to open table: {e}"
+                                    )));
+                                }
+                            };
+                            drop(read_txn);
+                            Ok(Some((live_series, point_count)))
+                        })
+                    },
+                )
+                .await
+                .map_err(|e| Error::Storage(format!("quota shard drop join error: {e}")))??;
+
+                if let Some((dropped_list, point_count)) = dropped {
+                    shards_dropped += 1;
+                    bytes_reclaimed = bytes_reclaimed.saturating_add(shard_bytes);
+                    points_removed = points_removed.saturating_add(point_count);
+                    remaining = remaining.saturating_sub(shard_bytes);
+                    for (src, met) in dropped_list {
+                        self.latest_cache.invalidate(&(src.clone(), met.clone()));
+                        dropped_series.insert((src, met));
+                    }
+                    tracing::info!(
+                        category = "storage",
+                        shard = %wk.filename(),
+                        bytes_reclaimed = shard_bytes,
+                        points_removed = point_count,
+                        "Dropped oldest closed telemetry shard to enforce storage quota"
+                    );
+                }
+            }
+
+            for (src, met) in dropped_series {
+                if !self.has_any_point(&src, &met).await {
+                    self.metrics_info.remove(&format!("{}:{}", src, met));
+                }
+            }
+        }
+
+        if points_removed > 0 {
+            let now = Utc::now().timestamp();
+            let mut stats = self.stats.write().await;
+            stats.cleanup_points_removed += points_removed;
+            stats.last_cleanup_timestamp = Some(now);
+        }
+
+        remaining = self.storage_stats().total_bytes;
+        if remaining > max_bytes {
+            tracing::warn!(
+                category = "storage",
+                remaining_bytes = remaining,
+                max_bytes,
+                shards_dropped,
+                "Telemetry storage still exceeds quota after dropping all closed weekly shards; active week and legacy DB preserved"
+            );
+        }
+
+        Ok(QuotaEvictionResult {
+            shards_dropped,
+            bytes_reclaimed,
+            points_removed,
+            remaining_bytes: remaining,
+        })
+    }
 }
 impl TimeSeriesStore {
     /// Query data points with uniform time-bucket downsampling.
@@ -381,6 +519,19 @@ pub struct RetentionPolicyCleanupResult {
     pub points_removed: u64,
     /// List of metrics that were cleaned
     pub metrics_cleaned: Vec<String>,
+}
+
+/// Result of enforcing an on-disk telemetry storage quota.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct QuotaEvictionResult {
+    /// Number of closed historical weekly shards deleted.
+    pub shards_dropped: usize,
+    /// Total file bytes reclaimed across dropped shards.
+    pub bytes_reclaimed: u64,
+    /// Total data points contained in the dropped shards.
+    pub points_removed: u64,
+    /// Actual remaining telemetry footprint after eviction (legacy + shards).
+    pub remaining_bytes: u64,
 }
 
 /// Configuration for time series store.

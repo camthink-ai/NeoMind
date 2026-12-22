@@ -21,6 +21,7 @@ pub mod llm;
 pub mod message;
 pub mod net;
 pub mod paths;
+pub mod s3;
 pub mod tools;
 
 pub use llm::LlmError;

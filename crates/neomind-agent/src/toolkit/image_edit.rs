@@ -726,7 +726,7 @@ impl ImageEditTool {
         ext: &str,
         filename: Option<&str>,
     ) -> Result<std::path::PathBuf> {
-        let images_dir = self.data_dir.join("images");
+        let images_dir = neomind_core::paths::images_dir_for(&self.data_dir);
         std::fs::create_dir_all(&images_dir)
             .map_err(|e| ToolError::Execution(format!("create data/images failed: {}", e)))?;
 
@@ -753,6 +753,18 @@ impl ImageEditTool {
             .map_err(|e| ToolError::Execution(format!("write failed: {}", e)))?;
         std::fs::rename(&tmp, &path)
             .map_err(|e| ToolError::Execution(format!("rename failed: {}", e)))?;
+
+        if let Some(rel_name) = path.file_name().and_then(|n| n.to_str()) {
+            let mime = match ext.to_ascii_lowercase().as_str() {
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                "bmp" => "image/bmp",
+                "tiff" | "tif" => "image/tiff",
+                _ => "image/png",
+            };
+            neomind_core::s3::notify_image_saved(rel_name, &path, mime);
+        }
 
         // Build absolute path WITHOUT canonicalize (see doc comment above).
         let abs = std::env::current_dir()

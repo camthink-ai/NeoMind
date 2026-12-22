@@ -994,7 +994,7 @@ pub async fn snapshot_dashboard(
         let filename = format!("dashboard-{}-{}.{}", sanitize_slug(id), ts, ext);
         let data_dir = crate::data_dir::resolve(None)
             .unwrap_or_else(|_| std::path::PathBuf::from(crate::auto_auth::resolve_data_dir()));
-        let images_dir = data_dir.join("images");
+        let images_dir = neomind_core::paths::images_dir_for(&data_dir);
         if std::fs::create_dir_all(&images_dir).is_ok() {
             let p = images_dir.join(&filename);
             if std::fs::write(&p, &bytes).is_ok() {

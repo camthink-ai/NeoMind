@@ -1976,6 +1976,21 @@ pub static ROUTES: &[RouteDoc] = &[
     },
     RouteDoc {
         method: "GET",
+        path: "/api/settings/image-storage",
+        auth: "jwt-only",
+    },
+    RouteDoc {
+        method: "PUT",
+        path: "/api/settings/image-storage",
+        auth: "jwt-only",
+    },
+    RouteDoc {
+        method: "POST",
+        path: "/api/settings/image-storage/test",
+        auth: "jwt-only",
+    },
+    RouteDoc {
+        method: "GET",
         path: "/api/system/upgrade/check",
         auth: "jwt-only",
     },

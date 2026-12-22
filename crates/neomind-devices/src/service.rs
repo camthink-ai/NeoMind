@@ -1586,7 +1586,7 @@ impl DeviceService {
     /// (same as `save_image_binary`) so a hostile device_id can't traverse out
     /// of `images/`, plus a canonicalize guard against symlink escape.
     fn purge_device_images(device_id: &str, data_dir: &std::path::Path) {
-        let images_dir = data_dir.join("images");
+        let images_dir = neomind_core::paths::images_dir_for(data_dir);
         let Ok(safe_device_id) = crate::image_storage::validate_path_component(device_id) else {
             return;
         };

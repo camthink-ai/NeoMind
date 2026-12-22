@@ -200,19 +200,14 @@ impl ShellTool {
     }
 
     pub(super) fn resolve_raw_images_dir() -> std::path::PathBuf {
-        std::env::var_os("NEOMIND_IMAGES_DIR")
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from)
-            .map(|p| {
-                if p.is_absolute() {
-                    p
-                } else {
-                    std::env::current_dir()
-                        .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                        .join(p)
-                }
-            })
-            .unwrap_or_else(|| Self::resolve_abs_data_dir().join("images"))
+        let dir = neomind_core::paths::images_dir();
+        if dir.is_absolute() {
+            dir
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."))
+                .join(dir)
+        }
     }
 
     pub(super) fn resolve_images_dir() -> std::path::PathBuf {

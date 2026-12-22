@@ -2374,3 +2374,74 @@ async fn test_dual_band_production_upgrade_edge_cases() {
         newer_s
     );
 }
+
+#[tokio::test]
+async fn test_enforce_storage_quota_drops_oldest_closed_shards_and_preserves_current_week() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("telemetry.redb");
+    let store = TimeSeriesStore::open(&path).unwrap();
+
+    // 3 closed historical ISO weeks + current active week
+    let w1 = chrono::DateTime::parse_from_rfc3339("2024-01-03T12:00:00Z")
+        .unwrap()
+        .timestamp();
+    let w2 = chrono::DateTime::parse_from_rfc3339("2024-01-10T12:00:00Z")
+        .unwrap()
+        .timestamp();
+    let w3 = chrono::DateTime::parse_from_rfc3339("2024-01-17T12:00:00Z")
+        .unwrap()
+        .timestamp();
+    let now_s = Utc::now().timestamp();
+
+    for (ts, val) in [(w1, 1.0), (w2, 2.0), (w3, 3.0), (now_s, 4.0)] {
+        store
+            .write("device:quota", "temp", DataPoint::new(ts, val))
+            .await
+            .unwrap();
+    }
+    store.flush().unwrap();
+
+    let before = store.storage_stats();
+    assert_eq!(before.shard_count, 4);
+
+    // Under quota -> no-op
+    let noop = store
+        .enforce_storage_quota(before.total_bytes + 1024)
+        .await
+        .unwrap();
+    assert_eq!(noop.shards_dropped, 0);
+    assert_eq!(noop.bytes_reclaimed, 0);
+    assert_eq!(noop.remaining_bytes, before.total_bytes);
+
+    // Cap to roughly legacy + 2 shards -> oldest 2 closed shards dropped, newest closed + current week kept.
+    let single_shard = before.shard_bytes / 4;
+    let cap = before.legacy_bytes + single_shard * 2;
+    let res = store.enforce_storage_quota(cap).await.unwrap();
+    assert!(
+        res.shards_dropped >= 1,
+        "expected at least one closed shard dropped"
+    );
+    assert!(res.bytes_reclaimed > 0);
+    assert_eq!(res.remaining_bytes, store.storage_stats().total_bytes);
+
+    // Oldest week is gone; current week remains intact and readable.
+    let old_pts = store
+        .query_range("device:quota", "temp", w1 - 60, w1 + 60, None)
+        .await
+        .unwrap();
+    assert!(
+        old_pts.points.is_empty(),
+        "oldest closed shard must be dropped"
+    );
+
+    let live_pts = store
+        .query_range("device:quota", "temp", now_s - 60, now_s + 60, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        live_pts.points.len(),
+        1,
+        "current week shard must be preserved"
+    );
+    assert_eq!(live_pts.points[0].as_f64(), Some(4.0));
+}

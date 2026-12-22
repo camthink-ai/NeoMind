@@ -17,9 +17,14 @@ import { api } from "@/lib/api"
 import { useStore } from "@/store"
 import { cn } from "@/lib/utils"
 import {
+  DiskWatermarkRow,
+  ImagesStorageRow,
   TelemetryStorageRow,
+  type ImageStorageStats,
+  type PartitionDiskInfo,
   type TelemetryStorageStats,
 } from "./TelemetryStorageRow"
+import { ImageStorageSection } from "./ImageStorageSection"
 import {
   SettingsRow,
   settingsFooter,
@@ -55,6 +60,49 @@ function optionToHours(value: string): number | null {
   return Number(value)
 }
 
+const imageQuotaOptions: { value: string; label: string }[] = [
+  { value: "512", label: "512 MB" },
+  { value: "1024", label: "1 GB" },
+  { value: "2048", label: "2 GB" },
+  { value: "5120", label: "5 GB" },
+  { value: "10240", label: "10 GB" },
+  { value: "20480", label: "20 GB" },
+]
+
+const telemetryQuotaOptions: { value: string; label: string }[] = [
+  { value: "256", label: "256 MB" },
+  { value: "512", label: "512 MB" },
+  { value: "1024", label: "1 GB" },
+  { value: "2048", label: "2 GB" },
+  { value: "5120", label: "5 GB" },
+  { value: "10240", label: "10 GB" },
+]
+
+const diskWatermarkOptions: { value: string; label: string }[] = [
+  { value: "10", label: "10%" },
+  { value: "15", label: "15%" },
+  { value: "20", label: "20%" },
+  { value: "25", label: "25%" },
+  { value: "30", label: "30%" },
+]
+
+function buildQuotaOptions(
+  base: { value: string; label: string }[],
+  current: number | null | undefined,
+  formatLabel: (v: number) => string,
+): { value: string; label: string }[] {
+  if (current === null || current === undefined) return base
+  const str = String(current)
+  if (base.some((o) => o.value === str)) return base
+  return [...base, { value: str, label: formatLabel(current) }].sort(
+    (a, b) => Number(a.value) - Number(b.value),
+  )
+}
+
+function formatMbLabel(mb: number): string {
+  return mb >= 1024 && mb % 1024 === 0 ? `${mb / 1024} GB` : `${mb} MB`
+}
+
 type RetentionConfig = {
   enabled: boolean
   interval_hours: number
@@ -62,7 +110,13 @@ type RetentionConfig = {
   image_retention: number | null
   session_retention_hours: number | null
   system_metrics_retention: number | null
+  max_images_mb?: number | null
+  max_telemetry_mb?: number | null
+  min_free_disk_percent?: number | null
   storage?: TelemetryStorageStats
+  images_storage?: ImageStorageStats | null
+  disk?: PartitionDiskInfo | null
+  images_disk?: PartitionDiskInfo | null
 }
 
 type BackupConfig = {
@@ -110,9 +164,21 @@ function DataManagementSection() {
     const prev = config
     const newConfig = { ...config, ...updates }
     setConfig(newConfig)
+    const payload = {
+      enabled: newConfig.enabled,
+      interval_hours: newConfig.interval_hours,
+      default_retention: newConfig.default_retention,
+      image_retention: newConfig.image_retention,
+      session_retention_hours: newConfig.session_retention_hours,
+      system_metrics_retention: newConfig.system_metrics_retention,
+      max_images_mb: newConfig.max_images_mb ?? null,
+      max_telemetry_mb: newConfig.max_telemetry_mb ?? null,
+      min_free_disk_percent: newConfig.min_free_disk_percent ?? null,
+    }
     try {
-      await api.put("/settings/retention", newConfig)
+      await api.put("/settings/retention", payload)
       toast({ title: t("settings:retentionUpdated") })
+      void refreshConfig()
     } catch {
       toast({ title: t("settings:retentionUpdateFailed"), variant: "destructive" })
       setConfig(prev)
@@ -248,7 +314,88 @@ function DataManagementSection() {
           </Select>
         </SettingsRow>
 
+        <SettingsRow
+          label={t("settings:maxImagesQuota")}
+          description={t("settings:maxImagesQuotaDesc")}
+        >
+          <Select
+            value={hoursToOption(config.max_images_mb)}
+            onValueChange={(v) => saveConfig({ max_images_mb: optionToHours(v) })}
+            disabled={readOnly || !config.enabled}
+          >
+            <SelectTrigger className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="never">{t("settings:quotaUnlimited")}</SelectItem>
+              {buildQuotaOptions(imageQuotaOptions, config.max_images_mb, formatMbLabel).map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+
+        <SettingsRow
+          label={t("settings:maxTelemetryQuota")}
+          description={t("settings:maxTelemetryQuotaDesc")}
+        >
+          <Select
+            value={hoursToOption(config.max_telemetry_mb)}
+            onValueChange={(v) => saveConfig({ max_telemetry_mb: optionToHours(v) })}
+            disabled={readOnly || !config.enabled}
+          >
+            <SelectTrigger className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="never">{t("settings:quotaUnlimited")}</SelectItem>
+              {buildQuotaOptions(telemetryQuotaOptions, config.max_telemetry_mb, formatMbLabel).map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+
+        <SettingsRow
+          label={t("settings:minFreeDiskWatermark")}
+          description={t("settings:minFreeDiskWatermarkDesc")}
+        >
+          <Select
+            value={hoursToOption(config.min_free_disk_percent)}
+            onValueChange={(v) =>
+              saveConfig({ min_free_disk_percent: optionToHours(v) })
+            }
+            disabled={readOnly || !config.enabled}
+          >
+            <SelectTrigger className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="never">{t("settings:watermarkDisabled")}</SelectItem>
+              {buildQuotaOptions(
+                diskWatermarkOptions,
+                config.min_free_disk_percent,
+                (p) => `${p}%`,
+              ).map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+
         <TelemetryStorageRow storage={config.storage} />
+        <ImagesStorageRow storage={config.images_storage} />
+        <DiskWatermarkRow
+          disk={config.disk}
+          imagesDisk={config.images_disk}
+          minFreePercent={config.min_free_disk_percent}
+        />
 
         <div className={cn(settingsFooter, "flex justify-end")}>
           <Button
@@ -614,6 +761,7 @@ export function DataOpsSettingsTab() {
         </div>
       )}
       <DataManagementSection />
+      <ImageStorageSection />
       <BackupSettingsSection />
       <MarketSourceSection />
       <DiagnosticDataSection />

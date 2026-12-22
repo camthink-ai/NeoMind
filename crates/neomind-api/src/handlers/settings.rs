@@ -320,12 +320,28 @@ pub async fn get_retention_config(
         .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
 
     let config = settings_store.get_retention_config();
+    let data_dir = state.data_dir.clone();
+    let images_dir = neomind_core::paths::images_dir_for(&data_dir);
+    let min_free_disk_percent = config.min_free_disk_percent;
 
     state.devices.telemetry.wait_for_storage_load().await;
     let ts_store = state.devices.telemetry.inner_store();
-    let storage = tokio::task::spawn_blocking(move || ts_store.storage_stats())
-        .await
-        .unwrap_or_default();
+    let (storage, images_storage, disk, images_disk) = tokio::task::spawn_blocking(move || {
+        let storage = ts_store.storage_stats();
+        let images_storage =
+            crate::server::image_cleanup::compute_images_storage_stats(&images_dir);
+        let disk = crate::server::storage_guard::probe_partition_for_path(
+            &data_dir,
+            min_free_disk_percent,
+        );
+        let images_disk = crate::server::storage_guard::probe_partition_for_path(
+            &images_dir,
+            min_free_disk_percent,
+        );
+        (storage, images_storage, disk, images_disk)
+    })
+    .await
+    .unwrap_or_default();
 
     ok(json!({
         "enabled": config.enabled,
@@ -334,7 +350,13 @@ pub async fn get_retention_config(
         "image_retention": config.image_retention,
         "session_retention_hours": config.session_retention_hours,
         "system_metrics_retention": config.system_metrics_retention,
+        "max_images_mb": config.max_images_mb,
+        "max_telemetry_mb": config.max_telemetry_mb,
+        "min_free_disk_percent": config.min_free_disk_percent,
         "storage": storage,
+        "images_storage": images_storage,
+        "disk": disk,
+        "images_disk": images_disk,
     }))
 }
 
@@ -361,8 +383,28 @@ pub async fn update_retention_config(
         ));
     }
 
+    // Validate quota and watermark values
+    if matches!(req.max_images_mb, Some(Some(0))) {
+        return Err(ErrorResponse::bad_request(
+            "max_images_mb must be greater than 0 or null",
+        ));
+    }
+    if matches!(req.max_telemetry_mb, Some(Some(0))) {
+        return Err(ErrorResponse::bad_request(
+            "max_telemetry_mb must be greater than 0 or null",
+        ));
+    }
+    if let Some(Some(pct)) = req.min_free_disk_percent
+        && !(1..=50).contains(&pct)
+    {
+        return Err(ErrorResponse::bad_request(
+            "min_free_disk_percent must be between 1 and 50 or null",
+        ));
+    }
+
     let settings_store = SettingsStore::open(state.data_dir.join("settings.redb"))
         .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
+    let existing = settings_store.get_retention_config();
 
     let config = neomind_storage::settings::RetentionConfig {
         enabled: req.enabled,
@@ -371,6 +413,11 @@ pub async fn update_retention_config(
         image_retention: req.image_retention,
         session_retention_hours: req.session_retention_hours,
         system_metrics_retention: req.system_metrics_retention,
+        max_images_mb: req.max_images_mb.unwrap_or(existing.max_images_mb),
+        max_telemetry_mb: req.max_telemetry_mb.unwrap_or(existing.max_telemetry_mb),
+        min_free_disk_percent: req
+            .min_free_disk_percent
+            .unwrap_or(existing.min_free_disk_percent),
     };
 
     settings_store
@@ -397,6 +444,9 @@ pub async fn update_retention_config(
         image_h = ?config.image_retention,
         session_h = ?config.session_retention_hours,
         system_metrics_h = ?config.system_metrics_retention,
+        max_images_mb = ?config.max_images_mb,
+        max_telemetry_mb = ?config.max_telemetry_mb,
+        min_free_disk_percent = ?config.min_free_disk_percent,
         "Retention configuration updated"
     );
 
@@ -407,6 +457,9 @@ pub async fn update_retention_config(
         "image_retention": config.image_retention,
         "session_retention_hours": config.session_retention_hours,
         "system_metrics_retention": config.system_metrics_retention,
+        "max_images_mb": config.max_images_mb,
+        "max_telemetry_mb": config.max_telemetry_mb,
+        "min_free_disk_percent": config.min_free_disk_percent,
     }))
 }
 
@@ -706,20 +759,32 @@ pub async fn trigger_retention_cleanup(
     // backlogs with millions of expired points). The in-progress flag
     // on TimeSeriesStore dedupes against the hourly background task.
     let ts_store_clone = ts_store.clone();
+    let data_dir = state.data_dir.clone();
+    let images_dir = neomind_core::paths::images_dir_for(&data_dir);
+    let session_store = state.agents.session_manager.session_store();
+    let agent_store = state.agents.agent_store.clone();
     tokio::spawn(async move {
-        match ts_store_clone.apply_retention().await {
-            Ok(result) => {
-                if result.points_removed > 0 {
-                    tracing::info!(
-                        points_removed = result.points_removed,
-                        metrics_cleaned = result.metrics_cleaned.len(),
-                        "Manual retention cleanup completed (background)"
-                    );
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "Manual retention cleanup failed (background)");
-            }
+        let summary = crate::server::storage_guard::run_storage_cleanup_cycle(
+            &data_dir,
+            &images_dir,
+            &config,
+            &ts_store_clone,
+            &session_store,
+            &agent_store,
+            true,
+        )
+        .await;
+        if summary.points_removed > 0
+            || summary.images_deleted > 0
+            || summary.telemetry_shards_dropped > 0
+        {
+            tracing::info!(
+                points_removed = summary.points_removed,
+                telemetry_shards_dropped = summary.telemetry_shards_dropped,
+                images_deleted = summary.images_deleted,
+                watermark_triggered = summary.watermark_triggered,
+                "Manual retention cleanup completed (background)"
+            );
         }
     });
 
@@ -745,6 +810,18 @@ pub struct RetentionConfigRequest {
     /// System metrics retention in hours (Some(0) = disable persistence, None = keep forever, default 336 = 14d).
     #[serde(default = "default_req_system_metrics_retention")]
     pub system_metrics_retention: Option<u64>,
+    /// Maximum images directory size in MiB. Omit to preserve existing; null clears cap.
+    #[serde(default, deserialize_with = "double_option")]
+    #[schema(value_type = Option<u64>)]
+    pub max_images_mb: Option<Option<u64>>,
+    /// Maximum telemetry storage size in MiB. Omit to preserve existing; null clears cap.
+    #[serde(default, deserialize_with = "double_option")]
+    #[schema(value_type = Option<u64>)]
+    pub max_telemetry_mb: Option<Option<u64>>,
+    /// Minimum free disk space percentage watermark (1..=50). Omit to preserve existing; null disables.
+    #[serde(default, deserialize_with = "double_option")]
+    #[schema(value_type = Option<u8>)]
+    pub min_free_disk_percent: Option<Option<u8>>,
 }
 
 /// Trigger an immediate data-directory backup (admin only).
@@ -1407,6 +1484,246 @@ pub async fn test_web_search_config(
     ok(serde_json::to_value(report).unwrap_or_else(|_| json!({ "ok": false })))
 }
 
+// ---------------------------------------------------------------------------
+// S3-compatible image offloading configuration (admin only)
+// ---------------------------------------------------------------------------
+
+/// Request body for updating or testing S3-compatible image storage.
+#[derive(utoipa::ToSchema, Debug, Clone, Default, serde::Deserialize)]
+pub struct ImageStorageConfigRequest {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub bucket: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub access_key_id: Option<String>,
+    /// Omitted = keep saved secret; empty string `""` = clear secret.
+    #[serde(default)]
+    pub secret_access_key: Option<String>,
+    #[serde(default)]
+    pub force_path_style: Option<bool>,
+    #[serde(default)]
+    pub delete_local_after_upload: Option<bool>,
+    #[serde(default)]
+    pub local_grace_secs: Option<u64>,
+}
+
+fn image_storage_config_response(cfg: &neomind_storage::ImageStorageConfig) -> serde_json::Value {
+    let secret_hint = mask_key_hint(&cfg.secret_access_key);
+    json!({
+        "enabled": cfg.enabled,
+        "endpoint": cfg.endpoint,
+        "region": cfg.region,
+        "bucket": cfg.bucket,
+        "prefix": cfg.prefix,
+        "access_key_id": cfg.access_key_id,
+        "has_secret_access_key": secret_hint.is_some(),
+        "secret_access_key_hint": secret_hint,
+        "force_path_style": cfg.force_path_style,
+        "delete_local_after_upload": cfg.delete_local_after_upload,
+        "local_grace_secs": cfg.local_grace_secs,
+        "stats": neomind_core::s3::offload_stats(),
+    })
+}
+
+fn merge_image_storage_config(
+    existing: &neomind_storage::ImageStorageConfig,
+    req: ImageStorageConfigRequest,
+) -> neomind_storage::ImageStorageConfig {
+    let clean_opt = |incoming: Option<String>, fallback: Option<String>| -> Option<String> {
+        match incoming {
+            None => fallback,
+            Some(v) => {
+                let t = v.trim().to_string();
+                if t.is_empty() { None } else { Some(t) }
+            }
+        }
+    };
+    let region = req
+        .region
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| {
+            if existing.region.trim().is_empty() {
+                "us-east-1".to_string()
+            } else {
+                existing.region.clone()
+            }
+        });
+    neomind_storage::ImageStorageConfig {
+        enabled: req.enabled.unwrap_or(existing.enabled),
+        endpoint: clean_opt(req.endpoint, existing.endpoint.clone()),
+        region,
+        bucket: clean_opt(req.bucket, existing.bucket.clone()),
+        prefix: clean_opt(req.prefix, existing.prefix.clone()),
+        access_key_id: clean_opt(req.access_key_id, existing.access_key_id.clone()),
+        secret_access_key: patch_optional_secret(
+            existing.secret_access_key.clone(),
+            req.secret_access_key,
+        ),
+        force_path_style: req.force_path_style.unwrap_or(existing.force_path_style),
+        delete_local_after_upload: req
+            .delete_local_after_upload
+            .unwrap_or(existing.delete_local_after_upload),
+        local_grace_secs: req
+            .local_grace_secs
+            .unwrap_or(existing.local_grace_secs)
+            .min(86_400),
+    }
+}
+
+/// GET /api/settings/image-storage (admin): current S3 image offloading settings (secret masked).
+#[utoipa::path(
+    get,
+    path = "/api/settings/image-storage",
+    tag = "settings",
+    responses(
+        (status = 200, description = "S3 image offloading configuration (secret masked)"),
+    )
+)]
+pub async fn get_image_storage_config(
+    State(state): State<ServerState>,
+    axum::extract::Extension(admin): axum::extract::Extension<crate::auth_users::SessionInfo>,
+) -> HandlerResult<serde_json::Value> {
+    if admin.role != crate::auth_users::UserRole::Admin {
+        return Err(ErrorResponse::forbidden("Admin access required"));
+    }
+    let cfg = neomind_storage::SettingsStore::open(state.data_dir.join("settings.redb"))
+        .ok()
+        .and_then(|s| s.load_image_storage_config().ok().flatten())
+        .unwrap_or_else(neomind_storage::ImageStorageConfig::from_env_or_default);
+    ok(image_storage_config_response(&cfg))
+}
+
+/// PUT /api/settings/image-storage (admin): save and hot-reload S3 image offloading settings.
+///
+/// NeoMind only writes (`PUT`) and reads back (`GET`/`HEAD`) objects — it never
+/// deletes objects in S3.
+#[utoipa::path(
+    put,
+    path = "/api/settings/image-storage",
+    tag = "settings",
+    request_body = ImageStorageConfigRequest,
+    responses(
+        (status = 200, description = "S3 image offloading configuration updated"),
+    )
+)]
+pub async fn update_image_storage_config(
+    State(state): State<ServerState>,
+    axum::extract::Extension(admin): axum::extract::Extension<crate::auth_users::SessionInfo>,
+    Json(req): Json<ImageStorageConfigRequest>,
+) -> HandlerResult<serde_json::Value> {
+    if admin.role != crate::auth_users::UserRole::Admin {
+        return Err(ErrorResponse::forbidden("Admin access required"));
+    }
+
+    let settings_store = neomind_storage::SettingsStore::open(state.data_dir.join("settings.redb"))
+        .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
+    let existing = settings_store
+        .load_image_storage_config()
+        .ok()
+        .flatten()
+        .unwrap_or_else(neomind_storage::ImageStorageConfig::from_env_or_default);
+    let updated = merge_image_storage_config(&existing, req);
+
+    let validated = if updated.enabled {
+        Some(
+            updated
+                .to_s3_client_config()
+                .map_err(ErrorResponse::bad_request)?,
+        )
+    } else {
+        None
+    };
+
+    settings_store
+        .save_image_storage_config(&updated)
+        .map_err(|e| {
+            ErrorResponse::internal(format!("Failed to save image storage config: {}", e))
+        })?;
+
+    // Only hot-reload the process-global S3 runtime when operating on the
+    // server's canonical data dir (keeps isolated TempDir unit tests hermetic).
+    if neomind_core::paths::paths_refer_to_same_dir(
+        &state.data_dir,
+        &neomind_core::paths::data_dir(),
+    ) {
+        let images_dir = neomind_core::paths::images_dir_for(&state.data_dir);
+        if let Err(e) = neomind_core::s3::configure_runtime(validated, images_dir) {
+            return Err(ErrorResponse::internal(format!(
+                "Saved configuration, but failed to apply S3 runtime: {}",
+                e
+            )));
+        }
+    }
+
+    tracing::info!(
+        category = "storage",
+        admin = %admin.username,
+        enabled = updated.enabled,
+        bucket = ?updated.bucket,
+        delete_local = updated.delete_local_after_upload,
+        "S3 image storage configuration updated"
+    );
+
+    ok(image_storage_config_response(&updated))
+}
+
+/// POST /api/settings/image-storage/test (admin): probe S3 connectivity via signed `HEAD` on bucket root.
+#[utoipa::path(
+    post,
+    path = "/api/settings/image-storage/test",
+    tag = "settings",
+    request_body = ImageStorageConfigRequest,
+    responses(
+        (status = 200, description = "S3 connectivity probe result"),
+    )
+)]
+pub async fn test_image_storage_config(
+    State(state): State<ServerState>,
+    axum::extract::Extension(admin): axum::extract::Extension<crate::auth_users::SessionInfo>,
+    req: Option<Json<ImageStorageConfigRequest>>,
+) -> HandlerResult<serde_json::Value> {
+    if admin.role != crate::auth_users::UserRole::Admin {
+        return Err(ErrorResponse::forbidden("Admin access required"));
+    }
+
+    let existing = neomind_storage::SettingsStore::open(state.data_dir.join("settings.redb"))
+        .ok()
+        .and_then(|s| s.load_image_storage_config().ok().flatten())
+        .unwrap_or_else(neomind_storage::ImageStorageConfig::from_env_or_default);
+    let effective = match req {
+        Some(Json(draft)) => merge_image_storage_config(&existing, draft),
+        None => existing,
+    };
+
+    let (client_cfg, _) = effective
+        .to_s3_client_config()
+        .map_err(ErrorResponse::bad_request)?;
+    let client = neomind_core::s3::S3Client::new(client_cfg)
+        .map_err(|e| ErrorResponse::bad_request(e.to_string()))?;
+
+    let started = std::time::Instant::now();
+    match client.test_connection().await {
+        Ok(()) => ok(json!({
+            "ok": true,
+            "message": "Connected to S3 bucket",
+            "latency_ms": started.elapsed().as_millis() as u64,
+        })),
+        Err(e) => ok(json!({
+            "ok": false,
+            "message": e.to_string(),
+            "latency_ms": started.elapsed().as_millis() as u64,
+        })),
+    }
+}
+
 #[cfg(test)]
 mod s2_4_tests {
     use super::*;
@@ -1756,5 +2073,151 @@ mod s2_4_tests {
             .unwrap();
         assert_eq!(fetched["include_telemetry"], true);
         assert_eq!(fetched["keep"], 7);
+    }
+
+    #[test]
+    fn retention_config_request_distinguishes_absent_null_and_value() {
+        let legacy: RetentionConfigRequest = serde_json::from_str(
+            r#"{"enabled":true,"interval_hours":1,"default_retention":720,"image_retention":72,"session_retention_hours":null}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.max_images_mb, None);
+        assert_eq!(legacy.max_telemetry_mb, None);
+        assert_eq!(legacy.min_free_disk_percent, None);
+
+        let cleared: RetentionConfigRequest = serde_json::from_str(
+            r#"{"enabled":true,"interval_hours":1,"default_retention":720,"image_retention":72,"session_retention_hours":null,"max_images_mb":null,"max_telemetry_mb":null,"min_free_disk_percent":null}"#,
+        )
+        .unwrap();
+        assert_eq!(cleared.max_images_mb, Some(None));
+        assert_eq!(cleared.max_telemetry_mb, Some(None));
+        assert_eq!(cleared.min_free_disk_percent, Some(None));
+
+        let set: RetentionConfigRequest = serde_json::from_str(
+            r#"{"enabled":true,"interval_hours":1,"default_retention":720,"image_retention":72,"session_retention_hours":null,"max_images_mb":2048,"max_telemetry_mb":1024,"min_free_disk_percent":20}"#,
+        )
+        .unwrap();
+        assert_eq!(set.max_images_mb, Some(Some(2048)));
+        assert_eq!(set.max_telemetry_mb, Some(Some(1024)));
+        assert_eq!(set.min_free_disk_percent, Some(Some(20)));
+    }
+
+    #[tokio::test]
+    async fn image_storage_settings_require_admin_validate_and_mask_secret() {
+        let state = ServerState::new_for_testing().await;
+        let user = non_admin_session();
+        let admin = crate::auth_users::SessionInfo {
+            user_id: "u-admin".to_string(),
+            username: "admin".to_string(),
+            role: crate::auth_users::UserRole::Admin,
+            created_at: 0,
+            expires_at: i64::MAX,
+        };
+
+        assert_eq!(
+            get_image_storage_config(State(state.clone()), axum::extract::Extension(user.clone()))
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            update_image_storage_config(
+                State(state.clone()),
+                axum::extract::Extension(user.clone()),
+                Json(ImageStorageConfigRequest::default()),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            test_image_storage_config(State(state.clone()), axum::extract::Extension(user), None,)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Missing bucket/endpoint/credentials rejected when enabled=true.
+        assert_eq!(
+            update_image_storage_config(
+                State(state.clone()),
+                axum::extract::Extension(admin.clone()),
+                Json(ImageStorageConfigRequest {
+                    enabled: Some(true),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Save valid config -> secret masked in response.
+        let saved = update_image_storage_config(
+            State(state.clone()),
+            axum::extract::Extension(admin.clone()),
+            Json(ImageStorageConfigRequest {
+                enabled: Some(true),
+                endpoint: Some("http://127.0.0.1:9000".to_string()),
+                region: Some("us-east-1".to_string()),
+                bucket: Some("neomind".to_string()),
+                prefix: Some("edge-1".to_string()),
+                access_key_id: Some("minioadmin".to_string()),
+                secret_access_key: Some("my-secret-value-1234".to_string()),
+                force_path_style: Some(true),
+                delete_local_after_upload: Some(true),
+                local_grace_secs: Some(30),
+            }),
+        )
+        .await
+        .unwrap()
+        .0
+        .data
+        .unwrap();
+        assert_eq!(saved["has_secret_access_key"], true);
+        assert!(
+            !saved.to_string().contains("my-secret-value-1234"),
+            "secret must never be echoed in response"
+        );
+
+        // Partial update omitting enabled and secret preserves both.
+        let partial = update_image_storage_config(
+            State(state.clone()),
+            axum::extract::Extension(admin.clone()),
+            Json(ImageStorageConfigRequest {
+                prefix: Some("edge-2".to_string()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .0
+        .data
+        .unwrap();
+        assert_eq!(partial["enabled"], true);
+        assert_eq!(partial["has_secret_access_key"], true);
+        assert_eq!(partial["prefix"], "edge-2");
+
+        // Disable + empty secret clears stored secret.
+        let cleared = update_image_storage_config(
+            State(state),
+            axum::extract::Extension(admin),
+            Json(ImageStorageConfigRequest {
+                enabled: Some(false),
+                secret_access_key: Some(String::new()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .0
+        .data
+        .unwrap();
+        assert_eq!(cleared["enabled"], false);
+        assert_eq!(cleared["has_secret_access_key"], false);
     }
 }

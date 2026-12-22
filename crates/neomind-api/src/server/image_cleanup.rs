@@ -8,6 +8,74 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// On-disk footprint summary for the images directory.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ImageStorageStats {
+    pub path: String,
+    pub custom_dir: bool,
+    pub total_bytes: u64,
+    pub file_count: usize,
+}
+
+/// Result of enforcing an image directory capacity quota.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ImageQuotaCleanupResult {
+    pub files_deleted: usize,
+    pub bytes_reclaimed: u64,
+    pub dirs_cleaned: usize,
+    pub remaining_bytes: u64,
+    pub protected_bytes: u64,
+}
+
+/// Minimum age before an orphaned `.tmp.*` file becomes eligible for quota eviction.
+const TMP_FILE_GRACE_SECS: i64 = 300;
+
+/// Compute total bytes and regular-file count under `images_dir` without following symlinks.
+pub fn compute_images_storage_stats(images_dir: &Path) -> ImageStorageStats {
+    let custom_dir = neomind_core::paths::has_custom_images_dir()
+        && neomind_core::paths::paths_refer_to_same_dir(
+            images_dir,
+            &neomind_core::paths::images_dir(),
+        );
+    compute_images_storage_stats_with_flag(images_dir, custom_dir)
+}
+
+/// Testable core accepting an explicit `custom_dir` flag.
+pub fn compute_images_storage_stats_with_flag(
+    images_dir: &Path,
+    custom_dir: bool,
+) -> ImageStorageStats {
+    let mut total_bytes = 0u64;
+    let mut file_count = 0usize;
+    if images_dir.exists() {
+        let mut stack = vec![images_dir.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_dir() {
+                    stack.push(entry.path());
+                } else if ft.is_file()
+                    && let Ok(meta) = entry.metadata()
+                {
+                    total_bytes = total_bytes.saturating_add(meta.len());
+                    file_count += 1;
+                }
+            }
+        }
+    }
+    ImageStorageStats {
+        path: images_dir.to_string_lossy().to_string(),
+        custom_dir,
+        total_bytes,
+        file_count,
+    }
+}
+
 /// Cleanup expired image files from the images directory.
 ///
 /// This function recursively scans the `images_dir` and deletes files
@@ -281,6 +349,164 @@ fn cleanup_expired_images_with_protection_blocking(
     }
 
     Ok((files_deleted, dirs_cleaned))
+}
+
+fn is_file_protected(
+    images_dir: &Path,
+    path: &Path,
+    protected_files: &std::collections::HashSet<String>,
+) -> bool {
+    let rel = path
+        .strip_prefix(images_dir)
+        .ok()
+        .and_then(|p| p.to_str())
+        .map(|s| s.replace('\\', "/"));
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    rel.as_deref().is_some_and(|r| protected_files.contains(r)) || protected_files.contains(name)
+}
+
+/// Enforce an on-disk size cap on `images_dir` by evicting oldest unprotected
+/// files first. Files referenced by chat sessions or agent journals survive.
+pub async fn enforce_image_quota_with_protection(
+    images_dir: &Path,
+    max_bytes: u64,
+    protected_files: &std::collections::HashSet<String>,
+) -> anyhow::Result<ImageQuotaCleanupResult> {
+    let images_dir = images_dir.to_path_buf();
+    let protected_files = protected_files.clone();
+    tokio::task::spawn_blocking(move || {
+        enforce_image_quota_with_protection_blocking(&images_dir, max_bytes, &protected_files)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("Image quota cleanup task failed: {}", e))?
+}
+
+fn enforce_image_quota_with_protection_blocking(
+    images_dir: &Path,
+    max_bytes: u64,
+    protected_files: &std::collections::HashSet<String>,
+) -> anyhow::Result<ImageQuotaCleanupResult> {
+    if !images_dir.exists() {
+        return Ok(ImageQuotaCleanupResult::default());
+    }
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    let mut total_bytes = 0u64;
+    let mut protected_bytes = 0u64;
+    let mut unprotected: Vec<(PathBuf, i64, u64)> = Vec::new();
+
+    let mut stack = vec![images_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let size = meta.len();
+            total_bytes = total_bytes.saturating_add(size);
+
+            let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if filename.starts_with(".tmp.") {
+                let mtime = file_mtime_secs(&path).unwrap_or(now_secs);
+                if now_secs.saturating_sub(mtime) < TMP_FILE_GRACE_SECS {
+                    // Preserve fresh in-flight temp files written by save_image_binary.
+                    protected_bytes = protected_bytes.saturating_add(size);
+                    continue;
+                }
+            }
+
+            if is_file_protected(images_dir, &path, protected_files) {
+                protected_bytes = protected_bytes.saturating_add(size);
+                continue;
+            }
+
+            let effective_ts = extract_timestamp_from_filename(&path)
+                .or_else(|| file_mtime_secs(&path))
+                .unwrap_or(0);
+            unprotected.push((path, effective_ts, size));
+        }
+    }
+
+    if total_bytes <= max_bytes {
+        return Ok(ImageQuotaCleanupResult {
+            remaining_bytes: total_bytes,
+            protected_bytes,
+            ..Default::default()
+        });
+    }
+
+    // Oldest first; path tie-breaker keeps eviction deterministic.
+    unprotected.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut remaining_bytes = total_bytes;
+    let mut files_deleted = 0usize;
+    let mut bytes_reclaimed = 0u64;
+
+    for (path, _ts, size) in unprotected {
+        if remaining_bytes <= max_bytes {
+            break;
+        }
+        match fs::remove_file(&path) {
+            Ok(_) => {
+                files_deleted += 1;
+                bytes_reclaimed = bytes_reclaimed.saturating_add(size);
+                remaining_bytes = remaining_bytes.saturating_sub(size);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    file = %path.display(),
+                    error = %e,
+                    "Failed to delete image file during quota eviction"
+                );
+            }
+        }
+    }
+
+    let dirs_cleaned = cleanup_empty_directories(images_dir)?;
+    if remaining_bytes > max_bytes {
+        tracing::warn!(
+            category = "storage",
+            remaining_bytes,
+            protected_bytes,
+            max_bytes,
+            "Images directory still exceeds quota; remaining bytes are protected by active sessions/journals or in-flight writes"
+        );
+    } else if files_deleted > 0 {
+        tracing::info!(
+            category = "storage",
+            files_deleted,
+            bytes_reclaimed,
+            dirs_cleaned,
+            remaining_bytes,
+            max_bytes,
+            "Image quota eviction completed"
+        );
+    }
+
+    Ok(ImageQuotaCleanupResult {
+        files_deleted,
+        bytes_reclaimed,
+        dirs_cleaned,
+        remaining_bytes,
+        protected_bytes,
+    })
 }
 
 /// Collect all expired image files from the images directory.
@@ -944,5 +1170,50 @@ mod tests {
         assert!(tc_protected.exists());
         assert!(!ms_expired.exists());
         assert_eq!(deleted, 1);
+    }
+
+    #[tokio::test]
+    async fn test_enforce_image_quota_evicts_oldest_and_respects_protection() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let images_dir = temp_dir.path().join("images");
+        let cam_dir = images_dir.join("cam-q").join("image");
+        std::fs::create_dir_all(&cam_dir).unwrap();
+
+        let now = chrono::Utc::now().timestamp();
+        let oldest = cam_dir.join(format!("{}.jpg", now - 300));
+        let middle = cam_dir.join(format!("{}.jpg", now - 200));
+        let newest = cam_dir.join(format!("{}.jpg", now - 100));
+        let protected_file = cam_dir.join(format!("{}.jpg", now - 400));
+        let fresh_tmp = cam_dir.join(".tmp.inflight");
+        let payload = vec![b'x'; 1024];
+
+        for p in [&protected_file, &oldest, &middle, &newest, &fresh_tmp] {
+            std::fs::write(p, &payload).unwrap();
+        }
+
+        let stats = compute_images_storage_stats_with_flag(&images_dir, false);
+        assert_eq!(stats.file_count, 5);
+        assert_eq!(stats.total_bytes, 5 * 1024);
+
+        let mut protected = std::collections::HashSet::new();
+        protected.insert(format!(
+            "cam-q/image/{}",
+            protected_file.file_name().unwrap().to_string_lossy()
+        ));
+
+        // Cap at 3 KiB: protected (1 KiB) + fresh_tmp (1 KiB) + newest (1 KiB) survive;
+        // oldest + middle are evicted.
+        let res = enforce_image_quota_with_protection(&images_dir, 3 * 1024, &protected)
+            .await
+            .unwrap();
+        assert_eq!(res.files_deleted, 2);
+        assert_eq!(res.bytes_reclaimed, 2 * 1024);
+        assert_eq!(res.remaining_bytes, 3 * 1024);
+        assert_eq!(res.protected_bytes, 2 * 1024);
+        assert!(protected_file.exists());
+        assert!(fresh_tmp.exists());
+        assert!(newest.exists());
+        assert!(!oldest.exists());
+        assert!(!middle.exists());
     }
 }

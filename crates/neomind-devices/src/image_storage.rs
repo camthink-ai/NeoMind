@@ -342,9 +342,8 @@ pub fn save_image_binary(
     //     /api/images/<device>/<metric>/<ts>.<ext> on public deployments.
     let content_id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, bytes);
 
-    // 3. Build directory: <data_dir>/images/<device_id>/<metric>/
-    let metric_dir = data_dir
-        .join("images")
+    // 3. Build directory: <images_dir>/<device_id>/<metric>/
+    let metric_dir = neomind_core::paths::images_dir_for(data_dir)
         .join(&safe_device_id)
         .join(&safe_metric);
     std::fs::create_dir_all(&metric_dir)?;
@@ -414,11 +413,13 @@ pub fn save_image_binary(
         }
     };
 
-    // 6. Return URL path
-    Ok(format!(
-        "/api/images/{}/{}/{}",
-        safe_device_id, safe_metric, final_name
-    ))
+    // 6. Notify optional background S3 offloader (non-blocking; no-op when disabled).
+    let rel_key = format!("{}/{}/{}", safe_device_id, safe_metric, final_name);
+    let full_path = metric_dir.join(&final_name);
+    neomind_core::s3::notify_image_saved(&rel_key, &full_path, detect_mime_from_bytes(bytes));
+
+    // 7. Return URL path
+    Ok(format!("/api/images/{}", rel_key))
 }
 
 /// True iff `path` exists and its contents are byte-identical to `bytes`.
@@ -483,33 +484,72 @@ pub fn read_internal_image_url(url: &str, data_dir: &Path) -> Result<(Vec<u8>, &
         ));
     }
 
-    let images_dir = data_dir.join("images");
+    let images_dir = neomind_core::paths::images_dir_for(data_dir);
     let image_path = images_dir.join(url_path);
 
     // Symlink-escape guard: resolve real paths and require the file to remain
-    // under images_dir. canonicalize also requires the file to exist, so a
-    // missing file surfaces here as an IoError (same outcome as before).
-    let canon_images = images_dir
-        .canonicalize()
-        .map_err(ImageStorageError::IoError)?;
-    let canon_file = image_path
-        .canonicalize()
-        .map_err(ImageStorageError::IoError)?;
-    if !canon_file.starts_with(&canon_images) {
-        return Err(ImageStorageError::InvalidPathComponent(
-            "image path escapes the images directory".to_string(),
-        ));
-    }
+    // under images_dir. When the local file (or images_dir) does not exist,
+    // transparently fall back to S3 if configured for this data_dir.
+    let local_bytes = (|| -> std::result::Result<Vec<u8>, ImageStorageError> {
+        let canon_images = images_dir
+            .canonicalize()
+            .map_err(ImageStorageError::IoError)?;
+        let canon_file = image_path
+            .canonicalize()
+            .map_err(ImageStorageError::IoError)?;
+        if !canon_file.starts_with(&canon_images) {
+            return Err(ImageStorageError::InvalidPathComponent(
+                "image path escapes the images directory".to_string(),
+            ));
+        }
 
-    // OOM guard: stat BEFORE reading so an oversized file never enters RAM.
-    let len = std::fs::metadata(&canon_file)
-        .map_err(ImageStorageError::IoError)?
-        .len();
-    if len > MAX_INTERNAL_IMAGE_BYTES {
-        return Err(ImageStorageError::TooLarge(len));
-    }
+        // OOM guard: stat BEFORE reading so an oversized file never enters RAM.
+        let len = std::fs::metadata(&canon_file)
+            .map_err(ImageStorageError::IoError)?
+            .len();
+        if len > MAX_INTERNAL_IMAGE_BYTES {
+            return Err(ImageStorageError::TooLarge(len));
+        }
 
-    let bytes = std::fs::read(&canon_file)?;
+        std::fs::read(&canon_file).map_err(ImageStorageError::IoError)
+    })();
+
+    let bytes = match local_bytes {
+        Ok(b) => b,
+        Err(ImageStorageError::IoError(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(&image_path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(ImageStorageError::InvalidPathComponent(
+                    "dangling symlink is not allowed in /api/images/ URL".to_string(),
+                ));
+            }
+            match neomind_core::s3::get_object_sync_for_data_dir(
+                data_dir,
+                url_path,
+                MAX_INTERNAL_IMAGE_BYTES,
+            ) {
+                Some(Ok(Some((s3_bytes, _)))) => {
+                    if s3_bytes.len() as u64 > MAX_INTERNAL_IMAGE_BYTES {
+                        return Err(ImageStorageError::TooLarge(s3_bytes.len() as u64));
+                    }
+                    s3_bytes
+                }
+                Some(Err(neomind_core::s3::S3Error::TooLarge(n))) => {
+                    return Err(ImageStorageError::TooLarge(n));
+                }
+                Some(Err(s3_err)) => {
+                    tracing::warn!(
+                        category = "storage",
+                        url = %url,
+                        error = %s3_err,
+                        "S3 fallback read failed for internal image URL"
+                    );
+                    return Err(ImageStorageError::IoError(e));
+                }
+                _ => return Err(ImageStorageError::IoError(e)),
+            }
+        }
+        Err(other) => return Err(other),
+    };
 
     // Magic-byte gate: refuse non-image content (e.g. a `.bin` written by
     // save_image_binary for bytes it couldn't identify) rather than returning
@@ -598,8 +638,9 @@ fn resolve_internal_path_to_api_url(
         return Ok(None);
     }
 
-    let images_dir = data_dir.join("images");
+    let images_dir = neomind_core::paths::images_dir_for(data_dir);
     let canon_images = images_dir.canonicalize().ok();
+    let norm_images = neomind_core::paths::canonicalize_or_ancestor(&images_dir);
 
     if candidate
         .components()
@@ -609,7 +650,9 @@ fn resolve_internal_path_to_api_url(
             .components()
             .take_while(|c| !matches!(c, std::path::Component::ParentDir))
             .collect();
+        let norm_prefix = neomind_core::paths::canonicalize_or_ancestor(&prefix_before_parent);
         let touches_images = prefix_before_parent.starts_with(&images_dir)
+            || norm_prefix.starts_with(&norm_images)
             || canon_images.as_ref().is_some_and(|ci| {
                 prefix_before_parent.starts_with(ci)
                     || prefix_before_parent
@@ -625,6 +668,7 @@ fn resolve_internal_path_to_api_url(
         return Ok(None);
     }
 
+    let norm_candidate = neomind_core::paths::canonicalize_or_ancestor(candidate);
     let rel = candidate
         .strip_prefix(&images_dir)
         .ok()
@@ -638,6 +682,12 @@ fn resolve_internal_path_to_api_url(
             let ci = canon_images.as_ref()?;
             let cf = candidate.canonicalize().ok()?;
             cf.strip_prefix(ci).ok().map(Path::to_path_buf)
+        })
+        .or_else(|| {
+            norm_candidate
+                .strip_prefix(&norm_images)
+                .ok()
+                .map(Path::to_path_buf)
         });
 
     let Some(rel) = rel else {
@@ -1403,6 +1453,48 @@ mod tests {
         {
             let _ = (secret, link); // symlink test is unix-only
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_read_internal_image_url_rejects_dangling_symlink() {
+        let temp_dir = TempDir::new().unwrap();
+        let data_dir = temp_dir.path();
+        let metric_dir = data_dir.join("images").join("dev").join("m");
+        std::fs::create_dir_all(&metric_dir).unwrap();
+        let link = metric_dir.join("dangling.jpg");
+        std::os::unix::fs::symlink(data_dir.join("does-not-exist.jpg"), &link).unwrap();
+
+        let res = read_internal_image_url("/api/images/dev/m/dangling.jpg", data_dir);
+        assert!(
+            matches!(res, Err(ImageStorageError::InvalidPathComponent(_))),
+            "dangling symlink must be rejected before S3 fallback, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn test_resolve_internal_path_handles_relative_nonexistent_data_dir() {
+        let cwd = std::env::current_dir().unwrap();
+        let rel_data = Path::new("__nm_rel_nonexistent_data_for_s3_test");
+        let abs_img = cwd
+            .join(rel_data)
+            .join("images")
+            .join("cam1")
+            .join("img")
+            .join("1.png");
+        let mapped = resolve_internal_path_to_api_url(&abs_img.to_string_lossy(), rel_data)
+            .expect("should map cleanly");
+        assert_eq!(mapped.as_deref(), Some("/api/images/cam1/img/1.png"));
+
+        let traversal = cwd
+            .join(rel_data)
+            .join("images")
+            .join("..")
+            .join("secret.png");
+        assert!(
+            resolve_internal_path_to_api_url(&traversal.to_string_lossy(), rel_data).is_err(),
+            "traversal touching relative non-existent images_dir must be rejected"
+        );
     }
 
     #[test]

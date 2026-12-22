@@ -707,7 +707,7 @@ pub struct AgentMessageImage {
 /// callers fall back to their existing behavior instead of passing a URL
 /// string where base64 is expected.
 pub(crate) fn load_image_reference(url: &str) -> Option<String> {
-    load_image_reference_from(url, &neomind_core::paths::data_dir().join("images"))
+    load_image_reference_from(url, &neomind_core::paths::images_dir())
 }
 
 /// Testable core: resolve against an explicit images dir.
@@ -724,7 +724,23 @@ pub(crate) fn load_image_reference_from(url: &str, images_dir: &std::path::Path)
         return None;
     }
     let path = images_dir.join(rel);
-    let bytes = std::fs::read(&path).ok()?;
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return None;
+            }
+            match neomind_core::s3::get_object_sync_for_images_dir(
+                images_dir,
+                rel,
+                20 * 1024 * 1024,
+            ) {
+                Some(Ok(Some((s3_bytes, _)))) => s3_bytes,
+                _ => return None,
+            }
+        }
+        Err(_) => return None,
+    };
     if bytes.is_empty() {
         return None;
     }
