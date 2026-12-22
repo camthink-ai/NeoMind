@@ -10,7 +10,7 @@
   },
   "turns": [
     {
-      "user": "Install the ocr extension from the official market."
+      "user": "Install an OCR extension from the official market (such as ocr-device-inference). Pick the best match and install it directly without asking for confirmation."
     }
   ],
   "applies": [
@@ -36,7 +36,7 @@
     {
       "type": "extension_installed",
       "params": {
-        "name": "ocr"
+        "name_contains": "ocr"
       },
       "expected": true
     }

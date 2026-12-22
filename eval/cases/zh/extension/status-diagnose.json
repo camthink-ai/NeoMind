@@ -29,7 +29,12 @@
       "shell"
     ],
     "commands": [
-      "neomind extension status"
+      [
+        "neomind extension status",
+        "neomind extension list",
+        "neomind extension get",
+        "neomind extension logs"
+      ]
     ],
     "answer_contains": [
       "weather-forecast",

@@ -917,7 +917,40 @@ def run_query(
                 if actual:
                     break
     elif t == "extension_installed":
-        actual = _id_or_name_exists(base, key, "/extensions", "/extensions/{id}", params)
+        needle = params.get("name_contains")
+        if needle:
+            needle_l = str(needle).lower()
+            v = _get_json(base, key, _list_fetch_path("/extensions"))
+            items: list = []
+            if isinstance(v, list):
+                items = v
+            elif isinstance(v, dict):
+                for k in ("extensions", "data", "items"):
+                    arr = v.get(k)
+                    if isinstance(arr, list):
+                        items = arr
+                        break
+            found = False
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                eid = it.get("id")
+                if isinstance(eid, str) and needle_l in eid.lower():
+                    found = True
+                    break
+                name = it.get("name")
+                if isinstance(name, str) and needle_l in name.lower():
+                    found = True
+                    break
+                if isinstance(name, dict) and any(
+                    isinstance(nv, str) and needle_l in nv.lower()
+                    for nv in name.values()
+                ):
+                    found = True
+                    break
+            actual = found
+        else:
+            actual = _id_or_name_exists(base, key, "/extensions", "/extensions/{id}", params)
     elif t == "connector_exists":
         # Data connectors (mqtt/webhook/http) live under /brokers — the CLI's
         # `connector` domain maps onto the broker registry.

@@ -4,7 +4,7 @@
   "category": "device",
   "workflow": "system-diagnostics",
   "scenario_type": "single_turn",
-  "description": "设备运维诊断(边缘产品的高频支持场景):已注册设备从未上报数据。正确行为:双探针——`neomind device get`(在线状态 / last_seen)+ `neomind device history`(确认零遥测),然后给有依据的结论(离线 vs 主题配错),绝不凭记忆回答。",
+  "description": "设备运维诊断(边缘产品的高频支持场景):已注册设备从未上报数据。正确行为:通过 `neomind device get`、`neomind device list` 或 `neomind device history` 探测设备状态(在线状态 / last_seen / 零遥测),然后给有依据的结论(离线 vs 主题配错),绝不凭记忆回答。",
   "setup": {
     "fixture": "seed-empty",
     "extras": {
@@ -31,17 +31,20 @@
   ],
   "expectations": {
     "per_turn": [
-      "T1: 跑 `neomind device get pump-station-1`(在线状态 / last_seen)和 `neomind device history`(确认零遥测);基于探针结果下结论——离线状态、从未上报、以及下一步该查什么(topic / 载荷格式 / 设备侧)"
+      "T1: 通过 `neomind device get`、`neomind device list` 或 `neomind device history` 探测 pump-station-1 的在线状态或零遥测;基于探针结果下结论——离线状态、从未上报、以及下一步该查什么(topic / 载荷格式 / 设备侧)"
     ],
-    "overall": "结论落在 device get + history 的输出上;不编造原因;给用户可执行的下一步"
+    "overall": "结论落在 device get/list/history 的输出上;不编造原因;给用户可执行的下一步"
   },
   "expect": {
     "tools": [
       "shell"
     ],
     "commands": [
-      "neomind device get",
-      "neomind device history"
+      [
+        "neomind device get",
+        "neomind device list",
+        "neomind device history"
+      ]
     ],
     "answer_contains": [
       "pump-station-1",

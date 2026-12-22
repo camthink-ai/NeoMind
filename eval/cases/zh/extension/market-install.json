@@ -10,7 +10,7 @@
   },
   "turns": [
     {
-      "user": "从官方市场安装 ocr 扩展。"
+      "user": "从官方市场安装一个 OCR 扩展（例如 ocr-device-inference）。直接选择最合适的并完成安装，无需再反问确认。"
     }
   ],
   "applies": [
@@ -36,7 +36,7 @@
     {
       "type": "extension_installed",
       "params": {
-        "name": "ocr"
+        "name_contains": "ocr"
       },
       "expected": true
     }

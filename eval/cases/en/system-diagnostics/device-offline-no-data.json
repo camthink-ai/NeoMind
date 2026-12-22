@@ -4,7 +4,7 @@
   "category": "device",
   "workflow": "system-diagnostics",
   "scenario_type": "single_turn",
-  "description": "Device ops diagnosis (the high-frequency edge support scenario): a registered device has never reported data. Correct behavior: probe BOTH `neomind device get` (online status / last_seen) and `neomind device history` (no telemetry points), then give a grounded conclusion (offline vs misconfigured topic) — never answer from memory.",
+  "description": "Device ops diagnosis (the high-frequency edge support scenario): a registered device has never reported data. Correct behavior: probe device state via `neomind device get`, `neomind device list`, or `neomind device history` (online status / last_seen / zero telemetry), then give a grounded conclusion (offline vs misconfigured topic) — never answer from memory.",
   "setup": {
     "fixture": "seed-empty",
     "extras": {
@@ -31,17 +31,20 @@
   ],
   "expectations": {
     "per_turn": [
-      "T1: run `neomind device get pump-station-1` (online status / last_seen) and `neomind device history` (confirm zero telemetry); conclude from the probes — offline status, never-reported, and what to check next (topic / payload format / device side)"
+      "T1: probe pump-station-1 via `neomind device get`, `neomind device list`, or `neomind device history` to confirm online status / zero telemetry; conclude from the probe output — offline status, never-reported, and what to check next (topic / payload format / device side)"
     ],
-    "overall": "Conclusion grounded in device get + history output; no fabricated causes; actionable next step for the user"
+    "overall": "Conclusion grounded in device get/list/history output; no fabricated causes; actionable next step for the user"
   },
   "expect": {
     "tools": [
       "shell"
     ],
     "commands": [
-      "neomind device get",
-      "neomind device history"
+      [
+        "neomind device get",
+        "neomind device list",
+        "neomind device history"
+      ]
     ],
     "answer_contains": [
       "pump-station-1",

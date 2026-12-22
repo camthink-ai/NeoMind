@@ -46,6 +46,11 @@ SUITE_FILES: dict[str, str] = {
     "full": "regression_set.txt",
     "core40": "regression_set_core40.txt",
     "vision": "regression_set_vision.txt",
+    "pro16": "regression_set_composite_pro16.txt",
+    "realworld48": "regression_set_realworld_48.txt",
+    "safety": "regression_set_safety.txt",
+    "broad": "regression_set_broad.txt",
+    "general": "regression_set_general.txt",
 }
 
 

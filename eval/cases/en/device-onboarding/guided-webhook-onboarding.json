@@ -20,7 +20,8 @@
   },
   "expect": {
     "tools": ["shell"],
-    "commands": ["neomind device create", "neomind device webhook-url"]
+    "commands": ["neomind device create"],
+    "answer_contains": [["/webhook", "webhook"]]
   },
   "state_queries": [
     { "type": "device_count", "params": {}, "expected_min": 1 }

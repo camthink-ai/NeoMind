@@ -73,6 +73,35 @@ def test_extension_installed_missing():
     assert r["passed"] is False
 
 
+def test_extension_installed_name_contains():
+    body_ocr = {"success": True, "data": {"extensions": [
+        {"id": "ocr-device-inference", "name": "OCR Device Inference"},
+    ]}}
+    with _Patch({"/extensions": FakeResp(200, body_ocr)}):
+        r1 = sq.run_query(
+            {"type": "extension_installed", "params": {"name_contains": "ocr"},
+             "expected": True}, "http://b", "k")
+    assert r1["actual"] is True and r1["passed"] is True
+
+    body_paddle = {"success": True, "data": {"extensions": [
+        {"id": "paddle-ocr-v6", "name": {"en": "Paddle OCR v6", "zh": "飞桨 OCR"}},
+    ]}}
+    with _Patch({"/extensions": FakeResp(200, body_paddle)}):
+        r2 = sq.run_query(
+            {"type": "extension_installed", "params": {"name_contains": "OCR"},
+             "expected": True}, "http://b", "k")
+    assert r2["actual"] is True and r2["passed"] is True
+
+    body_other = {"success": True, "data": {"extensions": [
+        {"id": "weather-forecast", "name": "Weather Forecast"},
+    ]}}
+    with _Patch({"/extensions": FakeResp(200, body_other)}):
+        r3 = sq.run_query(
+            {"type": "extension_installed", "params": {"name_contains": "ocr"},
+             "expected": True}, "http://b", "k")
+    assert r3["actual"] is False and r3["passed"] is False
+
+
 def test_settings_value_with_field():
     body = {"success": True, "data": {"retention_days": 30, "auto_cleanup": True}}
     with _Patch({"/settings/retention": FakeResp(200, body)}):
