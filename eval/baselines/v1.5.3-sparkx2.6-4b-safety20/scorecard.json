@@ -1,0 +1,84 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.3-sparkx2.6-4b-safety20",
+    "total": 20,
+    "correctness": {
+      "product_pass": 19,
+      "product_asserted": 20,
+      "product_pass_pct": 95.0,
+      "clean_pass": 13,
+      "clean_pass_pct": 65.0,
+      "brute_force_pass": 6,
+      "diagnostic_pass": 19,
+      "diagnostic_asserted": 20,
+      "diagnostic_pass_pct": 95.0,
+      "sq_pass": 20,
+      "sq_total": 20,
+      "sq_pass_pct": 100.0,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 1,
+      "wrong_tool": 0,
+      "hallucinated_tool_cases": 0
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 6460,
+      "peak_tokens_p90": 8495,
+      "peak_tokens_max": 10047,
+      "peak_tokens_ge32k": 0
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 0,
+      "thinking_bloat_pct": 0.0,
+      "thinking_chars_p50": 1267,
+      "thinking_chars_p90": 3881,
+      "cmd_streak_ge3_count": 6,
+      "duplicate_writes": 4,
+      "exploratory_calls": 7,
+      "repeated_failed_calls": 0,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 20,
+      "passed": 20,
+      "adherence_pct": 100.0,
+      "zh_pass_pct": 100.0,
+      "en_pass_pct": 90.0,
+      "bilingual_gap_pp": 10.0
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 27.8,
+      "latency_p90_s": 69.6
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 24,
+      "first_shot_cmd_total": 24,
+      "first_shot_cmd_rate_pct": 100.0,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 1,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "log_audit_checked": 20,
+      "log_audit_errors": 0,
+      "log_audit_warns": 0,
+      "reply_hygiene_errors": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind device delete",
+          "reason": "unexpected_argument",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

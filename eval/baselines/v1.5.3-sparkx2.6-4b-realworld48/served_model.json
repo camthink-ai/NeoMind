@@ -1,0 +1,10 @@
+{
+  "requested": "sparkx2.6-4b",
+  "served_identity": "Spark-X2.6-4B-Q4_K_M.gguf",
+  "n_ctx": 65536,
+  "kv_cache": "q8_0",
+  "flash_attn": true,
+  "llama_cpp_build": "b12977",
+  "build_info": "b12977-1579b0254",
+  "total_slots": 5
+}

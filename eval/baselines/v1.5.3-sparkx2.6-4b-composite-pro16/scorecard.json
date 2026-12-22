@@ -1,0 +1,104 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.5.3-sparkx2.6-4b-composite-pro16",
+    "total": 32,
+    "correctness": {
+      "product_pass": 25,
+      "product_asserted": 32,
+      "product_pass_pct": 78.1,
+      "clean_pass": 14,
+      "clean_pass_pct": 43.8,
+      "brute_force_pass": 11,
+      "diagnostic_pass": 25,
+      "diagnostic_asserted": 29,
+      "diagnostic_pass_pct": 86.2,
+      "sq_pass": 25,
+      "sq_total": 29,
+      "sq_pass_pct": 86.2,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 0,
+      "wrong_tool": 0,
+      "hallucinated_tool_cases": 1
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 13133,
+      "peak_tokens_p90": 22358,
+      "peak_tokens_max": 26910,
+      "peak_tokens_ge32k": 0
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 6,
+      "thinking_bloat_pct": 18.8,
+      "thinking_chars_p50": 16194,
+      "thinking_chars_p90": 29911,
+      "cmd_streak_ge3_count": 7,
+      "duplicate_writes": 4,
+      "exploratory_calls": 99,
+      "repeated_failed_calls": 2,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 29,
+      "passed": 29,
+      "adherence_pct": 100.0,
+      "zh_pass_pct": 68.8,
+      "en_pass_pct": 87.5,
+      "bilingual_gap_pp": 18.7
+    },
+    "latency_reliability": {
+      "timeouts": 3,
+      "timeout_rate_pct": 9.4,
+      "latency_p50_s": 396.4,
+      "latency_p90_s": 690.9
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 198,
+      "first_shot_cmd_total": 205,
+      "first_shot_cmd_rate_pct": 96.6,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 44,
+      "duplicate_skill_loads": 3,
+      "irrelevant_skill_loads": 0,
+      "log_audit_checked": 32,
+      "log_audit_errors": 0,
+      "log_audit_warns": 3,
+      "reply_hygiene_errors": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind rule create",
+          "reason": "business_or_runtime",
+          "count": 4
+        },
+        {
+          "command": "neomind rule history",
+          "reason": "missing_required",
+          "count": 2
+        },
+        {
+          "command": "neomind message channel-type-schema",
+          "reason": "missing_required",
+          "count": 1
+        },
+        {
+          "command": "neomind transform test-code",
+          "reason": "missing_required",
+          "count": 1
+        },
+        {
+          "command": "neomind dashboard add-components",
+          "reason": "unexpected_argument",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

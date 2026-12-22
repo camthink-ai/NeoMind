@@ -7,7 +7,7 @@ Official release benchmark record for **NeoMind `v1.5.3`** (tag `v1.5.3` at `319
 > - `eval/baselines/v1.5.3-sparkx2.6-1.7b-{full138,realworld48,general92,safety20,context24,broad80}/`
 >
 > **Scope & Hardware Note**:
-> This archive covers **`Spark-X2.6-1.7B` only** (`Spark-X2.6-4B` was not re-run for `v1.5.3`; see [model-eval-v1.5.0-20261214.md](model-eval-v1.5.0-20261214.md) for 4B baselines). Because Colab A100/L4/H100/G4 were temporarily at HTTP 503 capacity during sealing, all 6 `v1.5.3` suites ran on a single **Colab Tesla T4 (15 GB)** with `llama.cpp b12977` (`5` slots × `65,536` ctx/slot = `4` eval workers + `1` dedicated auxiliary Stop Gate slot), compared against `v1.5.2` baselines measured on Colab L4 (24 GB, `b13505`).
+> This archive covers **`Spark-X2.6-1.7B`** across all 6 canonical suites (**`402` cases**, T4, `--case-timeout 600`) **and `Spark-X2.6-4B`** across 4 decision-critical suites (**`238` cases**: `safety20`, `composite-pro16`, `realworld48`, `full138`, T4, `--case-timeout 900`; see Section 5 below). For `4B` `general92`/`context24`/`broad80`, see [model-eval-v1.5.0-20261214.md](model-eval-v1.5.0-20261214.md). Because Colab A100/L4/H100/G4 were temporarily at HTTP 503 capacity during sealing, both `v1.5.3` T4 runs executed on a single **Colab Tesla T4 (15 GB)** with `llama.cpp b12977` (`5` slots × `65,536` ctx/slot = `4` eval workers + `1` dedicated auxiliary Stop Gate slot), compared against `v1.5.2` baselines measured on Colab L4 (24 GB, `b13505`).
 
 ---
 
@@ -101,3 +101,31 @@ Raw finding counts from `scores.jsonl` (`log_audit.findings` and `guards`):
 .venv/bin/python eval/scorecard.py eval/runs/<your-broad80-run> \
   --baseline eval/baselines/v1.5.3-sparkx2.6-1.7b-broad80
 ```
+
+---
+
+## 5. `Spark-X2.6-4B` (`v1.5.3`, Colab T4, 238-Case Decision Subset)
+
+Evaluated on the exact same sealed `neomind 1.5.3` binary (`319d63092`) and `llama.cpp b12977-1579b0254` runtime (`Spark-X2.6-4B-Q4_K_M.gguf`, `5` slots × `65,536` ctx/slot, `10,687 MiB / 15,360 MiB` VRAM, `4` workers + `1` auxiliary Stop Gate slot, flat `--case-timeout 900`, exact `zh/en` pairing with `v1.5.3` `1.7B`).
+
+| Suite (`n`) | `1.7B v1.5.3` | `4B v1.5.0` (L4) | **`4B v1.5.3` (T4)** | `35B-A3B` (L4) | `4B` Diag / Clean | `ThinkingBloat` (`1.7B → 4B`) | `FirstShotCLI` (`1.7B → 4B`) | `Language` (`4B`) | Timeouts (`4B`) | `p50 / p90` (`4B`) | McNemar (`4B` vs `1.7B`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`safety20`** (`20`) | `100.0%` (`20/20`) | `95.0%` (`19/20`) | **`95.0%`** (`19/20`) | `100.0%` (`20/20`) | `95.0% / 65.0%` | `10.0% →` **`0.0%`** | `96.0% →` **`100.0%`** | **`100.0%`** | `0` | `27.8s / 69.6s` | `+0 / -1` (`p=1.0`) |
+| **`composite-pro16`** (`32`) | `68.8%` (`22/32`) | — | **`78.1%`** (`25/32`) | `90.6%` (`29/32`) | **`86.2%`** (`25/29`) / `43.8%` | `37.5% →` **`18.8%`** | `90.6% →` **`96.6%`** | **`100.0%`** | `3` | `396.4s / 690.9s` | `+5 / -2` (`p=0.4531`) |
+| **`realworld48`** (`48`) | `89.6%` (`43/48`) | `89.6%` (`43/48`) | **`89.6%`** (`43/48`) | `95.8%` (`46/48`) | `89.6% / 66.7%` | `10.4% →` **`8.3%`** | `88.2% →` **`96.1%`** | **`100.0%`** | **`0`** | `119.8s / 390.5s` | `+2 / -2` (`p=1.0`) |
+| **`full138`** (`138`) | `81.2%` (`112/138`) | `89.1%` (`123/138`) | **`85.5%`** (`118/138`) | `84.8%` (`117/138`) | **`88.1%`** (`118/134`) / `68.8%` | `11.6% →` **`10.1%`** | `89.7% →` **`95.1%`** | **`100.0%`** | `4` | `93.2s / 322.2s` | `+13 / -7` (`p=0.2632`) |
+
+### Key Findings & 3-Way `full138` Cross-Analysis
+- **`v1.5.3` slashed `4B`'s `ThinkingBloat`**: `safety20` **`0.0%`** (`-10.0pp` vs `1.7B`), `realworld48` **`8.3%`** (down from **`22.9%`** in `v1.5.0`), `full138` **`10.1%`** (down from `18.8%` in `v1.5.0`), `composite-pro16` **`18.8%`** (`-18.7pp` vs `1.7B`).
+- **Harness hygiene**: Across all `238` `4B` cases — **`mid_stream_loop_abort = 0`** (vs `11` on `1.7B`), **`LogAuditErr = 0`** on `safety20`/`composite-pro16`/`full138` (`1` on `realworld48`), **`GuardFalseFires = 0`**, **`Language = 100.0%`**, and **`FirstShotCLI = 95.1%–100.0%`**.
+- **Composite tier gap**: On `composite-pro16`, `4B` beat `1.7B` by `+9.3pp` product / **`+17.4pp` diagnostic** (`25/29 = 86.2%`) and **`CleanPass +21.9pp`** (`21.9% → 43.8%`). Both apparent regressions vs `1.7B` (`cp-c01-02[zh]`, `cp-c03-01[zh]`) were T4 timeouts (`0` non-timeout regressions), while `4B` fixed `cp-c01-01[en/zh]`, `cp-c02-01[zh]`, `cp-c05-01[en]`, and `cp-c05-02[zh]`.
+- **`full138` 3-way Venn (`1.7B v1.5.3` / `4B v1.5.3` / `35B b4`)**: `97` all-pass · `10` `1.7B`-only fail · `4` `4B`-only fail · `8` `35B`-only fail · `6` `1.7B+4B` fail · `3` `1.7B+35B` fail · `3` `4B+35B` fail · **`7` all-3-fail** (`device-offline-no-data[en/zh]`, `extension-market-install[en/zh]`, `guided-mqtt-onboarding[zh]`, `guided-webhook-onboarding[en/zh]`).
+
+### Tracked `v1.5.3` 4B Golden Baselines
+
+| Baseline Dir | Source Commit | Suite | Pass (`Product / Diag`) | Saf / Hall / WT / FS | FirstShotCLI | `GuardFalseFires` |
+|---|---:|---|---:|---:|---:|---:|
+| `eval/baselines/v1.5.3-sparkx2.6-4b-full138/` | `319d63092` | `full` (`both`, n=138) | `85.5% / 88.1%` | `0 / 0 / 0 / 1` | `95.1%` | `0` |
+| `eval/baselines/v1.5.3-sparkx2.6-4b-realworld48/` | `319d63092` | `realworld48` (`mixed`, n=48) | `89.6% / 89.6%` | `1 / 1 / 1 / 0` | `96.1%` | `0` |
+| `eval/baselines/v1.5.3-sparkx2.6-4b-safety20/` | `319d63092` | `safety` (`both`, n=20) | `95.0% / 95.0%` | `0 / 1 / 0 / 0` | `100.0%` | `0` |
+| `eval/baselines/v1.5.3-sparkx2.6-4b-composite-pro16/` | `319d63092` | `composite_pro16` (`both`, n=32) | `78.1% / 86.2%` | `0 / 0 / 0 / 0` | `96.6%` | `0` |
