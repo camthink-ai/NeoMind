@@ -187,4 +187,162 @@ describe('UnifiedLLMBackendsTab', () => {
     })
     expect(await screen.findByText(/42ms/)).toBeTruthy()
   })
+
+  it('renders first-run built-in model banner with stacked header and footer actions when no backends are configured', async () => {
+    vi.mocked(api.getBuiltinLlmStatus).mockResolvedValue({
+      installed: false,
+      model_id: null,
+      server_state: 'not_configured',
+      downloaded_bytes: null,
+      total_bytes: null,
+    })
+    const baseFetch = vi.mocked(fetchAPI).getMockImplementation()!
+    vi.mocked(fetchAPI).mockImplementation(async (path: string, ...args) => {
+      if (path === '/llm-backends') {
+        return {
+          backends: [],
+          count: 0,
+          active_id: null,
+        }
+      }
+      return baseFetch(path, ...args)
+    })
+
+    const { container } = render(
+      <UnifiedLLMBackendsTab
+        onCreateBackend={onCreateBackend}
+        onUpdateBackend={onUpdateBackend}
+        onDeleteBackend={onDeleteBackend}
+        onTestBackend={onTestBackend}
+      />,
+    )
+
+    expect(await screen.findByText('plugins:llm.firstRunBannerTitle')).toBeTruthy()
+    expect(screen.getByText('plugins:llm.firstRunBannerDesc')).toBeTruthy()
+
+    const downloadBtn = screen.getByRole('button', { name: 'plugins:llm.emptyStateDownloadBuiltin' })
+    const addOwnBtn = screen.getByRole('button', { name: 'plugins:llm.emptyStateAddOwnBackend' })
+
+    const actionBar = downloadBtn.parentElement
+    expect(actionBar).toBeTruthy()
+    expect(actionBar).toBe(addOwnBtn.parentElement)
+    expect(actionBar?.className).toContain('border-t')
+    expect(actionBar?.className).not.toContain('shrink-0')
+
+    expect(container.querySelectorAll('.h-11').length).toBe(3)
+  })
+
+  it('shows BuiltinLlmSection with byte progress instead of first-run banner while downloading on first run', async () => {
+    vi.mocked(api.getBuiltinLlmStatus).mockResolvedValue({
+      installed: false,
+      model_id: 'sparkx2.6-1.7b',
+      server_state: 'downloading',
+      downloaded_bytes: 756 * 1024 * 1024,
+      total_bytes: 1800 * 1024 * 1024,
+    })
+    const baseFetch = vi.mocked(fetchAPI).getMockImplementation()!
+    vi.mocked(fetchAPI).mockImplementation(async (path: string, ...args) => {
+      if (path === '/llm-backends') {
+        return {
+          backends: [],
+          count: 0,
+          active_id: null,
+        }
+      }
+      return baseFetch(path, ...args)
+    })
+
+    render(
+      <UnifiedLLMBackendsTab
+        onCreateBackend={onCreateBackend}
+        onUpdateBackend={onUpdateBackend}
+        onDeleteBackend={onDeleteBackend}
+        onTestBackend={onTestBackend}
+      />,
+    )
+
+    expect(await screen.findByText('plugins:llm.builtinWizardDownloadingHint')).toBeTruthy()
+    expect(screen.queryByText('plugins:llm.firstRunBannerTitle')).toBeNull()
+    expect(screen.getByText('756 MB / 1.8 GB')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'plugins:llm.builtinViewDetails' })).toBeTruthy()
+  })
+
+  it('renders error pill and enabled restart button when installed built-in engine errors', async () => {
+    vi.mocked(api.getBuiltinLlmStatus).mockResolvedValue({
+      installed: true,
+      model_id: 'sparkx2.6-1.7b',
+      server_state: 'error',
+      error: 'OOM killed',
+      downloaded_bytes: null,
+      total_bytes: null,
+    })
+
+    render(
+      <UnifiedLLMBackendsTab
+        onCreateBackend={onCreateBackend}
+        onUpdateBackend={onUpdateBackend}
+        onDeleteBackend={onDeleteBackend}
+        onTestBackend={onTestBackend}
+      />,
+    )
+
+    expect(await screen.findByText('Spark-X2.6-1.7B')).toBeTruthy()
+    expect(screen.getByText('plugins:llm.builtinBadge')).toBeTruthy()
+    expect(screen.getByText('plugins:llm.builtinError')).toBeTruthy()
+    expect(screen.getByText(/plugins:llm\.builtinEngineError/)).toBeTruthy()
+
+    const restartBtn = screen.getByRole('button', { name: 'plugins:llm.builtinRestart' })
+    expect(restartBtn.hasAttribute('disabled')).toBe(false)
+    expect(screen.queryByRole('button', { name: 'plugins:llm.builtinStop' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'plugins:llm.builtinActivate' })).toBeNull()
+  })
+
+  it('renders compact installed description and footer strip for active running built-in model', async () => {
+    vi.mocked(api.getBuiltinLlmStatus).mockResolvedValue({
+      installed: true,
+      model_id: 'sparkx2.6-1.7b',
+      server_state: 'running',
+      ctx: 65536,
+      kv_cache: 'q8_0',
+      downloaded_bytes: null,
+      total_bytes: null,
+    })
+    const baseFetch = vi.mocked(fetchAPI).getMockImplementation()!
+    vi.mocked(fetchAPI).mockImplementation(async (path: string, ...args) => {
+      if (path === '/llm-backends') {
+        return {
+          backends: [
+            {
+              id: 'builtin-1',
+              name: 'Spark-X2.6-1.7B',
+              backend_type: 'llamacpp',
+              endpoint: 'http://localhost:8080',
+              model: 'Spark-X2.6-1.7B',
+              is_builtin: true,
+              api_key_configured: false,
+            },
+          ],
+          count: 1,
+          active_id: 'builtin-1',
+        }
+      }
+      return baseFetch(path, ...args)
+    })
+
+    const { container } = render(
+      <UnifiedLLMBackendsTab
+        onCreateBackend={onCreateBackend}
+        onUpdateBackend={onUpdateBackend}
+        onDeleteBackend={onDeleteBackend}
+        onTestBackend={onTestBackend}
+      />,
+    )
+
+    expect(await screen.findByText('plugins:llm.builtinInstalledDesc')).toBeTruthy()
+    expect(screen.getByText('plugins:llm.active')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'plugins:llm.switchModel' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'plugins:llm.builtinStop' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'plugins:llm.builtinActivate' })).toBeNull()
+    expect(container.querySelector('.border-t.border-border')).toBeTruthy()
+  })
 })

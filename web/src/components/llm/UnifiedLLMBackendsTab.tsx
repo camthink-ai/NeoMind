@@ -77,9 +77,12 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
       )
     }
 
-    const showBuiltinCard =
+    const isFirstRunIdle =
       state.builtinStatus != null &&
-      !(state.builtinStatus && !state.builtinStatus.installed && state.instances.length === 0)
+      !state.builtinStatus.installed &&
+      state.instances.length === 0 &&
+      state.builtinStatus.server_state !== 'downloading'
+    const showBuiltinCard = state.builtinStatus != null && !isFirstRunIdle
 
     return (
       <>
@@ -91,6 +94,7 @@ export function UnifiedLLMBackendsTab(props: UnifiedLLMBackendsTabProps) {
             builtinBusyAction={state.builtinBusyAction}
             onAction={state.handleBuiltinAction}
             onOpenWizardPicker={() => openWizard(true)}
+            onOpenWizardProgress={() => openWizard(false)}
             onOpenMainEngineSettings={() => state.setCtxDialogOpen(true)}
             onOpenCompanionSettings={() => state.setVlmDialogOpen(true)}
             onOpenRuntimeDialog={() => state.setRuntimeDialogOpen(true)}

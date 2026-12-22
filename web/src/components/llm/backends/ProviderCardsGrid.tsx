@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { ChevronRight, Cloud, Cpu, Download, Server } from 'lucide-react'
+import { ChevronRight, Cloud, Download, Server } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/shared'
 import { cn } from '@/lib/utils'
@@ -27,14 +27,25 @@ export function EmptyBackendsState({
         description={t('plugins:llm.noBackendsDesc')}
       />
       {isAdmin && (
-        <div className="mt-2 flex flex-col items-center gap-3">
-          <Button size="lg" onClick={onDownloadBuiltin}>
-            <Download className="mr-2 h-4 w-4" />
-            {t('plugins:llm.emptyStateDownloadBuiltin')}
+        <div className="mt-4 flex flex-col items-stretch justify-center gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+          <Button
+            type="button"
+            size="sm"
+            onClick={onDownloadBuiltin}
+            className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-center leading-snug sm:whitespace-nowrap sm:py-0"
+          >
+            <Download className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+            <span>{t('plugins:llm.emptyStateDownloadBuiltin')}</span>
           </Button>
-          <Button variant="secondary" onClick={onAddOwnBackend}>
-            <Server className="mr-2 h-4 w-4" />
-            {t('plugins:llm.emptyStateAddOwnBackend')}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={onAddOwnBackend}
+            className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-center leading-snug sm:whitespace-nowrap sm:py-0"
+          >
+            <Server className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+            <span>{t('plugins:llm.emptyStateAddOwnBackend')}</span>
           </Button>
         </div>
       )}
@@ -85,33 +96,43 @@ export function ProviderCardsGrid({
   return (
     <>
       {/* First-run guidance banner */}
-      {isAdmin && instances.length === 0 && builtinStatus && !builtinStatus.installed && (
-        <div className="mb-4 rounded-xl border border-border bg-card p-5">
-          <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-border bg-muted text-muted-foreground">
-              <Cpu className="h-5 w-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <h3 className="text-base font-semibold text-foreground">
+      {isAdmin &&
+        instances.length === 0 &&
+        builtinStatus &&
+        !builtinStatus.installed &&
+        builtinStatus.server_state !== 'downloading' && (
+          <div className="mb-4 rounded-xl border border-border bg-card">
+            <div className="p-4">
+              <h3 className="text-sm font-semibold text-foreground">
                 {t('plugins:llm.firstRunBannerTitle')}
               </h3>
-              <p className="mt-1 text-sm text-muted-foreground leading-relaxed">
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
                 {t('plugins:llm.firstRunBannerDesc')}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <Button onClick={onDownloadBuiltin}>
-                <Download className="mr-2 h-4 w-4" />
-                {t('plugins:llm.emptyStateDownloadBuiltin')}
+            <div className="flex flex-col gap-2 border-t border-border px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center">
+              <Button
+                type="button"
+                size="sm"
+                onClick={onDownloadBuiltin}
+                className="h-auto min-h-11 w-full whitespace-normal py-2 text-center leading-snug sm:w-auto sm:whitespace-nowrap sm:py-0"
+              >
+                <Download className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+                <span>{t('plugins:llm.emptyStateDownloadBuiltin')}</span>
               </Button>
-              <Button variant="secondary" onClick={onAddOwnBackend}>
-                <Server className="mr-2 h-4 w-4" />
-                {t('plugins:llm.emptyStateAddOwnBackend')}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={onAddOwnBackend}
+                className="h-auto min-h-11 w-full whitespace-normal py-2 text-center leading-snug sm:w-auto sm:whitespace-nowrap sm:py-0"
+              >
+                <Server className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+                <span>{t('plugins:llm.emptyStateAddOwnBackend')}</span>
               </Button>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Provider Cards Grid — protocol-first: Ollama / llama.cpp / Cloud AI */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 pb-8">
