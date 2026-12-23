@@ -1039,6 +1039,7 @@ pub async fn get_market_source_handler(
         "market_url": crate::handlers::extensions::extension_market_base_url(),
         "saved_url": saved,
         "default_url": crate::handlers::extensions::DEFAULT_EXTENSION_MARKET_BASE_URL,
+        "presets": crate::handlers::extensions::extension_market_presets(),
     }))
 }
 
@@ -1077,8 +1078,8 @@ pub async fn update_market_source_handler(
     let store = SettingsStore::open_default()
         .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
 
-    let trimmed = req.market_url.trim().trim_end_matches('/').to_string();
-    if trimmed.is_empty() {
+    let raw_trimmed = req.market_url.trim().trim_end_matches('/');
+    if raw_trimmed.is_empty() {
         // Reset: drop the saved override entirely.
         let _ = store.save("extension_market_url", "");
         tracing::info!(admin = %admin.username, "Extension marketplace source reset to default");
@@ -1087,11 +1088,9 @@ pub async fn update_market_source_handler(
             "saved_url": serde_json::Value::Null,
         }));
     }
-    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
-        return Err(ErrorResponse::bad_request(
-            "market_url must be an http(s) URL",
-        ));
-    }
+    let trimmed = crate::handlers::extensions::normalize_market_url(raw_trimmed).ok_or_else(|| {
+        ErrorResponse::bad_request("market_url must be an http(s) URL")
+    })?;
 
     // Validate against SSRF rules (blocks loopback/private/link-local/CGNAT
     // targets unless NEOMIND_ALLOW_PRIVATE_MARKET=true).

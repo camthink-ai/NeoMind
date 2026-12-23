@@ -132,10 +132,21 @@ type BackupSummary = {
   total_bytes: number
 }
 
+type MarketPreset = {
+  id: string
+  url: string
+  is_default?: boolean
+}
+
 type MarketConfig = {
   market_url: string
   saved_url: string | null
   default_url: string
+  presets?: MarketPreset[]
+}
+
+function normalizeClientMarketUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, "").replace(/\/main$/, "")
 }
 
 function DataManagementSection() {
@@ -591,11 +602,23 @@ function BackupSettingsSection() {
 function MarketSourceSection() {
   const { t } = useTranslation(["common", "settings"])
   const { toast } = useToast()
+  const { handleError } = useErrorHandler()
   const isAdmin = useStore((s) => s.user?.role === "admin")
   const [config, setConfig] = useState<MarketConfig | null>(null)
   const [loading, setLoading] = useState(true)
+  const [selectedPreset, setSelectedPreset] = useState<string>("default")
   const [draft, setDraft] = useState("")
   const [saving, setSaving] = useState(false)
+
+  const resolvePresetId = (cfg: MarketConfig): string => {
+    const presets = cfg.presets ?? []
+    if (!cfg.saved_url) {
+      return presets.find((p) => p.is_default)?.id ?? "default"
+    }
+    const normalized = normalizeClientMarketUrl(cfg.saved_url)
+    const matched = presets.find((p) => normalizeClientMarketUrl(p.url) === normalized)
+    return matched ? matched.id : "custom"
+  }
 
   useEffect(() => {
     if (!isAdmin) {
@@ -606,7 +629,8 @@ function MarketSourceSection() {
       .get<MarketConfig>("/settings/market")
       .then((data) => {
         setConfig(data)
-        setDraft(data.market_url ?? "")
+        setSelectedPreset(resolvePresetId(data))
+        setDraft(data.saved_url ?? "")
       })
       .catch(() => {})
       .finally(() => setLoading(false))
@@ -618,23 +642,61 @@ function MarketSourceSection() {
   }
   if (!config) return null
 
+  const presets = config.presets?.length
+    ? config.presets
+    : [{ id: "default", url: config.default_url, is_default: true }]
+
+  const presetLabel = (preset: MarketPreset) => {
+    switch (preset.id) {
+      case "default":
+        return t("settings:marketSourcePresetDefault")
+      case "cn-mirror":
+        return t("settings:marketSourcePresetCnMirror")
+      case "legacy-github":
+        return t("settings:marketSourcePresetLegacy")
+      default:
+        return preset.id
+    }
+  }
+
+  const activePreset = presets.find((p) => p.id === selectedPreset)
+  const isCustom = selectedPreset === "custom"
+  const isDefault = !config.saved_url
+
+  const pendingUrl = isCustom
+    ? normalizeClientMarketUrl(draft)
+    : activePreset?.is_default
+      ? ""
+      : normalizeClientMarketUrl(activePreset?.url ?? "")
+
+  const currentUrl = config.saved_url ? normalizeClientMarketUrl(config.saved_url) : ""
+  const isDirty = pendingUrl !== currentUrl
+  const canSave = !saving && isDirty && (!isCustom || pendingUrl.length > 0)
+
   const save = async (url: string) => {
+    const normalized = url ? normalizeClientMarketUrl(url) : ""
     setSaving(true)
     try {
-      const data = await api.put<{ market_url: string; saved_url: string | null }>("/settings/market", { market_url: url })
-      setConfig((c) =>
-        c ? { ...c, market_url: data.market_url, saved_url: data.saved_url } : c,
+      const data = await api.put<{ market_url: string; saved_url: string | null }>(
+        "/settings/market",
+        { market_url: normalized },
+        { skipErrorToast: true },
       )
-      setDraft(data.market_url ?? "")
+      const nextCfg: MarketConfig = {
+        ...config,
+        market_url: data.market_url,
+        saved_url: data.saved_url,
+      }
+      setConfig(nextCfg)
+      setSelectedPreset(resolvePresetId(nextCfg))
+      setDraft(data.saved_url ?? "")
       toast({ title: t("settings:marketSourceSaved") })
-    } catch {
-      toast({ title: t("common:failed"), variant: "destructive" })
+    } catch (error) {
+      handleError(error, { operation: "Save marketplace source" })
     } finally {
       setSaving(false)
     }
   }
-
-  const isDefault = !config.saved_url
 
   return (
     <section>
@@ -646,13 +708,41 @@ function MarketSourceSection() {
           label={t("settings:marketSourceUrl")}
           description={t("settings:marketSourceDesc")}
         >
-          <Input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder={config.default_url}
-            className="w-full font-mono text-xs"
-            spellCheck={false}
-          />
+          <div className="space-y-2.5">
+            <Select value={selectedPreset} onValueChange={setSelectedPreset}>
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {presets.map((preset) => (
+                  <SelectItem key={preset.id} value={preset.id}>
+                    {presetLabel(preset)}
+                  </SelectItem>
+                ))}
+                <SelectItem value="custom">
+                  {t("settings:marketSourcePresetCustom")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            {isCustom ? (
+              <div className="space-y-1.5">
+                <Input
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder="https://extensions.example.com/public"
+                  className="w-full font-mono text-xs"
+                  spellCheck={false}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t("settings:marketSourceCustomHint")}
+                </p>
+              </div>
+            ) : (
+              <p className="break-all rounded-md border border-border bg-muted-30 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+                {activePreset?.url ?? config.default_url}
+              </p>
+            )}
+          </div>
         </SettingsRow>
         <div
           className={cn(
@@ -676,8 +766,8 @@ function MarketSourceSection() {
             )}
             <Button
               size="sm"
-              onClick={() => save(draft)}
-              disabled={saving || draft.trim() === config.market_url}
+              onClick={() => save(pendingUrl)}
+              disabled={!canSave}
             >
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               {t("common:save")}

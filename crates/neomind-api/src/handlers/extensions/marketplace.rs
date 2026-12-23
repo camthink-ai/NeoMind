@@ -25,6 +25,26 @@ use super::*;
 const MARKET_BRANCH: &str = "main";
 pub(crate) const DEFAULT_EXTENSION_MARKET_BASE_URL: &str =
     "https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions";
+pub(crate) const EXTENSION_MARKET_MIRROR_URL: &str =
+    "https://ghfast.top/https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions";
+
+/// Built-in marketplace source presets surfaced by `GET /api/settings/market`.
+/// Keeping presets on the backend means switching the default official registry
+/// later only requires updating constants here (no duplicated URLs in Web UI).
+pub(crate) fn extension_market_presets() -> Vec<serde_json::Value> {
+    vec![
+        json!({
+            "id": "default",
+            "url": DEFAULT_EXTENSION_MARKET_BASE_URL,
+            "is_default": true,
+        }),
+        json!({
+            "id": "cn-mirror",
+            "url": EXTENSION_MARKET_MIRROR_URL,
+            "is_default": false,
+        }),
+    ]
+}
 
 /// Effective extension-marketplace base URL.
 ///
@@ -235,10 +255,14 @@ pub(crate) fn resolve_confined_package_path(raw: &str) -> Result<PathBuf, ErrorR
     Ok(canonical)
 }
 
-/// Accept an http(s) URL, trimmed of trailing slashes. Empty or non-URL
-/// values fall back to `None` (→ the built-in default).
+/// Accept an http(s) URL, trimmed of trailing slashes and any accidental
+/// trailing `/main` branch segment (the client appends `/main/extensions/...`).
+/// Empty or non-URL values fall back to `None` (→ the built-in default).
 pub(crate) fn normalize_market_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let mut trimmed = raw.trim().trim_end_matches('/');
+    if let Some(without_branch) = trimmed.strip_suffix("/main") {
+        trimmed = without_branch.trim_end_matches('/');
+    }
     if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
         && trimmed.len() > "https://".len()
     {
@@ -1656,7 +1680,7 @@ pub async fn check_marketplace_updates_handler(
 
 #[cfg(test)]
 mod select_build_key_tests {
-    use super::{public_readme_base_url, select_build_key};
+    use super::{normalize_market_url, public_readme_base_url, select_build_key};
     use neomind_core::extension::accel::Variant;
     use std::collections::HashSet;
 
@@ -1735,5 +1759,22 @@ mod select_build_key_tests {
             public_readme_base_url("https://user:pass@registry.example.com/public", "vision-hub"),
             None
         );
+    }
+
+    #[test]
+    fn normalize_market_url_strips_trailing_slash_and_main_branch() {
+        assert_eq!(
+            normalize_market_url("https://registry.example.com/r/key-123/main/").as_deref(),
+            Some("https://registry.example.com/r/key-123")
+        );
+        assert_eq!(
+            normalize_market_url("http://203.0.113.10:8300/public/").as_deref(),
+            Some("http://203.0.113.10:8300/public")
+        );
+        assert_eq!(
+            normalize_market_url("https://registry.example.com/public/main").as_deref(),
+            Some("https://registry.example.com/public")
+        );
+        assert_eq!(normalize_market_url("ftp://example.com/public"), None);
     }
 }
