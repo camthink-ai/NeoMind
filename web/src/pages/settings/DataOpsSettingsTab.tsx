@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Database, Download, Loader2 } from "lucide-react"
+import { Copy, Database, Download, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select"
 import { useErrorHandler } from "@/hooks/useErrorHandler"
 import { useToast } from "@/hooks/use-toast"
+import { copyToClipboard } from "@/lib/clipboard"
 import { api } from "@/lib/api"
 import { useStore } from "@/store"
 import { cn } from "@/lib/utils"
@@ -660,8 +661,34 @@ function MarketSourceSection() {
   }
 
   const activePreset = presets.find((p) => p.id === selectedPreset)
+  const savedPreset = config.saved_url
+    ? presets.find(
+        (p) =>
+          normalizeClientMarketUrl(p.url) ===
+          normalizeClientMarketUrl(config.saved_url ?? ""),
+      )
+    : undefined
   const isCustom = selectedPreset === "custom"
   const isDefault = !config.saved_url
+  const previewUrl = activePreset?.url ?? config.default_url
+  const statusLabel = isDefault
+    ? t("settings:marketSourceDefault")
+    : savedPreset
+      ? t("settings:marketSourceActivePreset", { name: presetLabel(savedPreset) })
+      : t("settings:marketSourceCustom")
+
+  const handlePresetChange = (value: string) => {
+    setSelectedPreset(value)
+    if (
+      value === "custom" &&
+      presets.some(
+        (p) =>
+          normalizeClientMarketUrl(p.url) === normalizeClientMarketUrl(draft),
+      )
+    ) {
+      setDraft("")
+    }
+  }
 
   const pendingUrl = isCustom
     ? normalizeClientMarketUrl(draft)
@@ -703,57 +730,75 @@ function MarketSourceSection() {
       <h3 className={settingsSectionTitle}>{t("settings:marketSource")}</h3>
       <div className={settingsGroup}>
         <SettingsRow
-          className="sm:flex-col sm:items-stretch"
-          controlClassName="sm:w-full"
           label={t("settings:marketSourceUrl")}
           description={t("settings:marketSourceDesc")}
         >
-          <div className="space-y-2.5">
-            <Select value={selectedPreset} onValueChange={setSelectedPreset}>
-              <SelectTrigger className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {presets.map((preset) => (
-                  <SelectItem key={preset.id} value={preset.id}>
-                    {presetLabel(preset)}
-                  </SelectItem>
-                ))}
-                <SelectItem value="custom">
-                  {t("settings:marketSourcePresetCustom")}
+          <Select value={selectedPreset} onValueChange={handlePresetChange}>
+            <SelectTrigger className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {presets.map((preset) => (
+                <SelectItem key={preset.id} value={preset.id}>
+                  {presetLabel(preset)}
                 </SelectItem>
-              </SelectContent>
-            </Select>
-            {isCustom ? (
-              <div className="space-y-1.5">
-                <Input
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="https://extensions.example.com/public"
-                  className="w-full font-mono text-xs"
-                  spellCheck={false}
-                />
-                <p className="text-xs text-muted-foreground">
-                  {t("settings:marketSourceCustomHint")}
-                </p>
-              </div>
-            ) : (
-              <p className="break-all rounded-md border border-border bg-muted-30 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
-                {activePreset?.url ?? config.default_url}
-              </p>
-            )}
-          </div>
+              ))}
+              <SelectItem value="custom">
+                {t("settings:marketSourcePresetCustom")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </SettingsRow>
+        {isCustom && (
+          <SettingsRow
+            label={t("settings:marketSourceCustomUrl")}
+            description={t("settings:marketSourceCustomHint")}
+            controlClassName="sm:w-72 md:w-80"
+          >
+            <Input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="https://extensions.example.com/public"
+              className="w-full font-mono text-xs"
+              spellCheck={false}
+            />
+          </SettingsRow>
+        )}
         <div
           className={cn(
             settingsFooter,
             "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between",
           )}
         >
-          <span className="text-xs text-muted-foreground">
-            {isDefault ? t("settings:marketSourceDefault") : t("settings:marketSourceCustom")}
-          </span>
-          <div className="flex gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground">
+            <span className="shrink-0">{statusLabel}</span>
+            {!isCustom && previewUrl && (
+              <>
+                <span aria-hidden="true" className="shrink-0 text-border">
+                  ·
+                </span>
+                <code
+                  className="min-w-0 truncate font-mono text-xs text-muted-foreground"
+                  title={previewUrl}
+                >
+                  {previewUrl}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    copyToClipboard(previewUrl)
+                    toast({ title: t("common:copied", { defaultValue: "Copied" }) })
+                  }}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  aria-label={t("common:copy", { defaultValue: "Copy" })}
+                  title={t("common:copy", { defaultValue: "Copy" })}
+                >
+                  <Copy className="h-3 w-3" />
+                </button>
+              </>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center justify-end gap-2">
             {!isDefault && (
               <Button
                 variant="outline"

@@ -407,4 +407,103 @@ describe("DataOpsSettingsTab telemetry storage stats", () => {
     })
     expect(screen.getByText(/\/mnt\/ssd 6\.3%/)).toBeInTheDocument()
   })
+
+  it("renders marketplace preset selector with footer URL preview and custom URL row when custom", async () => {
+    const presets = [
+      { id: "default", url: "https://extensions.neomind.dev/public", is_default: true },
+      { id: "cn-mirror", url: "https://ghfast.top/https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions" },
+      { id: "legacy-github", url: "https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions" },
+    ]
+    mockApiGet.mockImplementation((path: string) => {
+      if (path === "/settings/retention") {
+        return Promise.resolve({
+          enabled: true,
+          interval_hours: 24,
+          default_retention: 168,
+          image_retention: 168,
+          session_retention_hours: null,
+          system_metrics_retention: 336,
+        })
+      }
+      if (path === "/settings/backup-config") {
+        return Promise.resolve({ enabled: false, interval_secs: 86400, keep: 3 })
+      }
+      if (path === "/settings/backups") {
+        return Promise.resolve({ backups: [] })
+      }
+      if (path === "/settings/image-storage") {
+        return Promise.resolve({
+          enabled: false,
+          region: "us-east-1",
+          has_secret_access_key: false,
+          force_path_style: true,
+          delete_local_after_upload: true,
+          local_grace_secs: 60,
+        })
+      }
+      if (path === "/settings/market") {
+        return Promise.resolve({
+          market_url: "https://extensions.neomind.dev/public",
+          saved_url: null,
+          default_url: "https://extensions.neomind.dev/public",
+          presets,
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const { unmount } = render(<DataOpsSettingsTab />)
+    await waitFor(() => {
+      expect(screen.getByText("settings:marketSource")).toBeInTheDocument()
+    })
+    expect(screen.getByText("settings:marketSourceDefault")).toBeInTheDocument()
+    expect(screen.getByText("https://extensions.neomind.dev/public")).toBeInTheDocument()
+    expect(screen.queryByText("settings:marketSourceCustomUrl")).not.toBeInTheDocument()
+    unmount()
+
+    mockApiGet.mockImplementation((path: string) => {
+      if (path === "/settings/retention") {
+        return Promise.resolve({
+          enabled: true,
+          interval_hours: 24,
+          default_retention: 168,
+          image_retention: 168,
+          session_retention_hours: null,
+          system_metrics_retention: 336,
+        })
+      }
+      if (path === "/settings/backup-config") {
+        return Promise.resolve({ enabled: false, interval_secs: 86400, keep: 3 })
+      }
+      if (path === "/settings/backups") {
+        return Promise.resolve({ backups: [] })
+      }
+      if (path === "/settings/image-storage") {
+        return Promise.resolve({
+          enabled: false,
+          region: "us-east-1",
+          has_secret_access_key: false,
+          force_path_style: true,
+          delete_local_after_upload: true,
+          local_grace_secs: 60,
+        })
+      }
+      if (path === "/settings/market") {
+        return Promise.resolve({
+          market_url: "https://1.2.3.4/public",
+          saved_url: "https://1.2.3.4/public",
+          default_url: "https://extensions.neomind.dev/public",
+          presets,
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    render(<DataOpsSettingsTab />)
+    await waitFor(() => {
+      expect(screen.getByText("settings:marketSourceCustomUrl")).toBeInTheDocument()
+    })
+    expect(screen.getByDisplayValue("https://1.2.3.4/public")).toBeInTheDocument()
+    expect(screen.getByText("settings:marketSourceCustom")).toBeInTheDocument()
+  })
 })

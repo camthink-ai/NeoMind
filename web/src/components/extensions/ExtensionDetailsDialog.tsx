@@ -50,9 +50,6 @@ import {
   CheckCircle2,
   XCircle,
   AlertTriangle,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
   ExternalLink,
 } from "lucide-react"
 import { useErrorHandler } from "@/hooks/useErrorHandler"
@@ -794,21 +791,26 @@ export function ExtensionDetailsDialog({
           extension?.active_requests != null ||
           extension?.dropped_events != null ||
           (extension?.consecutive_crashes ?? 0) > 0) && (
-          <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+          <section className="rounded-xl border border-border bg-card p-4 space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 {t("extensions:overview.runtimeDiagnostics", { defaultValue: "Runtime Diagnostics" })}
               </h4>
               {(extension?.consecutive_crashes ?? 0) > 0 && (
-                <Badge variant="outline" className="border-error text-error text-xs">
+                <span
+                  className={cn(
+                    textMini,
+                    "inline-flex shrink-0 items-center rounded-full bg-error-light px-2 py-0.5 font-medium text-error",
+                  )}
+                >
                   {t("extensions:overview.crashes", {
                     count: extension?.consecutive_crashes ?? 0,
                     defaultValue: "{{count}} crash(es)",
                   })}
-                </Badge>
+                </span>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
               <div className="space-y-0.5">
                 <div className={cn(textMini, "text-muted-foreground")}>
                   {t("extensions:overview.pid", { defaultValue: "PID" })}
@@ -852,40 +854,69 @@ export function ExtensionDetailsDialog({
 
         {/* Capabilities & Permissions Card */}
         <section className="rounded-xl border border-border bg-card p-4 space-y-3">
-          <div className="flex items-center gap-2">
-            {Array.isArray(extension?.required_capabilities) ? (
-              <ShieldCheck className="h-4 w-4 shrink-0 text-success" />
-            ) : (
-              <ShieldAlert className="h-4 w-4 shrink-0 text-warning" />
-            )}
+          <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               {t("extensions:overview.permissions", { defaultValue: "Declared Capabilities" })}
             </h4>
+            {Array.isArray(extension?.required_capabilities) ? (
+              <span
+                className={cn(
+                  textMini,
+                  "inline-flex shrink-0 items-center rounded-full bg-success-light px-2 py-0.5 font-medium text-success",
+                )}
+              >
+                {extension.required_capabilities.length > 0
+                  ? t("extensions:overview.capabilitiesDeclared", {
+                      count: extension.required_capabilities.length,
+                      defaultValue: "{{count}} declared",
+                    })
+                  : t("extensions:overview.leastPrivilegeBadge", {
+                      defaultValue: "Least privilege",
+                    })}
+              </span>
+            ) : (
+              <span
+                className={cn(
+                  textMini,
+                  "inline-flex shrink-0 items-center rounded-full bg-warning-light px-2 py-0.5 font-medium text-warning",
+                )}
+              >
+                {t("extensions:overview.unrestrictedBadge", {
+                  defaultValue: "Unrestricted",
+                })}
+              </span>
+            )}
           </div>
           {Array.isArray(extension?.required_capabilities) ? (
             extension.required_capabilities.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
                 {extension.required_capabilities.map((cap) => (
-                  <Badge key={cap} variant="outline" className="bg-muted-20 font-mono text-xs font-normal">
+                  <code
+                    key={cap}
+                    className={cn(
+                      textMini,
+                      "rounded-md border border-border bg-muted-30 px-2 py-0.5 font-mono text-foreground",
+                    )}
+                  >
                     {cap}
-                  </Badge>
+                  </code>
                 ))}
               </div>
             ) : (
-              <div className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs leading-relaxed text-foreground">
+              <p className="text-xs leading-relaxed text-muted-foreground">
                 {t("extensions:overview.noCapabilitiesRequired", {
                   defaultValue:
                     "Explicitly requires no host platform capabilities (least privilege).",
                 })}
-              </div>
+              </p>
             )
           ) : (
-            <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-foreground">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               {t("extensions:overview.unrestrictedCapabilities", {
                 defaultValue:
                   "This extension does not declare required_capabilities in manifest.json; all platform capabilities are currently allowed by default.",
               })}
-            </div>
+            </p>
           )}
         </section>
 
@@ -893,16 +924,25 @@ export function ExtensionDetailsDialog({
         <section className="rounded-xl border border-border bg-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-primary" />
               <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 {t("extensions:overview.agentSkills", { defaultValue: "Agent Skills" })}
               </h4>
+              {!skillsLoading && linkedSkills.length > 0 && (
+                <span
+                  className={cn(
+                    textMini,
+                    "inline-flex shrink-0 items-center rounded-full bg-muted px-2 py-0.5 font-medium tabular-nums text-muted-foreground",
+                  )}
+                >
+                  {linkedSkills.length}
+                </span>
+              )}
             </div>
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              className="h-7 gap-1 px-2 text-xs"
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
               onClick={() => {
                 handleClose()
                 closeSettings()
@@ -919,30 +959,30 @@ export function ExtensionDetailsDialog({
               <span>{t("extensions:loading", { defaultValue: "Loading..." })}</span>
             </div>
           ) : linkedSkills.length > 0 ? (
-            <div className="space-y-2">
+            <div className="divide-y divide-border">
               {linkedSkills.map((skill) => (
-                <div
-                  key={skill.id}
-                  className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted-20 px-3 py-2"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium text-foreground">{skill.name}</span>
-                      <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-                        {skill.id}
-                      </code>
-                    </div>
-                    {skill.description && (
-                      <p className="text-xs leading-relaxed text-muted-foreground line-clamp-2">
-                        {skill.description}
-                      </p>
-                    )}
+                <div key={skill.id} className="min-w-0 space-y-1 py-2.5 first:pt-0 last:pb-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-medium text-foreground">{skill.name}</span>
+                    <code
+                      className={cn(
+                        textMini,
+                        "shrink-0 rounded-md border border-border bg-muted-30 px-1.5 py-0.5 font-mono text-muted-foreground",
+                      )}
+                    >
+                      {skill.id}
+                    </code>
                   </div>
+                  {skill.description && (
+                    <p className="text-xs leading-relaxed text-muted-foreground line-clamp-2">
+                      {skill.description}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
           ) : (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               {t("extensions:overview.noLinkedSkills", {
                 defaultValue: "No bundled or synthesized Agent Skills found for this extension.",
               })}
