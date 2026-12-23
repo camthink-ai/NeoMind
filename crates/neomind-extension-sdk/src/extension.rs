@@ -410,6 +410,11 @@ impl SdkParameterDefinition {
         self.secret = true;
         self
     }
+
+    /// Alias for [`Self::secret`] matching `ParameterDefinition::with_secret`.
+    pub fn with_secret(self) -> Self {
+        self.secret()
+    }
 }
 
 impl From<SdkParameterDefinition> for ParameterDefinition {

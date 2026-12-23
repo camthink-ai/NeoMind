@@ -14,6 +14,10 @@ Unified SDK for developing NeoMind Edge AI Platform **Native** extensions
 - **Streaming & push mode** — pull/stateless/stateful sessions and continuous push output
 - **Zero-serialization push** (0.7) — the raw FFI writer moves binary payloads (video access units, 35–300 KB) from your `Vec<u8>` to the IPC segment **without JSON serialization or base64**; only the small metadata is JSON-encoded
 - **Segmented payload codec** (0.7) — `encode_segmented_payload` / `parse_response_payload` eliminate base64 on the runner→core leg too
+- **Zero-copy binary session streaming** (0.9) — optional `process_session_chunk_raw` / `process_chunk_raw` FFI exports bypass JSON arrays and base64 for bidirectional audio/video streams
+- **Full FFI panic boundary** (0.9) — `catch_unwind` wraps all exported FFI symbols so panics convert to structured errors instead of aborting the runner
+- **Explicit secret parameters** (0.9) — `ParamBuilder::secret()` / `ParameterDefinition::with_secret()` mark credentials so the platform masks them reliably without corrupting numeric/boolean fields
+- **Persistent data directory & migration** (0.9) — `extension_data_dir` and `migrate_legacy_root_file` resolve upgrade-safe storage paths and migrate legacy root-level state files
 - **Test kit** — protocol-level testing (in-process mock runner, capability recorder, event injector, timing assertions) behind the `testkit` feature
 
 ## Architecture
@@ -205,6 +209,12 @@ let param = ParamBuilder::new("amount", MetricDataType::Integer)
     .default(MetricValue::Integer(1))
     .min(1.0)
     .max(100.0)
+    .build();
+
+// Secret parameter (masked in API/UI responses)
+let api_key = ParamBuilder::new("api_key", MetricDataType::String)
+    .display_name("API Key")
+    .secret()
     .build();
 ```
 

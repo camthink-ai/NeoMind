@@ -60,3 +60,41 @@ pub async fn send_message(
         .await
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_build_send_message_params_minimal() {
+        let params = build_send_message_params("Alert", "High temp", None, None, None, None, None);
+        assert_eq!(params["title"], "Alert");
+        assert_eq!(params["message"], "High temp");
+        assert!(params.get("severity").is_none());
+        assert!(params.get("category").is_none());
+        assert!(params.get("source").is_none());
+        assert!(params.get("tags").is_none());
+        assert!(params.get("metadata").is_none());
+    }
+
+    #[test]
+    fn test_build_send_message_params_all_fields() {
+        let meta = json!({ "sensor": "temp-1" });
+        let params = build_send_message_params(
+            "Overheat",
+            "Exceeded threshold",
+            Some("critical"),
+            Some("device"),
+            Some("modbus-bridge"),
+            Some(&["thermal", "urgent"]),
+            Some(&meta),
+        );
+        assert_eq!(params["title"], "Overheat");
+        assert_eq!(params["message"], "Exceeded threshold");
+        assert_eq!(params["severity"], "critical");
+        assert_eq!(params["category"], "device");
+        assert_eq!(params["source"], "modbus-bridge");
+        assert_eq!(params["tags"], json!(["thermal", "urgent"]));
+        assert_eq!(params["metadata"], meta);
+    }
+}

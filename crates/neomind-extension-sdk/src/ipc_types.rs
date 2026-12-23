@@ -237,6 +237,12 @@ impl ParameterDefinition {
         self
     }
 
+    /// Set as optional.
+    pub fn optional(mut self) -> Self {
+        self.required = false;
+        self
+    }
+
     /// Make optional with default value.
     pub fn with_default(mut self, default: MetricValue) -> Self {
         self.default_value = Some(default);
@@ -248,6 +254,11 @@ impl ParameterDefinition {
     pub fn with_secret(mut self) -> Self {
         self.secret = true;
         self
+    }
+
+    /// Alias for [`Self::with_secret`] matching `SdkParameterDefinition::secret`.
+    pub fn secret(self) -> Self {
+        self.with_secret()
     }
 }
 
