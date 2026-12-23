@@ -1,24 +1,15 @@
-//! Rule Capabilities (Unified for Native and WASM)
+//! Rule Capabilities (Native)
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::host::*;
-
-#[cfg(target_arch = "wasm32")]
-use crate::wasm::{capabilities, ExtensionContext};
 
 pub type CapabilityError = String;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub type Context = ExtensionContext;
 
-#[cfg(target_arch = "wasm32")]
-pub type Context = crate::wasm::ExtensionContext;
-
 /// Trigger a rule
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn trigger(
     context: &Context,
     rule_id: &str,
@@ -33,17 +24,7 @@ pub async fn trigger(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn trigger(
-    context: &Context,
-    rule_id: &str,
-    context_data: &Value,
-) -> Result<Value, CapabilityError> {
-    context.trigger_rule(rule_id, context_data)
-}
-
 /// Trigger with typed context
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn trigger_typed<P>(
     context: &Context,
     rule_id: &str,
@@ -56,21 +37,7 @@ where
     trigger(context, rule_id, &ctx_json).await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn trigger_typed<P>(
-    context: &Context,
-    rule_id: &str,
-    context_data: &P,
-) -> Result<Value, CapabilityError>
-where
-    P: Serialize,
-{
-    let ctx_json = serde_json::to_value(context_data).map_err(|e| e.to_string())?;
-    trigger(context, rule_id, &ctx_json)
-}
-
 /// Trigger with typed response
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn trigger_typed_response<P, R>(
     context: &Context,
     rule_id: &str,
@@ -84,22 +51,7 @@ where
     serde_json::from_value(result).map_err(|e| format!("Failed to parse response: {}", e))
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn trigger_typed_response<P, R>(
-    context: &Context,
-    rule_id: &str,
-    context_data: &P,
-) -> Result<R, CapabilityError>
-where
-    P: Serialize,
-    R: for<'de> Deserialize<'de>,
-{
-    let result = trigger_typed(context, rule_id, context_data)?;
-    serde_json::from_value(result).map_err(|e| format!("Failed to parse response: {}", e))
-}
-
 /// Get rule definition
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_definition(context: &Context, rule_id: &str) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(
@@ -110,16 +62,7 @@ pub async fn get_definition(context: &Context, rule_id: &str) -> Result<Value, C
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn get_definition(context: &Context, rule_id: &str) -> Result<Value, CapabilityError> {
-    context.invoke_capability(
-        capabilities::RULE_TRIGGER,
-        &json!({"rule_id": rule_id, "action": "get_definition"}),
-    )
-}
-
 /// List rules
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn list(context: &Context) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(ExtensionCapability::RuleTrigger, &json!({"action": "list"}))
@@ -127,13 +70,7 @@ pub async fn list(context: &Context) -> Result<Value, CapabilityError> {
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn list(context: &Context) -> Result<Value, CapabilityError> {
-    context.invoke_capability(capabilities::RULE_TRIGGER, &json!({"action": "list"}))
-}
-
 /// Enable a rule
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn enable(context: &Context, rule_id: &str) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(
@@ -144,16 +81,7 @@ pub async fn enable(context: &Context, rule_id: &str) -> Result<Value, Capabilit
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn enable(context: &Context, rule_id: &str) -> Result<Value, CapabilityError> {
-    context.invoke_capability(
-        capabilities::RULE_TRIGGER,
-        &json!({"rule_id": rule_id, "action": "enable"}),
-    )
-}
-
 /// Disable a rule
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn disable(context: &Context, rule_id: &str) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(
@@ -162,14 +90,6 @@ pub async fn disable(context: &Context, rule_id: &str) -> Result<Value, Capabili
         )
         .await
         .map_err(|e| e.to_string())
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn disable(context: &Context, rule_id: &str) -> Result<Value, CapabilityError> {
-    context.invoke_capability(
-        capabilities::RULE_TRIGGER,
-        &json!({"rule_id": rule_id, "action": "disable"}),
-    )
 }
 
 // ============================================================================

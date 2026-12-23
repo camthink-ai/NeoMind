@@ -824,7 +824,7 @@ pub struct ExtensionRuntimeState {
     #[serde(default)]
     pub consecutive_crashes: u32,
     /// Why the last crash happened (exit status / signal / IPC failure /
-    /// hang). Surfaced so the UI can say "Crashed: <reason>".
+    /// hang). Surfaced so the UI can say "Crashed: `<reason>`".
     #[serde(default)]
     pub last_crash_reason: Option<String>,
 }
@@ -911,7 +911,7 @@ pub struct ValidationRule {
     pub params: HashMap<String, serde_json::Value>,
 }
 
-/// Serde helper: serialize Vec<u8> as base64 string, deserialize from base64 or number array
+/// Serde helper: serialize `Vec<u8>` as base64 string, deserialize from base64 or number array
 mod base64_vec {
     use ::base64::{engine::general_purpose::STANDARD, Engine};
     use ::serde::de::Error as DeError;
@@ -1106,7 +1106,7 @@ pub struct StreamClientInfo {
 pub struct StreamDataChunk {
     pub sequence: u64,
     pub data_type: String,
-    /// Base64 on the wire: a raw Vec<u8> serializes as a decimal number
+    /// Base64 on the wire: a raw `Vec<u8>` serializes as a decimal number
     /// array (~4x size, an order of magnitude slower to parse) — this chunk
     /// type carries video frames.
     #[serde(with = "base64_vec")]
@@ -1855,10 +1855,7 @@ pub fn encode_segmented_frame(header: &[u8], segment: &[u8]) -> Vec<u8> {
 
 /// Checked variant of [`encode_segmented_frame`] that returns an error instead of
 /// truncating or panicking when lengths exceed `u32::MAX`.
-fn encode_segmented_frame_checked(
-    header: &[u8],
-    segment: &[u8],
-) -> serde_json::Result<Vec<u8>> {
+fn encode_segmented_frame_checked(header: &[u8], segment: &[u8]) -> serde_json::Result<Vec<u8>> {
     use serde::ser::Error as _;
     let header_len = u32::try_from(header.len())
         .map_err(|_| serde_json::Error::custom("segmented frame header exceeds u32::MAX"))?;
@@ -2007,9 +2004,7 @@ fn require_segmented_request_id(
 }
 
 /// Parse a host→runner message payload, segmented binary chunk or legacy whole JSON.
-pub fn parse_message_payload(
-    payload: &[u8],
-) -> std::result::Result<IpcMessage, serde_json::Error> {
+pub fn parse_message_payload(payload: &[u8]) -> std::result::Result<IpcMessage, serde_json::Error> {
     if !payload_is_segmented(payload) {
         return IpcMessage::from_bytes(payload);
     }
@@ -2564,9 +2559,16 @@ mod tests {
 
         // ChunkResult
         let meta = Some(serde_json::json!({"fps": 30}));
-        let frame =
-            encode_chunk_result_frame(45, 5, 6, "application/octet-stream", 1.25, &meta, &raw_bytes)
-                .unwrap();
+        let frame = encode_chunk_result_frame(
+            45,
+            5,
+            6,
+            "application/octet-stream",
+            1.25,
+            &meta,
+            &raw_bytes,
+        )
+        .unwrap();
         match parse_response_payload(&frame[4..]).unwrap() {
             IpcResponse::ChunkResult {
                 request_id,

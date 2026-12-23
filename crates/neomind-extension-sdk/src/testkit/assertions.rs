@@ -77,7 +77,7 @@ where
     Fut: std::future::Future<Output = Result<(), String>>,
 {
     let start = std::time::Instant::now();
-    let result = tokio::time::timeout(budget, f())
+    tokio::time::timeout(budget, f())
         .await
         .map_err(|_| TimingViolation {
             context: format!("event '{}' processing", event_type),

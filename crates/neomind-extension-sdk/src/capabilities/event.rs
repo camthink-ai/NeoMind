@@ -1,20 +1,12 @@
-//! Event Capabilities (Unified for Native and WASM)
+//! Event Capabilities (Native)
 
 use serde_json::{json, Value};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::host::*;
-
-#[cfg(target_arch = "wasm32")]
-use crate::wasm::{capabilities, EventSubscription, ExtensionContext};
 
 pub type CapabilityError = String;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub type Context = ExtensionContext;
-
-#[cfg(target_arch = "wasm32")]
-pub type Context = crate::wasm::ExtensionContext;
 
 // ============================================================================
 // Event Handler Trait
@@ -24,19 +16,16 @@ pub type Context = crate::wasm::ExtensionContext;
 pub type EventHandler = Box<dyn Fn(&str, &Value) + Send + Sync>;
 
 /// Global event handler registry (native extensions only)
-#[cfg(not(target_arch = "wasm32"))]
 static EVENT_HANDLER: std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<Option<EventHandler>>>> =
     std::sync::OnceLock::new();
 
 /// Register an event handler for native extensions
-#[cfg(not(target_arch = "wasm32"))]
 pub fn register_event_handler(handler: EventHandler) {
     let registry = EVENT_HANDLER.get_or_init(|| std::sync::Arc::new(std::sync::RwLock::new(None)));
     *registry.write().unwrap() = Some(handler);
 }
 
 /// Call the registered event handler (internal use)
-#[cfg(not(target_arch = "wasm32"))]
 pub fn call_event_handler(event_type: &str, payload: &Value) {
     if let Some(registry) = EVENT_HANDLER.get() {
         if let Some(handler) = registry.read().unwrap().as_ref() {
@@ -50,7 +39,6 @@ pub fn call_event_handler(event_type: &str, payload: &Value) {
 // ============================================================================
 
 /// Publish an event
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn publish(
     context: &Context,
     event_type: &str,
@@ -65,21 +53,11 @@ pub async fn publish(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn publish(
-    context: &Context,
-    event_type: &str,
-    payload: &Value,
-) -> Result<Value, CapabilityError> {
-    context.publish_event(event_type, payload)
-}
-
 // ============================================================================
 // Event Subscribe
 // ============================================================================
 
 /// Subscribe to events
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn subscribe(
     context: &Context,
     subscription: EventSubscription,
@@ -94,23 +72,7 @@ pub async fn subscribe(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn subscribe(
-    context: &Context,
-    event_type: &str,
-    filter: Option<&Value>,
-) -> Result<EventSubscription, CapabilityError> {
-    context.subscribe_event(event_type, filter)
-}
-
-/// Poll for events (WASM only)
-#[cfg(target_arch = "wasm32")]
-pub fn poll_events(subscription: &EventSubscription) -> Result<Vec<Value>, CapabilityError> {
-    subscription.poll().map_err(|e| e.to_string())
-}
-
 /// Unsubscribe from events
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn unsubscribe(
     context: &Context,
     subscription_id: &str,
@@ -127,14 +89,7 @@ pub async fn unsubscribe(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn unsubscribe(_subscription: EventSubscription) -> Result<(), CapabilityError> {
-    // EventSubscription implements Drop, which will call host_event_unsubscribe
-    Ok(())
-}
-
 /// List all subscriptions
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn list_subscriptions(context: &Context) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(
@@ -143,11 +98,6 @@ pub async fn list_subscriptions(context: &Context) -> Result<Value, CapabilityEr
         )
         .await
         .map_err(|e| e.to_string())
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn list_subscriptions(_context: &Context) -> Result<Value, CapabilityError> {
-    Ok(json!({"subscriptions": []}))
 }
 
 // ============================================================================

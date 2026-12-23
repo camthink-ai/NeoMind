@@ -1,25 +1,17 @@
-//! Storage Capabilities (Unified for Native and WASM)
+//! Storage Capabilities (Native)
 //!
 //! This module provides storage-related capabilities with a unified API
-//! that works on both Native and WASM targets.
+//! for Native isolated extensions.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::host::*;
-
-#[cfg(target_arch = "wasm32")]
-use crate::wasm::{capabilities, ExtensionContext};
 
 /// Capability error type
 pub type CapabilityError = String;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub type Context = ExtensionContext;
-
-#[cfg(target_arch = "wasm32")]
-pub type Context = crate::wasm::ExtensionContext;
 
 // ============================================================================
 // Query Types
@@ -39,7 +31,6 @@ pub enum QueryType {
 // ============================================================================
 
 /// Query the latest value for a specific metric
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_latest(
     context: &Context,
     device_id: &str,
@@ -77,47 +68,11 @@ pub async fn get_latest(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn get_latest(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-) -> Result<Option<MetricValue>, CapabilityError> {
-    let result = context.invoke_capability(
-        capabilities::STORAGE_QUERY,
-        &json!({
-            "query": "latest",
-            "params": {
-                "device_id": device_id,
-                "metric": metric,
-            }
-        }),
-    )?;
-
-    if result
-        .get("success")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        Ok(Some(MetricValue {
-            value: result.get("value").cloned().unwrap_or(json!(null)),
-            timestamp: result
-                .get("timestamp")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0),
-            quality: result.get("quality").and_then(|v| v.as_f64()),
-        }))
-    } else {
-        Ok(None)
-    }
-}
-
 // ============================================================================
 // All Metrics Query
 // ============================================================================
 
 /// Query all latest metrics for a device
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_all_latest(
     context: &Context,
     device_id: &str,
@@ -158,50 +113,11 @@ pub async fn get_all_latest(
     })
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn get_all_latest(
-    context: &Context,
-    device_id: &str,
-) -> Result<DeviceMetrics, CapabilityError> {
-    let result = context.invoke_capability(
-        capabilities::STORAGE_QUERY,
-        &json!({
-            "query": "latest",
-            "params": {
-                "device_id": device_id,
-            }
-        }),
-    )?;
-
-    let metrics = result
-        .get("metrics")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .map(|(k, v)| {
-                    let value = MetricValue {
-                        value: v.get("value").cloned().unwrap_or(json!(null)),
-                        timestamp: v.get("timestamp").and_then(|t| t.as_i64()).unwrap_or(0),
-                        quality: v.get("quality").and_then(|q| q.as_f64()),
-                    };
-                    (k.clone(), value)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Ok(DeviceMetrics {
-        device_id: device_id.to_string(),
-        metrics,
-    })
-}
-
 // ============================================================================
 // Range Query
 // ============================================================================
 
 /// Query a range of values for a metric
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_range(
     context: &Context,
     device_id: &str,
@@ -224,44 +140,6 @@ pub async fn get_range(
         )
         .await
         .map_err(|e| e.to_string())?;
-
-    let data = result
-        .get("data")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .map(|d| MetricValue {
-                    value: d.get("value").cloned().unwrap_or(json!(null)),
-                    timestamp: d.get("timestamp").and_then(|t| t.as_i64()).unwrap_or(0),
-                    quality: d.get("quality").and_then(|q| q.as_f64()),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Ok(data)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn get_range(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    start: i64,
-    end: i64,
-) -> Result<Vec<MetricValue>, CapabilityError> {
-    let result = context.invoke_capability(
-        capabilities::STORAGE_QUERY,
-        &json!({
-            "query": "range",
-            "params": {
-                "device_id": device_id,
-                "metric": metric,
-                "start": start,
-                "end": end,
-            }
-        }),
-    )?;
 
     let data = result
         .get("data")

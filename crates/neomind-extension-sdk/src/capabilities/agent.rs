@@ -1,24 +1,15 @@
-//! Agent Capabilities (Unified for Native and WASM)
+//! Agent Capabilities (Native)
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::host::*;
-
-#[cfg(target_arch = "wasm32")]
-use crate::wasm::{capabilities, ExtensionContext};
 
 pub type CapabilityError = String;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub type Context = ExtensionContext;
 
-#[cfg(target_arch = "wasm32")]
-pub type Context = crate::wasm::ExtensionContext;
-
 /// Trigger an agent
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn trigger(
     context: &Context,
     agent_id: &str,
@@ -33,13 +24,7 @@ pub async fn trigger(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn trigger(context: &Context, agent_id: &str, input: &Value) -> Result<Value, CapabilityError> {
-    context.trigger_agent(agent_id, input)
-}
-
 /// Trigger with typed input
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn trigger_typed<P>(
     context: &Context,
     agent_id: &str,
@@ -52,21 +37,7 @@ where
     trigger(context, agent_id, &input_json).await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn trigger_typed<P>(
-    context: &Context,
-    agent_id: &str,
-    input: &P,
-) -> Result<Value, CapabilityError>
-where
-    P: Serialize,
-{
-    let input_json = serde_json::to_value(input).map_err(|e| e.to_string())?;
-    trigger(context, agent_id, &input_json)
-}
-
 /// Trigger with typed response
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn trigger_typed_response<P, R>(
     context: &Context,
     agent_id: &str,
@@ -80,22 +51,7 @@ where
     serde_json::from_value(result).map_err(|e| format!("Failed to parse response: {}", e))
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn trigger_typed_response<P, R>(
-    context: &Context,
-    agent_id: &str,
-    input: &P,
-) -> Result<R, CapabilityError>
-where
-    P: Serialize,
-    R: for<'de> Deserialize<'de>,
-{
-    let result = trigger_typed(context, agent_id, input)?;
-    serde_json::from_value(result).map_err(|e| format!("Failed to parse response: {}", e))
-}
-
 /// Get agent status
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_status(context: &Context, agent_id: &str) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(
@@ -106,16 +62,7 @@ pub async fn get_status(context: &Context, agent_id: &str) -> Result<Value, Capa
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn get_status(context: &Context, agent_id: &str) -> Result<Value, CapabilityError> {
-    context.invoke_capability(
-        capabilities::AGENT_TRIGGER,
-        &json!({"agent_id": agent_id, "action": "status"}),
-    )
-}
-
 /// Stop an agent
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn stop(context: &Context, agent_id: &str) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(
@@ -126,16 +73,7 @@ pub async fn stop(context: &Context, agent_id: &str) -> Result<Value, Capability
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn stop(context: &Context, agent_id: &str) -> Result<Value, CapabilityError> {
-    context.invoke_capability(
-        capabilities::AGENT_TRIGGER,
-        &json!({"agent_id": agent_id, "action": "stop"}),
-    )
-}
-
 /// List agents
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn list(context: &Context) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(
@@ -144,11 +82,6 @@ pub async fn list(context: &Context) -> Result<Value, CapabilityError> {
         )
         .await
         .map_err(|e| e.to_string())
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn list(context: &Context) -> Result<Value, CapabilityError> {
-    context.invoke_capability(capabilities::AGENT_TRIGGER, &json!({"action": "list"}))
 }
 
 // ============================================================================

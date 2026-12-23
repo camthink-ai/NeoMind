@@ -1,11 +1,10 @@
 //! NeoMind Extension SDK
 //!
-//! A unified SDK for developing NeoMind extensions that can be compiled
-//! for both Native and WASM targets.
+//! A unified SDK for developing NeoMind **Native** isolated extensions.
 //!
 //! # Features
 //!
-//! - Unified trait system for Native and WASM
+//! - Trait system for Native isolated dynamic-library extensions
 //! - Automatic FFI export generation
 //! - Helper macros for common patterns
 //! - Type-safe metric and command definitions
@@ -116,6 +115,17 @@
 //! // Export FFI functions
 //! neomind_export!(MyExtension);
 //! ```
+
+/// Internal re-exports used by SDK declarative/FFI macros so downstream
+/// extensions do not need direct `tokio`, `serde_json`, `async-trait`, or
+/// `tracing` dependencies just to invoke `neomind_export!` or `neomind_extension!`.
+#[doc(hidden)]
+pub mod __private {
+    pub use async_trait;
+    pub use serde_json;
+    pub use tokio;
+    pub use tracing;
+}
 
 /// This SDK's semver. `neomind extension create` scaffolds it into new
 /// projects' Cargo.toml — single source (a hardcoded copy in the CLI had

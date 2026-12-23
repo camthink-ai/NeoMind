@@ -1,6 +1,6 @@
 //! Extension types and helpers for SDK
 //!
-//! This module provides types that work for both Native and WASM targets.
+//! This module provides shared extension metadata, metric, and command types.
 //! The core IPC boundary types are defined in `ipc_types.rs` for stability.
 
 use serde::{Deserialize, Serialize};
@@ -297,23 +297,7 @@ impl SdkExtensionMetricValue {
         Self {
             name: name.into(),
             value,
-            timestamp: {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    crate::ipc_types::current_timestamp_ms()
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    // Request timestamp from host via capability invocation
-                    crate::wasm::bindings::invoke_capability_raw(
-                        "system_timestamp",
-                        &serde_json::json!({}),
-                    )
-                    .ok()
-                    .and_then(|v| v.get("timestamp_ms").and_then(|t| t.as_i64()))
-                    .unwrap_or(0)
-                }
-            },
+            timestamp: crate::ipc_types::current_timestamp_ms(),
         }
     }
 
@@ -981,7 +965,7 @@ impl<'a> ArgParser<'a> {
 }
 
 // ============================================================================
-// Extension Statistics (for WASM target)
+// Extension Statistics
 // ============================================================================
 
 #[cfg(test)]

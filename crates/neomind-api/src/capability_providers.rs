@@ -3653,7 +3653,7 @@ fn capability_to_provider(capability: &ExtensionCapability) -> &'static str {
 
         ExtensionCapability::MessageSend => "neomind-api::message",
 
-        ExtensionCapability::Custom(_) => "neomind-api::custom",
+        _ => "neomind-api::custom",
     }
 }
 

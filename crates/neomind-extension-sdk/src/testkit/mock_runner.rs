@@ -14,15 +14,10 @@
 //! - Capability requests are answered by the MockCapabilityProvider
 //! - Everything is instrumented for assertions
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::RwLock;
-use tokio::sync::{mpsc, oneshot};
-
 use crate::host::Extension;
-use crate::ipc_types::{ExtensionDescriptor, IpcMessage, IpcResponse};
 use crate::ExtensionMetadata;
 
 use super::mock_capability::CapabilityRecorder;
@@ -50,12 +45,6 @@ impl Default for TestKitConfig {
     }
 }
 
-/// Pending command with its reply channel.
-struct PendingCommand {
-    reply_tx: oneshot::Sender<Result<serde_json::Value, String>>,
-    started_at: std::time::Instant,
-}
-
 /// The test kit — your extension running inside a mock IPC host.
 ///
 /// Drop it and everything shuts down (no leaked tasks, no zombie channels).
@@ -63,22 +52,10 @@ pub struct TestKit<E: Extension> {
     extension: Arc<E>,
     config: TestKitConfig,
 
-    /// Channel the "platform" uses to send IPC messages to the mock runner.
-    cmd_tx: mpsc::UnboundedSender<IpcMessage>,
-    /// Channel the mock runner uses to send IPC responses back.
-    resp_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<IpcResponse>>,
-
     /// Records every capability invocation.
     capability_recorder: Arc<CapabilityRecorder>,
     /// Mock capability provider — programmable responses.
     capability_provider: Arc<MockCapabilityProvider>,
-
-    /// Track pending commands for timeout detection.
-    pending: Arc<RwLock<HashMap<u64, PendingCommand>>>,
-    next_command_id: Arc<std::sync::atomic::AtomicU64>,
-
-    /// Extension descriptor (populated after start()).
-    descriptor: Arc<RwLock<Option<ExtensionDescriptor>>>,
 }
 
 impl<E: Extension + Send + Sync + 'static> TestKit<E> {
@@ -89,9 +66,6 @@ impl<E: Extension + Send + Sync + 'static> TestKit<E> {
 
     /// Create with custom timeouts.
     pub fn with_config(extension: E, config: TestKitConfig) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (resp_tx, resp_rx) = mpsc::unbounded_channel();
-
         let capability_recorder = Arc::new(CapabilityRecorder::new());
         let capability_provider =
             Arc::new(MockCapabilityProvider::new(capability_recorder.clone()));
@@ -99,13 +73,8 @@ impl<E: Extension + Send + Sync + 'static> TestKit<E> {
         Self {
             extension: Arc::new(extension),
             config,
-            cmd_tx,
-            resp_rx: tokio::sync::Mutex::new(resp_rx),
             capability_recorder,
             capability_provider,
-            pending: Arc::new(RwLock::new(HashMap::new())),
-            next_command_id: Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            descriptor: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -229,7 +198,7 @@ impl<E: Extension + Send + Sync + 'static> TestKit<E> {
     }
 
     /// Call the extension's configure method (simulates platform config push).
-    /// NOTE: configure takes &self via async_trait, but Arc<E> doesn't give
+    /// NOTE: configure takes &self via async_trait, but `Arc<E>` doesn't give
     /// us the mutable access the default trait method signature implies.
     /// Extensions that need configure testing should expose their own
     /// config-set method that takes &self.
@@ -278,13 +247,6 @@ impl<E: Extension + Send + Sync + 'static> TestKit<E> {
         injector.abort(); // Ensure cleanup even if the future never exits
 
         Ok(result)
-    }
-
-    // Internal helper to take ownership of cmd_rx (used in start())
-    fn take_cmd_rx(&mut self) -> mpsc::UnboundedReceiver<IpcMessage> {
-        // This is a placeholder — in the full implementation we'd
-        // properly manage the channel lifecycle
-        mpsc::unbounded_channel().1
     }
 }
 

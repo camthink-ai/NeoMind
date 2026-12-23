@@ -2,16 +2,7 @@
 
 /// Get current timestamp in milliseconds
 pub fn current_timestamp_ms() -> i64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        chrono::Utc::now().timestamp_millis()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        // Use wasm-bindgen for WASM timestamp
-        // Extensions should use their own WASM-compatible timestamp method
-        0
-    }
+    chrono::Utc::now().timestamp_millis()
 }
 
 /// Get current timestamp in seconds
@@ -137,7 +128,15 @@ fn migrate_legacy_root_file_in(
                     .unwrap_or(false)
                 && std::fs::rename(&legacy, &target).is_err()
             {
-                let tmp = data_dir.join(format!(".{}.migrate.{}", filename, std::process::id()));
+                static MIGRATE_NONCE: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let seq = MIGRATE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let tmp = data_dir.join(format!(
+                    ".{}.migrate.{}.{}",
+                    filename,
+                    std::process::id(),
+                    seq
+                ));
                 let copied = std::fs::copy(&legacy, &tmp).is_ok();
                 let renamed = copied && std::fs::rename(&tmp, &target).is_ok();
                 if renamed {

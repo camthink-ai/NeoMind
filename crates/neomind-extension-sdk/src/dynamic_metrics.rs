@@ -225,14 +225,11 @@ impl DynamicMetricsRegistry {
             // Empty label would collide with the base metric name (or any
             // static aggregate the extension emits). Drop silently with a
             // stderr breadcrumb for debugging.
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                eprintln!(
-                    "[dynamic_metrics] ignoring upsert with empty sanitized label \
-                     (instance_id={}, raw_label={:?})",
-                    instance_id, label
-                );
-            }
+            eprintln!(
+                "[dynamic_metrics] ignoring upsert with empty sanitized label \
+                 (instance_id={}, raw_label={:?})",
+                instance_id, label
+            );
             return;
         }
         let mut instances = self.instances.lock().unwrap_or_else(|e| e.into_inner());

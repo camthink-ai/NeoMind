@@ -162,6 +162,14 @@ static_commands![..];
 Helper macros: `metric_int!`, `metric_float!`, `metric_bool!`, `metric_string!`,
 and logging via `ext_info!`, `ext_debug!`, `ext_warn!`, `ext_error!`.
 
+## Persistent Data Directory
+
+Use `extension_data_dir(extension_id)` (exported in `prelude`) to resolve a
+platform-guaranteed persistent directory that survives `.nep` upgrades and
+uninstalls (`NEOMIND_EXTENSION_DATA_DIR` → `NEOMIND_EXTENSION_DIR/data` →
+`NEOMIND_DATA_DIR/extensions/<id>/data` → `"data"`). For legacy extensions
+migrating from root-level state files, call `migrate_legacy_root_file(id, "devices.json")`.
+
 ## Builders
 
 ```rust

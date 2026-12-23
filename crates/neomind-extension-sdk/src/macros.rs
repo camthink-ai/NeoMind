@@ -43,7 +43,6 @@ macro_rules! neomind_export {
 macro_rules! neomind_export_with_constructor {
     ($extension_type:ty, $constructor:ident) => {
         // Native FFI exports
-        #[cfg(not(target_arch = "wasm32"))]
         mod __neomind_ffi_exports {
             use super::*;
 
@@ -120,11 +119,11 @@ macro_rules! neomind_export_with_constructor {
             }
 
             static EXTENSION_INSTANCE: std::sync::RwLock<
-                Option<std::sync::Arc<tokio::sync::RwLock<std::boxed::Box<dyn $crate::Extension>>>>
+                Option<std::sync::Arc<$crate::__private::tokio::sync::RwLock<std::boxed::Box<dyn $crate::Extension>>>>
             > = std::sync::RwLock::new(None);
 
             fn extension_instance(
-            ) -> std::sync::Arc<tokio::sync::RwLock<std::boxed::Box<dyn $crate::Extension>>> {
+            ) -> std::sync::Arc<$crate::__private::tokio::sync::RwLock<std::boxed::Box<dyn $crate::Extension>>> {
                 // Fast path: read lock (recover from poison so a prior constructor panic
                 // never bricks subsequent calls in the same runner process).
                 {
@@ -140,7 +139,7 @@ macro_rules! neomind_export_with_constructor {
                 }
                 let extension: $extension_type = <$extension_type>::$constructor();
                 let boxed: Box<dyn $crate::Extension> = Box::new(extension);
-                let instance = std::sync::Arc::new(tokio::sync::RwLock::new(boxed));
+                let instance = std::sync::Arc::new($crate::__private::tokio::sync::RwLock::new(boxed));
                 *guard = Some(instance.clone());
                 instance
             }
@@ -155,8 +154,8 @@ macro_rules! neomind_export_with_constructor {
                 }));
             }
 
-            fn json_ptr(value: serde_json::Value) -> *mut std::os::raw::c_char {
-                let json = serde_json::to_string(&value).unwrap_or_else(|_| {
+            fn json_ptr(value: $crate::__private::serde_json::Value) -> *mut std::os::raw::c_char {
+                let json = $crate::__private::serde_json::to_string(&value).unwrap_or_else(|_| {
                     "{\"success\":false,\"error\":\"failed to serialize native response\"}".to_string()
                 });
                 std::ffi::CString::new(json)
@@ -165,7 +164,7 @@ macro_rules! neomind_export_with_constructor {
             }
 
             fn error_ptr(message: impl Into<String>) -> *mut std::os::raw::c_char {
-                json_ptr(serde_json::json!({
+                json_ptr($crate::__private::serde_json::json!({
                     "success": false,
                     "error": message.into(),
                 }))
@@ -174,15 +173,15 @@ macro_rules! neomind_export_with_constructor {
             fn parse_input_json(
                 input_ptr: *const u8,
                 input_len: usize,
-            ) -> std::result::Result<serde_json::Value, String> {
+            ) -> std::result::Result<$crate::__private::serde_json::Value, String> {
                 if input_ptr.is_null() || input_len == 0 {
-                    return Ok(serde_json::json!({}));
+                    return Ok($crate::__private::serde_json::json!({}));
                 }
 
                 let input = unsafe { std::slice::from_raw_parts(input_ptr, input_len) };
                 let input_str = std::str::from_utf8(input)
                     .map_err(|e| format!("Invalid UTF-8 input: {}", e))?;
-                serde_json::from_str(input_str)
+                $crate::__private::serde_json::from_str(input_str)
                     .map_err(|e| format!("Invalid JSON input: {}", e))
             }
 
@@ -191,8 +190,8 @@ macro_rules! neomind_export_with_constructor {
                 F: std::future::Future<Output = std::result::Result<T, E>>,
                 E: std::fmt::Display,
             {
-                match tokio::runtime::Handle::try_current() {
-                    Ok(handle) => tokio::task::block_in_place(|| {
+                match $crate::__private::tokio::runtime::Handle::try_current() {
+                    Ok(handle) => $crate::__private::tokio::task::block_in_place(|| {
                         handle.block_on(async { future.await.map_err(|e| e.to_string()) })
                     }),
                     Err(_) => {
@@ -205,10 +204,10 @@ macro_rules! neomind_export_with_constructor {
                         // runtime per process instead (2 workers: enough to
                         // drive IO futures and spawned tasks without paying
                         // CPU-count threads).
-                        static CACHED_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
+                        static CACHED_RUNTIME: std::sync::OnceLock<$crate::__private::tokio::runtime::Runtime> =
                             std::sync::OnceLock::new();
                         let runtime = CACHED_RUNTIME.get_or_init(|| {
-                            tokio::runtime::Builder::new_multi_thread()
+                            $crate::__private::tokio::runtime::Builder::new_multi_thread()
                                 .worker_threads(2)
                                 .enable_all()
                                 .build()
@@ -221,7 +220,7 @@ macro_rules! neomind_export_with_constructor {
                 }
             }
 
-            fn descriptor_json_value() -> std::result::Result<serde_json::Value, String> {
+            fn descriptor_json_value() -> std::result::Result<$crate::__private::serde_json::Value, String> {
                 let instance = extension_instance().clone();
                 block_on_result(async move {
                     let ext = instance.read().await;
@@ -230,7 +229,7 @@ macro_rules! neomind_export_with_constructor {
                         ext.commands(),
                         ext.metrics(),
                     );
-                    Ok::<serde_json::Value, String>(serde_json::json!({
+                    Ok::<$crate::__private::serde_json::Value, String>($crate::__private::serde_json::json!({
                         "success": true,
                         "descriptor": descriptor,
                     }))
@@ -307,12 +306,12 @@ macro_rules! neomind_export_with_constructor {
                     let args = input
                         .get("args")
                         .cloned()
-                        .unwrap_or_else(|| serde_json::json!({}));
+                        .unwrap_or_else(|| $crate::__private::serde_json::json!({}));
                     let instance = extension_instance().clone();
                     match block_on_result(async move {
                         let ext = instance.read().await;
                         let result = ext.execute_command(&command, &args).await?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>($crate::__private::serde_json::json!({
                             "success": true,
                             "result": result,
                         }))
@@ -337,7 +336,7 @@ macro_rules! neomind_export_with_constructor {
                     match block_on_result(async move {
                         let mut ext = instance.write().await;
                         ext.configure(&input).await?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>($crate::__private::serde_json::json!({
                             "success": true,
                         }))
                     }) {
@@ -354,7 +353,7 @@ macro_rules! neomind_export_with_constructor {
                     match block_on_result(async move {
                         let ext = instance.read().await;
                         let metrics = ext.produce_metrics()?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>($crate::__private::serde_json::json!({
                             "success": true,
                             "metrics": metrics,
                         }))
@@ -372,7 +371,7 @@ macro_rules! neomind_export_with_constructor {
                     match block_on_result(async move {
                         let ext = instance.read().await;
                         let healthy = ext.health_check().await?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>($crate::__private::serde_json::json!({
                             "success": true,
                             "healthy": healthy,
                         }))
@@ -389,7 +388,7 @@ macro_rules! neomind_export_with_constructor {
                     let instance = extension_instance().clone();
                     match block_on_result(async move {
                         let ext = instance.read().await;
-                        Ok::<serde_json::Value, String>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, String>($crate::__private::serde_json::json!({
                             "success": true,
                             "stats": ext.get_stats(),
                         }))
@@ -411,7 +410,7 @@ macro_rules! neomind_export_with_constructor {
                             .iter()
                             .map(|s| s.to_string())
                             .collect();
-                        Ok::<serde_json::Value, String>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, String>($crate::__private::serde_json::json!({
                             "success": true,
                             "event_types": event_types,
                         }))
@@ -428,7 +427,7 @@ macro_rules! neomind_export_with_constructor {
                     let instance = extension_instance().clone();
                     match block_on_result(async move {
                         let ext = instance.read().await;
-                        Ok::<serde_json::Value, String>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, String>($crate::__private::serde_json::json!({
                             "success": true,
                             "capability": ext.stream_capability(),
                         }))
@@ -457,7 +456,7 @@ macro_rules! neomind_export_with_constructor {
                     let config = input
                         .get("config")
                         .cloned()
-                        .unwrap_or_else(|| serde_json::json!({}));
+                        .unwrap_or_else(|| $crate::__private::serde_json::json!({}));
                     let instance = extension_instance().clone();
                     match block_on_result(async move {
                         let ext = instance.read().await;
@@ -472,8 +471,8 @@ macro_rules! neomind_export_with_constructor {
                             },
                         );
                         ext.init_session(&session).await?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(
-                            serde_json::json!({ "success": true }),
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>(
+                            $crate::__private::serde_json::json!({ "success": true }),
                         )
                     }) {
                         Ok(value) => json_ptr(value),
@@ -498,7 +497,7 @@ macro_rules! neomind_export_with_constructor {
                         .unwrap_or_default()
                         .to_string();
                     let chunk: $crate::DataChunk = match input.get("chunk").cloned() {
-                        Some(value) => match serde_json::from_value(value) {
+                        Some(value) => match $crate::__private::serde_json::from_value(value) {
                             Ok(chunk) => chunk,
                             Err(e) => return error_ptr(format!("Invalid stream chunk JSON: {}", e)),
                         },
@@ -508,7 +507,7 @@ macro_rules! neomind_export_with_constructor {
                     match block_on_result(async move {
                         let ext = instance.read().await;
                         let result = ext.process_session_chunk(&session_id, chunk).await?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>($crate::__private::serde_json::json!({
                             "success": true,
                             "result": result,
                         }))
@@ -538,7 +537,7 @@ macro_rules! neomind_export_with_constructor {
                     match block_on_result(async move {
                         let ext = instance.read().await;
                         let stats = ext.close_session(&session_id).await?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>($crate::__private::serde_json::json!({
                             "success": true,
                             "stats": stats,
                         }))
@@ -560,7 +559,7 @@ macro_rules! neomind_export_with_constructor {
                         Err(e) => return error_ptr(e),
                     };
                     let chunk: $crate::DataChunk = match input.get("chunk").cloned() {
-                        Some(value) => match serde_json::from_value(value) {
+                        Some(value) => match $crate::__private::serde_json::from_value(value) {
                             Ok(chunk) => chunk,
                             Err(e) => return error_ptr(format!("Invalid chunk JSON: {}", e)),
                         },
@@ -570,7 +569,7 @@ macro_rules! neomind_export_with_constructor {
                     match block_on_result(async move {
                         let ext = instance.read().await;
                         let result = ext.process_chunk(chunk).await?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>($crate::__private::serde_json::json!({
                             "success": true,
                             "result": result,
                         }))
@@ -600,8 +599,8 @@ macro_rules! neomind_export_with_constructor {
                     match block_on_result(async move {
                         let ext = instance.read().await;
                         ext.start_push(&session_id).await?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(
-                            serde_json::json!({ "success": true }),
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>(
+                            $crate::__private::serde_json::json!({ "success": true }),
                         )
                     }) {
                         Ok(value) => json_ptr(value),
@@ -629,8 +628,8 @@ macro_rules! neomind_export_with_constructor {
                     match block_on_result(async move {
                         let ext = instance.read().await;
                         ext.stop_push(&session_id).await?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(
-                            serde_json::json!({ "success": true }),
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>(
+                            $crate::__private::serde_json::json!({ "success": true }),
                         )
                     }) {
                         Ok(value) => json_ptr(value),
@@ -657,13 +656,13 @@ macro_rules! neomind_export_with_constructor {
                     let payload = input
                         .get("payload")
                         .cloned()
-                        .unwrap_or_else(|| serde_json::json!({}));
+                        .unwrap_or_else(|| $crate::__private::serde_json::json!({}));
                     let instance = extension_instance().clone();
                     match block_on_result(async move {
                         let ext = instance.read().await;
                         ext.handle_event(&event_type, &payload)?;
-                        Ok::<serde_json::Value, $crate::ExtensionError>(
-                            serde_json::json!({ "success": true }),
+                        Ok::<$crate::__private::serde_json::Value, $crate::ExtensionError>(
+                            $crate::__private::serde_json::json!({ "success": true }),
                         )
                     }) {
                         Ok(value) => json_ptr(value),
@@ -746,7 +745,7 @@ macro_rules! neomind_export_with_constructor {
                     let metadata = if metadata_ptr.is_null() || metadata_len == 0 {
                         None
                     } else {
-                        serde_json::from_slice(std::slice::from_raw_parts(metadata_ptr, metadata_len)).ok()
+                        $crate::__private::serde_json::from_slice(std::slice::from_raw_parts(metadata_ptr, metadata_len)).ok()
                     };
                     let data = if data_ptr.is_null() || data_len == 0 {
                         Vec::new()
@@ -770,7 +769,7 @@ macro_rules! neomind_export_with_constructor {
 
                 match res {
                     Ok(Ok(result)) => {
-                        let meta = serde_json::json!({
+                        let meta = $crate::__private::serde_json::json!({
                             "success": true,
                             "input_sequence": result.input_sequence,
                             "output_sequence": result.output_sequence,
@@ -837,7 +836,7 @@ macro_rules! neomind_export_with_constructor {
                     let metadata = if metadata_ptr.is_null() || metadata_len == 0 {
                         None
                     } else {
-                        serde_json::from_slice(std::slice::from_raw_parts(metadata_ptr, metadata_len)).ok()
+                        $crate::__private::serde_json::from_slice(std::slice::from_raw_parts(metadata_ptr, metadata_len)).ok()
                     };
                     let data = if data_ptr.is_null() || data_len == 0 {
                         Vec::new()
@@ -861,7 +860,7 @@ macro_rules! neomind_export_with_constructor {
 
                 match res {
                     Ok(Ok(result)) => {
-                        let meta = serde_json::json!({
+                        let meta = $crate::__private::serde_json::json!({
                             "success": true,
                             "input_sequence": result.input_sequence,
                             "output_sequence": result.output_sequence,
@@ -894,297 +893,6 @@ macro_rules! neomind_export_with_constructor {
             }
         }
 
-        // WASM exports - Full support for metrics, commands, and execution
-        #[cfg(target_arch = "wasm32")]
-        mod __neomind_wasm_exports {
-            use super::*;
-            use std::sync::atomic::{AtomicPtr, Ordering};
-
-            // Thread-local extension instance storage
-            static EXTENSION_PTR: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
-
-            // Helper to get or create extension instance
-            fn get_extension() -> &'static mut $extension_type {
-                let ptr = EXTENSION_PTR.load(Ordering::SeqCst);
-                if ptr.is_null() {
-                    let ext = Box::new(<$extension_type>::$constructor());
-                    let raw = Box::into_raw(ext) as *mut u8;
-                    EXTENSION_PTR.store(raw, Ordering::SeqCst);
-                    unsafe { &mut *(raw as *mut $extension_type) }
-                } else {
-                    unsafe { &mut *(ptr as *mut $extension_type) }
-                }
-            }
-
-            #[no_mangle]
-            pub extern "C" fn neomind_extension_abi_version() -> u32 {
-                $crate::SDK_ABI_VERSION
-            }
-
-            /// Initialize the extension (optional, for explicit lifecycle control)
-            #[no_mangle]
-            pub extern "C" fn extension_init() -> i32 {
-                // Extension is lazily initialized on first use
-                0
-            }
-
-            /// Clean up extension resources
-            #[no_mangle]
-            pub extern "C" fn extension_cleanup() {
-                let ptr = EXTENSION_PTR.swap(std::ptr::null_mut(), Ordering::SeqCst);
-                if !ptr.is_null() {
-                    unsafe {
-                        let _ = Box::from_raw(ptr as *mut $extension_type);
-                    }
-                }
-            }
-
-            /// Get basic metadata (legacy, kept for compatibility)
-            #[no_mangle]
-            pub extern "C" fn get_metadata() -> i32 {
-                let ext = get_extension();
-                let meta = <$extension_type as $crate::Extension>::metadata(ext);
-                let metadata = serde_json::json!({
-                    "id": meta.id,
-                    "name": meta.name,
-                    "version": meta.version.to_string(),
-                    "description": meta.description,
-                    "author": meta.author,
-                });
-                let json = serde_json::to_string(&metadata).unwrap_or_else(|_| "{}".to_string());
-                $crate::wasm::write_result(&json)
-            }
-
-            /// Get full extension descriptor including metrics and commands
-            /// Returns JSON string length, data written to RESULT_OFFSET
-            #[no_mangle]
-            pub extern "C" fn get_descriptor_json() -> i32 {
-                let ext = get_extension();
-                let meta = <$extension_type as $crate::Extension>::metadata(ext);
-                let metrics = <$extension_type as $crate::Extension>::metrics(ext);
-                let commands = <$extension_type as $crate::Extension>::commands(ext);
-
-                // Build metrics array
-                let metrics_json: Vec<serde_json::Value> = metrics.iter().map(|m| {
-                    serde_json::json!({
-                        "name": m.name,
-                        "display_name": m.display_name,
-                        "data_type": format!("{:?}", m.data_type).to_lowercase(),
-                        "unit": m.unit,
-                        "min": m.min,
-                        "max": m.max,
-                        "required": m.required
-                    })
-                }).collect();
-
-                // Build commands array
-                let commands_json: Vec<serde_json::Value> = commands.iter().map(|c| {
-                    let params_json: Vec<serde_json::Value> = c.parameters.iter().map(|p| {
-                        serde_json::json!({
-                            "name": p.name,
-                            "display_name": p.display_name,
-                            "description": p.description,
-                            "param_type": format!("{:?}", p.param_type).to_lowercase(),
-                            "required": p.required,
-                            "default_value": p.default_value.as_ref().map(|v| match v {
-                                $crate::ParamMetricValue::Float(f) => serde_json::json!(f),
-                                $crate::ParamMetricValue::Integer(i) => serde_json::json!(i),
-                                $crate::ParamMetricValue::Boolean(b) => serde_json::json!(b),
-                                $crate::ParamMetricValue::String(s) => serde_json::json!(s),
-                                $crate::ParamMetricValue::Binary(_) => serde_json::json!(null),
-                                $crate::ParamMetricValue::Null => serde_json::json!(null),
-                            }),
-                            "min": p.min,
-                            "max": p.max,
-                            "options": p.options
-                        })
-                    }).collect();
-
-                    serde_json::json!({
-                        "name": c.name,
-                        "display_name": c.display_name,
-                        "description": c.description,
-                        "parameters": params_json,
-                        "samples": c.samples
-                    })
-                }).collect();
-
-                let descriptor = serde_json::json!({
-                    "metadata": {
-                        "id": meta.id,
-                        "name": meta.name,
-                        "version": meta.version.clone(),
-                        "description": meta.description.as_ref().unwrap_or(&String::new()),
-                        "author": meta.author.as_ref().unwrap_or(&String::new()),
-                    },
-                    "metrics": metrics_json,
-                    "commands": commands_json
-                });
-
-                let json = serde_json::to_string(&descriptor).unwrap_or_else(|_| "{}".to_string());
-                $crate::wasm::write_result(&json)
-            }
-
-            /// Execute a command
-            /// Input: JSON at input_ptr with { "command": "cmd_name", "args": {...} }
-            /// Output: Result JSON at RESULT_OFFSET
-            #[no_mangle]
-            pub extern "C" fn execute_command_json(input_ptr: *const u8, input_len: i32) -> i32 {
-                if input_ptr.is_null() || input_len <= 0 {
-                    let error = serde_json::json!({
-                        "success": false,
-                        "error": "Invalid input"
-                    });
-                    let json = serde_json::to_string(&error).unwrap_or_else(|_| "{}".to_string());
-                    return $crate::wasm::write_result(&json);
-                }
-
-                // Read input JSON
-                let input_slice = unsafe {
-                    std::slice::from_raw_parts(input_ptr, input_len as usize)
-                };
-                let input_str = match std::str::from_utf8(input_slice) {
-                    Ok(s) => s,
-                    Err(_) => {
-                        let error = serde_json::json!({
-                            "success": false,
-                            "error": "Invalid UTF-8 input"
-                        });
-                        let json = serde_json::to_string(&error).unwrap_or_else(|_| "{}".to_string());
-                        return $crate::wasm::write_result(&json);
-                    }
-                };
-
-                // Parse input
-                let input: serde_json::Value = match serde_json::from_str(input_str) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        let error = serde_json::json!({
-                            "success": false,
-                            "error": "Invalid JSON input"
-                        });
-                        let json = serde_json::to_string(&error).unwrap_or_else(|_| "{}".to_string());
-                        return $crate::wasm::write_result(&json);
-                    }
-                };
-
-                let command = input.get("command")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let args = input.get("args").cloned().unwrap_or(serde_json::json!({}));
-
-                // Execute command - for WASM we use sync execution via block_on
-                // WASM extensions should keep execute_command simple (no heavy async)
-                let ext = get_extension();
-                let future = <$extension_type as $crate::Extension>::execute_command(ext, command, &args);
-
-                // Use $crate::pollster::block_on for WASM
-                let result = $crate::pollster::block_on(future);
-
-                let response = match result {
-                    Ok(value) => serde_json::json!({
-                        "success": true,
-                        "result": value
-                    }),
-                    Err(e) => serde_json::json!({
-                        "success": false,
-                        "error": e.to_string()
-                    }),
-                };
-
-                let json = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
-                $crate::wasm::write_result(&json)
-            }
-
-            /// Produce current metric values
-            /// Output: JSON array of metric values at RESULT_OFFSET
-            #[no_mangle]
-            pub extern "C" fn produce_metrics_json() -> i32 {
-                let ext = get_extension();
-                let result = <$extension_type as $crate::Extension>::produce_metrics(ext);
-
-                let metrics = match result {
-                    Ok(values) => {
-                        let items: Vec<serde_json::Value> = values.iter().map(|m| {
-                            let value_json = match &m.value {
-                                $crate::ParamMetricValue::Float(f) => serde_json::json!(f),
-                                $crate::ParamMetricValue::Integer(i) => serde_json::json!(i),
-                                $crate::ParamMetricValue::Boolean(b) => serde_json::json!(b),
-                                $crate::ParamMetricValue::String(s) => serde_json::json!(s),
-                                $crate::ParamMetricValue::Binary(data) => {
-                                    // Encode binary as base64 using helper function
-                                    serde_json::json!($crate::wasm::encode_base64(data))
-                                },
-                                $crate::ParamMetricValue::Null => serde_json::json!(null),
-                            };
-                            serde_json::json!({
-                                "name": m.name,
-                                "value": value_json,
-                                "timestamp": m.timestamp
-                            })
-                        }).collect();
-                        serde_json::json!({
-                            "success": true,
-                            "metrics": items
-                        })
-                    },
-                    Err(e) => serde_json::json!({
-                        "success": false,
-                        "error": e.to_string(),
-                        "metrics": []
-                    }),
-                };
-
-                let json = serde_json::to_string(&metrics).unwrap_or_else(|_| "{}".to_string());
-                $crate::wasm::write_result(&json)
-            }
-
-            /// Health check
-            /// Output: JSON at RESULT_OFFSET
-            #[no_mangle]
-            pub extern "C" fn health_check_json() -> i32 {
-                let ext = get_extension();
-                // For WASM, we do a simple health check
-                // Full async health_check would require runtime support
-                let meta = <$extension_type as $crate::Extension>::metadata(ext);
-                let response = serde_json::json!({
-                    "success": true,
-                    "healthy": true,
-                    "extension_id": meta.id,
-                    "message": "WASM extension is healthy"
-                });
-                let json = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
-                $crate::wasm::write_result(&json)
-            }
-
-            /// Get stream capability (for streaming extensions)
-            /// Output: JSON at RESULT_OFFSET
-            #[no_mangle]
-            pub extern "C" fn get_stream_capability_json() -> i32 {
-                let ext = get_extension();
-                let capability = <$extension_type as $crate::Extension>::stream_capability(ext);
-
-                let response = if let Some(cap) = capability {
-                    serde_json::json!({
-                        "success": true,
-                        "has_streaming": true,
-                        "direction": format!("{:?}", cap.direction).to_lowercase(),
-                        "mode": format!("{:?}", cap.mode).to_lowercase(),
-                        "max_chunk_size": cap.max_chunk_size,
-                        "preferred_chunk_size": cap.preferred_chunk_size,
-                        "max_concurrent_sessions": cap.max_concurrent_sessions
-                    })
-                } else {
-                    serde_json::json!({
-                        "success": true,
-                        "has_streaming": false
-                    })
-                };
-
-                let json = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
-                $crate::wasm::write_result(&json)
-            }
-        }
     };
 }
 
@@ -1240,25 +948,10 @@ macro_rules! metric_string {
 #[macro_export]
 macro_rules! ext_log {
     ($level:ident, $msg:expr) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            tracing::$level!("[Extension] {}", $msg);
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            $crate::wasm::log(stringify!($level), &$msg.to_string());
-        }
+        $crate::__private::tracing::$level!("[Extension] {}", $msg);
     };
     ($level:ident, $fmt:expr, $($arg:expr),+ $(,)?) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            tracing::$level!("[Extension] {}", format!($fmt, $($arg),+));
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let msg = format!($fmt, $($arg),+);
-            $crate::wasm::log(stringify!($level), &msg);
-        }
+        $crate::__private::tracing::$level!("[Extension] {}", format!($fmt, $($arg),+));
     };
 }
 
@@ -1376,7 +1069,7 @@ macro_rules! neomind_extension {
         }
     ) => {
         // Implement the Extension trait
-        #[async_trait::async_trait]
+        #[$crate::__private::async_trait::async_trait]
         impl $crate::Extension for $extension_type {
             fn metadata(&self) -> &$crate::ExtensionMetadata {
                 use std::sync::OnceLock;
@@ -1401,9 +1094,14 @@ macro_rules! neomind_extension {
                                 name: $metric_name.to_string(),
                                 display_name: $metric_display.to_string(),
                                 data_type: $crate::neomind_extension_metric_type!($metric_type),
-                                unit: String::new(),
-                                min: None,
-                                max: None,
+                                unit: {
+                                    #[allow(unused_mut)]
+                                    let mut _u = String::new();
+                                    $(_u = $metric_unit.to_string();)?
+                                    _u
+                                },
+                                min: None $(.or(Some($metric_min as f64)))?,
+                                max: None $(.or(Some($metric_max as f64)))?,
                                 required: false,
                             }
                         ),*
@@ -1448,8 +1146,8 @@ macro_rules! neomind_extension {
             async fn execute_command(
                 &self,
                 command: &str,
-                args: &serde_json::Value,
-            ) -> $crate::Result<serde_json::Value> {
+                args: &$crate::__private::serde_json::Value,
+            ) -> $crate::Result<$crate::__private::serde_json::Value> {
                 match command {
                     $(
                         $dispatch_cmd => {
@@ -1543,7 +1241,7 @@ macro_rules! neomind_simple_extension {
             }
         }
     ) => {
-        #[async_trait::async_trait]
+        #[$crate::__private::async_trait::async_trait]
         impl $crate::Extension for $extension_type {
             fn metadata(&self) -> &$crate::ExtensionMetadata {
                 use std::sync::OnceLock;
@@ -1562,8 +1260,8 @@ macro_rules! neomind_simple_extension {
             async fn execute_command(
                 &self,
                 command: &str,
-                args: &serde_json::Value,
-            ) -> $crate::Result<serde_json::Value> {
+                args: &$crate::__private::serde_json::Value,
+            ) -> $crate::Result<$crate::__private::serde_json::Value> {
                 match command {
                     $(
                         $dispatch_cmd => {

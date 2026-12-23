@@ -64,7 +64,7 @@ impl Extension for TestExtension {
         }
     }
 
-    fn handle_event(&self, event_type: &str, _payload: &serde_json::Value) -> Result<()> {
+    fn handle_event(&self, _event_type: &str, _payload: &serde_json::Value) -> Result<()> {
         self.event_count.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -250,7 +250,7 @@ async fn test_concurrent_event_injection() {
 
 #[tokio::test]
 async fn test_metadata_access() {
-    let mut kit = TestKit::new(TestExtension::new());
+    let kit = TestKit::new(TestExtension::new());
     assert_eq!(kit.metadata().id, "test-ext");
     assert_eq!(kit.metadata().name, "Test Extension");
     assert_eq!(kit.metadata().version, "1.0.0");

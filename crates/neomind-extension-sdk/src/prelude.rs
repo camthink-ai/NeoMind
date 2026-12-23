@@ -14,8 +14,7 @@ pub use async_trait::async_trait;
 // Re-export serde_json helpers
 pub use serde_json::{json, Value};
 
-// Core types from host module (Native target)
-#[cfg(not(target_arch = "wasm32"))]
+// Core types from host module
 pub use crate::host::{
     AvailableCapabilities, CapabilityContext, CapabilityManifest, ClientInfo, DataChunk, Extension,
     ExtensionCapability, ExtensionContext, ExtensionContextConfig, FlowControl, SessionStats,
@@ -58,11 +57,9 @@ pub use crate::{MIN_NEOMIND_VERSION, SDK_ABI_VERSION, SDK_VERSION};
 pub use semver::Version;
 
 // Re-export chrono for timestamp handling
-#[cfg(not(target_arch = "wasm32"))]
 pub use chrono;
 
 // Tokio sync for Push mode
-#[cfg(not(target_arch = "wasm32"))]
 pub use tokio::sync::mpsc;
 
 // Persistent data directory & legacy root-file migration helpers

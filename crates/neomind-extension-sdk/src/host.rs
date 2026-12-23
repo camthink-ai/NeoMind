@@ -10,7 +10,6 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::sync::Arc;
 use std::sync::OnceLock;
-#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::RwLock;
 
 use crate::ipc_types::{
@@ -25,6 +24,7 @@ use crate::ipc_types::{
 macro_rules! define_capabilities {
     ($($variant:ident => $const_name:ident => $name:literal => $doc:literal),* $(,)?) => {
         /// Extension capabilities for accessing NeoMind platform features.
+        #[non_exhaustive]
         #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
         pub enum ExtensionCapability {
             $(
@@ -1250,8 +1250,6 @@ pub fn send_push_output(msg: &PushOutputMessage) -> crate::ipc_types::Result<()>
 }
 
 /// Block on an async future synchronously.
-/// Only available on native targets (requires tokio runtime).
-#[cfg(not(target_arch = "wasm32"))]
 fn block_on_sync<F, T>(future: F) -> std::result::Result<T, CapabilityError>
 where
     F: std::future::Future<Output = std::result::Result<T, CapabilityError>>,
@@ -1268,14 +1266,11 @@ where
 }
 
 /// Capability context for invoking capabilities from extensions.
-/// Only available on native targets (requires tokio runtime).
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct CapabilityContext {
     ctx: Arc<RwLock<Option<ExtensionContext>>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Default for CapabilityContext {
     fn default() -> Self {
         Self {
@@ -1284,7 +1279,6 @@ impl Default for CapabilityContext {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl CapabilityContext {
     pub fn from_context(context: ExtensionContext) -> Self {
         Self {
@@ -1495,8 +1489,6 @@ pub trait Extension: Send + Sync {
     }
 
     /// Set output sender for push mode.
-    /// Not available on WASM target (requires tokio).
-    #[cfg(not(target_arch = "wasm32"))]
     fn set_output_sender(&self, _sender: Arc<tokio::sync::mpsc::Sender<PushOutputMessage>>) {}
 
     /// Get event subscriptions.

@@ -43,10 +43,8 @@ use serde_json::{json, Value};
 
 pub type CapabilityError = String;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub type Context = crate::host::ExtensionContext;
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::host::ExtensionCapability;
 
 /// Invoke a streaming chat turn.
@@ -54,7 +52,6 @@ use crate::host::ExtensionCapability;
 /// Returns the `session_id` to subscribe to. Callers should already have an
 /// event handler registered (via `event::register_handler`) and pass a
 /// subscription filter matching `"agent_stream_chunk"` for this `session_id`.
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn invoke(
     context: &Context,
     message: &str,
@@ -78,7 +75,6 @@ pub async fn invoke(
 ///
 /// Mind the runner's capability-input cap (~1 MB): downscale frames first —
 /// roughly ≤ 1024px JPEG keeps the base64 comfortably under it.
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn invoke_with_images(
     context: &Context,
     message: &str,
@@ -96,7 +92,6 @@ pub async fn invoke_with_images(
 }
 
 /// Convenience: invoke and extract `session_id` from the response.
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn invoke_for_session_id(
     context: &Context,
     message: &str,
@@ -145,7 +140,6 @@ pub async fn invoke_for_session_id(
 ///
 /// Returns `{ session_id, created }`. `created=true` means a new session
 /// was allocated; `false` means an existing session was reused.
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn open_session(
     context: &Context,
     existing_session_id: Option<&str>,
@@ -163,7 +157,6 @@ pub async fn open_session(
 /// Send a message to an open chat session. Returns immediately with
 /// `{ turn_id }`. LLM events for this turn arrive via AgentStreamChunk
 /// events; each `chunk` carries `turn_id` matching the returned value.
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn send_message(
     context: &Context,
     session_id: &str,
@@ -178,7 +171,6 @@ pub async fn send_message(
 
 /// Close a chat session subscription. Cancels any in-flight turn and
 /// removes the subscriber from the session.
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn close_session(context: &Context, session_id: &str) -> Result<Value, CapabilityError> {
     let params = json!({ "session_id": session_id });
     context
@@ -189,7 +181,6 @@ pub async fn close_session(context: &Context, session_id: &str) -> Result<Value,
 
 /// Cancel the in-flight turn within an open chat session. Does NOT close
 /// the session — the caller can immediately `send_message` again.
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn cancel_turn(
     context: &Context,
     session_id: &str,

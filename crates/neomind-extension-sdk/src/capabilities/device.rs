@@ -1,32 +1,23 @@
-//! Device Capabilities (Unified for Native and WASM)
+//! Device Capabilities (Native)
 //!
 //! This module provides device-related capabilities with a unified API
-//! that works on both Native and WASM targets.
+//! for Native isolated extensions.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::host::*;
-
-#[cfg(target_arch = "wasm32")]
-use crate::wasm::{capabilities, ExtensionContext};
 
 /// Capability error type
 pub type CapabilityError = String;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub type Context = ExtensionContext;
-
-#[cfg(target_arch = "wasm32")]
-pub type Context = crate::wasm::ExtensionContext;
 
 // ============================================================================
 // Device Metrics Read
 // ============================================================================
 
 /// Get all metrics for a device
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_metrics(context: &Context, device_id: &str) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(
@@ -37,20 +28,11 @@ pub async fn get_metrics(context: &Context, device_id: &str) -> Result<Value, Ca
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn get_metrics(context: &Context, device_id: &str) -> Result<Value, CapabilityError> {
-    context.invoke_capability(
-        capabilities::DEVICE_METRICS_READ,
-        &json!({"device_id": device_id}),
-    )
-}
-
 // ============================================================================
 // Get Single Metric
 // ============================================================================
 
 /// Get a specific metric value
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_metric(
     context: &Context,
     device_id: &str,
@@ -109,22 +91,7 @@ fn unwrap_externally_tagged_metric_value(val: &Value) -> Value {
     val.clone()
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn get_metric(
-    context: &Context,
-    device_id: &str,
-    metric_name: &str,
-) -> Result<Option<Value>, CapabilityError> {
-    let result = context.device_read(device_id, metric_name)?;
-    if result.is_null() {
-        Ok(None)
-    } else {
-        Ok(Some(result))
-    }
-}
-
 /// Get a typed metric value
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_metric_typed<T>(
     context: &Context,
     device_id: &str,
@@ -142,26 +109,7 @@ where
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn get_metric_typed<T>(
-    context: &Context,
-    device_id: &str,
-    metric_name: &str,
-) -> Result<Option<T>, CapabilityError>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    match get_metric(context, device_id, metric_name)? {
-        Some(value) => {
-            let parsed = serde_json::from_value(value).map_err(|e| e.to_string())?;
-            Ok(Some(parsed))
-        }
-        None => Ok(None),
-    }
-}
-
 /// Get multiple metrics at once
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_metrics_multiple(
     context: &Context,
     device_id: &str,
@@ -177,27 +125,11 @@ pub async fn get_metrics_multiple(
     Ok(results)
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn get_metrics_multiple(
-    context: &Context,
-    device_id: &str,
-    metric_names: &[&str],
-) -> Result<Vec<(String, Value)>, CapabilityError> {
-    let mut results = Vec::new();
-    for name in metric_names {
-        if let Some(value) = get_metric(context, device_id, name)? {
-            results.push((name.to_string(), value));
-        }
-    }
-    Ok(results)
-}
-
 // ============================================================================
 // Write Virtual Metrics
 // ============================================================================
 
 /// Write a virtual metric
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn write_virtual_metric(
     context: &Context,
     device_id: &str,
@@ -218,18 +150,7 @@ pub async fn write_virtual_metric(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn write_virtual_metric(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    value: &Value,
-) -> Result<Value, CapabilityError> {
-    context.device_write(device_id, metric, value)
-}
-
 /// Write a typed virtual metric
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn write_virtual_metric_typed<T>(
     context: &Context,
     device_id: &str,
@@ -243,22 +164,7 @@ where
     write_virtual_metric(context, device_id, metric, &value_json).await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn write_virtual_metric_typed<T>(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    value: T,
-) -> Result<Value, CapabilityError>
-where
-    T: Serialize,
-{
-    let value_json = serde_json::to_value(value).map_err(|e| e.to_string())?;
-    write_virtual_metric(context, device_id, metric, &value_json)
-}
-
 /// Write a virtual metric (synchronous version for use in sync contexts)
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_virtual_metric_sync(
     context: &Context,
     device_id: &str,
@@ -272,7 +178,6 @@ pub fn write_virtual_metric_sync(
 }
 
 /// Write a typed virtual metric (synchronous version for use in sync contexts)
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_virtual_metric_typed_sync<T>(
     context: &Context,
     device_id: &str,
@@ -287,7 +192,6 @@ where
 }
 
 /// Write multiple virtual metrics
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn write_virtual_metrics(
     context: &Context,
     device_id: &str,
@@ -317,24 +221,11 @@ pub async fn write_virtual_metrics(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn write_virtual_metrics(
-    context: &Context,
-    device_id: &str,
-    metrics: Vec<(String, Value)>,
-) -> Result<Value, CapabilityError> {
-    for (name, value) in &metrics {
-        write_virtual_metric(context, device_id, name, value)?;
-    }
-    Ok(json!({"success": true, "count": metrics.len()}))
-}
-
 // ============================================================================
 // Device Control (Commands)
 // ============================================================================
 
 /// Send a command to a device
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn send_command(
     context: &Context,
     device_id: &str,
@@ -354,18 +245,7 @@ pub async fn send_command(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn send_command(
-    context: &Context,
-    device_id: &str,
-    command: &str,
-    params: &Value,
-) -> Result<Value, CapabilityError> {
-    context.device_command(device_id, command, params)
-}
-
 /// Send a typed command
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn send_command_typed<P>(
     context: &Context,
     device_id: &str,
@@ -379,26 +259,11 @@ where
     send_command(context, device_id, command, &params_json).await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn send_command_typed<P>(
-    context: &Context,
-    device_id: &str,
-    command: &str,
-    params: &P,
-) -> Result<Value, CapabilityError>
-where
-    P: Serialize,
-{
-    let params_json = serde_json::to_value(params).map_err(|e| e.to_string())?;
-    send_command(context, device_id, command, &params_json)
-}
-
 // ============================================================================
 // Telemetry History
 // ============================================================================
 
 /// Query telemetry history
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn query_telemetry(
     context: &Context,
     device_id: &str,
@@ -420,19 +285,7 @@ pub async fn query_telemetry(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn query_telemetry(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    start: i64,
-    end: i64,
-) -> Result<Value, CapabilityError> {
-    context.query_telemetry(device_id, metric, start, end)
-}
-
 /// Query telemetry for last 24 hours
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn query_telemetry_last_24h(
     context: &Context,
     device_id: &str,
@@ -445,23 +298,11 @@ pub async fn query_telemetry_last_24h(
     query_telemetry(context, device_id, metric, start, end).await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn query_telemetry_last_24h(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-) -> Result<Value, CapabilityError> {
-    let now = crate::wasm::timestamp_ms();
-    let start = now - (24 * 60 * 60 * 1000);
-    query_telemetry(context, device_id, metric, start, now)
-}
-
 // ============================================================================
 // Metrics Aggregation
 // ============================================================================
 
 /// Aggregate metrics
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn aggregate_metrics(
     context: &Context,
     device_id: &str,
@@ -485,20 +326,7 @@ pub async fn aggregate_metrics(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn aggregate_metrics(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    start: i64,
-    end: i64,
-    aggregation: &str,
-) -> Result<Value, CapabilityError> {
-    context.aggregate_metrics(device_id, metric, aggregation, start, end)
-}
-
 /// Average aggregation for last 24 hours
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn aggregate_avg_24h(
     context: &Context,
     device_id: &str,
@@ -511,19 +339,7 @@ pub async fn aggregate_avg_24h(
     aggregate_metrics(context, device_id, metric, start, end, "avg").await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn aggregate_avg_24h(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-) -> Result<Value, CapabilityError> {
-    let now = crate::wasm::timestamp_ms();
-    let start = now - (24 * 60 * 60 * 1000);
-    aggregate_metrics(context, device_id, metric, start, now, "avg")
-}
-
 /// Average aggregation
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn aggregate_avg(
     context: &Context,
     device_id: &str,
@@ -534,19 +350,7 @@ pub async fn aggregate_avg(
     aggregate_metrics(context, device_id, metric, start, end, "avg").await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn aggregate_avg(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    start: i64,
-    end: i64,
-) -> Result<Value, CapabilityError> {
-    aggregate_metrics(context, device_id, metric, start, end, "avg")
-}
-
 /// Sum aggregation
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn aggregate_sum(
     context: &Context,
     device_id: &str,
@@ -557,19 +361,7 @@ pub async fn aggregate_sum(
     aggregate_metrics(context, device_id, metric, start, end, "sum").await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn aggregate_sum(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    start: i64,
-    end: i64,
-) -> Result<Value, CapabilityError> {
-    aggregate_metrics(context, device_id, metric, start, end, "sum")
-}
-
 /// Min aggregation
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn aggregate_min(
     context: &Context,
     device_id: &str,
@@ -580,19 +372,7 @@ pub async fn aggregate_min(
     aggregate_metrics(context, device_id, metric, start, end, "min").await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn aggregate_min(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    start: i64,
-    end: i64,
-) -> Result<Value, CapabilityError> {
-    aggregate_metrics(context, device_id, metric, start, end, "min")
-}
-
 /// Max aggregation
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn aggregate_max(
     context: &Context,
     device_id: &str,
@@ -603,19 +383,7 @@ pub async fn aggregate_max(
     aggregate_metrics(context, device_id, metric, start, end, "max").await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn aggregate_max(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    start: i64,
-    end: i64,
-) -> Result<Value, CapabilityError> {
-    aggregate_metrics(context, device_id, metric, start, end, "max")
-}
-
 /// Count aggregation
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn aggregate_count(
     context: &Context,
     device_id: &str,
@@ -626,23 +394,11 @@ pub async fn aggregate_count(
     aggregate_metrics(context, device_id, metric, start, end, "count").await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn aggregate_count(
-    context: &Context,
-    device_id: &str,
-    metric: &str,
-    start: i64,
-    end: i64,
-) -> Result<Value, CapabilityError> {
-    aggregate_metrics(context, device_id, metric, start, end, "count")
-}
-
 // ============================================================================
 // Device Template Registration
 // ============================================================================
 
 /// Register a device type template
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn register_template(
     context: &Context,
     template: &Value,
@@ -653,17 +409,11 @@ pub async fn register_template(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn register_template(context: &Context, template: &Value) -> Result<Value, CapabilityError> {
-    context.invoke_capability(capabilities::DEVICE_TEMPLATE_REGISTER, template)
-}
-
 // ============================================================================
 // Device Registration
 // ============================================================================
 
 /// Register a device instance
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn register_device(context: &Context, device: &Value) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(ExtensionCapability::DeviceRegister, device)
@@ -671,17 +421,11 @@ pub async fn register_device(context: &Context, device: &Value) -> Result<Value,
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn register_device(context: &Context, device: &Value) -> Result<Value, CapabilityError> {
-    context.invoke_capability(capabilities::DEVICE_REGISTER, device)
-}
-
 // ============================================================================
 // Device Unregistration
 // ============================================================================
 
 /// Unregister a device instance
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn unregister_device(
     context: &Context,
     device_id: &str,
@@ -693,14 +437,6 @@ pub async fn unregister_device(
         )
         .await
         .map_err(|e| e.to_string())
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn unregister_device(context: &Context, device_id: &str) -> Result<Value, CapabilityError> {
-    context.invoke_capability(
-        capabilities::DEVICE_UNREGISTER,
-        &json!({"device_id": device_id}),
-    )
 }
 
 // ============================================================================
@@ -765,14 +501,6 @@ mod tests {
     #[test]
     fn test_device_capability_names() {
         // Test that capability names are correctly defined
-        #[cfg(target_arch = "wasm32")]
-        {
-            assert_eq!(capabilities::DEVICE_METRICS_READ, "device_metrics_read");
-            assert_eq!(capabilities::DEVICE_METRICS_WRITE, "device_metrics_write");
-            assert_eq!(capabilities::DEVICE_CONTROL, "device_control");
-            assert_eq!(capabilities::TELEMETRY_HISTORY, "telemetry_history");
-            assert_eq!(capabilities::METRICS_AGGREGATE, "metrics_aggregate");
-        }
     }
 
     #[test]

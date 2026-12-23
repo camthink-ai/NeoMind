@@ -1,24 +1,15 @@
-//! Extension Call Capabilities (Unified for Native and WASM)
+//! Extension Call Capabilities (Native)
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::host::*;
-
-#[cfg(target_arch = "wasm32")]
-use crate::wasm::{capabilities, ExtensionContext};
 
 pub type CapabilityError = String;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub type Context = ExtensionContext;
 
-#[cfg(target_arch = "wasm32")]
-pub type Context = crate::wasm::ExtensionContext;
-
 /// Call another extension
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn call(
     context: &Context,
     extension_id: &str,
@@ -38,18 +29,7 @@ pub async fn call(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn call(
-    context: &Context,
-    extension_id: &str,
-    command: &str,
-    args: &Value,
-) -> Result<Value, CapabilityError> {
-    context.call_extension(extension_id, command, args)
-}
-
 /// Call with typed arguments
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn call_typed<P>(
     context: &Context,
     extension_id: &str,
@@ -63,22 +43,7 @@ where
     call(context, extension_id, command, &args_json).await
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn call_typed<P>(
-    context: &Context,
-    extension_id: &str,
-    command: &str,
-    args: &P,
-) -> Result<Value, CapabilityError>
-where
-    P: Serialize,
-{
-    let args_json = serde_json::to_value(args).map_err(|e| e.to_string())?;
-    call(context, extension_id, command, &args_json)
-}
-
 /// Call with typed response
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn call_typed_response<P, R>(
     context: &Context,
     extension_id: &str,
@@ -93,23 +58,7 @@ where
     serde_json::from_value(result).map_err(|e| format!("Failed to parse response: {}", e))
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn call_typed_response<P, R>(
-    context: &Context,
-    extension_id: &str,
-    command: &str,
-    args: &P,
-) -> Result<R, CapabilityError>
-where
-    P: Serialize,
-    R: for<'de> Deserialize<'de>,
-{
-    let result = call_typed(context, extension_id, command, args)?;
-    serde_json::from_value(result).map_err(|e| format!("Failed to parse response: {}", e))
-}
-
 /// Health check
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn health_check(context: &Context, extension_id: &str) -> Result<bool, CapabilityError> {
     let result = context
         .invoke_capability(
@@ -125,21 +74,7 @@ pub async fn health_check(context: &Context, extension_id: &str) -> Result<bool,
         .ok_or_else(|| "Invalid response".to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn health_check(context: &Context, extension_id: &str) -> Result<bool, CapabilityError> {
-    let result = context.invoke_capability(
-        capabilities::EXTENSION_CALL,
-        &json!({"extension_id": extension_id, "action": "health_check"}),
-    )?;
-
-    result
-        .get("healthy")
-        .and_then(|v| v.as_bool())
-        .ok_or_else(|| "Invalid response".to_string())
-}
-
 /// List extensions
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn list(context: &Context) -> Result<Value, CapabilityError> {
     context
         .invoke_capability(
@@ -148,11 +83,6 @@ pub async fn list(context: &Context) -> Result<Value, CapabilityError> {
         )
         .await
         .map_err(|e| e.to_string())
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn list(context: &Context) -> Result<Value, CapabilityError> {
-    context.invoke_capability(capabilities::EXTENSION_CALL, &json!({"action": "list"}))
 }
 
 // ============================================================================
