@@ -88,7 +88,7 @@ pub(super) fn run_tool_batch<'a>(
                 // Send progress event to inform user about tool iteration
                 let current_elapsed = rt.stream_start.elapsed();
                 yield PhaseItem::Event(AgentEvent::progress(
-                    format!("Executing tools (round {}/{})", rt.tool_iteration_count + 1, super::state::MAX_TOOL_ITERATIONS),
+                    format!("Executing tools (round {}/{})", rt.tool_iteration_count + 1, rt.effective_max_tool_iterations()),
                     "executing",
                     current_elapsed.as_millis() as u64,
                 ));
@@ -360,6 +360,7 @@ pub(super) fn run_tool_batch<'a>(
                 let reuse_map = rt.executed_tool_signatures.clone();
                 let failed_map = rt.failed_tool_signatures.clone();
                 let web_search_tracker_for_tools = rt.web_search_tracker.clone();
+                let web_fetch_tracker_for_tools = rt.web_fetch_tracker.clone();
                 let state_for_write_gate = rt.internal_state.clone();
                 let stream_owner_for_tools = rt.stream_owner.clone();
                 let call_site_turn_for_tools = rt.call_site_turn;
@@ -442,6 +443,7 @@ pub(super) fn run_tool_batch<'a>(
                     let reuse_map = reuse_map.clone();
                     let failed_map = failed_map.clone();
                     let ws_tracker = web_search_tracker_for_tools.clone();
+                    let wf_tracker = web_fetch_tracker_for_tools.clone();
                     let state_for_write_gate = state_for_write_gate.clone();
                     let stream_owner = stream_owner_for_tools.clone();
                     let call_site_turn = call_site_turn_for_tools;
@@ -1014,6 +1016,29 @@ pub(super) fn run_tool_batch<'a>(
                                 return finish_breaker_refused(arguments, msg, None);
                             }
                         }
+                        if real_name == "web_fetch" {
+                            let wf_url = arguments
+                                .get("url")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let wf_format = arguments
+                                .get("format")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("text");
+                            if let Err(msg) = wf_tracker
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .check_and_reserve(wf_url, wf_format)
+                            {
+                                tracing::warn!(
+                                    tool = %name,
+                                    url = %wf_url,
+                                    format = %wf_format,
+                                    "web_fetch circuit breaker refused execution"
+                                );
+                                return finish_breaker_refused(arguments, msg, None);
+                            }
+                        }
                         let mut exec_args = arguments.clone();
                         crate::agent::task_continuity::strip_new_operation_flag(
                             &mut exec_args,
@@ -1081,6 +1106,25 @@ pub(super) fn run_tool_batch<'a>(
                                             .is_some_and(|a| a.is_empty())
                             );
                             ws_tracker.lock().unwrap().record_outcome(usable_ok);
+                        }
+                        if real_name == "web_fetch" {
+                            let wf_url = arguments
+                                .get("url")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let wf_format = arguments
+                                .get("format")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("text");
+                            let usable_ok = result.as_ref().is_ok_and(|out| {
+                                out.success
+                                    && out.error.is_none()
+                                    && crate::toolkit::tool::effective_success("web_fetch", out)
+                            });
+                            wf_tracker
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .record_outcome(wf_url, wf_format, usable_ok);
                         }
                         {
                             let failed_now: Option<String> = match &result {

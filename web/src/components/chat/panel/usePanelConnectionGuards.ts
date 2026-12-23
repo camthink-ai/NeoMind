@@ -76,24 +76,28 @@ export function usePanelConnectionGuards({
               restore(result.content || "", result.thinking || "", extras)
             }
             setResumedPendingPanel(sid)
-          } else if (isStreamingRef.current) {
-            setResumedPendingPanel(null)
-            hardReset()
-            const epoch = bumpHistorySyncEpoch()
-            api
-              .getSessionHistory(sid, undefined, { skipErrorToast: true })
-              .then((r) => {
-                if (
-                  panelSessionIdRef.current !== sid ||
-                  historySyncEpochRef.current !== epoch ||
-                  isStreamingRef.current ||
-                  sendInProgressRef.current
-                ) {
-                  return
-                }
-                setPanelMessages((prev) => syncPanelHistoryPreservingKeys(prev, r.messages || []))
-              })
-              .catch(() => {})
+          } else {
+            if (isStreamingRef.current && !sendInProgressRef.current) {
+              setResumedPendingPanel(null)
+              hardReset()
+            }
+            if (!sendInProgressRef.current) {
+              const epoch = bumpHistorySyncEpoch()
+              api
+                .getSessionHistory(sid, undefined, { skipErrorToast: true })
+                .then((r) => {
+                  if (
+                    panelSessionIdRef.current !== sid ||
+                    historySyncEpochRef.current !== epoch ||
+                    isStreamingRef.current ||
+                    sendInProgressRef.current
+                  ) {
+                    return
+                  }
+                  setPanelMessages((prev) => syncPanelHistoryPreservingKeys(prev, r.messages || []))
+                })
+                .catch(() => {})
+            }
           }
         })
         .catch(() => {})

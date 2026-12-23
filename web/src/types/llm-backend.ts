@@ -177,7 +177,7 @@ export interface BuiltinRuntimeInfo {
   pin: string
   recommended: { tag: string; notes_zh?: string | null; notes_en?: string | null } | null
   update_available: boolean
-  channel: 'ok' | 'unreachable'
+  channel: 'ok' | 'unchecked' | 'unreachable'
   channel_error?: string | null
   upgrading: boolean
 }

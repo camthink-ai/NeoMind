@@ -14,7 +14,8 @@ import { useIsMobile } from "@/hooks/useMobile"
 import { useDataChangeEvents } from "@/hooks/useDataChangeEvents"
 import { Toaster } from "@/components/ui/toaster"
 import { Confirmer } from "@/components/ui/confirmer"
-import { tokenManager, getApiBase, isTauriEnv, setApiBase, getApiKey } from "@/lib/api"
+import { tokenManager, getApiBase, getServerOrigin, isTauriEnv, setApiBase, getApiKey } from "@/lib/api"
+import { buildWsUrl } from "@/lib/urls"
 import { installTauriExternalLinkHandler } from "@/lib/externalLink"
 import { releaseActiveBleSession } from "@/lib/ct-prov"
 import { prefetchServerUrl } from "@/lib/server-url"
@@ -22,8 +23,13 @@ import { StartupLoading } from "@/components/StartupLoading"
 import { LoadingState } from "@/components/shared/LoadingState"
 import { forceViewportReset } from "@/hooks/useVisualViewport"
 import { useExtensionComponents } from "@/hooks/useExtensionComponents"
-import { useExtensionPages, type ExtensionPage } from "@/hooks/useExtensionPages"
+import {
+  getExtensionPageTitle,
+  useExtensionPages,
+  type ExtensionPage,
+} from "@/hooks/useExtensionPages"
 import { ExtensionPageHost } from "@/components/extensions/ExtensionPageHost"
+import { ExtensionOverlayHost } from "@/components/extensions/ExtensionOverlayHost"
 import { UpdateDialog, ServerUpgradeDialog } from '@/components/update'
 import { InstanceSwitchOverlay } from '@/components/layout/InstanceSwitchOverlay'
 import { GlobalChatFab } from '@/components/chat/GlobalChatFab'
@@ -266,12 +272,19 @@ const handleWindowDragMouseDown = (e: React.MouseEvent) => {
 
 function App() {
   const isMobile = useIsMobile()
-  const { t } = useTranslation("common")
+  const { t, i18n } = useTranslation("common")
   // AI/other-client data changes → auto-refresh domain caches & pages
   useDataChangeEvents()
   const extensionComponents = useExtensionComponents({ autoSync: true, syncInterval: 60000 })
   const extensionSyncRef = useRef(extensionComponents.sync)
   const { pages: extensionPages } = useExtensionPages()
+  const routeExtensionPages = extensionPages.filter(
+    (p) =>
+      p.nav_section !== "overlay" &&
+      p.nav_section !== "settings" &&
+      !p.nav_section?.startsWith("settings:"),
+  )
+  const overlayExtensionPages = extensionPages.filter((p) => p.nav_section === "overlay")
   
   // 更新 ref 当 sync 函数变化时
   useEffect(() => {
@@ -287,12 +300,15 @@ function App() {
     const buildStreamUrl = (extensionId: string): string | null => {
       const token = tokenManager.getToken()
       if (!token) return null
-      const apiBase = getApiBase()
       try {
-        // getApiBase() already includes the '/api' prefix in all modes
-        // (Tauri: 'http://localhost:9375/api', web: '/api'). Don't add another.
-        const httpUrl = `${apiBase}/extensions/${encodeURIComponent(extensionId)}/stream?token=${encodeURIComponent(token)}`
-        return httpUrl.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:')
+        const apiBase = getApiBase()
+        const origin = getServerOrigin()
+        const prefix =
+          apiBase.startsWith('http://') || apiBase.startsWith('https://')
+            ? new URL(apiBase).pathname.replace(/\/+$/, '')
+            : apiBase.replace(/\/+$/, '')
+        const path = `${prefix}/extensions/${encodeURIComponent(extensionId)}/stream?token=${encodeURIComponent(token)}`
+        return buildWsUrl(origin, path)
       } catch {
         return null
       }
@@ -690,7 +706,7 @@ function App() {
                       {/* System container page (mobile primary nav target) */}
                       <Route path="/system" element={<SystemPage />} />
                       {/* Extension-contributed pages (manifest frontend.pages) */}
-                      {extensionPages.map((page: ExtensionPage) => (
+                      {routeExtensionPages.map((page: ExtensionPage) => (
                         <Route
                           key={`ext-${page.extension_id}-${page.type}`}
                           path={page.route}
@@ -699,7 +715,7 @@ function App() {
                               bundleUrl={page.bundle_url}
                               exportName={page.export_name}
                               globalName={page.global_name}
-                              title={page.title}
+                              title={getExtensionPageTitle(page, i18n.language)}
                             />
                           }
                         />
@@ -719,6 +735,12 @@ function App() {
                     <SettingsDialog />
                     <GlobalOnboardingDialog />
                   </Suspense>
+                  {overlayExtensionPages.map((page: ExtensionPage) => (
+                    <ExtensionOverlayHost
+                      key={`ext-overlay-${page.extension_id}-${page.type}`}
+                      page={page}
+                    />
+                  ))}
                   <SwipeNavigation />
                   {/* Wide screens: the chat FAB docks as an in-flow right
                       column beside main (squeezing the page content) */}

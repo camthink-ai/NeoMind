@@ -174,7 +174,12 @@ pub fn evaluate_model_eligibility(
             }
         }
         "rknn3" => {
-            if has_rknn3 && hw_matches() {
+            if !has_rknn3 {
+                ModelEligibility {
+                    eligible: false,
+                    reason: Some("Requires Rockchip RKNPU3/RK1828 hardware".to_string()),
+                }
+            } else if hw_matches() {
                 ModelEligibility {
                     eligible: true,
                     reason: None,
@@ -182,7 +187,10 @@ pub fn evaluate_model_eligibility(
             } else {
                 ModelEligibility {
                     eligible: false,
-                    reason: Some("Requires Rockchip RKNPU3/RK1828 hardware".to_string()),
+                    reason: Some(format!(
+                        "Requires target hardware: {}",
+                        model.target_hardware.as_deref().unwrap_or(&[]).join(", ")
+                    )),
                 }
             }
         }
@@ -546,7 +554,7 @@ mod tests {
         let raw = format!(
             r#"{{"models":[
             {{"id":"sparkx2.6-1.7b-rk1828","name":"Spark-X2.6-1.7B (RK1828)","file_name":"m.rknn","sha256":"{sha_a}",
-             "quant":"w4a16","format":"rknn3","target_hardware":["rk1828","rk3572"],"min_runtime":"v0.2.0",
+             "quant":"w4a16","format":"rknn3","target_hardware":["rk1828"],"min_runtime":"v0.2.0",
              "hf_repo":"","hf_file":"","size_bytes":1738709797,"default_ctx":65536,
              "files":[
                {{"file_name":"m.rknn","role":"model","sha256":"{sha_a}","size_bytes":100}},
@@ -583,8 +591,70 @@ mod tests {
             )
             .eligible
         );
+        assert!(evaluate_model_eligibility(rk, &["rk1828".into(), "rknpu3".into()], true).eligible);
+        let pure_rk3572 = evaluate_model_eligibility(rk, &["rk3572".into(), "rknpu3".into()], true);
+        assert!(!pure_rk3572.eligible);
+        assert!(
+            pure_rk3572
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("rk1828")),
+            "unexpected reason: {:?}",
+            pure_rk3572.reason
+        );
         assert!(!evaluate_model_eligibility(rk, &[], false).eligible);
         assert!(!evaluate_model_eligibility(rk, &["rknpu3".into()], true).eligible);
+
+        let vlm = CatalogModel {
+            id: "minicpm-v-4.7-1b-rk3572".to_string(),
+            display_name: "MiniCPM-V-4.7-1B (RK3572 NPU)".to_string(),
+            file_name: "llm.rknn".to_string(),
+            sha256: sha_a.to_string(),
+            quant: "w4a16".to_string(),
+            format: "rknn3".to_string(),
+            target_hardware: Some(vec!["rk3572".to_string()]),
+            min_runtime: Some("v0.3.0".to_string()),
+            hf_repo: String::new(),
+            hf_file: String::new(),
+            size_bytes: 100,
+            default_ctx: 512,
+            max_ctx: Some(512),
+            default_thinking: false,
+            min_ram_mb: 768,
+            notes: String::new(),
+            recommended: false,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            min_p: None,
+            repeat_penalty: None,
+            mmproj: None,
+            role: Some("vlm".to_string()),
+            files: None,
+            device_id: Some("native".to_string()),
+        };
+        assert!(
+            evaluate_model_eligibility(&vlm, &["rk3572".into(), "rknpu3".into()], true).eligible
+        );
+        assert!(
+            evaluate_model_eligibility(
+                &vlm,
+                &["rk1828".into(), "rk3572".into(), "rknpu3".into()],
+                true
+            )
+            .eligible
+        );
+        let rk1828_only =
+            evaluate_model_eligibility(&vlm, &["rk1828".into(), "rknpu3".into()], true);
+        assert!(!rk1828_only.eligible);
+        assert!(
+            rk1828_only
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("rk3572")),
+            "unexpected reason: {:?}",
+            rk1828_only.reason
+        );
 
         let gguf = CatalogModel {
             id: "gemma4-e2b".to_string(),

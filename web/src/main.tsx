@@ -1,5 +1,6 @@
 import { StrictMode } from "react"
 import * as React from "react"
+import * as ReactDOM from "react-dom"
 import { createRoot } from "react-dom/client"
 import { BrowserRouter } from "react-router-dom"
 import * as jsxRuntime from "react/jsx-runtime"
@@ -21,8 +22,9 @@ import { purgeLegacyCredentials } from "@/lib/auth"
 // who is still signed in after an upgrade never visits it.
 purgeLegacyCredentials()
 
-// Expose React and JSX runtime as globals for community component bundles (IIFE)
+// Expose React, ReactDOM and JSX runtime as globals for community/extension bundles (UMD/IIFE)
 window.React = React
+window.ReactDOM = ReactDOM
 window.jsxRuntime = jsxRuntime
 
 // Tauri desktop: keep the top edge of the window draggable even when a

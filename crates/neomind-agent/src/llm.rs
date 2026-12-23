@@ -522,6 +522,16 @@ pub(crate) fn build_skill_injection_block(
     combined
 }
 
+/// Snapshot of a session's active LLM backend binding so ephemeral per-turn
+/// `backend_id` overrides can restore the exact prior runtime, model, and
+/// request defaults without re-probing or mutating the session permanently.
+#[derive(Clone)]
+pub(crate) struct LlmBackendBindingSnapshot {
+    llm: Option<Arc<dyn LlmRuntime>>,
+    model: Option<String>,
+    backend_defaults: Option<BackendRequestDefaults>,
+}
+
 /// Credential-free request defaults captured from the backend selected for a session.
 #[derive(Clone)]
 pub(crate) struct BackendRequestDefaults {
@@ -637,6 +647,10 @@ pub struct LlmInterface {
     /// Whether thinking mode is enabled (for direct mode when not using instance manager).
     /// Defaults to false for faster responses.
     thinking_enabled: Arc<RwLock<Option<bool>>>,
+    /// Optional per-turn upper cap on per-round reasoning tokens.
+    reasoning_budget_cap: Arc<RwLock<Option<i32>>>,
+    /// Optional per-turn upper cap on output tokens (`GenerationParams.max_tokens`).
+    max_tokens_cap: Arc<RwLock<Option<usize>>>,
     backend_defaults: Arc<RwLock<Option<BackendRequestDefaults>>>,
     temperature_override: Arc<RwLock<Option<f32>>>,
     /// Last prompt token count from the most recent stream response.
@@ -831,6 +845,8 @@ impl LlmInterface {
             thinking_enabled: Arc::new(RwLock::new(
                 neomind_storage::AgentDefaults::get().default_thinking_enabled,
             )), // Use backend default (from storage)
+            reasoning_budget_cap: Arc::new(RwLock::new(None)),
+            max_tokens_cap: Arc::new(RwLock::new(None)),
             backend_defaults: Arc::new(RwLock::new(None)),
             temperature_override: Arc::new(RwLock::new(None)),
             last_prompt_tokens: Arc::new(tokio::sync::Mutex::new(None)),
@@ -888,6 +904,8 @@ impl LlmInterface {
             thinking_enabled: Arc::new(RwLock::new(
                 neomind_storage::AgentDefaults::get().default_thinking_enabled,
             )), // Will use instance manager setting
+            reasoning_budget_cap: Arc::new(RwLock::new(None)),
+            max_tokens_cap: Arc::new(RwLock::new(None)),
             backend_defaults: Arc::new(RwLock::new(None)),
             temperature_override: Arc::new(RwLock::new(None)),
             last_prompt_tokens: Arc::new(tokio::sync::Mutex::new(None)),
@@ -950,6 +968,26 @@ impl LlmInterface {
     /// Used in save/restore patterns (e.g. summarization temporarily disables thinking).
     pub async fn restore_thinking_enabled(&self, enabled: Option<bool>) {
         *self.thinking_enabled.write().await = enabled;
+    }
+
+    /// Set an optional per-turn upper cap on per-round reasoning tokens.
+    pub async fn set_reasoning_budget_cap(&self, cap: Option<i32>) {
+        *self.reasoning_budget_cap.write().await = cap.filter(|&c| c > 0);
+    }
+
+    /// Get the current per-turn reasoning token cap, if any.
+    pub async fn get_reasoning_budget_cap(&self) -> Option<i32> {
+        *self.reasoning_budget_cap.read().await
+    }
+
+    /// Set an optional per-turn output token cap (`GenerationParams.max_tokens`).
+    pub async fn set_max_tokens_cap(&self, cap: Option<usize>) {
+        *self.max_tokens_cap.write().await = cap.filter(|&c| c > 0);
+    }
+
+    /// Get the current per-turn output token cap, if any.
+    pub async fn get_max_tokens_cap(&self) -> Option<usize> {
+        *self.max_tokens_cap.read().await
     }
 
     /// Take the last prompt token count from the most recent stream response.
@@ -1710,6 +1748,20 @@ impl LlmInterface {
             .await
             .as_ref()
             .map(|d| d.backend_id.clone())
+    }
+
+    pub(crate) async fn snapshot_backend_binding(&self) -> LlmBackendBindingSnapshot {
+        LlmBackendBindingSnapshot {
+            llm: self.llm.read().await.clone(),
+            model: self.model.read().await.clone(),
+            backend_defaults: self.backend_defaults.read().await.clone(),
+        }
+    }
+
+    pub(crate) async fn restore_backend_binding(&self, snapshot: LlmBackendBindingSnapshot) {
+        *self.llm.write().await = snapshot.llm;
+        *self.model.write().await = snapshot.model;
+        *self.backend_defaults.write().await = snapshot.backend_defaults;
     }
 
     pub(crate) async fn set_temperature_override(&self, temperature: f32) {
@@ -3955,18 +4007,22 @@ impl LlmInterface {
             tool_choice,
             Some(neomind_core::llm::backend::ToolChoice::None)
         );
-        let round_reasoning_budget = resolve_round_reasoning_budget_with_prompt_mode(
-            include_tools,
-            keep_full_prompt,
-            false,
+        let round_reasoning_budget = apply_reasoning_budget_cap(
+            resolve_round_reasoning_budget_with_prompt_mode(
+                include_tools,
+                keep_full_prompt,
+                false,
+                thinking_enabled,
+                tool_choice_none,
+            ),
+            *self.reasoning_budget_cap.read().await,
             thinking_enabled,
-            tool_choice_none,
         );
         let params = neomind_core::llm::backend::GenerationParams {
             temperature: Some(eff_temp),
             top_p: Some(eff_top_p),
             top_k: Some(eff_top_k as u32),
-            max_tokens: None,
+            max_tokens: *self.max_tokens_cap.read().await,
             stop: None,
             frequency_penalty: None,
             presence_penalty: None,
@@ -4538,20 +4594,24 @@ impl LlmInterface {
             tool_choice,
             Some(neomind_core::llm::backend::ToolChoice::None)
         );
-        let round_reasoning_budget = resolve_round_reasoning_budget_decayed(
-            include_tools,
-            keep_full_prompt,
-            tool_round,
-            turn_thinking_chars,
+        let round_reasoning_budget = apply_reasoning_budget_cap(
+            resolve_round_reasoning_budget_decayed(
+                include_tools,
+                keep_full_prompt,
+                tool_round,
+                turn_thinking_chars,
+                thinking_enabled,
+                tool_choice_none,
+            ),
+            *self.reasoning_budget_cap.read().await,
             thinking_enabled,
-            tool_choice_none,
         );
 
         let params = neomind_core::llm::backend::GenerationParams {
             temperature: Some(eff_temp),
             top_p: Some(eff_top_p),
             top_k: Some(eff_top_k as u32),
-            max_tokens: None,
+            max_tokens: *self.max_tokens_cap.read().await,
             stop: None,
             frequency_penalty: None,
             presence_penalty: None,
@@ -4953,6 +5013,26 @@ pub(crate) fn resolve_round_reasoning_budget(
         parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_FOLLOWUP", 1024)
     } else {
         parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_INITIAL", 1536)
+    }
+}
+
+/// Apply an optional per-turn upper cap on per-round reasoning tokens while
+/// preserving summary budget `0` and explicit thinking-disabled rounds.
+pub(crate) fn apply_reasoning_budget_cap(
+    resolved: Option<i32>,
+    cap: Option<i32>,
+    thinking_enabled: Option<bool>,
+) -> Option<i32> {
+    if thinking_enabled == Some(false) {
+        return resolved;
+    }
+    let Some(cap) = cap.filter(|&c| c > 0) else {
+        return resolved;
+    };
+    match resolved {
+        Some(b) if b > 0 => Some(b.min(cap)),
+        Some(b) => Some(b), // preserve summary budget 0
+        None => Some(cap),  // cap even when env sets unlimited
     }
 }
 
@@ -6469,6 +6549,104 @@ mod tests {
         assert_eq!(parse_reasoning_turn_cap(Some("0"), 6144), None);
         assert_eq!(parse_reasoning_turn_cap(Some("off"), 6144), None);
         assert_eq!(parse_reasoning_turn_cap(Some("4096"), 6144), Some(4096));
+    }
+
+    #[tokio::test]
+    async fn reasoning_budget_cap_clamps_and_restores() {
+        assert_eq!(
+            apply_reasoning_budget_cap(Some(1536), Some(256), Some(true)),
+            Some(256)
+        );
+        assert_eq!(
+            apply_reasoning_budget_cap(Some(128), Some(256), Some(true)),
+            Some(128)
+        );
+        assert_eq!(
+            apply_reasoning_budget_cap(Some(0), Some(256), Some(true)),
+            Some(0)
+        );
+        assert_eq!(
+            apply_reasoning_budget_cap(None, Some(256), Some(false)),
+            None
+        );
+        assert_eq!(
+            apply_reasoning_budget_cap(None, Some(256), Some(true)),
+            Some(256)
+        );
+        assert_eq!(apply_reasoning_budget_cap(None, Some(256), None), Some(256));
+        assert_eq!(
+            apply_reasoning_budget_cap(Some(1536), None, Some(true)),
+            Some(1536)
+        );
+        assert_eq!(
+            apply_reasoning_budget_cap(Some(1536), Some(0), Some(true)),
+            Some(1536)
+        );
+
+        let iface = LlmInterface::new(ChatConfig::default());
+        assert_eq!(iface.get_reasoning_budget_cap().await, None);
+        iface.set_reasoning_budget_cap(Some(256)).await;
+        assert_eq!(iface.get_reasoning_budget_cap().await, Some(256));
+        iface.set_reasoning_budget_cap(Some(0)).await;
+        assert_eq!(iface.get_reasoning_budget_cap().await, None);
+        iface.set_reasoning_budget_cap(Some(384)).await;
+        assert_eq!(iface.get_reasoning_budget_cap().await, Some(384));
+        iface.set_reasoning_budget_cap(None).await;
+        assert_eq!(iface.get_reasoning_budget_cap().await, None);
+    }
+
+    #[tokio::test]
+    async fn max_tokens_cap_sets_filters_zero_and_restores() {
+        let iface = LlmInterface::new(ChatConfig::default());
+        assert_eq!(iface.get_max_tokens_cap().await, None);
+        iface.set_max_tokens_cap(Some(256)).await;
+        assert_eq!(iface.get_max_tokens_cap().await, Some(256));
+        iface.set_max_tokens_cap(Some(0)).await;
+        assert_eq!(iface.get_max_tokens_cap().await, None);
+        iface.set_max_tokens_cap(Some(512)).await;
+        assert_eq!(iface.get_max_tokens_cap().await, Some(512));
+        iface.set_max_tokens_cap(None).await;
+        assert_eq!(iface.get_max_tokens_cap().await, None);
+    }
+
+    #[tokio::test]
+    async fn backend_binding_snapshot_and_restore_roundtrips() {
+        let iface = LlmInterface::new(ChatConfig {
+            model: "primary-model".to_string(),
+            ..Default::default()
+        });
+        let primary_defaults = BackendRequestDefaults {
+            backend_id: "primary-backend".to_string(),
+            params: (0.7, 0.9, 40, 2048),
+            thinking: (Some(true), None),
+            thinking_is_integral: false,
+        };
+        let voice_defaults = BackendRequestDefaults {
+            backend_id: "fast-voice-backend".to_string(),
+            params: (0.2, 0.8, 20, 512),
+            thinking: (Some(false), None),
+            thinking_is_integral: false,
+        };
+        iface.set_backend_defaults(primary_defaults).await;
+
+        let snap = iface.snapshot_backend_binding().await;
+        iface.update_model("fast-voice-model".to_string()).await;
+        iface.set_backend_defaults(voice_defaults).await;
+        assert_eq!(
+            iface.model.read().await.as_deref(),
+            Some("fast-voice-model")
+        );
+        assert_eq!(
+            iface.bound_backend_id().await.as_deref(),
+            Some("fast-voice-backend")
+        );
+
+        iface.restore_backend_binding(snap).await;
+        assert_eq!(iface.model.read().await.as_deref(), Some("primary-model"));
+        assert_eq!(
+            iface.bound_backend_id().await.as_deref(),
+            Some("primary-backend")
+        );
     }
 
     #[tokio::test]

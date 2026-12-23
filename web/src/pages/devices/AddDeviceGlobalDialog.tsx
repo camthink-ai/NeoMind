@@ -35,7 +35,12 @@ import { ApProvisionTab } from './ApProvisionTab'
 const EXT_TAB_ICONS: Record<string, typeof Puzzle> = {
   wifi: Wifi, radio: Radio, plug: Plug, network: Network, puzzle: Puzzle,
 }
-import { useExtensionPages } from '@/hooks/useExtensionPages'
+import {
+  getExtensionPageDescription,
+  getExtensionPageLabel,
+  getExtensionPageTitle,
+  useExtensionPages,
+} from '@/hooks/useExtensionPages'
 import { ExtensionPageHost } from '@/components/extensions/ExtensionPageHost'
 import { toast } from '@/components/ui/use-toast'
 import { api } from '@/lib/api'
@@ -110,7 +115,7 @@ export function AddDeviceGlobalDialog({
   onAdd,
   adding,
 }: AddDeviceGlobalDialogProps) {
-  const { t } = useTranslation(['common', 'devices'])
+  const { t, i18n } = useTranslation(['common', 'devices'])
   const isMobile = useIsMobile()
   const fetchDevices = useStore((s) => s.fetchDevices)
   const fetchDeviceTypes = useStore((s) => s.fetchDeviceTypes)
@@ -125,8 +130,8 @@ export function AddDeviceGlobalDialog({
     .map((pg) => ({
       value: `ext:${pg.extension_id}:${pg.type}`,
       icon: EXT_TAB_ICONS[pg.icon?.toLowerCase() ?? ''] ?? Puzzle,
-      labelKey: pg.nav_label ?? pg.title,
-      descKey: pg.description,
+      labelKey: getExtensionPageLabel(pg, i18n.language),
+      descKey: getExtensionPageDescription(pg, i18n.language),
     }))
   const allTabs = [...TABS, ...extensionTabs]
 
@@ -295,7 +300,7 @@ export function AddDeviceGlobalDialog({
                         bundleUrl={pg.bundle_url}
                         exportName={pg.export_name}
                         globalName={pg.global_name}
-                        title={pg.title}
+                        title={getExtensionPageTitle(pg, i18n.language)}
                       />
                     </div>
                   )

@@ -293,7 +293,7 @@ export type ServerMessage =
   | { type: 'bg_task_update'; sessionId: string; task: BackgroundTaskInfo }
   | { type: 'auto_continue_start'; sessionId: string; taskIds: string[] }
   | { type: 'auto_continue_deferred'; sessionId: string; taskIds: string[] }
-  | { type: 'stream_resync'; sessionId?: string; skipped?: number }
+  | { type: 'stream_resync'; sessionId?: string; skipped?: number; source?: string }
 
 export interface BackgroundTaskInfo {
   id: string

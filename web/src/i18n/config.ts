@@ -111,6 +111,11 @@ const applyHtmlLang = (lng: string | undefined) => {
   document.documentElement.lang = lng?.startsWith('zh') ? 'zh-CN' : lng || 'en';
 };
 applyHtmlLang(i18n.language);
-i18n.on('languageChanged', applyHtmlLang);
+i18n.on('languageChanged', (lng) => {
+  applyHtmlLang(lng);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('languagechange'));
+  }
+});
 
 export default i18n;

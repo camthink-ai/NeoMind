@@ -1,6 +1,6 @@
-//! Tool-result deduplication and per-turn `web_search` circuit breaker.
+//! Tool-result deduplication and per-turn `web_search`/`web_fetch` circuit breakers.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 /// Deduplicate accumulated tool results across multiple rounds, keeping the
@@ -215,6 +215,104 @@ impl WebSearchTurnTracker {
     }
 }
 
+pub(crate) const MAX_WEB_FETCH_PER_URL: usize = 2;
+
+/// Normalize a URL for per-turn duplicate `web_fetch` detection.
+///
+/// Trims whitespace, strips `#fragment`, lowercases scheme and host (before the
+/// first `/` or `?` after `://`), keeps path + query intact, and drops a
+/// trailing `/` only when there is no query string and the path is longer than `"/"`.
+pub(crate) fn normalize_fetch_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_frag = match trimmed.split_once('#') {
+        Some((before, _)) => before,
+        None => trimmed,
+    };
+    let normalized = if let Some((scheme, rest)) = without_frag.split_once("://") {
+        let host_end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (host, tail) = rest.split_at(host_end);
+        format!(
+            "{}://{}{}",
+            scheme.to_ascii_lowercase(),
+            host.to_ascii_lowercase(),
+            tail
+        )
+    } else {
+        without_frag.to_string()
+    };
+    let has_query = normalized.contains('?');
+    if !has_query {
+        let path_start = normalized
+            .find("://")
+            .map(|i| normalized[i + 3..].find('/').map(|j| i + 3 + j))
+            .unwrap_or_else(|| normalized.find('/'));
+        if let Some(ps) = path_start {
+            let path = &normalized[ps..];
+            if path.len() > 1 && path.ends_with('/') {
+                return normalized[..normalized.len() - 1].to_string();
+            }
+        }
+    }
+    normalized
+}
+
+fn normalize_fetch_format(format: &str) -> String {
+    let fmt = format.trim().to_ascii_lowercase();
+    if fmt.is_empty() {
+        "text".to_string()
+    } else {
+        fmt
+    }
+}
+
+/// Per-turn circuit breaker for `web_fetch` to stop repeated fetches of the same URL.
+#[derive(Debug, Default)]
+pub(crate) struct WebFetchTurnTracker {
+    url_counts: HashMap<String, usize>,
+    succeeded_pairs: HashSet<(String, String)>,
+    pub tripped: bool,
+}
+
+impl WebFetchTurnTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn check_and_reserve(&mut self, url: &str, format: &str) -> Result<(), String> {
+        if url.trim().is_empty() {
+            return Ok(());
+        }
+        let norm_url = normalize_fetch_url(url);
+        let norm_fmt = normalize_fetch_format(format);
+        if self
+            .succeeded_pairs
+            .contains(&(norm_url.clone(), norm_fmt.clone()))
+        {
+            self.tripped = true;
+            return Err(format!(
+                "This exact URL ({norm_url}) with format '{norm_fmt}' was already fetched successfully in this turn. Answer using the content already retrieved instead of re-fetching it."
+            ));
+        }
+        let count = self.url_counts.get(&norm_url).copied().unwrap_or(0);
+        if count >= MAX_WEB_FETCH_PER_URL {
+            self.tripped = true;
+            return Err(format!(
+                "Per-URL web_fetch limit ({MAX_WEB_FETCH_PER_URL}) reached for {norm_url} in this turn. Stop re-fetching this URL and answer from existing context or try a different URL."
+            ));
+        }
+        *self.url_counts.entry(norm_url).or_insert(0) += 1;
+        Ok(())
+    }
+
+    pub fn record_outcome(&mut self, url: &str, format: &str, usable_success: bool) {
+        if usable_success && !url.trim().is_empty() {
+            let norm_url = normalize_fetch_url(url);
+            let norm_fmt = normalize_fetch_format(format);
+            self.succeeded_pairs.insert((norm_url, norm_fmt));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +354,63 @@ mod tests {
         assert!(tracker.check_and_reserve("amoy hospital").is_ok());
         tracker.record_outcome(false);
         assert!(tracker.check_and_reserve("third try").is_err());
+        assert!(tracker.tripped);
+    }
+
+    #[test]
+    fn normalize_fetch_url_strips_fragment_lowercases_origin_and_keeps_query() {
+        assert_eq!(
+            normalize_fetch_url("  HTTPS://Tianqi.Moji.COM/weather/fujian/xm/#today "),
+            "https://tianqi.moji.com/weather/fujian/xm"
+        );
+        assert_eq!(
+            normalize_fetch_url("HTTPS://Example.COM/"),
+            "https://example.com/"
+        );
+        assert_eq!(
+            normalize_fetch_url("https://Example.COM/search/?q=FooBar#sec"),
+            "https://example.com/search/?q=FooBar"
+        );
+    }
+
+    #[test]
+    fn web_fetch_tracker_blocks_duplicate_success_and_caps_per_url() {
+        let mut tracker = WebFetchTurnTracker::new();
+        let url = "https://tianqi.moji.com/weather/china/fujian/xm";
+        let url_variant = "HTTPS://Tianqi.Moji.com/weather/china/fujian/xm/#top";
+
+        // 1st fetch succeeds -> duplicate (url, text) blocked immediately.
+        assert!(tracker.check_and_reserve(url, "text").is_ok());
+        tracker.record_outcome(url, "text", true);
+        assert!(tracker.check_and_reserve(url_variant, "").is_err());
+        assert!(tracker.tripped);
+
+        // Switching format (e.g. text -> raw) is allowed once (2nd total for URL).
+        assert!(tracker.check_and_reserve(url, "raw").is_ok());
+        tracker.record_outcome(url, "raw", false);
+        // 3rd attempt on the same normalized URL is blocked even with a new format.
+        assert!(tracker.check_and_reserve(url, "html").is_err());
+
+        // Distinct URL remains unaffected.
+        assert!(
+            tracker
+                .check_and_reserve("https://example.com/other", "text")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn web_fetch_tracker_allows_one_retry_after_failure_then_blocks_third() {
+        let mut tracker = WebFetchTurnTracker::new();
+        let url = "https://example.com/flaky";
+
+        assert!(tracker.check_and_reserve(url, "text").is_ok());
+        tracker.record_outcome(url, "text", false);
+        assert!(!tracker.tripped);
+
+        assert!(tracker.check_and_reserve(url, "text").is_ok());
+        tracker.record_outcome(url, "text", false);
+        assert!(tracker.check_and_reserve(url, "text").is_err());
         assert!(tracker.tripped);
     }
 }

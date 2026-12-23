@@ -5237,4 +5237,32 @@ mod p0_2_envelope_help_session_tests {
         assert_eq!(second.exit_code, Some(0));
         assert!(second.domain_index.is_none());
     }
+
+    #[test]
+    fn resolve_api_base_uses_bound_listen_port_when_env_unset() {
+        let prev_env = std::env::var("NEOMIND_API_BASE").ok();
+        let prev_port = neomind_core::advertise::http_listen_port();
+        unsafe {
+            std::env::remove_var("NEOMIND_API_BASE");
+        }
+        neomind_core::advertise::set_http_listen_port(19455);
+        assert_eq!(
+            ShellTool::resolve_api_base().as_deref(),
+            Some("http://127.0.0.1:19455/api")
+        );
+        unsafe {
+            std::env::set_var("NEOMIND_API_BASE", "http://127.0.0.1:28888/api");
+        }
+        assert_eq!(
+            ShellTool::resolve_api_base().as_deref(),
+            Some("http://127.0.0.1:28888/api")
+        );
+        neomind_core::advertise::set_http_listen_port(prev_port);
+        unsafe {
+            match prev_env {
+                Some(v) => std::env::set_var("NEOMIND_API_BASE", v),
+                None => std::env::remove_var("NEOMIND_API_BASE"),
+            }
+        }
+    }
 }

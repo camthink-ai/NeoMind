@@ -80,6 +80,18 @@ pub struct StreamSafeguards {
     /// continuation prompt (e.g. idle background-task auto-resume) rather than
     /// a real user turn message.
     pub synthetic_continuation: bool,
+
+    /// Optional per-turn override for the maximum ReAct tool rounds (when
+    /// `None`, falls back to the default `MAX_TOOL_ITERATIONS`).
+    pub max_tool_rounds_override: Option<usize>,
+
+    /// Optional per-turn override for the wall-clock turn budget (when `None`,
+    /// falls back to `AgentDefaults::get().chat_turn_timeout_secs`).
+    pub turn_wall_clock_budget_override: Option<Duration>,
+
+    /// Optional opt-in flag to skip the semantic stop gate classifier LLM call
+    /// on latency-sensitive turns (defaults to `false`).
+    pub skip_semantic_stop_gate: bool,
 }
 
 impl Default for StreamSafeguards {
@@ -113,6 +125,9 @@ impl Default for StreamSafeguards {
             interrupt_signal: None,
 
             synthetic_continuation: false,
+            max_tool_rounds_override: None,
+            turn_wall_clock_budget_override: None,
+            skip_semantic_stop_gate: false,
         }
     }
 }
@@ -129,6 +144,24 @@ impl StreamSafeguards {
     /// heuristics read prior user history rather than the synthetic prompt.
     pub fn with_synthetic_continuation(mut self, enabled: bool) -> Self {
         self.synthetic_continuation = enabled;
+        self
+    }
+
+    /// Override the maximum number of ReAct tool rounds for this stream only.
+    pub fn with_max_tool_rounds_override(mut self, rounds: Option<usize>) -> Self {
+        self.max_tool_rounds_override = rounds.filter(|&n| n > 0);
+        self
+    }
+
+    /// Override the wall-clock budget for this stream only.
+    pub fn with_turn_wall_clock_budget_override(mut self, budget: Option<Duration>) -> Self {
+        self.turn_wall_clock_budget_override = budget.filter(|d| !d.is_zero());
+        self
+    }
+
+    /// Skip the semantic stop gate classifier LLM call for this stream only.
+    pub fn with_skip_semantic_stop_gate(mut self, skip: bool) -> Self {
+        self.skip_semantic_stop_gate = skip;
         self
     }
 }

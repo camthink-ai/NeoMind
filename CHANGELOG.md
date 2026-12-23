@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.5.4] - 2026-12-22 — Storage quotas & S3 image offloading, extension runtime hardening & SDK 0.9.0, global overlay/settings host, per-turn overrides & RKNN3 eligibility
+
+Patch release following `v1.5.3`. Adds storage quotas, disk watermark protection, and S3-compatible image offloading, hardens the extension runtime with atomic `.nep` upgrades, an extension-to-skill bridge, and `neomind-extension-sdk` **0.9.0**, expands the extension host with persistent global overlays, embedded Settings tabs, and page i18n, introduces generic opt-in per-turn `TurnOverrides` and cross-client `stream_resync` for extension-driven chat sessions, adds a per-turn same-URL `web_fetch` circuit breaker, hardens isolated extension process-group reaping, `ShellTool` dynamic port resolution, and RKNN3 hardware eligibility checks, and refines the built-in LLM management UI. Workspace/Web/Tauri/OpenAPI at **1.5.4** (SDK **0.9.0**, `.nep` **v3**).
+
+### Added
+- **Extension runtime hardening, atomic upgrades, extension-to-skill bridge & SDK `0.9.0` (`neomind-extension-sdk`, `neomind-extension-runner`, `neomind-core`, `neomind-storage`, `neomind-agent`, `neomind-api`, `neomind-cli-ops`, `web/`)**:
+  - Upgraded `neomind-extension-sdk` to **0.9.0** adding the `message` capability, IPC routing/types refinements, and shared `utils` helpers.
+  - Hardened isolated extension lifecycle with atomic `.nep` package upgrades, improved extension metrics and marketplace handling, and an extension-to-skill bridge (`skills/extension_skill.rs`) surfaced through `skill_tool`, `ChatComposer`, and `MessageAttachments` (`extension` / `info` badges).
+- **Storage quotas, disk watermark guard & S3-compatible image offloading (`neomind-core`, `neomind-storage`, `neomind-devices`, `neomind-agent`, `neomind-api`, `neomind-cli-ops`, `web/`)**:
+  - Centralized `NEOMIND_IMAGES_DIR` resolution in `neomind_core::paths` (`images_dir`, `images_dir_for`, `paths_refer_to_same_dir`, `path_is_inside_dir`, `canonicalize_or_ancestor`) across devices, agent, API, and CLI.
+  - Added `max_images_mb`, `max_telemetry_mb`, and `min_free_disk_percent` (default `15%`) to `RetentionConfig` with O(1) closed weekly telemetry shard eviction, protected image quota eviction, and a unified disk-watermark watchdog (`storage_guard.rs`).
+  - Added pure-Rust AWS SigV4 S3-compatible image offloading (`neomind_core::s3`, write + transparent fallback read only; never deletes remote objects) with strict bucket/URL/SSRF validation, symlink rejection, FIFO `BoundedKeySet` + sweep `HEAD` dedup, non-blocking fallback reads, `shutdown_runtime()` on disable/shutdown, admin-only `GET/PUT /api/settings/image-storage` and `POST /api/settings/image-storage/test` routes, CLI retention quota flags, and compact Web Settings storage/watermark/S3 controls.
+- **Global extension overlay host, embedded Settings tabs & page i18n (`neomind-core`, `neomind-api`, `web/`)**:
+  - Added `ExtensionOverlayHost` (`nav_section: "overlay"` lazy-loaded persistent UMD overlays with session lifecycle, minimize/re-expand, and `openSeq` request-sequence cleanup) and embedded `settings` / `settings:*` extension tabs inside global `SettingsDialog` with search indexing.
+  - Added optional `title_i18n`, `description_i18n`, and `nav_label_i18n` fields on `ExtensionPageDef` / `ExtensionPageDto`, top-level `'extensions-changed'` UMD cache invalidation (`loadExtensionUmd.ts`), and `com.apple.security.device.audio-input` in `web/src-tauri/Entitlements.plist`.
+- **Generic per-turn `TurnOverrides` & cross-client extension `stream_resync` (`neomind-agent`, `neomind-api`, `web/`)**:
+  - Extended `TurnOverrides` / `ChatSessionSend` with fully opt-in per-turn overrides — `system_prompt_suffix`, `enable_thinking`, `reasoning_budget` (clamped `64..=4096`), `backend_id`, `max_tokens`, `max_tool_iterations`, `turn_wall_clock_budget_secs`, and `skip_semantic_stop_gate` — with RAII `TurnOverridesRestoreGuard` (including lossless `LlmBackendBindingSnapshot` restoration for ephemeral `backend_id` overrides) (`capability_providers.rs`, `llm.rs`, `session.rs`, `stream_core/{mod,state,tool_batch,stream_phase,no_tool_reply,tool_commit}.rs`) so callers can tailor latency/behavior per turn without mutating the session or affecting default `/chat` / eval paths.
+  - Added late-bound `SessionPushTxHolder` broadcasting `stream_resync` (`source: "extension"`) on both completion and error paths, and updated `useChatStreamController` and `usePanelConnectionGuards` to refresh idle `/chat` and side-panel histories on `stream_resync` while respecting `sendInProgressRef`.
+- **Per-turn `web_fetch` same-URL circuit breaker (`neomind-agent`)**:
+  - Added `WebFetchTurnTracker` and `normalize_fetch_url` in `agent/streaming/dedup.rs` (wired alongside `web_search_tracker` in `stream_core/{state,tool_batch}.rs`) to block repeated fetches of an already-succeeded `(normalized_url, format)` pair and cap total attempts per normalized URL at `2` per turn.
+
+### Changed
+- **Built-in LLM card, RKNN3 eligibility & runtime channel status (`neomind-api`, `web/`)**:
+  - Refined `BuiltinLlmSection`, `ProviderCardsGrid`, and `UnifiedLLMBackendsTab` layouts with bilingual `plugins.json` keys and unit tests (`UnifiedLLMBackendsTab.test.tsx`).
+  - Split `rk3572` / `rk1828` RKNN3 target-hardware eligibility checks and messages, stopped RKNN3 hosts from falling back to GGUF default model IDs, and distinguished `unchecked` vs `unreachable` runtime channel states with diagnostic reasons (`builtin_llm/{catalog,handlers,runtime_manager}.rs`).
+- **Eval archive & contract hardening (`eval/`, `docs/`)**:
+  - Archived `v1.5.3` `Spark-X2.6-1.7B` and `Spark-X2.6-4B` evaluation baselines and tightened eval path-rigidity contracts (`eval/lib/state_query.py`, `eval/shard_run.py`).
+
+### Fixed
+- **Isolated extension process-group orphan reaping & chunk log storm (`neomind-core`, `neomind-api`)**:
+  - Placed isolated extension runners in dedicated Unix process groups (`process_group(0)`), switched forced kills to `kill_process_tree` (`SIGKILL` on `-pgid`), swept remaining grandchildren on unexpected exit (`!stopping`) and async graceful `stop()` with fast `ESRCH` return and `SIGTERM` → `SIGKILL` escalation (`isolated/process.rs`), and added `tracing::debug!` logging on `ClientMessage::Control` forwarding errors (`extension_stream.rs`).
+  - Downgraded `AgentStreamChunk` forwarding logs from `info!` to `trace!` (`extension_event_subscription.rs`).
+- **Extension chat session owner, `ShellTool` port resolution & Semantic Stop Gate phatic handling (`neomind-agent`, `neomind-api`)**:
+  - Fixed `ChatSessionOpen` `created` detection for stale/deleted `session_id` (`existing != Some(session_id.as_str())`) while preserving existing user owners (`capability_providers.rs`).
+  - Added `ShellTool::resolve_api_base()` reading `NEOMIND_API_BASE` → `neomind_core::advertise::http_listen_port()` to prevent `401 Unauthorized` when running on non-9375 ports (`toolkit/shell/exec.rs`, `dispatch.rs`).
+  - Skipped Semantic Stop Gate for pure greetings/thanks/farewells while keeping affirmative confirmation phrases (`"好的"`/`"ok"`) gated (`turn_policy.rs`, `no_tool_reply.rs`).
+
+### Verification
+- **Version, changelog, lockfile & drift gates**: `node scripts/sync-version.js --dry-run` (all at `v1.5.4`), `python3 scripts/extract_changelog.py --version 1.5.4 --check`, `bash -n scripts/verify-upgrade.sh`, `bash -n scripts/install.sh`, `check_skill_cli_drift.py` + `skill_cli_drift` (`2/2`), `check_skill_flag_syntax.py` (`677` commands, `0` problems), `check_cli_api_drift.py` (`0` orphans), and `eval/check_cli_drift.py` (`2384` expectations / `31` domains / `27` widgets, `0` drift).
+- **Rust, Tauri & Web gates (debug only)**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `web/src-tauri` `cargo test --locked`, `neomind-core` (`isolated::process` `16/16`, `extension_event_subscription` `3/3`), `neomind-agent` (`dedup` `19/19`, `max_tokens_cap` `1/1`, `backend_binding_snapshot` `1/1`, `resolve_api_base` `1/1`, `stream_core` `42/42`, `turn_policy` `14/14`, `--features llamacpp` `backend_request_tests` `2/2`), `neomind-api` (`builtin_llm` `138/138`, `capability_providers` `14/14`), and Web `eslint` (`0` errors / `0` warnings), `tsc --noEmit`, `vitest` (`152` files / `979` tests), and `npm run build`.
+
+---
+
 ## [1.5.3] - 2026-12-21 — Small-model harness KV/budget optimization, dual-band ms telemetry timestamps, CLI & rule ergonomics, host credential guard & cloud model defaults
 
 Patch release following `v1.5.2`. Focuses on edge small-model KV-cache stability and reasoning-budget control, dual-band millisecond telemetry timestamps (in-place compatible with legacy 10-digit second data), compound rule test isolation and missing-rule `404` handling, safer host-credential policy enforcement, broad CLI/rule/device/dashboard ergonomics driven by real 1.7B and 35B eval traces, and updated Anthropic/OpenAI default models with scoped `max_completion_tokens` routing. Workspace/Web/Tauri/OpenAPI at **1.5.3** (SDK stays **0.8.1**, `.nep` **v3**).

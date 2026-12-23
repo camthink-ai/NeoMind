@@ -177,7 +177,7 @@ export const llmApi = {
    * GET /api/builtin-llm/models
    */
   getBuiltinModels: () =>
-    fetchAPI<{ models: BuiltinModelDef[]; default_model_id: string; catalog_fallback?: boolean }>('/builtin-llm/models'),
+    fetchAPI<{ models: BuiltinModelDef[]; default_model_id: string | null; catalog_fallback?: boolean }>('/builtin-llm/models'),
 
   /**
    * Delete the downloaded model files (stops the server first).

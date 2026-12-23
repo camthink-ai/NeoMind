@@ -567,8 +567,14 @@ pub struct RuntimeChannelDoc {
     pub notes: Option<ChannelNotes>,
 }
 
-/// `(fetched_at, doc)`; `None` inside = negative-cached (last fetch failed).
-type ChannelCacheState = Option<(Instant, Option<Arc<RuntimeChannelDoc>>)>;
+/// `(fetched_at, result)`; `Err(msg)` = negative-cached failure with reason.
+type ChannelCacheState = Option<(Instant, Result<Arc<RuntimeChannelDoc>, String>)>;
+
+enum ChannelPeek {
+    Unchecked,
+    Ok(Arc<RuntimeChannelDoc>),
+    Unreachable(String),
+}
 
 static CHANNEL_CACHE: OnceLock<Mutex<ChannelCacheState>> = OnceLock::new();
 
@@ -581,14 +587,25 @@ pub fn channel_url() -> String {
     super::sources::runtime_channel_url()
 }
 
-/// Last-known channel doc WITHOUT any fetch — for cheap status polls. The
-/// actual fetch happens on explicit check/upgrade (or the first `fetch_channel`).
-pub fn peek_channel() -> Option<Arc<RuntimeChannelDoc>> {
-    channel_slot()
+fn peek_channel_status() -> ChannelPeek {
+    match channel_slot()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .and_then(|(_, doc)| doc.clone())
+    {
+        None => ChannelPeek::Unchecked,
+        Some((_, Ok(doc))) => ChannelPeek::Ok(doc.clone()),
+        Some((_, Err(err))) => ChannelPeek::Unreachable(err.clone()),
+    }
+}
+
+/// Last-known channel doc WITHOUT any fetch — for cheap status polls. The
+/// actual fetch happens on explicit check/upgrade (or the first `fetch_channel`).
+pub fn peek_channel() -> Option<Arc<RuntimeChannelDoc>> {
+    match peek_channel_status() {
+        ChannelPeek::Ok(doc) => Some(doc),
+        ChannelPeek::Unchecked | ChannelPeek::Unreachable(_) => None,
+    }
 }
 
 /// Fetch the channel doc (5-min TTL, negative-cached on failure so an
@@ -598,49 +615,50 @@ pub async fn fetch_channel(force: bool) -> Option<Arc<RuntimeChannelDoc>> {
     {
         let slot = channel_slot().lock().unwrap_or_else(|e| e.into_inner());
         if !force
-            && let Some((at, doc)) = slot.as_ref()
+            && let Some((at, res)) = slot.as_ref()
             && at.elapsed() < CHANNEL_TTL
         {
-            return doc.clone();
+            return res.as_ref().ok().cloned();
         }
     }
     let fetched = fetch_channel_now().await;
     *channel_slot().lock().unwrap_or_else(|e| e.into_inner()) =
         Some((Instant::now(), fetched.clone()));
-    fetched
+    fetched.ok()
 }
 
-async fn fetch_channel_now() -> Option<Arc<RuntimeChannelDoc>> {
+async fn fetch_channel_now() -> Result<Arc<RuntimeChannelDoc>, String> {
     let url = channel_url();
     let client = reqwest::Client::builder()
         .timeout(CHANNEL_TIMEOUT)
         .user_agent(neomind_core::brand::user_agent())
         .build()
-        .ok()?;
+        .map_err(|e| format!("failed to build HTTP client: {e}"))?;
     match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => match resp.text().await {
             Ok(body) => match serde_json::from_str::<RuntimeChannelDoc>(&body) {
                 Ok(doc) => {
                     tracing::debug!(url = %url, "builtin llm: runtime channel refreshed");
-                    Some(Arc::new(doc))
+                    Ok(Arc::new(doc))
                 }
                 Err(e) => {
                     tracing::warn!(url = %url, error = %e, "builtin llm: runtime channel JSON invalid");
-                    None
+                    Err(format!("runtime channel JSON invalid: {e}"))
                 }
             },
             Err(e) => {
                 tracing::warn!(url = %url, error = %e, "builtin llm: runtime channel body unreadable");
-                None
+                Err(format!("runtime channel body unreadable: {e}"))
             }
         },
         Ok(resp) => {
-            tracing::warn!(url = %url, status = %resp.status(), "builtin llm: runtime channel unreachable");
-            None
+            let status = resp.status();
+            tracing::warn!(url = %url, %status, "builtin llm: runtime channel unreachable");
+            Err(format!("runtime channel returned HTTP {status}"))
         }
         Err(e) => {
             tracing::warn!(url = %url, error = %e, "builtin llm: runtime channel unreachable");
-            None
+            Err(format!("runtime channel unreachable: {e}"))
         }
     }
 }
@@ -845,6 +863,30 @@ pub fn channel_platform_gate(doc: &RuntimeChannelDoc) -> Result<(), String> {
 // Status snapshot (GET /api/builtin-llm/runtime + status `runtime` block)
 // ---------------------------------------------------------------------------
 
+fn channel_snapshot_fields(
+    peek: ChannelPeek,
+    variant: RuntimeVariant,
+    active_tag: &str,
+) -> (&'static str, serde_json::Value, bool, Option<String>) {
+    match peek {
+        ChannelPeek::Unchecked => ("unchecked", serde_json::Value::Null, false, None),
+        ChannelPeek::Unreachable(err) => ("unreachable", serde_json::Value::Null, false, Some(err)),
+        ChannelPeek::Ok(doc) => match resolve_upgrade_target(&doc, variant) {
+            Ok(target) => {
+                let update_available =
+                    tag_cmp(&target.tag, active_tag) == std::cmp::Ordering::Greater;
+                let recommended = serde_json::json!({
+                    "tag": target.tag,
+                    "notes_zh": doc.notes.as_ref().and_then(|n| n.zh.as_deref()),
+                    "notes_en": doc.notes.as_ref().and_then(|n| n.en.as_deref()),
+                });
+                ("ok", recommended, update_available, None)
+            }
+            Err(e) => ("ok", serde_json::Value::Null, false, Some(e)),
+        },
+    }
+}
+
 /// Best-effort snapshot of the runtime layer. Cheap: all data comes from
 /// memoized bundled-tag state, the dir listing, and the channel cache (a
 /// non-forced `fetch_channel` normally returns the cached value).
@@ -908,33 +950,12 @@ pub async fn runtime_snapshot(data_dir: &Path) -> serde_json::Value {
 
     // Channel + upgrade availability — peek only, never fetch: this
     // snapshot feeds the 3s status poll and must stay cheap/offline-safe.
-    let channel = peek_channel();
-    let channel_state = if channel.is_some() {
-        "ok"
-    } else {
-        "unreachable"
-    };
-    let mut recommended = serde_json::Value::Null;
-    let mut update_available = false;
-    let mut channel_error: Option<String> = None;
-    if let Some(doc) = &channel {
-        match resolve_upgrade_target(doc, variant) {
-            Ok(target) => {
-                let active_tag = active
-                    .get("tag")
-                    .and_then(|t| t.as_str())
-                    .unwrap_or(compiled_pin)
-                    .to_string();
-                update_available = tag_cmp(&target.tag, &active_tag) == std::cmp::Ordering::Greater;
-                recommended = serde_json::json!({
-                    "tag": target.tag,
-                    "notes_zh": doc.notes.as_ref().and_then(|n| n.zh.as_deref()),
-                    "notes_en": doc.notes.as_ref().and_then(|n| n.en.as_deref()),
-                });
-            }
-            Err(e) => channel_error = Some(e),
-        }
-    }
+    let active_tag = active
+        .get("tag")
+        .and_then(|t| t.as_str())
+        .unwrap_or(compiled_pin);
+    let (channel_state, recommended, update_available, channel_error) =
+        channel_snapshot_fields(peek_channel_status(), variant, active_tag);
 
     serde_json::json!({
         "active": active,
@@ -1691,6 +1712,39 @@ mod tests {
                 .first()
                 .is_some_and(|(t, _)| t == tag)
         );
+    }
+
+    #[test]
+    fn channel_snapshot_distinguishes_unchecked_ok_and_unreachable() {
+        let (state, rec, upd, err) =
+            channel_snapshot_fields(ChannelPeek::Unchecked, RuntimeVariant::Cpu, "b1000");
+        assert_eq!(state, "unchecked");
+        assert!(rec.is_null());
+        assert!(!upd);
+        assert!(err.is_none());
+
+        let (state, rec, upd, err) = channel_snapshot_fields(
+            ChannelPeek::Unreachable("runtime channel returned HTTP 503".into()),
+            RuntimeVariant::Cpu,
+            "b1000",
+        );
+        assert_eq!(state, "unreachable");
+        assert!(rec.is_null());
+        assert!(!upd);
+        assert_eq!(err.as_deref(), Some("runtime channel returned HTTP 503"));
+
+        let doc = Arc::new(
+            serde_json::from_str::<RuntimeChannelDoc>(
+                r#"{"schema":1,"recommended":"b2000","notes":{"en":"note"}}"#,
+            )
+            .unwrap(),
+        );
+        let (state, rec, upd, err) =
+            channel_snapshot_fields(ChannelPeek::Ok(doc), RuntimeVariant::Cpu, "b1000");
+        assert_eq!(state, "ok");
+        assert_eq!(rec["tag"], "b2000");
+        assert!(upd);
+        assert!(err.is_none());
     }
 
     #[test]

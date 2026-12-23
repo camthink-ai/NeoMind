@@ -53,7 +53,7 @@ pub mod tools;
 pub use agent::{Agent, AgentConfig, AgentEvent, AgentMessage, LlmBackend};
 pub use error::{NeoMindError, Result};
 pub use neomind_llm_loop::narration_guard;
-pub use session::{CreateSessionOptions, SessionManager};
+pub use session::{CreateSessionOptions, SessionManager, TurnOverrides};
 
 // Re-export llm_backends types for backward compatibility (merged from neomind-llm crate)
 pub use llm_backends::get_instance_manager;

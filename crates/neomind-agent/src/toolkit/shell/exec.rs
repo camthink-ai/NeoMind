@@ -99,10 +99,14 @@ impl ShellTool {
             .stderr(Stdio::piped());
         set_process_group(&mut cmd);
 
-        // Inject NEOMIND_API_KEY so spawned neomind CLI can authenticate
-        // without depending on CWD-relative data/api_keys.redb lookup.
+        // Inject NEOMIND_API_KEY and NEOMIND_API_BASE so spawned neomind CLI
+        // talks to this server instance and authenticates without depending on
+        // CWD-relative data/api_keys.redb lookup or hardcoded port 9375.
         if let Some(key) = Self::resolve_api_key() {
             cmd.env("NEOMIND_API_KEY", key);
+        }
+        if let Some(base) = Self::resolve_api_base() {
+            cmd.env("NEOMIND_API_BASE", base);
         }
 
         // Ensure Python writes unbuffered output when stdout/stderr are piped,
@@ -344,6 +348,27 @@ impl ShellTool {
                 &neomind_cli_ops::auto_auth::resolve_data_dir(),
             )
         })
+    }
+
+    /// Resolve the local NeoMind HTTP API base URL for `neomind` CLI calls.
+    ///
+    /// Priority: explicit `NEOMIND_API_BASE` env var → actual bound server port
+    /// recorded via `neomind_core::advertise::set_http_listen_port` (so servers
+    /// running on non-9375 ports talk to themselves instead of hitting a sibling
+    /// instance on 9375 with mismatched credentials).
+    pub(super) fn resolve_api_base() -> Option<String> {
+        if let Ok(raw) = std::env::var("NEOMIND_API_BASE") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        let port = neomind_core::advertise::http_listen_port();
+        if port != 0 {
+            Some(format!("http://127.0.0.1:{port}/api"))
+        } else {
+            None
+        }
     }
 
     /// Execute a command with timeout and output capture (test convenience wrapper).

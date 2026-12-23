@@ -546,7 +546,7 @@ pub(super) fn run_stream_phase<'a>(
             );
             let trunc_budget = super::super::turn_policy::TurnBudget {
                 iteration: rt.tool_iteration_count,
-                max_iterations: MAX_TOOL_ITERATIONS,
+                max_iterations: rt.effective_max_tool_iterations(),
                 wall_clock_exhausted: rt.turn_started_at.elapsed() >= rt.turn_wall_clock_budget,
                 truncation_retries: rt.truncation_retries,
                 max_truncation_retries: 1,

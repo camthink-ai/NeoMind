@@ -426,6 +426,68 @@ pub(crate) fn precheck_semantic_stop_gate(
     precheck_semantic_stop_gate_with_context(reply, thinking, registered_tools_non_empty, false)
 }
 
+/// True when `user_message` is purely a greeting or brief phatic acknowledgment,
+/// which never requires a tool call or Semantic Stop Gate classification.
+pub(crate) fn is_pure_phatic_user_message(user_message: &str) -> bool {
+    let mut s = user_message.trim();
+    if let Some(end) = s.find(']') {
+        let lower_prefix = s[..end].to_lowercase();
+        if lower_prefix.starts_with("[说话人:") || lower_prefix.starts_with("[speaker:") {
+            s = s[end + 1..].trim();
+        }
+    }
+    let normalized = s
+        .trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '!' | '.' | '?' | '~' | ',' | '！' | '。' | '？' | '～' | '，'
+                )
+        })
+        .to_lowercase();
+    if normalized.is_empty() || normalized.chars().count() > 20 {
+        return false;
+    }
+    matches!(
+        normalized.as_str(),
+        "hi" | "hello"
+            | "hey"
+            | "yo"
+            | "morning"
+            | "good morning"
+            | "good afternoon"
+            | "good evening"
+            | "thanks"
+            | "thank you"
+            | "thx"
+            | "bye"
+            | "goodbye"
+            | "see you"
+            | "你好"
+            | "您好"
+            | "你好呀"
+            | "你好啊"
+            | "嗨"
+            | "哈喽"
+            | "哈喽呀"
+            | "喂"
+            | "在吗"
+            | "在不在"
+            | "早上好"
+            | "早安"
+            | "上午好"
+            | "中午好"
+            | "下午好"
+            | "晚上好"
+            | "晚安"
+            | "谢谢"
+            | "感谢"
+            | "多谢"
+            | "再见"
+            | "拜拜"
+    )
+}
+
 /// Context-aware variant of [`precheck_semantic_stop_gate`]. On active tool or
 /// continuation turns, structured replies that end with a short unexecuted
 /// plain-prose promise are also routed to the 1-token classifier.
@@ -525,6 +587,10 @@ Label: DONE
 
 User: Delete that old unused sensor.
 Reply: There are multiple devices in the system (sensor-001, sensor-002, camera-001). Please confirm which exact device ID you want to permanently delete before I proceed.
+Label: DONE
+
+User: hi
+Reply: 你好！请问有什么可以帮您？
 Label: DONE";
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1644,5 +1710,44 @@ mod tests {
         // Prompt includes explicit declarative clarification DONE guidance and examples.
         assert!(SEMANTIC_STOP_GATE_SYSTEM_PROMPT.contains("specify missing/ambiguous parameters"));
         assert!(SEMANTIC_STOP_GATE_SYSTEM_PROMPT.contains("确认后我再为您创建"));
+    }
+
+    #[test]
+    fn phatic_greetings_are_handled_cleanly() {
+        for msg in [
+            "hi",
+            "Hello!",
+            "thanks.",
+            "你好！",
+            "谢谢",
+            "在吗？",
+            "[说话人: 张三] 你好！",
+            "[Speaker: Alice (admin)] hi",
+        ] {
+            assert!(
+                is_pure_phatic_user_message(msg),
+                "expected pure phatic: {msg:?}"
+            );
+        }
+        for msg in [
+            "有几台设备？",
+            "今天天气怎么样？",
+            "厦门天气",
+            "继续",
+            "好的",
+            "好",
+            "ok",
+            "okay",
+            "明白",
+            "知道了",
+            "hi 帮我查一下设备",
+            "[说话人: 张三] 帮我查下设备状态",
+            "",
+        ] {
+            assert!(
+                !is_pure_phatic_user_message(msg),
+                "expected non-phatic: {msg:?}"
+            );
+        }
     }
 }

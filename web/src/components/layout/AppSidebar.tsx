@@ -51,10 +51,12 @@ import {
 import {
   navItems as baseNavItems,
   isNavItemActive,
+  extensionIcon,
   mergeExtensionNavItems,
   type NavItem,
 } from "./navItems"
-import { useExtensionPages } from "@/hooks/useExtensionPages"
+import { getExtensionPageLabel, useExtensionPages } from "@/hooks/useExtensionPages"
+import { openExtensionOverlay } from "@/components/extensions/ExtensionOverlayHost"
 import { useOnboarding } from "@/hooks/useOnboarding"
 
 // Compact rail; the titlebar inset keeps its logo below the macOS traffic lights.
@@ -78,7 +80,11 @@ export function AppSidebar() {
   const navigate = useNavigate()
   const { pages: extensionPages } = useExtensionPages()
   const navItems = useMemo(
-    () => mergeExtensionNavItems(baseNavItems, extensionPages),
+    () => mergeExtensionNavItems(baseNavItems, extensionPages, i18n.language),
+    [extensionPages, i18n.language],
+  )
+  const overlayPages = useMemo(
+    () => extensionPages.filter((p) => p.nav_section === "overlay"),
     [extensionPages],
   )
   const openSettings = useStore((s) => s.openSettings)
@@ -413,6 +419,16 @@ export function AppSidebar() {
               true,
               "onboarding",
             )}
+          {overlayPages.map((page) => {
+            const Icon = extensionIcon(page.icon)
+            return footerRow(
+              getExtensionPageLabel(page, i18n.language),
+              <Icon className="h-5 w-5" />,
+              () => openExtensionOverlay(page.extension_id),
+              false,
+              `ext-overlay-${page.extension_id}-${page.type}`,
+            )
+          })}
           {expanded && user ? (
             <div className="flex w-full items-center gap-1 px-2">
               <div className="min-w-0 flex-1">{userEntry}</div>

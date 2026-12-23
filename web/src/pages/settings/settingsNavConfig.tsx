@@ -1,18 +1,29 @@
 import type { ReactNode } from "react"
 import {
+  AudioLines,
   Brain,
+  Camera,
   Cpu,
   Database,
   Globe,
   Info,
+  Mic,
+  Network,
   Plug,
   Puzzle,
+  Radio,
   Send,
   Server,
   Settings,
   SlidersHorizontal,
+  Wifi,
 } from "lucide-react"
 import type { useTranslation } from "react-i18next"
+import {
+  getExtensionPageDescription,
+  getExtensionPageLabel,
+  type ExtensionPage,
+} from "@/hooks/useExtensionPages"
 import type { CanonicalSettingsSection } from "@/store/slices/settingsSlice"
 
 export type { CanonicalSettingsSection }
@@ -24,6 +35,7 @@ export interface SettingsSectionConfig {
   autoSave?: boolean
   adminOnly?: boolean
   icon: ReactNode
+  extensionPage?: ExtensionPage
 }
 
 export interface SettingsNavGroup {
@@ -32,9 +44,37 @@ export interface SettingsNavGroup {
   items: SettingsSectionConfig[]
 }
 
+export function isExtensionSettingsNavSection(navSection: string | null | undefined): boolean {
+  return Boolean(navSection && (navSection === "settings" || navSection.startsWith("settings:")))
+}
+
+function extensionSettingsIcon(name: string | null): ReactNode {
+  switch (name?.toLowerCase()) {
+    case "audio-lines":
+    case "voice":
+      return <AudioLines className="h-4 w-4" />
+    case "mic":
+      return <Mic className="h-4 w-4" />
+    case "wifi":
+      return <Wifi className="h-4 w-4" />
+    case "camera":
+      return <Camera className="h-4 w-4" />
+    case "radio":
+      return <Radio className="h-4 w-4" />
+    case "network":
+      return <Network className="h-4 w-4" />
+    case "plug":
+      return <Plug className="h-4 w-4" />
+    case "cpu":
+      return <Cpu className="h-4 w-4" />
+    default:
+      return <Puzzle className="h-4 w-4" />
+  }
+}
+
 export function getSettingsNavGroups(
   t: ReturnType<typeof useTranslation>["t"],
-  options?: { isAdmin?: boolean },
+  options?: { isAdmin?: boolean; extensionPages?: ExtensionPage[]; language?: string },
 ): SettingsNavGroup[] {
   const isAdmin = options?.isAdmin ?? true
   const groups: SettingsNavGroup[] = [
@@ -137,12 +177,39 @@ export function getSettingsNavGroups(
       ],
     },
   ]
+
+  const extSettingsPages = (options?.extensionPages ?? []).filter((p) =>
+    isExtensionSettingsNavSection(p.nav_section),
+  )
+  const usedIds = new Set<string>()
+  for (const page of extSettingsPages) {
+    const primaryId = `ext:${page.extension_id}`
+    const sectionValue = (
+      usedIds.has(primaryId) ? `ext:${page.extension_id}:${page.type}` : primaryId
+    ) as CanonicalSettingsSection
+    usedIds.add(primaryId)
+    usedIds.add(sectionValue)
+
+    const suffix = page.nav_section?.startsWith("settings:")
+      ? page.nav_section.slice("settings:".length).trim().toLowerCase()
+      : "ai"
+    const targetGroup =
+      groups.find((g) => g.id === suffix) ?? groups.find((g) => g.id === "ai") ?? groups[0]
+    targetGroup.items.push({
+      value: sectionValue,
+      label: getExtensionPageLabel(page, options?.language),
+      subtitle: getExtensionPageDescription(page, options?.language) || undefined,
+      icon: extensionSettingsIcon(page.icon),
+      extensionPage: page,
+    })
+  }
+
   return groups
 }
 
 export function getSettingsSections(
   t: ReturnType<typeof useTranslation>["t"],
-  options?: { isAdmin?: boolean },
+  options?: { isAdmin?: boolean; extensionPages?: ExtensionPage[]; language?: string },
 ): SettingsSectionConfig[] {
   return getSettingsNavGroups(t, options).flatMap((g) => g.items)
 }

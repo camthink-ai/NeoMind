@@ -746,7 +746,7 @@ impl ShellTool {
         // default to JSON in-process unless the caller explicitly passed `--format text` / `human`.
         let out_format = in_process_output_format(&argv);
         let dispatch_ctx = neomind_cli_ops::dispatch::DispatchContext {
-            api_base: std::env::var("NEOMIND_API_BASE").ok(),
+            api_base: Self::resolve_api_base(),
             api_key: Self::resolve_api_key(),
             output_format: Some(out_format),
         };

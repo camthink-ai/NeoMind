@@ -236,6 +236,123 @@ pub struct CreateSessionOptions {
     pub allowed_tools: Vec<String>,
 }
 
+/// Ephemeral per-turn runtime overrides applied before streaming begins and
+/// restored on completion, setup error, or early stream drop.
+#[derive(Debug, Clone, Default)]
+pub struct TurnOverrides {
+    /// Additional instructions appended to the session's system prompt suffix
+    /// for this turn only (e.g. concise spoken voice reply rules).
+    pub system_prompt_suffix: Option<String>,
+    /// Override thinking/reasoning mode for this turn only (e.g. `Some(false)`
+    /// for low-latency voice turns on reasoning models).
+    pub enable_thinking: Option<bool>,
+    /// Optional per-turn upper cap on per-round reasoning tokens (e.g. `Some(256)`
+    /// for bounded-thinking voice turns so small reasoning models retain tool
+    /// routing without multi-second thinking delays).
+    pub reasoning_budget: Option<i32>,
+    /// Optional per-turn backend ID override (routed through
+    /// `configure_agent_by_backend_id` after acquiring the session busy lock).
+    /// Temporarily applied for this turn only and restored on completion,
+    /// setup error, or early stream drop.
+    pub backend_id: Option<String>,
+    /// Optional per-turn upper cap on output tokens (`GenerationParams.max_tokens`).
+    pub max_tokens: Option<usize>,
+    /// Optional per-turn override for the maximum ReAct tool rounds.
+    pub max_tool_iterations: Option<usize>,
+    /// Optional per-turn override for the wall-clock turn timeout in seconds.
+    pub turn_wall_clock_budget_secs: Option<u64>,
+    /// Optional per-turn flag to skip the semantic stop gate classifier LLM call.
+    pub skip_semantic_stop_gate: Option<bool>,
+}
+
+struct TurnOverridesRestoreGuard {
+    agent: Arc<Agent>,
+    prev_suffix: Option<Option<String>>,
+    prev_thinking: Option<Option<bool>>,
+    prev_reasoning_budget: Option<Option<i32>>,
+    prev_max_tokens: Option<Option<usize>>,
+    prev_backend_binding: Option<crate::llm::LlmBackendBindingSnapshot>,
+    restored: bool,
+}
+
+impl TurnOverridesRestoreGuard {
+    async fn restore(&mut self) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+        if let Some(prev) = self.prev_suffix.take() {
+            self.agent
+                .llm_interface()
+                .set_system_prompt_suffix(prev)
+                .await;
+        }
+        if let Some(prev) = self.prev_thinking.take() {
+            self.agent
+                .llm_interface()
+                .restore_thinking_enabled(prev)
+                .await;
+        }
+        if let Some(prev) = self.prev_reasoning_budget.take() {
+            self.agent
+                .llm_interface()
+                .set_reasoning_budget_cap(prev)
+                .await;
+        }
+        if let Some(prev) = self.prev_max_tokens.take() {
+            self.agent.llm_interface().set_max_tokens_cap(prev).await;
+        }
+        if let Some(prev) = self.prev_backend_binding.take() {
+            self.agent
+                .llm_interface()
+                .restore_backend_binding(prev)
+                .await;
+        }
+    }
+}
+
+impl Drop for TurnOverridesRestoreGuard {
+    fn drop(&mut self) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+        let prev_suffix = self.prev_suffix.take();
+        let prev_thinking = self.prev_thinking.take();
+        let prev_reasoning_budget = self.prev_reasoning_budget.take();
+        let prev_max_tokens = self.prev_max_tokens.take();
+        let prev_backend_binding = self.prev_backend_binding.take();
+        if prev_suffix.is_none()
+            && prev_thinking.is_none()
+            && prev_reasoning_budget.is_none()
+            && prev_max_tokens.is_none()
+            && prev_backend_binding.is_none()
+        {
+            return;
+        }
+        let agent = self.agent.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Some(prev) = prev_suffix {
+                    agent.llm_interface().set_system_prompt_suffix(prev).await;
+                }
+                if let Some(prev) = prev_thinking {
+                    agent.llm_interface().restore_thinking_enabled(prev).await;
+                }
+                if let Some(prev) = prev_reasoning_budget {
+                    agent.llm_interface().set_reasoning_budget_cap(prev).await;
+                }
+                if let Some(prev) = prev_max_tokens {
+                    agent.llm_interface().set_max_tokens_cap(prev).await;
+                }
+                if let Some(prev) = prev_backend_binding {
+                    agent.llm_interface().restore_backend_binding(prev).await;
+                }
+            });
+        }
+    }
+}
+
 /// Convert an LlmBackendInstance to LlmBackend enum for agent configuration.
 /// Convert storage BackendCapabilities to core BackendCapabilities
 fn convert_capabilities(
@@ -423,6 +540,9 @@ pub struct CancelSenderGuard {
     /// Registration identity captured at sign-up; `Drop` removes only when
     /// the map still holds THIS token.
     token: u64,
+    /// Optional ephemeral turn-override restore guard owned here so early-drop
+    /// cleanup strictly restores overrides BEFORE releasing the session lock.
+    overrides_guard: Option<TurnOverridesRestoreGuard>,
     /// Set to true once the natural-end cleanup has run, so `Drop` doesn't
     /// double-spawn a redundant removal.
     cleaned_up: bool,
@@ -440,7 +560,18 @@ impl CancelSenderGuard {
             cancel_notify,
             session_id,
             token,
+            overrides_guard: None,
             cleaned_up: false,
+        }
+    }
+
+    fn attach_overrides_guard(&mut self, overrides_guard: TurnOverridesRestoreGuard) {
+        self.overrides_guard = Some(overrides_guard);
+    }
+
+    async fn restore_overrides(&mut self) {
+        if let Some(mut og) = self.overrides_guard.take() {
+            og.restore().await;
         }
     }
 
@@ -465,15 +596,21 @@ impl Drop for CancelSenderGuard {
         let cancel_notify = self.cancel_notify.clone();
         let session_id = std::mem::take(&mut self.session_id);
         let token = self.token;
-        tokio::spawn(async move {
-            SessionManager::remove_cancel_sender_if_token(
-                &senders,
-                Some(&cancel_notify),
-                &session_id,
-                token,
-            )
-            .await;
-        });
+        let overrides_guard = self.overrides_guard.take();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Some(mut og) = overrides_guard {
+                    og.restore().await;
+                }
+                SessionManager::remove_cancel_sender_if_token(
+                    &senders,
+                    Some(&cancel_notify),
+                    &session_id,
+                    token,
+                )
+                .await;
+            });
+        }
     }
 }
 
@@ -2879,10 +3016,52 @@ Assistant: {ar}\n"
             authorize_new_operation,
             content_nodes,
             selected_skills,
+            None,
         )
         .await
     }
 
+    /// Process a message with ephemeral per-turn overrides (e.g. spoken-reply
+    /// suffix and `enable_thinking: false` for voice turns) that are restored
+    /// cleanly on completion, error, or early cancellation.
+    pub async fn process_message_events_with_turn_overrides(
+        &self,
+        session_id: &str,
+        message: &str,
+        overrides: TurnOverrides,
+    ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
+        self.process_message_events_inner(
+            session_id,
+            message,
+            None,
+            None,
+            None,
+            None,
+            Some(overrides),
+        )
+        .await
+    }
+
+    pub async fn process_message_events_with_extension_options(
+        &self,
+        session_id: &str,
+        message: &str,
+        authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
+        overrides: Option<TurnOverrides>,
+    ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
+        self.process_message_events_inner(
+            session_id,
+            message,
+            None,
+            authorize_new_operation,
+            None,
+            None,
+            overrides,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn process_message_events_inner(
         &self,
         session_id: &str,
@@ -2891,6 +3070,7 @@ Assistant: {ar}\n"
         authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
         content_nodes: Option<(Vec<serde_json::Value>, u32)>,
         selected_skills: Option<&[String]>,
+        turn_overrides: Option<TurnOverrides>,
     ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
         self.wait_for_compaction_if_active(session_id, Self::CHAT_COMPACTION_WAIT_TIMEOUT)
             .await;
@@ -2946,17 +3126,44 @@ Assistant: {ar}\n"
 
         // Configure requested backend ONLY after acquiring the session busy lock
         // so rejected concurrent requests cannot mutate the active turn's backend.
-        if let Some(backend) = backend_id
-            && let Err(e) = self
+        // Sticky `backend_id` persists on the session; ephemeral `turn_overrides.backend_id`
+        // is snapshotted and restored on completion, setup error, or early drop.
+        let mut prev_backend_binding = None;
+        if let Some(backend) = backend_id {
+            if let Err(e) = self
                 .configure_agent_by_backend_id(session_id, backend)
                 .await
+            {
+                tracing::error!(
+                    session_id = %session_id,
+                    backend_id = %backend,
+                    error = %e,
+                    "Failed to configure agent backend for streaming — falling back to current runtime"
+                );
+            }
+        } else if let Some(backend) = turn_overrides
+            .as_ref()
+            .and_then(|ov| ov.backend_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         {
-            tracing::error!(
-                session_id = %session_id,
-                backend_id = %backend,
-                error = %e,
-                "Failed to configure agent backend for streaming — falling back to current runtime"
-            );
+            let snap = agent.llm_interface().snapshot_backend_binding().await;
+            match self
+                .configure_agent_by_backend_id(session_id, backend)
+                .await
+            {
+                Ok(()) => {
+                    prev_backend_binding = Some(snap);
+                }
+                Err(e) => {
+                    tracing::error!(
+                        session_id = %session_id,
+                        backend_id = %backend,
+                        error = %e,
+                        "Failed to configure ephemeral override backend for streaming — falling back to current runtime"
+                    );
+                }
+            }
         }
 
         // Apply per-message pinned skills ONLY after acquiring the session busy lock
@@ -2969,7 +3176,76 @@ Assistant: {ar}\n"
             None
         };
 
-        let safeguards = super::agent::StreamSafeguards::default().with_interrupt_signal(cancel_rx);
+        // Apply optional ephemeral per-turn overrides (suffix + thinking flag +
+        // token caps) under the session busy lock and guard restoration on exit or drop.
+        let mut max_tool_iterations_ov = None;
+        let mut wall_clock_budget_ov = None;
+        let mut skip_stop_gate_ov = false;
+        let overrides_guard = {
+            let mut prev_suffix = None;
+            let mut prev_thinking = None;
+            let mut prev_reasoning_budget = None;
+            let mut prev_max_tokens = None;
+            if let Some(ov) = turn_overrides {
+                max_tool_iterations_ov = ov.max_tool_iterations.filter(|&n| n > 0);
+                wall_clock_budget_ov = ov
+                    .turn_wall_clock_budget_secs
+                    .filter(|&s| s > 0)
+                    .map(std::time::Duration::from_secs);
+                skip_stop_gate_ov = ov.skip_semantic_stop_gate.unwrap_or(false);
+                if let Some(raw_suffix) = ov.system_prompt_suffix {
+                    let trimmed = raw_suffix.trim().to_string();
+                    if !trimmed.is_empty() {
+                        let existing = agent.llm_interface().get_system_prompt_suffix().await;
+                        let combined =
+                            match existing.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                Some(base) => format!("{base}\n\n{trimmed}"),
+                                None => trimmed,
+                            };
+                        prev_suffix = Some(existing);
+                        agent
+                            .llm_interface()
+                            .set_system_prompt_suffix(Some(combined))
+                            .await;
+                    }
+                }
+                if let Some(enabled) = ov.enable_thinking {
+                    prev_thinking = Some(agent.llm_interface().get_thinking_enabled().await);
+                    agent.llm_interface().set_thinking_enabled(enabled).await;
+                }
+                if let Some(budget) = ov.reasoning_budget.filter(|&b| b > 0) {
+                    prev_reasoning_budget =
+                        Some(agent.llm_interface().get_reasoning_budget_cap().await);
+                    agent
+                        .llm_interface()
+                        .set_reasoning_budget_cap(Some(budget))
+                        .await;
+                }
+                if let Some(max_tok) = ov.max_tokens.filter(|&n| n > 0) {
+                    prev_max_tokens = Some(agent.llm_interface().get_max_tokens_cap().await);
+                    agent
+                        .llm_interface()
+                        .set_max_tokens_cap(Some(max_tok))
+                        .await;
+                }
+            }
+            TurnOverridesRestoreGuard {
+                agent: agent.clone(),
+                prev_suffix,
+                prev_thinking,
+                prev_reasoning_budget,
+                prev_max_tokens,
+                prev_backend_binding,
+                restored: false,
+            }
+        };
+        guard.attach_overrides_guard(overrides_guard);
+
+        let safeguards = super::agent::StreamSafeguards::default()
+            .with_interrupt_signal(cancel_rx)
+            .with_max_tool_rounds_override(max_tool_iterations_ov)
+            .with_turn_wall_clock_budget_override(wall_clock_budget_ov)
+            .with_skip_semantic_stop_gate(skip_stop_gate_ov);
 
         let stream = match agent
             .process_stream_events_with_safeguards(
@@ -2994,6 +3270,7 @@ Assistant: {ar}\n"
                 if let Some(prev) = prev_pinned {
                     agent.set_pinned_skills(prev).await;
                 }
+                guard.restore_overrides().await;
                 Self::remove_cancel_sender_if_token(
                     &cancel_senders,
                     Some(&cancel_notify),
@@ -3020,6 +3297,7 @@ Assistant: {ar}\n"
             if let Some(prev) = prev_pinned {
                 agent.set_pinned_skills(prev).await;
             }
+            guard.restore_overrides().await;
             tracing::warn!(
                 session_id = %session_id,
                 rolled,
@@ -3054,8 +3332,10 @@ Assistant: {ar}\n"
             while let Some(event) = stream.next().await {
                 yield event;
             }
-            // Stream ended naturally — remove the cancel sender inline
-            // (identity-checked: a newer registration is left alone).
+            // Stream ended naturally — restore per-turn overrides and remove
+            // the cancel sender inline (identity-checked: a newer registration
+            // is left alone).
+            guard.restore_overrides().await;
             Self::remove_cancel_sender_if_token(
                 &cancel_senders,
                 Some(&cancel_notify),
@@ -3341,6 +3621,7 @@ Assistant: {ar}\n"
             authorize_new_operation,
             content_nodes,
             selected_skills,
+            None,
         )
         .await
     }

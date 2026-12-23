@@ -84,7 +84,7 @@ pub(super) fn run_no_tool_reply<'a>(
                 // === STRUCTURAL TASK-STATE / POST-RUN EDIT RECOVERY ===
                 let turn_budget = super::super::turn_policy::TurnBudget {
                     iteration: rt.tool_iteration_count,
-                    max_iterations: MAX_TOOL_ITERATIONS,
+                    max_iterations: rt.effective_max_tool_iterations(),
                     wall_clock_exhausted: rt.turn_started_at.elapsed() >= rt.turn_wall_clock_budget,
                     truncation_retries: rt.truncation_retries,
                     max_truncation_retries: 1,
@@ -251,7 +251,15 @@ pub(super) fn run_no_tool_reply<'a>(
                         || (rt.tool_iteration_count > 0 && search_breaker_tripped)
                         || budget_exhausted_after_tools);
 
-                let is_unexecuted_action_stub = if can_trigger_stub_gate {
+                let skip_gate_for_phatic = rt.tool_iteration_count == 0
+                    && !task_view.is_continuation
+                    && super::super::turn_policy::is_pure_phatic_user_message(&rt.user_message)
+                    && !rt.thinking_content.contains("<tool_call>")
+                    && !raw_response.contains("<tool_call>");
+                let is_unexecuted_action_stub = if can_trigger_stub_gate
+                    && !skip_gate_for_phatic
+                    && !rt.safeguards.skip_semantic_stop_gate
+                {
                     match super::super::turn_policy::precheck_semantic_stop_gate_with_context(
                         &raw_response,
                         &rt.thinking_content,

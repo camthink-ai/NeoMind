@@ -19,8 +19,10 @@ import {
   Radio,
   Network,
   Plug,
+  Mic,
+  AudioLines,
 } from "lucide-react"
-import type { ExtensionPage } from "@/hooks/useExtensionPages"
+import { getExtensionPageLabel, type ExtensionPage } from "@/hooks/useExtensionPages"
 
 export interface NavItem {
   id: string
@@ -62,9 +64,12 @@ const EXTENSION_ICON_MAP: Record<string, React.ComponentType<{ className?: strin
   plug: Plug,
   cpu: Cpu,
   puzzle: Puzzle,
+  mic: Mic,
+  "audio-lines": AudioLines,
+  voice: AudioLines,
 }
 
-function extensionIcon(name: string | null) {
+export function extensionIcon(name: string | null) {
   return (name && EXTENSION_ICON_MAP[name.toLowerCase()]) || Puzzle
 }
 
@@ -79,9 +84,20 @@ function extensionIcon(name: string | null) {
 export function mergeExtensionNavItems(
   base: NavItem[],
   pages: ExtensionPage[],
+  lang?: string,
 ): NavItem[] {
-  // "add-device" pages live in the Add Device dialog, not the sidebar
-  const navPages = pages.filter((p) => p.nav_section && p.nav_label && p.nav_section !== 'add-device')
+  // "add-device" pages live in the Add Device dialog; "overlay" pages mount
+  // globally via ExtensionOverlayHost; "settings" / "settings:*" pages live
+  // inside SettingsDialog rather than as sidebar route links.
+  const navPages = pages.filter(
+    (p) =>
+      p.nav_section &&
+      (p.nav_label || p.nav_label_i18n) &&
+      p.nav_section !== 'add-device' &&
+      p.nav_section !== 'overlay' &&
+      p.nav_section !== 'settings' &&
+      !p.nav_section.startsWith('settings:'),
+  )
   if (navPages.length === 0) return base
   const merged = [...base]
   for (const page of navPages) {
@@ -90,7 +106,7 @@ export function mergeExtensionNavItems(
       path: page.route,
       icon: extensionIcon(page.icon),
       // Literal label as pseudo-key: t() falls through to the key text.
-      labelKey: page.nav_label ?? page.title,
+      labelKey: getExtensionPageLabel(page, lang),
     }
     if (page.nav_section === "main") {
       merged.push(item)

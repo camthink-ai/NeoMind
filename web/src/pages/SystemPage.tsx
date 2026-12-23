@@ -5,7 +5,7 @@ import { ChevronRight } from "lucide-react"
 import { useStore } from "@/store"
 import { version as appVersion } from "../../package.json"
 import { MobilePageHeader } from "@/components/layout/MobilePageHeader"
-import { useExtensionPages } from "@/hooks/useExtensionPages"
+import { getExtensionPageLabel, useExtensionPages } from "@/hooks/useExtensionPages"
 import { useTheme } from "@/components/ui/themeContext"
 import { cn } from "@/lib/utils"
 
@@ -78,7 +78,14 @@ export default function SystemPage() {
     () => alerts.filter((alert) => !alert.acknowledged && alert.status !== "resolved" && alert.status !== "acknowledged").length,
     [alerts],
   )
-  const contributedPages = extensionPages.filter((page) => page.nav_section && page.nav_section !== "add-device")
+  const contributedPages = extensionPages.filter(
+    (page) =>
+      page.nav_section &&
+      page.nav_section !== "add-device" &&
+      page.nav_section !== "overlay" &&
+      page.nav_section !== "settings" &&
+      !page.nav_section.startsWith("settings:"),
+  )
   const nextTheme = theme === "light" ? "dark" : theme === "dark" ? "system" : "light"
   const themeLabel = theme === "light"
     ? t("common:theme.light")
@@ -136,7 +143,7 @@ export default function SystemPage() {
             {contributedPages.map((page) => (
               <MoreRow
                 key={`${page.extension_id}-${page.type}`}
-                title={page.nav_label ?? page.title}
+                title={getExtensionPageLabel(page, i18n.language)}
                 description={t("common:system.extensionPage")}
                 trailing={<span className="flex items-center gap-2 text-xs text-muted-foreground">{t("common:nav.extensions")}<ChevronRight className="h-4 w-4" /></span>}
                 onClick={() => navigate(page.route)}

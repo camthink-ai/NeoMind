@@ -22,6 +22,10 @@
   <key>com.apple.security.device.bluetooth</key>
   <true/>
 
+  <!-- Microphone: required for voice-assistant audio capture under App Sandbox -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+
   <!-- JIT compilation (for V8/JavaScript engines if needed) -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>

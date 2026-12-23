@@ -1424,7 +1424,14 @@ async fn import_rknn3_from_dir(
         sha256: String::new(),
         quant: "w4a16".to_string(),
         format: MODEL_FORMAT_RKNN3.to_string(),
-        target_hardware: Some(vec!["rk1828".to_string(), "rk3572".to_string()]),
+        target_hardware: Some(vec![if device_id
+            .as_deref()
+            .is_some_and(|d| d.eq_ignore_ascii_case("native"))
+        {
+            "rk3572".to_string()
+        } else {
+            "rk1828".to_string()
+        }]),
         min_runtime: Some(neomind_core::builtin_llm::runtime::RKNN3_RUNTIME_VERSION.to_string()),
         hf_repo: String::new(),
         hf_file: String::new(),
@@ -2069,6 +2076,36 @@ fn inherit_registry_mmproj(base: &mut [super::catalog::CatalogModel]) {
     }
 }
 
+/// Pick the default main model id for `/api/builtin-llm/models`.
+/// On RKNN3 hosts, never fall back to the compiled-in GGUF default because
+/// GGUF entries are filtered out when `active_format == "rknn3"`.
+fn select_default_model_id(
+    base: &[super::catalog::CatalogModel],
+    host_hw: &[String],
+    active_rknn3: bool,
+) -> Option<String> {
+    if active_rknn3 {
+        base.iter()
+            .find(|d| {
+                d.format == MODEL_FORMAT_RKNN3
+                    && d.role.as_deref() != Some("vlm")
+                    && d.recommended
+                    && super::catalog::evaluate_model_eligibility(d, host_hw, active_rknn3).eligible
+            })
+            .or_else(|| {
+                base.iter().find(|d| {
+                    d.format == MODEL_FORMAT_RKNN3
+                        && d.role.as_deref() != Some("vlm")
+                        && super::catalog::evaluate_model_eligibility(d, host_hw, active_rknn3)
+                            .eligible
+                })
+            })
+            .map(|d| d.id.clone())
+    } else {
+        Some(BUILTIN_MODEL_ID.to_string())
+    }
+}
+
 /// GET /api/builtin-llm/models — the installable builtin models with
 /// per-entry install state.
 #[utoipa::path(
@@ -2128,28 +2165,7 @@ pub async fn models_handler(
     } else {
         MODEL_FORMAT_GGUF
     };
-    let default_model_id = if active_rknn3 {
-        base.iter()
-            .find(|d| {
-                d.format == MODEL_FORMAT_RKNN3
-                    && d.role.as_deref() != Some("vlm")
-                    && d.recommended
-                    && super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3)
-                        .eligible
-            })
-            .or_else(|| {
-                base.iter().find(|d| {
-                    d.format == MODEL_FORMAT_RKNN3
-                        && d.role.as_deref() != Some("vlm")
-                        && super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3)
-                            .eligible
-                })
-            })
-            .map(|d| d.id.clone())
-            .unwrap_or_else(|| BUILTIN_MODEL_ID.to_string())
-    } else {
-        BUILTIN_MODEL_ID.to_string()
-    };
+    let default_model_id = select_default_model_id(&base, &host_hw, active_rknn3);
 
     let mut models: Vec<serde_json::Value> = base
         .iter()
@@ -5439,6 +5455,60 @@ mod rknn3_tests {
                 .unwrap()
                 .manifest
                 .has_vision_encoder(dir.path())
+        );
+    }
+
+    #[test]
+    fn select_default_model_id_handles_rk1828_pure_rk3572_and_gguf() {
+        let mk_rknn = |id: &str, hw: &[&str], role: Option<&str>, recommended: bool| {
+            super::super::catalog::CatalogModel {
+                id: id.into(),
+                display_name: id.into(),
+                file_name: "llm.rknn".into(),
+                sha256: String::new(),
+                quant: "w4a16".into(),
+                format: MODEL_FORMAT_RKNN3.into(),
+                target_hardware: Some(hw.iter().map(|s| (*s).to_string()).collect()),
+                min_runtime: Some("v0.2.0".into()),
+                hf_repo: String::new(),
+                hf_file: String::new(),
+                size_bytes: 1,
+                default_ctx: 4096,
+                max_ctx: Some(4096),
+                default_thinking: false,
+                min_ram_mb: 512,
+                notes: String::new(),
+                recommended,
+                temperature: None,
+                top_p: None,
+                top_k: None,
+                min_p: None,
+                repeat_penalty: None,
+                mmproj: None,
+                role: role.map(str::to_string),
+                files: None,
+                device_id: None,
+            }
+        };
+        let base = vec![
+            mk_rknn("sparkx2.6-1.7b-rk1828", &["rk1828"], None, true),
+            mk_rknn("minicpm-v-4.7-1b-rk3572", &["rk3572"], Some("vlm"), false),
+        ];
+        assert_eq!(
+            select_default_model_id(
+                &base,
+                &["rk1828".into(), "rk3572".into(), "rknpu3".into()],
+                true
+            ),
+            Some("sparkx2.6-1.7b-rk1828".to_string())
+        );
+        assert_eq!(
+            select_default_model_id(&base, &["rk3572".into(), "rknpu3".into()], true),
+            None
+        );
+        assert_eq!(
+            select_default_model_id(&base, &[], false),
+            Some(BUILTIN_MODEL_ID.to_string())
         );
     }
 }

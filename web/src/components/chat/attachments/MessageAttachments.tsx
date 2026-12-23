@@ -119,6 +119,7 @@ const KIND_ACCENT: Record<ChatAttachmentKind, {
 
 const STATUS_DOT: Record<string, string> = {
   ok: "bg-success",
+  info: "bg-info",
   running: "bg-info motion-safe:animate-pulse",
   warn: "bg-warning",
   error: "bg-error",
@@ -181,6 +182,8 @@ function statusDisplayLabel(label: string, isZh: boolean): string {
       return "自定义"
     case "builtin":
       return "内置"
+    case "extension":
+      return "扩展"
     default:
       return label
   }

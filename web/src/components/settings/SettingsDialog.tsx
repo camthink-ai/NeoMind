@@ -7,8 +7,12 @@ import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 import { ChevronLeft } from "lucide-react"
 import { useStore } from "@/store"
+import type { SettingsSection } from "@/store/types"
 import { useIsMobile } from "@/hooks/useMobile"
 import { useBodyScrollLock } from "@/hooks/useBodyScrollLock"
+import { getExtensionPageTitle, useExtensionPages } from "@/hooks/useExtensionPages"
+import { ExtensionPageHost } from "@/components/extensions/ExtensionPageHost"
+import { OVERLAY_OPEN_EVENT } from "@/components/extensions/ExtensionOverlayHost"
 import { MobileTabStrip } from "@/components/shared/MobileTabStrip"
 import { AboutTab } from "@/pages/settings/AboutTab"
 import { GeneralSettingsTab } from "@/pages/settings/GeneralSettingsTab"
@@ -38,7 +42,7 @@ import {
 import { normalizeSettingsSection } from "@/store/slices/settingsSlice"
 
 export function SettingsDialog() {
-  const { t } = useTranslation(["common", "settings", "extensions", "devices", "agents", "instances"])
+  const { t, i18n } = useTranslation(["common", "settings", "extensions", "devices", "agents", "instances"])
   const isMobile = useIsMobile()
   const user = useStore((s) => s.user)
   const isAdmin = !user || user.role === "admin"
@@ -46,6 +50,8 @@ export function SettingsDialog() {
   const open = useStore((s) => s.settingsDialogOpen)
   const initialSection = useStore((s) => s.settingsSection)
   const closeSettings = useStore((s) => s.closeSettings)
+  const openSettings = useStore((s) => s.openSettings)
+  const { pages: extensionPages } = useExtensionPages()
 
   const createBackend = useStore((state) => state.createBackend)
   const updateBackend = useStore((state) => state.updateBackend)
@@ -66,6 +72,26 @@ export function SettingsDialog() {
 
   useBodyScrollLock(open, { mobileOnly: true })
   useEffect(() => {
+    const onOpenSettings = (event: Event) => {
+      const detail = (event as CustomEvent<{ section?: SettingsSection }>).detail
+      openSettings(detail?.section)
+    }
+    window.addEventListener("neomind:open-settings", onOpenSettings as EventListener)
+    return () => {
+      window.removeEventListener("neomind:open-settings", onOpenSettings as EventListener)
+    }
+  }, [openSettings])
+  useEffect(() => {
+    if (!open) return
+    const onOverlayOpen = () => {
+      closeSettings()
+    }
+    window.addEventListener(OVERLAY_OPEN_EVENT, onOverlayOpen)
+    return () => {
+      window.removeEventListener(OVERLAY_OPEN_EVENT, onOverlayOpen)
+    }
+  }, [open, closeSettings])
+  useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return
@@ -84,12 +110,15 @@ export function SettingsDialog() {
 
   if (!open) return null
 
-  const groups = getSettingsNavGroups(t, { isAdmin })
-  const sections = getSettingsSections(t, { isAdmin })
+  const groups = getSettingsNavGroups(t, { isAdmin, extensionPages, language: i18n.language })
+  const sections = getSettingsSections(t, { isAdmin, extensionPages, language: i18n.language })
+  const sectionExists = sections.some((s) => s.value === activeSection)
   const effectiveSection: CanonicalSettingsSection =
     !isAdmin && activeSection === "web-search"
       ? "general"
-      : activeSection
+      : sectionExists
+        ? activeSection
+        : "general"
   const activeMeta = sections.find((s) => s.value === effectiveSection)
 
   const dialogRoot =
@@ -209,6 +238,16 @@ export function SettingsDialog() {
             {effectiveSection === "im" && <ImBridgesTab />}
             {effectiveSection === "data-ops" && <DataOpsSettingsTab />}
             {effectiveSection === "about" && <AboutTab />}
+            {activeMeta?.extensionPage && (
+              <ExtensionPageHost
+                key={`settings-ext-${activeMeta.extensionPage.extension_id}-${activeMeta.extensionPage.type}`}
+                bundleUrl={activeMeta.extensionPage.bundle_url}
+                exportName={activeMeta.extensionPage.export_name}
+                globalName={activeMeta.extensionPage.global_name}
+                title={getExtensionPageTitle(activeMeta.extensionPage, i18n.language)}
+                embedded
+              />
+            )}
           </div>
         </main>
       </div>

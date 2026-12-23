@@ -251,9 +251,11 @@ export function useChatStreamController({
           } else {
             resumePending(targetSid, result.content || "", result.thinking || "", extras)
           }
-        } else if (stream.isStreamingRef.current) {
-          setResumedPendingStream(null)
-          hardReset()
+        } else {
+          if (stream.isStreamingRef.current) {
+            setResumedPendingStream(null)
+            hardReset()
+          }
           void refreshCurrentSession()
         }
       }).catch(() => {})

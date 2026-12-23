@@ -194,8 +194,30 @@ export function SettingsNav({
         keywords: "about version cpu memory gpu update upgrade 关于 版本 更新 升级",
       },
     ]
+    for (const group of groups) {
+      for (const item of group.items) {
+        if (!item.extensionPage) continue
+        const i18nKeywords = [
+          ...Object.values(item.extensionPage.nav_label_i18n ?? {}),
+          ...Object.values(item.extensionPage.title_i18n ?? {}),
+          ...Object.values(item.extensionPage.description_i18n ?? {}),
+        ]
+        entries.push({
+          section: item.value,
+          sectionLabel: group.label,
+          label: item.label,
+          keywords: [
+            item.label,
+            item.subtitle ?? "",
+            item.extensionPage.extension_id,
+            item.extensionPage.title,
+            ...i18nKeywords,
+          ].join(" "),
+        })
+      }
+    }
     return entries.filter((entry) => visibleSections.has(entry.section))
-  }, [t, visibleSections])
+  }, [t, groups, visibleSections])
 
   const filteredMatches = useMemo(() => {
     const q = query.trim().toLowerCase()

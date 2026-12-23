@@ -15,8 +15,12 @@
  */
 
 import { useEffect, useMemo } from "react"
-import { useExtensionPages as useExtensionPagesHook } from "@/hooks/useExtensionPages"
-import { mergeExtensionNavItems } from "./navItems"
+import {
+  getExtensionPageLabel,
+  useExtensionPages as useExtensionPagesHook,
+} from "@/hooks/useExtensionPages"
+import { openExtensionOverlay } from "@/components/extensions/ExtensionOverlayHost"
+import { extensionIcon, mergeExtensionNavItems } from "./navItems"
 import { useNavigate, useLocation } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import {
@@ -95,7 +99,11 @@ export function MobileNav() {
   const location = useLocation()
   const user = useStore((s) => s.user)
   const PRIMARY = useMemo(
-    () => mergeExtensionNavItems(BASE_PRIMARY as never, extensionPages) as NavEntry[],
+    () => mergeExtensionNavItems(BASE_PRIMARY as never, extensionPages, i18n.language) as NavEntry[],
+    [extensionPages, i18n.language],
+  )
+  const overlayPages = useMemo(
+    () => extensionPages.filter((p) => p.nav_section === "overlay"),
     [extensionPages],
   )
   const logout = useStore((s) => s.logout)
@@ -235,6 +243,25 @@ export function MobileNav() {
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
           <div className="space-y-1 px-2 pb-2 pt-1">
             {PRIMARY.map(renderItem)}
+            {overlayPages.map((page) => {
+              const Icon = extensionIcon(page.icon)
+              return (
+                <button
+                  key={`ext-overlay-${page.extension_id}-${page.type}`}
+                  type="button"
+                  onClick={() => {
+                    setOpen(false)
+                    openExtensionOverlay(page.extension_id)
+                  }}
+                  className="group relative flex w-full items-center gap-3 rounded-lg p-3 text-left transition-colors hover:bg-muted-50 active:bg-muted"
+                >
+                  <Icon className="h-5 w-5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+                    {getExtensionPageLabel(page, i18n.language)}
+                  </span>
+                </button>
+              )
+            })}
             {SYSTEM_ENTRIES.map(renderItem)}
           </div>
 

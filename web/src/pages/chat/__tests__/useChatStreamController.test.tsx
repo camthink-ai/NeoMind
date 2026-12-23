@@ -71,6 +71,7 @@ describe("useChatStreamController stream_resync isolation", () => {
   beforeEach(() => {
     listeners.clear()
     mockGetPendingStream.mockReset()
+    mockRefreshCurrentSession.mockReset().mockResolvedValue(undefined)
   })
 
   it("ignores stale getPendingStream resync response after switching sessions", async () => {
@@ -125,5 +126,29 @@ describe("useChatStreamController stream_resync isolation", () => {
     expect(latest.streamingContent).toBe("")
     expect(latest.isStreaming).toBe(false)
     expect(latest.activeBackgroundTasks).toEqual([])
+  })
+
+  it("refreshes idle session when stream_resync arrives with no pending stream", async () => {
+    mockGetPendingStream.mockResolvedValue({
+      hasPending: false,
+      runningBackgroundTasks: [],
+    })
+
+    render(<ControllerHarness sessionId="s1" />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    mockRefreshCurrentSession.mockClear()
+
+    await act(async () => {
+      listeners.forEach((fn) =>
+        fn({ type: "stream_resync", sessionId: "s1", source: "extension" } as ServerMessage),
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockGetPendingStream).toHaveBeenLastCalledWith("s1")
+    expect(mockRefreshCurrentSession).toHaveBeenCalledTimes(1)
   })
 })

@@ -1,4 +1,5 @@
 import type * as React from 'react'
+import type * as ReactDOM from 'react-dom'
 import type * as jsxRuntime from 'react/jsx-runtime'
 
 export interface NeoMindWindowBridge {
@@ -27,6 +28,7 @@ export interface NeoMindWindowBridge {
 declare global {
   interface Window {
     React?: typeof React
+    ReactDOM?: typeof ReactDOM
     jsxRuntime?: typeof jsxRuntime
     neomind?: NeoMindWindowBridge
     NeoMindStream?: { urlFor: (path: string) => string }

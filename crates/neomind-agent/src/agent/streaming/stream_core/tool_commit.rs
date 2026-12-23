@@ -840,7 +840,8 @@ pub(super) fn run_tool_commit<'a>(
                 let post_obs = super::super::turn_policy::PostToolObservation {
                     wall_clock_exhausted,
                     chat_repeating,
-                    iteration_at_cap: rt.tool_iteration_count >= MAX_TOOL_ITERATIONS - 1,
+                    iteration_at_cap: rt.tool_iteration_count
+                        >= rt.effective_max_tool_iterations().saturating_sub(1),
                 };
                 let post_decision = super::super::turn_policy::decide_post_tool(&post_obs);
                 let force_summary = matches!(

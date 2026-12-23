@@ -109,7 +109,7 @@ export interface AlertState {
 // LLM/MQTT/Device settings are now managed via the Plugin system.
 // Only general system settings remain here.
 
-export type SettingsSection =
+export type BuiltinSettingsSection =
   | "general"
   | "instances"
   | "llm"
@@ -123,6 +123,10 @@ export type SettingsSection =
   | "about"
   // Legacy alias kept for external callers; normalized to "general".
   | "preferences"
+
+export type ExtensionSettingsSection = `ext:${string}`
+
+export type SettingsSection = BuiltinSettingsSection | ExtensionSettingsSection
 
 export interface SettingsState {
   settingsDialogOpen: boolean

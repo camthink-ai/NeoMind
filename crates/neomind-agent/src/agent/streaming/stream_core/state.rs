@@ -69,6 +69,8 @@ pub(super) struct ReactTurnState {
         std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u32, String)>>>,
     pub(super) web_search_tracker:
         std::sync::Arc<std::sync::Mutex<super::super::dedup::WebSearchTurnTracker>>,
+    pub(super) web_fetch_tracker:
+        std::sync::Arc<std::sync::Mutex<super::super::dedup::WebFetchTurnTracker>>,
     pub(super) session_prefers_chinese: bool,
     pub(super) round_thinking_map: std::collections::HashMap<u32, String>,
     pub(super) round_contents_map: std::collections::HashMap<u32, String>,
@@ -93,6 +95,13 @@ pub(super) struct ReactTurnState {
 }
 
 impl ReactTurnState {
+    pub(super) fn effective_max_tool_iterations(&self) -> usize {
+        self.safeguards
+            .max_tool_rounds_override
+            .filter(|&n| n > 0)
+            .unwrap_or(MAX_TOOL_ITERATIONS)
+    }
+
     pub(super) fn display_round(&self) -> usize {
         self.tool_iteration_count + 1 + self.round_number_offset
     }
@@ -201,9 +210,14 @@ pub(super) async fn init_turn_state(
         }
     }
     let tool_iteration_count = 0usize;
-    let turn_wall_clock_budget = std::time::Duration::from_secs(
-        neomind_storage::AgentDefaults::get().chat_turn_timeout_secs,
-    );
+    let turn_wall_clock_budget = safeguards
+        .turn_wall_clock_budget_override
+        .filter(|d| !d.is_zero())
+        .unwrap_or_else(|| {
+            std::time::Duration::from_secs(
+                neomind_storage::AgentDefaults::get().chat_turn_timeout_secs,
+            )
+        });
     let turn_started_at = Instant::now();
     let mut all_round_tool_results: Vec<(String, String)> = Vec::new();
     let mut has_unrecovered_tool_failure = false;
@@ -254,6 +268,9 @@ pub(super) async fn init_turn_state(
     let web_search_tracker: std::sync::Arc<
         std::sync::Mutex<super::super::dedup::WebSearchTurnTracker>,
     > = std::sync::Arc::new(super::super::dedup::WebSearchTurnTracker::new().into());
+    let web_fetch_tracker: std::sync::Arc<
+        std::sync::Mutex<super::super::dedup::WebFetchTurnTracker>,
+    > = std::sync::Arc::new(super::super::dedup::WebFetchTurnTracker::new().into());
     let session_prefers_chinese = {
         let mem = internal_state.read().await;
         let recent: Vec<&str> = mem
@@ -362,6 +379,7 @@ pub(super) async fn init_turn_state(
         executed_tool_signatures,
         failed_tool_signatures,
         web_search_tracker,
+        web_fetch_tracker,
         session_prefers_chinese,
         round_thinking_map,
         round_contents_map,

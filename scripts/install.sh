@@ -1106,6 +1106,9 @@ main() {
     if [ -z "$VERSION" ]; then
         get_latest_version
     fi
+    # Normalize optional leading 'v'/'V' so both VERSION=1.5.3 and VERSION=v1.5.3 work.
+    VERSION="${VERSION#v}"
+    VERSION="${VERSION#V}"
     status "Installing version: ${VERSION}"
 
     # Detect sudo

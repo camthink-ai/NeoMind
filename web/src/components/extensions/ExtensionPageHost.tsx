@@ -7,9 +7,10 @@
 import { Component, type ComponentType } from 'react'
 import i18n from 'i18next'
 import { AlertCircle, Loader2 } from 'lucide-react'
+import { loadExtensionUmd } from './loadExtensionUmd'
 
 interface HostState {
-  Component: ComponentType | null
+  Component: ComponentType<{ embedded?: boolean }> | null
   error: string | null
 }
 
@@ -18,40 +19,7 @@ export interface ExtensionPageHostProps {
   exportName: string
   globalName: string | null
   title: string
-}
-
-// Track loaded bundles so navigating back doesn't re-fetch.
-const loadedGlobals = new Set<string>()
-
-function loadUmdBundle(
-  bundleUrl: string,
-  globalName: string,
-): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const w = window as unknown as Record<string, unknown>
-    if (w[globalName] && loadedGlobals.has(globalName)) {
-      resolve(w[globalName] as Record<string, unknown>)
-      return
-    }
-    const script = document.createElement('script')
-    script.src = bundleUrl
-    script.async = true
-    script.onload = () => {
-      script.remove()
-      const global = (window as unknown as Record<string, unknown>)[globalName]
-      if (global) {
-        loadedGlobals.add(globalName)
-        resolve(global as Record<string, unknown>)
-      } else {
-        reject(new Error(`Bundle loaded but global "${globalName}" is missing`))
-      }
-    }
-    script.onerror = () => {
-      script.remove()
-      reject(new Error(`Failed to load bundle: ${bundleUrl}`))
-    }
-    document.head.appendChild(script)
-  })
+  embedded?: boolean
 }
 
 export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostState> {
@@ -66,9 +34,11 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
   private cancelled = false
 
   componentDidMount() {
+    this.cancelled = false
     void i18n.loadNamespaces('extensions').then(() => {
       if (!this.cancelled) this.forceUpdate()
     })
+    window.addEventListener('extensions-changed', this.handleExtensionsChanged)
     this.load()
   }
 
@@ -81,6 +51,13 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
 
   componentWillUnmount() {
     this.cancelled = true
+    window.removeEventListener('extensions-changed', this.handleExtensionsChanged)
+  }
+
+  private handleExtensionsChanged = () => {
+    this.setState({ Component: null, error: null }, () => {
+      if (!this.cancelled) this.load()
+    })
   }
 
   private load() {
@@ -89,7 +66,7 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
       this.setState({ error: 'Page manifest lacks global_name' })
       return
     }
-    loadUmdBundle(this.props.bundleUrl, this.props.globalName)
+    loadExtensionUmd(this.props.bundleUrl, this.props.globalName)
       .then((global) => {
         if (this.cancelled) return
         const named = global[this.props.exportName]
@@ -107,11 +84,11 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
   }
 
   render() {
-    const { title } = this.props
+    const { title, embedded } = this.props
     const { Component, error } = this.state
     if (error) {
       return (
-        <div className="flex h-full items-center justify-center p-8">
+        <div className={embedded ? 'flex items-center justify-center py-12' : 'flex h-full items-center justify-center p-8'}>
           <div className="max-w-md rounded-xl border border-error bg-error-light p-6 text-center space-y-2">
             <div className="flex items-center justify-center gap-2 text-sm font-semibold text-error">
               <AlertCircle className="h-4 w-4 shrink-0" />
@@ -126,11 +103,14 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
     }
     if (!Component) {
       return (
-        <div className="flex h-full items-center justify-center gap-2.5 p-8 text-sm text-muted-foreground">
+        <div className={embedded ? 'flex items-center justify-center gap-2.5 py-12 text-sm text-muted-foreground' : 'flex h-full items-center justify-center gap-2.5 p-8 text-sm text-muted-foreground'}>
           <Loader2 className="h-4 w-4 animate-spin text-primary" />
           <span>{i18n.t('extensions:pageHost.loading', { title, defaultValue: `Loading ${title}...` })}</span>
         </div>
       )
+    }
+    if (embedded) {
+      return <Component embedded />
     }
     return (
       <div className="h-full overflow-auto p-4 md:p-6">
