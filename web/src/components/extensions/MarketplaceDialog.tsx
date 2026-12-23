@@ -438,7 +438,7 @@ export function MarketplaceDialog({
                   )}
                 </div>
               ) : (
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(max(25%_-_1rem,280px),1fr))] gap-4">
+                <div className="grid auto-rows-fr grid-cols-[repeat(auto-fill,minmax(max(25%_-_1rem,280px),1fr))] gap-4">
                   {/* Same auto-fill grid as ExtensionGrid & AgentsPage */}
                   {filteredExtensions.map((ext) => {
                     const installed = isInstalled(ext.id)
@@ -486,28 +486,26 @@ export function MarketplaceDialog({
                         </div>
 
                         {/* Fixed 2-line description slot for uniform grid row height */}
-                        <div className="mb-3 min-h-10">
+                        <div className="mb-3 h-10 overflow-hidden">
                           <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                             {ext.description}
                           </p>
                         </div>
 
-                        {/* Categories */}
-                        {ext.categories.length > 0 && (
-                          <div className="mb-3 flex flex-wrap items-center gap-1.5">
-                            {ext.categories.slice(0, 3).map((cat) => (
-                              <span
-                                key={cat}
-                                className={cn(
-                                  textNano,
-                                  "rounded-full border border-glass-border bg-muted-20 px-2 py-0.5 text-muted-foreground",
-                                )}
-                              >
-                                {cat}
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                        {/* Fixed single-row categories slot so cards without categories align evenly */}
+                        <div className="mb-3 flex h-5 items-center gap-1.5 overflow-hidden">
+                          {ext.categories.slice(0, 3).map((cat) => (
+                            <span
+                              key={cat}
+                              className={cn(
+                                textNano,
+                                "shrink-0 whitespace-nowrap rounded-full border border-glass-border bg-muted-20 px-2 py-0.5 text-muted-foreground",
+                              )}
+                            >
+                              {cat}
+                            </span>
+                          ))}
+                        </div>
 
                         {/* Footer: author + subtle detail affordance */}
                         <div className="mt-auto flex items-center justify-between gap-2 border-t border-glass-border pt-2.5">
