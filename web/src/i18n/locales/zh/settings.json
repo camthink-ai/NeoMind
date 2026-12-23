@@ -518,7 +518,7 @@
   "marketSourcePresetLegacy": "旧版 GitHub 归档源",
   "marketSourcePresetCustom": "自定义地址 / 授权源",
   "marketSourceCustomUrl": "自定义地址",
-  "marketSourceCustomHint": "填写市场根地址（无需 /main），如 https://host/public；内网 IP 需开启 NEOMIND_ALLOW_PRIVATE_MARKET=true",
+  "marketSourceCustomHint": "填写市场根地址（无需 /main），如 https://host/public",
   "marketSourceDefault": "当前使用默认源",
   "marketSourceActivePreset": "当前源：{{name}}",
   "marketSourceCustom": "当前使用自定义源",

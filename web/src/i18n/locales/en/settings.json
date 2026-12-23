@@ -518,7 +518,7 @@
   "marketSourcePresetLegacy": "Legacy GitHub Archive",
   "marketSourcePresetCustom": "Custom URL / Licensed Source",
   "marketSourceCustomUrl": "Custom URL",
-  "marketSourceCustomHint": "Registry root URL without /main (e.g. https://host/public). Private/LAN IPs require NEOMIND_ALLOW_PRIVATE_MARKET=true",
+  "marketSourceCustomHint": "Registry root URL without /main, e.g. https://host/public",
   "marketSourceDefault": "Using default source",
   "marketSourceActivePreset": "Active: {{name}}",
   "marketSourceCustom": "Using custom source",
