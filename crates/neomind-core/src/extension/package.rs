@@ -346,9 +346,7 @@ fn merge_staged_dir_over(src_dir: &Path, dst_dir: &Path) -> std::io::Result<()> 
         let src_child = entry.path();
         let dst_child = dst_dir.join(entry.file_name());
         let dst_meta = std::fs::symlink_metadata(&dst_child);
-        if file_type.is_dir()
-            && dst_meta.as_ref().map(|m| m.is_dir()).unwrap_or(false)
-        {
+        if file_type.is_dir() && dst_meta.as_ref().map(|m| m.is_dir()).unwrap_or(false) {
             merge_staged_dir_over(&src_child, &dst_child)?;
         } else {
             if dst_meta.is_ok() {
@@ -3308,9 +3306,16 @@ mod tests {
         assert!(ext_dir.join("data/state.db").exists());
         assert!(!ext_dir.join("manifest.json").exists());
         assert!(std::fs::symlink_metadata(ext_dir.join("models")).is_err());
-        assert_eq!(std::fs::read(ext_models_target.join("zoo.onnx")).unwrap(), b"keep-zoo");
+        assert_eq!(
+            std::fs::read(ext_models_target.join("zoo.onnx")).unwrap(),
+            b"keep-zoo"
+        );
 
-        assert!(ExtensionPackage::uninstall(&install_dir, "../escape").await.is_err());
+        assert!(
+            ExtensionPackage::uninstall(&install_dir, "../escape")
+                .await
+                .is_err()
+        );
 
         let _ = std::fs::remove_dir_all(&install_dir);
         let _ = std::fs::remove_dir_all(&ext_models_target);
@@ -3340,12 +3345,30 @@ mod tests {
 
         swap_in_place_preserving_mounts(&ext_dir, &staging_dir).unwrap();
 
-        assert_eq!(std::fs::read(ext_dir.join("data/db.redb")).unwrap(), b"data-keep");
-        assert_eq!(std::fs::read(ext_dir.join("devices.json")).unwrap(), b"dev-keep");
-        assert_eq!(std::fs::read(ext_dir.join("manifest.json")).unwrap(), b"new-manifest");
-        assert_eq!(std::fs::read(ext_dir.join("models/bundled.onnx")).unwrap(), b"bundled-v2");
-        assert_eq!(std::fs::read(ext_dir.join("models/zoo.onnx")).unwrap(), b"zoo-keep");
-        assert_eq!(std::fs::read(ext_dir.join("models/sub/item.bin")).unwrap(), b"sub-keep");
+        assert_eq!(
+            std::fs::read(ext_dir.join("data/db.redb")).unwrap(),
+            b"data-keep"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("devices.json")).unwrap(),
+            b"dev-keep"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("manifest.json")).unwrap(),
+            b"new-manifest"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("models/bundled.onnx")).unwrap(),
+            b"bundled-v2"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("models/zoo.onnx")).unwrap(),
+            b"zoo-keep"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("models/sub/item.bin")).unwrap(),
+            b"sub-keep"
+        );
         assert!(!ext_dir.join("resources").exists());
 
         let _ = std::fs::remove_dir_all(&root);

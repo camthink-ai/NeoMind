@@ -404,10 +404,8 @@ impl ExtensionMetricsCollector {
         let extensions = self.runtime.list().await;
 
         // Prune removed/uninstalled extensions so stale `failed_heals` / TTLs never linger.
-        let active_ids: std::collections::HashSet<&str> = extensions
-            .iter()
-            .map(|i| i.metadata.id.as_str())
-            .collect();
+        let active_ids: std::collections::HashSet<&str> =
+            extensions.iter().map(|i| i.metadata.id.as_str()).collect();
         self.extension_states
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -504,10 +502,7 @@ impl ExtensionMetricsCollector {
         }
 
         let info = if need_refresh {
-            self.runtime
-                .get_info(&extension_id)
-                .await
-                .unwrap_or(info)
+            self.runtime.get_info(&extension_id).await.unwrap_or(info)
         } else {
             info
         };
@@ -523,15 +518,16 @@ impl ExtensionMetricsCollector {
                 .extension_states
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            let state = states.entry(extension_id.clone()).or_insert_with(|| {
-                ExtensionCollectionState {
-                    last_collection: 0,
-                    collect_interval: configured_interval,
-                    consecutive_empty: 0,
-                    failed_heals: 0,
-                    ever_produced: false,
-                }
-            });
+            let state =
+                states
+                    .entry(extension_id.clone())
+                    .or_insert_with(|| ExtensionCollectionState {
+                        last_collection: 0,
+                        collect_interval: configured_interval,
+                        consecutive_empty: 0,
+                        failed_heals: 0,
+                        ever_produced: false,
+                    });
             state.collect_interval = configured_interval;
 
             match state.collect_interval {
@@ -592,15 +588,16 @@ impl ExtensionMetricsCollector {
                     .extension_states
                     .write()
                     .unwrap_or_else(|e| e.into_inner());
-                let state = states.entry(extension_id.clone()).or_insert(
-                    ExtensionCollectionState {
-                        last_collection: 0,
-                        collect_interval: configured_interval,
-                        consecutive_empty: 0,
-                        failed_heals: 0,
-                        ever_produced: false,
-                    },
-                );
+                let state =
+                    states
+                        .entry(extension_id.clone())
+                        .or_insert(ExtensionCollectionState {
+                            last_collection: 0,
+                            collect_interval: configured_interval,
+                            consecutive_empty: 0,
+                            failed_heals: 0,
+                            ever_produced: false,
+                        });
                 state.consecutive_empty = state.consecutive_empty.saturating_add(1);
                 (state.consecutive_empty, state.failed_heals)
             };
@@ -687,10 +684,7 @@ impl ExtensionMetricsCollector {
                 neomind_core::extension::ParamMetricValue::Boolean(b) => {
                     neomind_devices::mdl::MetricValue::Boolean(b)
                 }
-                _ => neomind_devices::mdl::MetricValue::String(format!(
-                    "{:?}",
-                    metric_value.value
-                )),
+                _ => neomind_devices::mdl::MetricValue::String(format!("{:?}", metric_value.value)),
             };
             let dp = neomind_devices::telemetry::DataPoint::new(timestamp, value.clone());
             match self

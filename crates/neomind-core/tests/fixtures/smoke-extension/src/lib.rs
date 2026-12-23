@@ -185,7 +185,11 @@ impl Extension for NativeCapabilitySmokeExtension {
     }
 
     async fn configure(&mut self, config: &serde_json::Value) -> Result<()> {
-        if config.get("reject").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if config
+            .get("reject")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             return Err(ExtensionError::ConfigurationError(
                 "config rejected by smoke extension".to_string(),
             ));

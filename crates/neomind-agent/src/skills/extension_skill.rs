@@ -953,7 +953,11 @@ aliases: [extension, ext]
         }];
         let skill = synthesize_extension_skill(&info, &[]).expect("should synthesize");
         let marker_count = skill.body.matches("<!-- SKILL_REFERENCE -->").count();
-        assert_eq!(marker_count, 1, "only the single real divider may appear: {}", skill.body);
+        assert_eq!(
+            marker_count, 1,
+            "only the single real divider may appear: {}",
+            skill.body
+        );
         assert!(
             !skill.body.contains("```injected"),
             "sample must not break out of json code fence: {}",

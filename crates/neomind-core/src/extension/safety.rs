@@ -693,12 +693,10 @@ mod tests {
             info.disabled_at = Instant::now() - Duration::from_secs(301);
         }
 
-        let allowed = tokio::time::timeout(
-            Duration::from_secs(2),
-            manager.is_allowed("ext-recover"),
-        )
-        .await
-        .expect("is_allowed must not deadlock on auto-recovery");
+        let allowed =
+            tokio::time::timeout(Duration::from_secs(2), manager.is_allowed("ext-recover"))
+                .await
+                .expect("is_allowed must not deadlock on auto-recovery");
         assert!(allowed);
         assert!(manager.disabled.read().await.get("ext-recover").is_none());
     }

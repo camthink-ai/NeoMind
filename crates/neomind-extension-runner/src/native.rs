@@ -26,7 +26,10 @@ use ipc_routing::{safe_ffi_call, safe_ffi_call_async, safe_ffi_call_with_timeout
 
 /// Read a returned C JSON string AND free it on the exact same OS thread so legacy
 /// ABI-3 extensions using `thread_local! LAST_STRINGS` cannot double-free.
-fn read_and_free_json_ptr(ptr: *mut c_char, free_string: FreeStringFn) -> Result<serde_json::Value, String> {
+fn read_and_free_json_ptr(
+    ptr: *mut c_char,
+    free_string: FreeStringFn,
+) -> Result<serde_json::Value, String> {
     if ptr.is_null() {
         return Err("Native extension returned a null JSON pointer".to_string());
     }
@@ -365,8 +368,7 @@ impl NativeExtensionBridge {
         chunk: StreamDataChunk,
     ) -> Result<StreamResult, String> {
         // Fast path: raw binary FFI (zero JSON number-array overhead).
-        if let (Some(raw_fn), Some(free_bytes)) =
-            (self.process_session_chunk_raw, self.free_bytes)
+        if let (Some(raw_fn), Some(free_bytes)) = (self.process_session_chunk_raw, self.free_bytes)
         {
             let free_string = self.free_string;
             let lib = Arc::clone(&self._library);
@@ -571,8 +573,9 @@ impl NativeExtensionBridge {
                 }
                 if let Some(err) = meta.get("error").filter(|e| !e.is_null()) {
                     res.error = serde_json::from_value(err.clone()).ok().or_else(|| {
-                        err.as_str()
-                            .map(|s| neomind_extension_sdk::StreamError::new("EXTENSION_ERROR", s, false))
+                        err.as_str().map(|s| {
+                            neomind_extension_sdk::StreamError::new("EXTENSION_ERROR", s, false)
+                        })
                     });
                 }
                 Ok(res)
@@ -780,8 +783,8 @@ pub(crate) fn parse_descriptor_json(
         .ok_or("Missing 'metadata' in descriptor")?;
 
     // Parse full metadata via serde (preserves homepage, license, file_path, config_parameters).
-    let mut metadata: ExtensionMetadata = serde_json::from_value(metadata_json.clone())
-        .or_else(|_| {
+    let mut metadata: ExtensionMetadata =
+        serde_json::from_value(metadata_json.clone()).or_else(|_| {
             // Resilient fallback for minimal legacy descriptors
             let id = metadata_json
                 .get("id")
@@ -972,9 +975,7 @@ pub(crate) fn parse_descriptor_json(
     ))
 }
 
-fn parse_metric_value_compat(
-    v: &serde_json::Value,
-) -> Option<neomind_extension_sdk::MetricValue> {
+fn parse_metric_value_compat(v: &serde_json::Value) -> Option<neomind_extension_sdk::MetricValue> {
     if let Ok(mv) = serde_json::from_value::<neomind_extension_sdk::MetricValue>(v.clone()) {
         return Some(mv);
     }
@@ -1020,10 +1021,7 @@ fn parse_parameter_compat(
                     .unwrap_or("")
                     .to_string(),
                 param_type,
-                required: p
-                    .get("required")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true),
+                required: p.get("required").and_then(|v| v.as_bool()).unwrap_or(true),
                 default_value: p
                     .get("default_value")
                     .filter(|v| !v.is_null())

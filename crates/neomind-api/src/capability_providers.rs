@@ -3036,10 +3036,9 @@ async fn image_parts(
             let (b64, mime) = tokio::task::spawn_blocking(move || {
                 use base64::Engine;
                 let data_dir = neomind_core::paths::data_dir();
-                let (bytes, mime) = neomind_devices::image_storage::read_internal_image_url(
-                    &src_owned, &data_dir,
-                )
-                .map_err(|e| e.to_string())?;
+                let (bytes, mime) =
+                    neomind_devices::image_storage::read_internal_image_url(&src_owned, &data_dir)
+                        .map_err(|e| e.to_string())?;
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
                 Ok::<_, String>((b64, mime))
             })

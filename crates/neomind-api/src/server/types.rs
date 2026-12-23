@@ -1104,16 +1104,17 @@ impl ServerState {
                 );
 
             let event_dispatcher = extensions.get_event_dispatcher();
-            let composite_provider = Arc::new(CompositeCapabilityProvider::with_all_providers_and_push_tx(
-                services,
-                event_bus
-                    .clone()
-                    .unwrap_or_else(|| Arc::new(neomind_core::EventBus::new())),
-                event_dispatcher,
-                session_manager_holder.clone(),
-                clean_slate_holder.clone(),
-                Some(session_push_tx_holder.clone()),
-            ));
+            let composite_provider =
+                Arc::new(CompositeCapabilityProvider::with_all_providers_and_push_tx(
+                    services,
+                    event_bus
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(neomind_core::EventBus::new())),
+                    event_dispatcher,
+                    session_manager_holder.clone(),
+                    clean_slate_holder.clone(),
+                    Some(session_push_tx_holder.clone()),
+                ));
 
             extensions.set_capability_provider(composite_provider).await;
             tracing::info!("Capability provider set for isolated extensions");

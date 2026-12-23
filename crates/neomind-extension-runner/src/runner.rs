@@ -24,8 +24,7 @@ use ipc_routing::{
 const RUNNER_MAX_CONCURRENT_RPCS: usize = 32;
 const RUNNER_SESSION_QUEUE_CAP: usize = 64;
 const RUNNER_SESSION_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1800);
-static NEXT_SESSION_WORKER_ID: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
+static NEXT_SESSION_WORKER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Extract request_id from an `IpcResponse` (used when replacing oversized frames with errors).
 fn response_request_id(resp: &IpcResponse) -> Option<u64> {
@@ -473,25 +472,21 @@ impl Runner {
                                         };
                                         match res {
                                             Ok(()) => {
-                                                send_ipc_response(
-                                                    IpcResponse::StreamSessionInit {
-                                                        request_id: req_id,
-                                                        session_id,
-                                                        success: true,
-                                                        error: None,
-                                                    },
-                                                );
+                                                send_ipc_response(IpcResponse::StreamSessionInit {
+                                                    request_id: req_id,
+                                                    session_id,
+                                                    success: true,
+                                                    error: None,
+                                                });
                                                 false
                                             }
                                             Err(e) => {
-                                                send_ipc_response(
-                                                    IpcResponse::StreamSessionInit {
-                                                        request_id: req_id,
-                                                        session_id,
-                                                        success: false,
-                                                        error: Some(e),
-                                                    },
-                                                );
+                                                send_ipc_response(IpcResponse::StreamSessionInit {
+                                                    request_id: req_id,
+                                                    session_id,
+                                                    success: false,
+                                                    error: Some(e),
+                                                });
                                                 true
                                             }
                                         }
@@ -557,15 +552,12 @@ impl Runner {
                     // enqueued concurrently before `remove_if` completed so no RPC hangs.
                     queues.remove_if(&worker_sid, |_, (id, _)| *id == worker_id);
                     rx.close();
-                    if idle_expired
-                        && let Some(ref e) = ext
-                    {
+                    if idle_expired && let Some(ref e) = ext {
                         let _ = e.close_session(&worker_sid).await;
                     }
                     while let Ok(leftover) = rx.try_recv() {
                         match leftover {
-                            IpcMessage::CloseStreamSession { .. }
-                            | IpcMessage::StopPush { .. } => {
+                            IpcMessage::CloseStreamSession { .. } | IpcMessage::StopPush { .. } => {
                                 Self::handle_spawned_rpc(
                                     ext.clone(),
                                     descriptor_lock.clone(),
@@ -1143,11 +1135,12 @@ impl Runner {
                     });
                     return;
                 };
-                let result = tokio::task::spawn_blocking(move || {
-                    ipc_client.invoke(&capability, &params)
-                })
-                .await
-                .unwrap_or_else(|e| json!({"success": false, "error": format!("join error: {e}")}));
+                let result =
+                    tokio::task::spawn_blocking(move || ipc_client.invoke(&capability, &params))
+                        .await
+                        .unwrap_or_else(
+                            |e| json!({"success": false, "error": format!("join error: {e}")}),
+                        );
                 let (result_value, error) =
                     if let Some(err) = result.get("error").and_then(|e| e.as_str()) {
                         (json!({}), Some(err.to_string()))
@@ -1231,11 +1224,8 @@ mod tests {
             other => panic!("Expected PushStarted for Ok, got {other:?}"),
         }
 
-        match Runner::build_start_push_response(
-            43,
-            "sess-err".to_string(),
-            Err("boom".to_string()),
-        ) {
+        match Runner::build_start_push_response(43, "sess-err".to_string(), Err("boom".to_string()))
+        {
             IpcResponse::PushStarted {
                 request_id,
                 session_id,

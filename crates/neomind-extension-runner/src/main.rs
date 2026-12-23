@@ -90,7 +90,13 @@ struct Runner {
     descriptor: Arc<tokio::sync::RwLock<ExtensionDescriptor>>,
     /// Per-session bounded FIFO queues to preserve strict ordering for stream init/chunks/close/push
     session_queues: Arc<
-        dashmap::DashMap<String, (u64, tokio::sync::mpsc::Sender<neomind_extension_sdk::IpcMessage>)>,
+        dashmap::DashMap<
+            String,
+            (
+                u64,
+                tokio::sync::mpsc::Sender<neomind_extension_sdk::IpcMessage>,
+            ),
+        >,
     >,
     /// Bounded concurrency permit pool for data-plane spawned RPC handlers
     concurrency_limit: Arc<tokio::sync::Semaphore>,

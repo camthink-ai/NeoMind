@@ -1105,7 +1105,10 @@ mod cross_domain_search_coverage {
 
         // Re-syncing identical skill whose raw alias collides with a builtin must be a no-op
         let second = reg.register_extension_skills("alias-ext", vec![mk_skill()]);
-        assert!(second.is_empty(), "expected no change on idempotent resync, got {second:?}");
+        assert!(
+            second.is_empty(),
+            "expected no change on idempotent resync, got {second:?}"
+        );
         assert_eq!(reg.mutation_epoch(), epoch_after_first);
     }
 }

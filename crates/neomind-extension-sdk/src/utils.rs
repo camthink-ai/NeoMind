@@ -285,7 +285,10 @@ mod tests {
             std::os::unix::fs::symlink(&dangling_dst, data.join("dangling.json")).unwrap();
             let _ = migrate_legacy_root_file_in(&data, Some(&root), "dangling.json");
             assert!(!dangling_dst.exists());
-            assert_eq!(std::fs::read(root.join("dangling.json")).unwrap(), b"legacy-data");
+            assert_eq!(
+                std::fs::read(root.join("dangling.json")).unwrap(),
+                b"legacy-data"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&base);

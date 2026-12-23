@@ -354,14 +354,23 @@ mod tests {
         assert!(EventDispatcher::pattern_matches("all", "DeviceMetric"));
         assert!(EventDispatcher::pattern_matches("Device", "DeviceMetric"));
         assert!(EventDispatcher::pattern_matches("Device*", "DeviceMetric"));
-        assert!(EventDispatcher::pattern_matches("device.", "device.telemetry"));
+        assert!(EventDispatcher::pattern_matches(
+            "device.",
+            "device.telemetry"
+        ));
         assert!(!EventDispatcher::pattern_matches("A", "AlertCreated"));
         assert!(!EventDispatcher::pattern_matches("Im", "ImageCaptured"));
         assert!(!EventDispatcher::pattern_matches("Dev", "DeviceMetric"));
         assert!(!EventDispatcher::pattern_matches("HTTP", "HTTPS"));
         assert!(!EventDispatcher::pattern_matches("DEV", "DEVICE"));
-        assert!(!EventDispatcher::pattern_matches("Agent", "AgentStreamChunk"));
-        assert!(EventDispatcher::pattern_matches("AgentStreamChunk", "AgentStreamChunk"));
+        assert!(!EventDispatcher::pattern_matches(
+            "Agent",
+            "AgentStreamChunk"
+        ));
+        assert!(EventDispatcher::pattern_matches(
+            "AgentStreamChunk",
+            "AgentStreamChunk"
+        ));
         assert!(EventDispatcher::pattern_matches("**", "DeviceMetric"));
     }
 }

@@ -611,7 +611,10 @@ impl IsolatedExtensionManager {
                                                     self.notify_extension_unloaded(&ext_id).await;
                                                 }
                                                 // Call load_internal directly while holding loading_lock.
-                                                match self.load_internal(&path, Some(ext_id.as_str())).await {
+                                                match self
+                                                    .load_internal(&path, Some(ext_id.as_str()))
+                                                    .await
+                                                {
                                                     Ok(_) => {
                                                         let ext_opt = self
                                                             .extensions

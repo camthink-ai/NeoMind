@@ -707,8 +707,7 @@ mod tests {
         assert_eq!(meta.id, "macro-ext");
         assert_eq!(meta.version, "1.0.0");
 
-        let metrics =
-            static_metrics![MetricBuilder::new("temp", "Temp").build()];
+        let metrics = static_metrics![MetricBuilder::new("temp", "Temp").build()];
         assert_eq!(metrics.len(), 1);
 
         let commands = static_commands![CommandBuilder::new("ping").build()];

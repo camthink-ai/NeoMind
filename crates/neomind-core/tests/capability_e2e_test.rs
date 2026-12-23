@@ -691,7 +691,10 @@ async fn test_native_isolated_raw_chunk_and_segmented_ipc() {
             .await
             .expect("process_session_chunk should succeed");
         assert_eq!(res.input_sequence, Some(seq));
-        assert_eq!(res.output_sequence, seq, "chunks must execute strictly FIFO");
+        assert_eq!(
+            res.output_sequence, seq,
+            "chunks must execute strictly FIFO"
+        );
         assert_eq!(res.data, payload);
     }
 
@@ -788,13 +791,18 @@ async fn test_native_isolated_config_update_and_concurrent_ping() {
     });
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     let ping_start = std::time::Instant::now();
-    ext.ping().await.expect("ping during slow command must succeed");
+    ext.ping()
+        .await
+        .expect("ping during slow command must succeed");
     let ping_elapsed = ping_start.elapsed();
     assert!(
         ping_elapsed < std::time::Duration::from_millis(300),
         "ping took {ping_elapsed:?} during slow command (expected <300ms)"
     );
-    slow_task.await.unwrap().expect("slow command should finish");
+    slow_task
+        .await
+        .unwrap()
+        .expect("slow command should finish");
 
     manager
         .unload("smoke-test")
