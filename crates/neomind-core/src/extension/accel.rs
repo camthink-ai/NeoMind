@@ -55,7 +55,7 @@ pub fn fallback_keys(base_hyphen: &str, variant: &Variant) -> Vec<String> {
     keys
 }
 
-/// Validate a lowercased custom variant slug (1..=32 ASCII chars, safe in URLs/keys).
+/// Validate a lowercased, hyphen-normalized custom variant slug (1..=32 ASCII chars, safe in URLs/keys).
 fn is_valid_custom_variant(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
@@ -63,14 +63,14 @@ fn is_valid_custom_variant(s: &str) -> bool {
         && !s.ends_with('-')
         && !s.contains("--")
         && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Parse the `NEOMIND_EXTENSION_VARIANT` override value (case-insensitive). Returns:
+/// Parse the `NEOMIND_EXTENSION_VARIANT` override value (case-insensitive, `_` normalized to `-`). Returns:
 /// - `Some(Variant)` for `cpu`/`cuda`/`jetson`/`rknn`/`rknn3` or any valid custom slug
 /// - `None` for `auto` / empty / missing / invalid (caller logs invalid)
 fn parse_override(raw: Option<&str>) -> Option<Variant> {
-    let normalized = raw.map(|s| s.trim().to_ascii_lowercase())?;
+    let normalized = raw.map(|s| s.trim().to_ascii_lowercase().replace('_', "-"))?;
     match normalized.as_str() {
         "" | "auto" => None,
         "cpu" => Some(Variant::Cpu),
@@ -140,50 +140,65 @@ fn jetson_marker_path() -> String {
 }
 
 /// Best-effort Rockchip RKNPU2 probe (RK3588/RK3576/RK3568/RK3566).
+/// Requires a kernel device node or platform driver entry — intentionally does
+/// NOT check bare user-space `librknnrt.so` files so containers/build hosts
+/// without NPU hardware are never misclassified as `Variant::Rknn`.
 fn detect_rknn2_hardware() -> bool {
     if !cfg!(target_os = "linux") {
         return false;
     }
-    Path::new("/dev/rknpu").exists()
-        || Path::new("/sys/bus/platform/drivers/rknpu").exists()
-        || Path::new("/usr/lib/librknnrt.so").exists()
-        || Path::new("/usr/lib/aarch64-linux-gnu/librknnrt.so").exists()
-}
-
-/// Best-effort `nvidia-smi` availability check. Failure → false (→ Cpu).
-fn nvidia_smi_available() -> bool {
-    // Match the pattern in stats.rs::detect_gpus (Command::new + success check).
-    // Guarded: any error (binary missing / non-zero exit) → false.
-    match std::process::Command::new("nvidia-smi")
-        .arg("--query-gpu=name")
-        .arg("--format=csv,noheader")
-        .output()
-    {
-        Ok(out) => out.status.success(),
-        Err(_) => false,
-    }
+    Path::new("/dev/rknpu").exists() || Path::new("/sys/bus/platform/drivers/rknpu").exists()
 }
 
 /// Detect the current device's hardware variant. OnceLock-cached at process
-/// scope (only one nvidia-smi fork per process). Best-effort: any detection
-/// failure degrades silently to Cpu and never blocks install/download.
+/// scope (and uses `NvidiaGpuProbe::probe()`'s 5s watchdog, short-circuiting
+/// earlier signals so Jetson/ARM64-RKNN/non-Linux never fork `nvidia-smi`).
+/// Best-effort: any detection failure degrades silently to Cpu and never blocks
+/// install/download.
 pub fn detect_variant() -> Variant {
     static CACHE: std::sync::OnceLock<Variant> = std::sync::OnceLock::new();
     CACHE
         .get_or_init(|| {
             let override_env = std::env::var("NEOMIND_EXTENSION_VARIANT").ok();
-            // Fast-path explicit valid override without probing sysfs or forking nvidia-smi.
+            if let Some(raw) = override_env.as_deref() {
+                let trimmed = raw.trim();
+                let lower = trimmed.to_ascii_lowercase();
+                if !matches!(lower.as_str(), "" | "auto") && parse_override(Some(trimmed)).is_none()
+                {
+                    tracing::warn!(
+                        "Invalid NEOMIND_EXTENSION_VARIANT={:?}, ignoring (expected cpu|cuda|jetson|rknn|rknn3|<slug>|auto)",
+                        trimmed
+                    );
+                }
+            }
             if let Some(v) = parse_override(override_env.as_deref()) {
                 return v;
             }
+            let os = std::env::consts::OS;
+            let arch = std::env::consts::ARCH;
+            if os != "linux" {
+                return Variant::Cpu;
+            }
+            if arch == "aarch64" && Path::new(&jetson_marker_path()).exists() {
+                return Variant::Jetson;
+            }
+            let rknn3_detected = crate::builtin_llm::runtime::detect_rknn3_hardware();
+            if arch == "aarch64" && rknn3_detected {
+                return Variant::Rknn3;
+            }
+            let rknn_detected = arch == "aarch64" && detect_rknn2_hardware();
+            if rknn_detected {
+                return Variant::Rknn;
+            }
+            let nvidia_smi_ok = crate::builtin_llm::runtime::NvidiaGpuProbe::probe().is_some();
             classify_variant(
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-                Path::new(&jetson_marker_path()).exists(),
-                crate::builtin_llm::runtime::detect_rknn3_hardware(),
-                detect_rknn2_hardware(),
-                nvidia_smi_available(),
-                override_env.as_deref(),
+                os,
+                arch,
+                false,
+                rknn3_detected,
+                false,
+                nvidia_smi_ok,
+                None,
             )
         })
         .clone()
@@ -284,7 +299,11 @@ mod tests {
         );
         assert_eq!(
             classify("linux", "aarch64", false, false, false, false, Some("hailo_8")),
-            Variant::Custom("hailo_8".to_string())
+            Variant::Custom("hailo-8".to_string())
+        );
+        assert_eq!(
+            classify("linux", "aarch64", false, false, false, false, Some("Ascend_310B")),
+            Variant::Custom("ascend-310b".to_string())
         );
     }
 
@@ -295,8 +314,11 @@ mod tests {
             "bad/path",
             "has space",
             "-lead",
+            "_lead",
             "trail-",
+            "trail_",
             "a--b",
+            "a__b",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // 33 chars
         ] {
             assert_eq!(

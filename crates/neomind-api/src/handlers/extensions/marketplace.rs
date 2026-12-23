@@ -779,48 +779,19 @@ pub async fn get_marketplace_extension_readme_handler(
 /// Detect current platform for extension download
 /// Returns platform string in hyphen format (e.g., "darwin-aarch64")
 /// This matches the format used in marketplace metadata `builds` keys
+/// Detect current platform for extension download in canonical hyphen form
+/// (`<os>-<arch>`), delegating to `neomind_core::extension::package` so new
+/// architectures (e.g. `linux-riscv64`) match automatically without hardcoded
+/// `#[cfg]` lists.
 pub(crate) fn detect_platform() -> &'static str {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        "darwin-aarch64"
-    }
-
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        "darwin-x86_64"
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        "linux-x86_64"
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        "linux-aarch64"
-    }
-
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        "windows-x86_64"
-    }
-
-    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-    {
-        "windows-aarch64"
-    }
-
-    #[cfg(not(any(
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "macos", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "aarch64")
-    )))]
-    {
-        "unknown"
-    }
+    static PLATFORM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PLATFORM
+        .get_or_init(|| {
+            neomind_core::extension::package::detect_platform_with_format(
+                neomind_core::extension::package::PlatformFormat::Hyphen,
+            )
+        })
+        .as_str()
 }
 
 /// Select the best marketplace `builds` key for the current platform + variant.
@@ -1814,5 +1785,13 @@ mod select_build_key_tests {
             Some("https://registry.example.com/public")
         );
         assert_eq!(normalize_market_url("ftp://example.com/public"), None);
+    }
+
+    #[test]
+    fn detect_platform_returns_canonical_hyphen_string() {
+        let plat = super::detect_platform();
+        assert!(!plat.is_empty());
+        assert_ne!(plat, "unknown");
+        assert!(plat.contains('-'), "expected <os>-<arch>, got {plat}");
     }
 }
