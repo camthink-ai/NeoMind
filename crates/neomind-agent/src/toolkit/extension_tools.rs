@@ -625,6 +625,7 @@ mod tests {
                 min: None,
                 max: None,
                 options: vec![],
+                secret: false,
             }],
             fixed_values: HashMap::new(),
             samples: vec![],

@@ -1909,6 +1909,7 @@ async fn p1_4_multimodal_unified_engine_multi_round_prepared_invoke_and_foreshad
                 min: None,
                 max: None,
                 options: vec![],
+                secret: false,
             }],
             effect: Some(CommandEffect::ReadOnly),
             replay_safety: None,

@@ -62,6 +62,8 @@ fn stored_record_state(record: &neomind_storage::extensions::ExtensionRecord) ->
 
 fn stored_record_to_dto(record: neomind_storage::extensions::ExtensionRecord) -> ExtensionDto {
     let state = stored_record_state(&record).to_string();
+    let path_buf = std::path::PathBuf::from(&record.file_path);
+    let required_capabilities = load_manifest_required_capabilities(&record.id, Some(&path_buf));
     ExtensionDto {
         id: record.id.clone(),
         name: record.name,
@@ -86,6 +88,7 @@ fn stored_record_to_dto(record: neomind_storage::extensions::ExtensionRecord) ->
         memory_mb: None,
         active_requests: None,
         dropped_events: None,
+        required_capabilities,
     }
 }
 

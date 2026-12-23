@@ -17,11 +17,8 @@
 //! │   │   └── extension.dylib
 //! │   ├── linux_amd64/
 //! │   │   └── extension.so
-//! │   ├── windows_amd64/
-//! │   │   └── extension.dll
-//! │   └── wasm/
-//! │       ├── extension.wasm
-//! │       └── extension.json
+//! │   └── windows_amd64/
+//! │       └── extension.dll
 //! └── frontend/
 //!     ├── dist/
 //!     │   ├── bundle.js
@@ -626,7 +623,6 @@ fn is_dynamic_library_filename(name: &str) -> bool {
     lower.ends_with(".dylib")
         || lower.ends_with(".so")
         || lower.ends_with(".dll")
-        || lower.ends_with(".wasm")
         || lower.contains(".so.")
 }
 
@@ -640,7 +636,7 @@ fn is_legacy_root_state_file(backup_dir: &Path, name: &str) -> bool {
     let bytes = name.as_bytes();
     if bytes.len() > 5 && bytes[bytes.len() - 5..].eq_ignore_ascii_case(b".json") {
         let stem = &name[..name.len() - 5];
-        for ext in [".dylib", ".so", ".dll", ".wasm"] {
+        for ext in [".dylib", ".so", ".dll"] {
             if std::fs::symlink_metadata(backup_dir.join(format!("{stem}{ext}"))).is_ok() {
                 return false;
             }
@@ -1327,16 +1323,10 @@ impl ExtensionPackage {
         })
     }
 
-    /// Get the binary path for the current platform
-    /// Falls back to wasm if no native binary is available
+    /// Get the native binary path for the current platform.
     pub fn get_binary_path(&self) -> Option<String> {
         let platform = detect_platform();
-        // First try native binary for current platform
-        if let Some(path) = self.manifest.binaries.get(&platform) {
-            return Some(path.clone());
-        }
-        // Fall back to wasm (universal platform)
-        self.manifest.binaries.get("wasm").cloned()
+        self.manifest.binaries.get(&platform).cloned()
     }
 
     /// Install the package to a target directory (unified with the sync
@@ -1466,23 +1456,28 @@ impl ExtensionPackage {
         let mut budget = InstallBudget::new();
         Self::extract_file_sync(archive, "manifest.json", &staged_manifest_path, &mut budget)?;
 
-        // Get binary path for current platform
+        // Get native binary path for current platform (WASM extensions are no longer supported)
         let platform = detect_platform();
         let binary_rel_path = manifest
             .binaries
             .get(&platform)
-            .or_else(|| manifest.binaries.get("wasm"))
             .cloned()
             .ok_or_else(|| {
                 let available_platforms: Vec<String> = manifest.binaries.keys().cloned().collect();
                 tracing::error!(
-                    "install FAILED: no binary for platform '{}' (have: {})",
+                    "install FAILED: no native binary for platform '{}' (have: {})",
                     platform,
                     available_platforms.join(", ")
                 );
+                let wasm_note = if manifest.binaries.contains_key("wasm") {
+                    " (WASM extensions are no longer supported)"
+                } else {
+                    ""
+                };
                 PackageError::UnsupportedPlatform(format!(
-                    "{}. Available platforms: {}",
+                    "{}{}. Available platforms: {}",
                     platform,
+                    wasm_note,
                     available_platforms.join(", ")
                 ))
             })?;
@@ -3680,5 +3675,54 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_wasm_only_package_rejected() {
+        use std::io::Write;
+        let nonce = unique_nonce();
+        let target_dir = std::env::temp_dir().join(format!("neomind-test-wasm-reject-{}", nonce));
+        std::fs::create_dir_all(&target_dir).unwrap();
+
+        let manifest = serde_json::json!({
+            "format": PACKAGE_FORMAT,
+            "abi_version": CURRENT_ABI_VERSION,
+            "id": "wasm-legacy",
+            "name": "WASM Legacy",
+            "version": "1.0.0",
+            "type": "wasm",
+            "binaries": {
+                "wasm": "binaries/wasm/extension.wasm"
+            }
+        });
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("manifest.json", options).unwrap();
+            zip.write_all(manifest.to_string().as_bytes()).unwrap();
+            zip.start_file("binaries/wasm/extension.wasm", options)
+                .unwrap();
+            zip.write_all(b"\0asm\x01\x00\x00\x00").unwrap();
+            zip.finish().unwrap();
+        }
+        let bytes = buf.into_inner();
+
+        let pkg = ExtensionPackage::from_bytes(bytes.clone()).unwrap();
+        assert!(pkg.get_binary_path().is_none());
+
+        let err = ExtensionPackage::install_sync(&bytes, &target_dir).unwrap_err();
+        match err {
+            PackageError::UnsupportedPlatform(msg) => {
+                assert!(
+                    msg.contains("WASM extensions are no longer supported"),
+                    "unexpected message: {msg}"
+                );
+            }
+            other => panic!("expected UnsupportedPlatform, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&target_dir);
     }
 }

@@ -1128,6 +1128,7 @@ macro_rules! neomind_extension {
                                             min: None,
                                             max: None,
                                             options: Vec::new(),
+                                            secret: false,
                                         }
                                     ),*
                                 ],
@@ -1345,6 +1346,7 @@ macro_rules! define_params {
                     min: None,
                     max: None,
                     options: Vec::new(),
+                    secret: false,
                 }
             ];
             params.extend($crate::define_params!($($($rest)*)?));
@@ -1364,6 +1366,7 @@ macro_rules! define_params {
                     min: None,
                     max: None,
                     options: Vec::new(),
+                    secret: false,
                 }
             ];
             params.extend($crate::define_params!($($($rest)*)?));

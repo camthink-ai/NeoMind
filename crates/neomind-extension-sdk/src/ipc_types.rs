@@ -169,6 +169,10 @@ impl MetricDescriptor {
 // Parameter Definition
 // ============================================================================
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// Parameter definition for commands.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ParameterDefinition {
@@ -198,6 +202,10 @@ pub struct ParameterDefinition {
     /// Options for enum types
     #[serde(default)]
     pub options: Vec<String>,
+    /// Whether this parameter holds a secret value (API key, password, token, etc.)
+    /// that should be masked in UI/API responses.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub secret: bool,
 }
 
 impl ParameterDefinition {
@@ -213,6 +221,7 @@ impl ParameterDefinition {
             min: None,
             max: None,
             options: Vec::new(),
+            secret: false,
         }
     }
 
@@ -232,6 +241,12 @@ impl ParameterDefinition {
     pub fn with_default(mut self, default: MetricValue) -> Self {
         self.default_value = Some(default);
         self.required = false;
+        self
+    }
+
+    /// Mark this parameter as holding a secret value to mask in API/UI responses.
+    pub fn with_secret(mut self) -> Self {
+        self.secret = true;
         self
     }
 }

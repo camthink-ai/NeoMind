@@ -34,6 +34,7 @@ mod tests {
             memory_mb: None,
             active_requests: None,
             dropped_events: None,
+            required_capabilities: None,
         }
     }
 
@@ -75,6 +76,7 @@ mod tests {
             memory_mb: None,
             active_requests: None,
             dropped_events: None,
+            required_capabilities: None,
         };
 
         let serialized = serde_json::to_value(&dto).unwrap();
@@ -248,6 +250,7 @@ mod tests {
                 memory_mb: None,
                 active_requests: None,
                 dropped_events: None,
+                required_capabilities: None,
             };
             assert_eq!(dto.state, state);
         }
@@ -309,6 +312,7 @@ mod tests {
             memory_mb: None,
             active_requests: None,
             dropped_events: None,
+            required_capabilities: None,
         };
 
         assert_eq!(dto.commands.len(), 1);
@@ -373,6 +377,7 @@ mod tests {
             memory_mb: None,
             active_requests: None,
             dropped_events: None,
+            required_capabilities: None,
         };
 
         let serialized = serde_json::to_value(&original).unwrap();
@@ -444,6 +449,7 @@ mod tests {
                 memory_mb: None,
                 active_requests: None,
                 dropped_events: None,
+                required_capabilities: None,
             };
             assert_eq!(dto.version, version);
         }

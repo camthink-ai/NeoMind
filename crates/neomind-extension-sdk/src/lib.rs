@@ -462,6 +462,7 @@ impl CommandBuilder {
             min: None,
             max: None,
             options: Vec::new(),
+            secret: false,
         });
         self
     }
@@ -482,6 +483,7 @@ impl CommandBuilder {
             min: None,
             max: None,
             options: Vec::new(),
+            secret: false,
         });
         self
     }
@@ -503,6 +505,7 @@ impl CommandBuilder {
             min: None,
             max: None,
             options: Vec::new(),
+            secret: false,
         });
         self
     }
@@ -536,6 +539,7 @@ impl ParamBuilder {
                 min: None,
                 max: None,
                 options: Vec::new(),
+                secret: false,
             },
         }
     }
@@ -578,6 +582,12 @@ impl ParamBuilder {
 
     pub fn options(mut self, options: Vec<String>) -> Self {
         self.param.options = options;
+        self
+    }
+
+    /// Mark this parameter as holding a secret value to mask in API/UI responses.
+    pub fn secret(mut self) -> Self {
+        self.param.secret = true;
         self
     }
 
@@ -731,5 +741,31 @@ mod tests {
         assert_eq!(d_cmds[1].parameters.len(), 2);
         assert!(d_cmds[1].parameters[0].required);
         assert!(!d_cmds[1].parameters[1].required);
+    }
+
+    #[test]
+    fn test_param_builder_secret_roundtrip_and_default() {
+        let p = ParamBuilder::new("api_key", MetricDataType::String)
+            .display_name("API Key")
+            .secret()
+            .build();
+        assert!(p.secret);
+        let serialized = serde_json::to_value(&p).unwrap();
+        assert_eq!(serialized["secret"], serde_json::json!(true));
+        let roundtrip: ParameterDefinition = serde_json::from_value(serialized).unwrap();
+        assert!(roundtrip.secret);
+
+        let plain = ParamBuilder::new("host", MetricDataType::String).build();
+        assert!(!plain.secret);
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(plain_json.get("secret").is_none());
+
+        let legacy = serde_json::json!({
+            "name": "legacy_field",
+            "param_type": "string",
+            "required": true
+        });
+        let parsed: ParameterDefinition = serde_json::from_value(legacy).unwrap();
+        assert!(!parsed.secret);
     }
 }

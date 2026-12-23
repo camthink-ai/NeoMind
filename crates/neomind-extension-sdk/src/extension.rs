@@ -325,6 +325,10 @@ impl From<SdkExtensionMetricValue> for ExtensionMetricValue {
 // Command Types (SDK-specific)
 // ============================================================================
 
+fn is_false_val(v: &bool) -> bool {
+    !*v
+}
+
 /// Parameter definition for commands (SDK-specific)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SdkParameterDefinition {
@@ -354,6 +358,9 @@ pub struct SdkParameterDefinition {
     /// Options for enum types
     #[serde(default)]
     pub options: Vec<String>,
+    /// Whether this parameter holds a secret value to mask in API/UI responses.
+    #[serde(default, skip_serializing_if = "is_false_val")]
+    pub secret: bool,
 }
 
 impl SdkParameterDefinition {
@@ -369,6 +376,7 @@ impl SdkParameterDefinition {
             min: None,
             max: None,
             options: Vec::new(),
+            secret: false,
         }
     }
 
@@ -396,6 +404,12 @@ impl SdkParameterDefinition {
         self.required = false;
         self
     }
+
+    /// Mark this parameter as holding a secret value to mask in API/UI responses.
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
 }
 
 impl From<SdkParameterDefinition> for ParameterDefinition {
@@ -410,6 +424,7 @@ impl From<SdkParameterDefinition> for ParameterDefinition {
             min: p.min,
             max: p.max,
             options: p.options,
+            secret: p.secret,
         }
     }
 }

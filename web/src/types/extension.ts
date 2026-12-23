@@ -191,6 +191,7 @@ export interface ExtensionConfigParam {
   max?: number
   required: boolean
   default_value?: unknown
+  secret?: boolean
 }
 
 /**
@@ -240,6 +241,16 @@ export interface Extension {
   ai_enabled?: boolean
   /** Per-command disable list (command ids without extension-id prefix). */
   disabled_commands?: string[]
+  /** OS process ID of the isolated runner (if running). */
+  pid?: number | null
+  /** Last sampled process-group resident memory in MB. */
+  memory_mb?: number | null
+  /** Currently active in-flight IPC requests. */
+  active_requests?: number | null
+  /** Cumulative events dropped due to backpressure. */
+  dropped_events?: number | null
+  /** Declared capability allowlist from manifest.json (absent = unrestricted legacy package). */
+  required_capabilities?: string[] | null
 }
 
 /**
@@ -268,6 +279,8 @@ export interface ExtensionConfigParameter {
   enum?: string[]
   minimum?: number
   maximum?: number
+  secret?: boolean
+  format?: string
 }
 
 /**

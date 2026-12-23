@@ -275,7 +275,18 @@
   "overview": {
     "basicInfo": "Basic Info",
     "health": "Health",
-    "fileInfo": "File Info"
+    "fileInfo": "File Info",
+    "runtimeDiagnostics": "Runtime Diagnostics",
+    "pid": "PID",
+    "memory": "Memory",
+    "activeRequests": "Active Requests",
+    "droppedEvents": "Dropped Events",
+    "crashes": "{{count}} crash(es)",
+    "permissions": "Declared Capabilities",
+    "unrestrictedCapabilities": "This extension does not declare required_capabilities in manifest.json; all platform capabilities are currently allowed by default.",
+    "agentSkills": "Agent Skills",
+    "manageSkills": "Manage Skills",
+    "noLinkedSkills": "No bundled or synthesized Agent Skills found for this extension."
   },
   "info": {
     "id": "ID",

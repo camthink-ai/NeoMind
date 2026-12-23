@@ -191,6 +191,9 @@ pub struct ExtensionManifest {
     /// Frontend configuration with components
     #[serde(default)]
     pub frontend: Option<FrontendConfigDef>,
+    /// Declared capability allowlist enforced by the isolated runtime when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_capabilities: Option<Vec<String>>,
     /// Other fields that we don't parse
     #[serde(flatten)]
     pub _other: serde_json::Value,

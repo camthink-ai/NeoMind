@@ -64,6 +64,7 @@ impl Extension for NativeCapabilitySmokeExtension {
                         min: None,
                         max: None,
                         options: Vec::new(),
+                        secret: false,
                     },
                     ParameterDefinition {
                         name: "metric".to_string(),
@@ -75,6 +76,7 @@ impl Extension for NativeCapabilitySmokeExtension {
                         min: None,
                         max: None,
                         options: Vec::new(),
+                        secret: false,
                     },
                     ParameterDefinition {
                         name: "value".to_string(),
@@ -86,6 +88,7 @@ impl Extension for NativeCapabilitySmokeExtension {
                         min: None,
                         max: None,
                         options: Vec::new(),
+                        secret: false,
                     },
                 ],
                 fixed_values: std::collections::HashMap::new(),

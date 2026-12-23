@@ -275,7 +275,18 @@
   "overview": {
     "basicInfo": "基本信息",
     "health": "健康状态",
-    "fileInfo": "文件信息"
+    "fileInfo": "文件信息",
+    "runtimeDiagnostics": "运行诊断",
+    "pid": "进程 PID",
+    "memory": "内存占用",
+    "activeRequests": "活跃请求",
+    "droppedEvents": "丢弃事件",
+    "crashes": "崩溃 {{count}} 次",
+    "permissions": "声明的权限能力",
+    "unrestrictedCapabilities": "该扩展未在 manifest.json 中声明 required_capabilities，当前默认允许调用所有平台能力。",
+    "agentSkills": "关联 Agent Skill",
+    "manageSkills": "管理 Skill",
+    "noLinkedSkills": "当前未发现该扩展自带或自动合成的 Agent Skill。"
   },
   "info": {
     "id": "ID",

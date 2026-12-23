@@ -90,6 +90,7 @@ impl Extension for MockExtension {
                             min: None,
                             max: None,
                             options: vec![],
+                            secret: false,
                         }],
                         fixed_values: Default::default(),
                         samples: vec![],

@@ -1033,6 +1033,7 @@ fn parse_parameter_compat(
                     .cloned()
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default(),
+                secret: p.get("secret").and_then(|v| v.as_bool()).unwrap_or(false),
             })
         })?;
     // Preserve pre-v1.5.4 defaults when minimal/legacy descriptors omit keys.

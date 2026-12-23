@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react"
+import { useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -49,6 +50,10 @@ import {
   CheckCircle2,
   XCircle,
   AlertTriangle,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  ExternalLink,
 } from "lucide-react"
 import { useErrorHandler } from "@/hooks/useErrorHandler"
 import { useStore } from "@/store"
@@ -57,6 +62,7 @@ import { copyToClipboard } from "@/lib/clipboard"
 import { useToast } from "@/hooks/use-toast"
 import { api } from "@/lib/api"
 import type { Extension, ExtensionConfigParameter, ExtensionConfigResponse, ExtensionLogEntry } from "@/types"
+import type { SkillSummary } from "@/types/skill"
 import { useIsMobile } from "@/hooks/useMobile"
 import { cn } from "@/lib/utils"
 import { textMini, textNano } from "@/design-system/tokens/typography"
@@ -88,10 +94,12 @@ export function ExtensionDetailsDialog({
   onOpenChange,
 }: ExtensionDetailsDialogProps) {
   const { t } = useTranslation(["extensions", "common"])
+  const navigate = useNavigate()
   const { handleError } = useErrorHandler()
   const { toast } = useToast()
   const getExtensionHealth = useStore((state) => state.getExtensionHealth)
   const fetchExtensions = useStore((state) => state.fetchExtensions)
+  const closeSettings = useStore((state) => state.closeSettings)
   const reloadExtensionStore = useStore((state) => state.reloadExtension)
   const executeExtensionCommand = useStore((state) => state.executeExtensionCommand)
   const getExtensionLogs = useStore((state) => state.getExtensionLogs)
@@ -99,6 +107,8 @@ export function ExtensionDetailsDialog({
 
   const [health, setHealth] = useState<{ healthy: boolean } | null>(null)
   const [loading, setLoading] = useState(false)
+  const [linkedSkills, setLinkedSkills] = useState<SkillSummary[]>([])
+  const [skillsLoading, setSkillsLoading] = useState(false)
 
   // Config state
   const [configData, setConfigData] = useState<ExtensionConfigResponse | null>(null)
@@ -315,6 +325,8 @@ export function ExtensionDetailsDialog({
   const handleClose = useCallback(() => {
     if (!saving) {
       setHealth(null)
+      setLinkedSkills([])
+      setSkillsLoading(false)
       setLogs([])
       setLogsLoading(false)
       setLogLevelFilter("all")
@@ -376,6 +388,31 @@ export function ExtensionDetailsDialog({
       loadDetails()
     }
   }, [open, extensionId, loadDetails])
+
+  // Load linked Agent Skills generated or bundled by this extension
+  useEffect(() => {
+    if (!open || !extensionId) return
+    let cancelled = false
+    setSkillsLoading(true)
+    api
+      .listSkills(1, 50, "extension", { skipErrorToast: true })
+      .then((res) => {
+        if (cancelled) return
+        const matched = (res?.skills || []).filter(
+          (skill) => skill.source_extension_id === extensionId,
+        )
+        setLinkedSkills(matched)
+      })
+      .catch(() => {
+        if (!cancelled) setLinkedSkills([])
+      })
+      .finally(() => {
+        if (!cancelled) setSkillsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, extensionId])
 
   // Reset section on open
   useEffect(() => {
@@ -475,7 +512,13 @@ export function ExtensionDetailsDialog({
           )
         }
 
-        const isSecret = /password|secret|token|api_?key/i.test(paramName)
+        const isSecret = Boolean(
+          param.secret ||
+            param.format === "password" ||
+            /password|passwd|passphrase|secret|token|api_?key|access_?key|app_?key|cookie|credential|private_?key/i.test(
+              paramName,
+            ),
+        )
         return (
           <div key={paramName} className="space-y-2 py-3.5">
             <Label htmlFor={paramName} className="text-sm font-medium text-foreground">
@@ -745,6 +788,159 @@ export function ExtensionDetailsDialog({
                 {extension.description}
               </p>
             </div>
+          )}
+        </section>
+
+        {/* Runtime Diagnostics Card */}
+        {(extension?.pid != null ||
+          extension?.memory_mb != null ||
+          extension?.active_requests != null ||
+          extension?.dropped_events != null ||
+          (extension?.consecutive_crashes ?? 0) > 0) && (
+          <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                {t("extensions:overview.runtimeDiagnostics", { defaultValue: "Runtime Diagnostics" })}
+              </h4>
+              {(extension?.consecutive_crashes ?? 0) > 0 && (
+                <Badge variant="outline" className="border-error text-error text-xs">
+                  {t("extensions:overview.crashes", {
+                    count: extension?.consecutive_crashes ?? 0,
+                    defaultValue: "{{count}} crash(es)",
+                  })}
+                </Badge>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="space-y-0.5">
+                <div className={cn(textMini, "text-muted-foreground")}>
+                  {t("extensions:overview.pid", { defaultValue: "PID" })}
+                </div>
+                <div className="font-mono text-sm font-medium tabular-nums text-foreground">
+                  {extension?.pid ?? "—"}
+                </div>
+              </div>
+              <div className="space-y-0.5">
+                <div className={cn(textMini, "text-muted-foreground")}>
+                  {t("extensions:overview.memory", { defaultValue: "Memory" })}
+                </div>
+                <div className="font-mono text-sm font-medium tabular-nums text-foreground">
+                  {extension?.memory_mb != null ? `${extension.memory_mb} MB` : "—"}
+                </div>
+              </div>
+              <div className="space-y-0.5">
+                <div className={cn(textMini, "text-muted-foreground")}>
+                  {t("extensions:overview.activeRequests", { defaultValue: "Active Requests" })}
+                </div>
+                <div className="font-mono text-sm font-medium tabular-nums text-foreground">
+                  {extension?.active_requests ?? "—"}
+                </div>
+              </div>
+              <div className="space-y-0.5">
+                <div className={cn(textMini, "text-muted-foreground")}>
+                  {t("extensions:overview.droppedEvents", { defaultValue: "Dropped Events" })}
+                </div>
+                <div
+                  className={cn(
+                    "font-mono text-sm font-medium tabular-nums",
+                    (extension?.dropped_events ?? 0) > 0 ? "text-warning" : "text-foreground",
+                  )}
+                >
+                  {extension?.dropped_events ?? 0}
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Capabilities & Permissions Card */}
+        <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            {extension?.required_capabilities && extension.required_capabilities.length > 0 ? (
+              <ShieldCheck className="h-4 w-4 shrink-0 text-success" />
+            ) : (
+              <ShieldAlert className="h-4 w-4 shrink-0 text-warning" />
+            )}
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {t("extensions:overview.permissions", { defaultValue: "Declared Capabilities" })}
+            </h4>
+          </div>
+          {extension?.required_capabilities && extension.required_capabilities.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {extension.required_capabilities.map((cap) => (
+                <Badge key={cap} variant="outline" className="bg-muted-20 font-mono text-xs font-normal">
+                  {cap}
+                </Badge>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-foreground">
+              {t("extensions:overview.unrestrictedCapabilities", {
+                defaultValue:
+                  "This extension does not declare required_capabilities in manifest.json; all platform capabilities are currently allowed by default.",
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Linked Agent Skills Card */}
+        <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 shrink-0 text-primary" />
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                {t("extensions:overview.agentSkills", { defaultValue: "Agent Skills" })}
+              </h4>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={() => {
+                handleClose()
+                closeSettings()
+                navigate("/agents/skills")
+              }}
+            >
+              <span>{t("extensions:overview.manageSkills", { defaultValue: "Manage Skills" })}</span>
+              <ExternalLink className="h-3 w-3" />
+            </Button>
+          </div>
+          {skillsLoading ? (
+            <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>{t("extensions:loading", { defaultValue: "Loading..." })}</span>
+            </div>
+          ) : linkedSkills.length > 0 ? (
+            <div className="space-y-2">
+              {linkedSkills.map((skill) => (
+                <div
+                  key={skill.id}
+                  className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted-20 px-3 py-2"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-medium text-foreground">{skill.name}</span>
+                      <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                        {skill.id}
+                      </code>
+                    </div>
+                    {skill.description && (
+                      <p className="text-xs leading-relaxed text-muted-foreground line-clamp-2">
+                        {skill.description}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {t("extensions:overview.noLinkedSkills", {
+                defaultValue: "No bundled or synthesized Agent Skills found for this extension.",
+              })}
+            </p>
           )}
         </section>
 

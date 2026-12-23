@@ -128,6 +128,32 @@ pub struct ExtensionDto {
     /// Cumulative events dropped due to backpressure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped_events: Option<u64>,
+    /// Declared capability allowlist from `manifest.json` (`None` = undeclared / unrestricted legacy package).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_capabilities: Option<Vec<String>>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Load and sanitize `required_capabilities` from an extension's `manifest.json`.
+pub(crate) fn load_manifest_required_capabilities(
+    extension_id: &str,
+    file_path: Option<&std::path::PathBuf>,
+) -> Option<Vec<String>> {
+    let manifest = components::load_extension_manifest(extension_id, file_path)?;
+    let list = manifest.required_capabilities?;
+    let cleaned: Vec<String> = list
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 fn default_enabled() -> bool {
@@ -155,6 +181,8 @@ pub struct ConfigParamDto {
     pub max: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub secret: bool,
 }
 
 /// Metric descriptor DTO (V2)
@@ -317,6 +345,7 @@ pub(crate) fn extension_info_to_dto(
                     MetricDataType::Enum { options } => options.clone(),
                     _ => Vec::new(),
                 },
+                secret: p.secret,
             })
             .collect()
     });
@@ -372,6 +401,10 @@ pub(crate) fn extension_info_to_dto(
         memory_mb: info.memory_mb,
         active_requests: info.active_requests,
         dropped_events: info.dropped_events,
+        required_capabilities: load_manifest_required_capabilities(
+            &info.metadata.id,
+            info.path.as_ref(),
+        ),
     }
 }
 

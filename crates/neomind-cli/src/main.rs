@@ -1616,6 +1616,7 @@ impl Extension for {struct_name} {{
                 min: None,
                 max: None,
                 options: Vec::new(),
+                secret: false,
             }}],
             fixed_values: std::collections::HashMap::new(),
             samples: vec![json!({{"name": "world"}})],

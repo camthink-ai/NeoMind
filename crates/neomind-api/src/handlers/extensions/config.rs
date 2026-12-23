@@ -168,37 +168,88 @@ pub async fn set_extension_ai_enabled_handler(
 /// Mask placeholder returned for secret extension config values.
 const SECRET_CONFIG_MASK: &str = "*****";
 
-/// Determine whether a config key should be treated as secret based on its name
-/// or parameter metadata.
-fn is_secret_config_key(key: &str, parameters: Option<&[ParameterDefinition]>) -> bool {
-    let lower = key.to_ascii_lowercase();
-    if lower.contains("password")
-        || lower.contains("api_key")
-        || lower.contains("apikey")
-        || lower.contains("token")
-        || lower.contains("secret")
-        || lower.contains("private_key")
-    {
-        return true;
-    }
+/// Classification of how a config field should be masked in API responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecretClassification {
+    /// Explicitly flagged `secret: true` in `ParameterDefinition`.
+    Explicit,
+    /// Matched via heuristic key/label patterns (strings only; never corrupts numbers/bools).
+    Heuristic,
+    /// Not secret.
+    None,
+}
+
+/// Determine whether a config key should be treated as secret based on explicit
+/// `ParameterDefinition::secret` first, falling back to heuristic name/label
+/// matching only for non-numeric, non-boolean fields.
+fn classify_secret_config_key(
+    key: &str,
+    parameters: Option<&[ParameterDefinition]>,
+) -> SecretClassification {
     if let Some(params) = parameters
         && let Some(param) = params.iter().find(|p| p.name == key)
     {
+        if param.secret {
+            return SecretClassification::Explicit;
+        }
+        if matches!(
+            param.param_type,
+            MetricDataType::Integer | MetricDataType::Float | MetricDataType::Boolean
+        ) {
+            return SecretClassification::None;
+        }
         let desc_lower = param.description.to_ascii_lowercase();
         let display_lower = param.display_name.to_ascii_lowercase();
         if desc_lower.contains("secret")
+            || desc_lower.contains("password")
+            || desc_lower.contains("passphrase")
+            || desc_lower.contains("api key")
+            || desc_lower.contains("access key")
+            || desc_lower.contains("private key")
+            || desc_lower.contains("credential")
             || display_lower.contains("secret")
             || display_lower.contains("password")
+            || display_lower.contains("passphrase")
             || display_lower.contains("api key")
+            || display_lower.contains("access key")
+            || display_lower.contains("private key")
+            || display_lower.contains("credential")
             || display_lower.contains("token")
         {
-            return true;
+            return SecretClassification::Heuristic;
         }
     }
-    false
+
+    let lower = key.to_ascii_lowercase();
+    if lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("passphrase")
+        || lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("access_key")
+        || lower.contains("accesskey")
+        || lower.contains("app_key")
+        || lower.contains("appkey")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("private_key")
+        || lower.contains("privatekey")
+        || lower.contains("cookie")
+        || lower.contains("credential")
+        || lower.contains("client_cert")
+        || lower.contains("private_cert")
+        || lower.contains("tls_key")
+    {
+        return SecretClassification::Heuristic;
+    }
+
+    SecretClassification::None
 }
 
 /// Recursively mask secret fields in a config JSON value for API responses.
+/// Explicit `secret: true` fields mask any non-null, non-empty value; heuristic
+/// matches only mask non-empty strings so numeric/boolean knobs like
+/// `max_tokens` or `use_token_auth` are never corrupted into `"*****"`.
 fn mask_secret_config(
     value: &serde_json::Value,
     parameters: Option<&[ParameterDefinition]>,
@@ -207,17 +258,23 @@ fn mask_secret_config(
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                let masked = if is_secret_config_key(k, parameters) {
-                    match v {
+                let masked = match classify_secret_config_key(k, parameters) {
+                    SecretClassification::Explicit => match v {
                         serde_json::Value::Null => serde_json::Value::Null,
                         serde_json::Value::String(s) if s.is_empty() => {
                             serde_json::Value::String(String::new())
                         }
                         serde_json::Value::Object(_) => mask_secret_config(v, None),
                         _ => serde_json::Value::String(SECRET_CONFIG_MASK.to_string()),
-                    }
-                } else {
-                    mask_secret_config(v, None)
+                    },
+                    SecretClassification::Heuristic => match v {
+                        serde_json::Value::String(s) if !s.is_empty() => {
+                            serde_json::Value::String(SECRET_CONFIG_MASK.to_string())
+                        }
+                        serde_json::Value::Object(_) => mask_secret_config(v, None),
+                        _ => v.clone(),
+                    },
+                    SecretClassification::None => mask_secret_config(v, None),
                 };
                 out.insert(k.clone(), masked);
             }
@@ -589,6 +646,10 @@ fn build_config_schema_dto(parameters: &[ParameterDefinition]) -> serde_json::Va
         if let Some(max) = param.max {
             param_schema["maximum"] = serde_json::json!(max);
         }
+        if param.secret {
+            param_schema["secret"] = serde_json::json!(true);
+            param_schema["format"] = serde_json::json!("password");
+        }
 
         property_order.push(param.name.clone());
         properties.insert(param.name.clone(), param_schema);
@@ -770,5 +831,67 @@ mod config_secret_masking_tests {
         assert_eq!(restored["api_key"], "sk-real-key-123");
         assert_eq!(restored["password"], "updated-password");
         assert_eq!(restored["nested"]["token"], "nested-tok");
+    }
+
+    #[test]
+    fn numeric_and_boolean_token_fields_are_never_masked_and_explicit_secret_wins() {
+        let params = vec![
+            ParameterDefinition::new("max_tokens", MetricDataType::Integer)
+                .with_display_name("Max Tokens"),
+            ParameterDefinition::new("token_budget", MetricDataType::Integer),
+            ParameterDefinition::new("refresh_token_ttl", MetricDataType::Float),
+            ParameterDefinition::new("use_token_auth", MetricDataType::Boolean),
+            ParameterDefinition::new("custom_auth_val", MetricDataType::String)
+                .with_display_name("Custom Auth")
+                .with_secret(),
+        ];
+
+        let cfg = json!({
+            "max_tokens": 4096,
+            "token_budget": 256,
+            "refresh_token_ttl": 3600.0,
+            "use_token_auth": true,
+            "custom_auth_val": "opaque-secret-value",
+            "access_key": "ak-123",
+            "app_key": "app-456",
+            "cookie": "sid=abc",
+            "credential": "cred-789",
+            "passphrase": "horse-battery-staple",
+        });
+
+        // With explicit ParameterDefinition metadata
+        let masked_with_params = mask_secret_config(&cfg, Some(&params));
+        assert_eq!(masked_with_params["max_tokens"], 4096);
+        assert_eq!(masked_with_params["token_budget"], 256);
+        assert_eq!(masked_with_params["refresh_token_ttl"], 3600.0);
+        assert_eq!(masked_with_params["use_token_auth"], true);
+        assert_eq!(masked_with_params["custom_auth_val"], SECRET_CONFIG_MASK);
+        assert_eq!(masked_with_params["access_key"], SECRET_CONFIG_MASK);
+        assert_eq!(masked_with_params["app_key"], SECRET_CONFIG_MASK);
+        assert_eq!(masked_with_params["cookie"], SECRET_CONFIG_MASK);
+        assert_eq!(masked_with_params["credential"], SECRET_CONFIG_MASK);
+        assert_eq!(masked_with_params["passphrase"], SECRET_CONFIG_MASK);
+
+        // Even without ParameterDefinition metadata, heuristic skips non-strings
+        let masked_no_params = mask_secret_config(&cfg, None);
+        assert_eq!(masked_no_params["max_tokens"], 4096);
+        assert_eq!(masked_no_params["token_budget"], 256);
+        assert_eq!(masked_no_params["refresh_token_ttl"], 3600.0);
+        assert_eq!(masked_no_params["use_token_auth"], true);
+        assert_eq!(masked_no_params["custom_auth_val"], "opaque-secret-value");
+        assert_eq!(masked_no_params["access_key"], SECRET_CONFIG_MASK);
+        assert_eq!(masked_no_params["app_key"], SECRET_CONFIG_MASK);
+        assert_eq!(masked_no_params["cookie"], SECRET_CONFIG_MASK);
+        assert_eq!(masked_no_params["credential"], SECRET_CONFIG_MASK);
+        assert_eq!(masked_no_params["passphrase"], SECRET_CONFIG_MASK);
+
+        // Schema DTO emits secret + format=password for explicit secret params
+        let schema = build_config_schema_dto(&params);
+        assert_eq!(schema["properties"]["custom_auth_val"]["secret"], true);
+        assert_eq!(
+            schema["properties"]["custom_auth_val"]["format"],
+            "password"
+        );
+        assert!(schema["properties"]["max_tokens"].get("secret").is_none());
     }
 }

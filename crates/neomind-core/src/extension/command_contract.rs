@@ -2576,6 +2576,7 @@ mod tests {
                 min: None,
                 max: None,
                 options: vec!["Beijing".into()],
+                secret: false,
             }],
             effect: None,
             replay_safety: None,
@@ -3020,6 +3021,7 @@ mod tests {
                 min: None,
                 max: None,
                 options: vec![],
+                secret: false,
             }],
             effect: None,
             replay_safety: None,
@@ -3252,6 +3254,7 @@ mod tests {
                 min: None,
                 max: None,
                 options: vec![],
+                secret: false,
             }],
             effect: None,
             replay_safety: None,
@@ -3758,6 +3761,7 @@ mod tests {
                 min: None,
                 max: None,
                 options: vec![],
+                secret: false,
             }],
             ..Default::default()
         };
@@ -4116,6 +4120,7 @@ mod tests {
                 min: None,
                 max: None,
                 options: vec![],
+                secret: false,
             })
             .collect();
         ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![cmd], generation)
@@ -4408,6 +4413,7 @@ mod tests {
             min: None,
             max: None,
             options: vec![],
+            secret: false,
         };
 
         let mut cmd_with_sample = ExtensionCommand {

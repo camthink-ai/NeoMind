@@ -4208,6 +4208,7 @@ fn attach_shell_prepared_invoke_handles_dot_params_and_identical_payload() {
             min: None,
             max: None,
             options: vec![],
+            secret: false,
         }],
         effect: Some(CommandEffect::ReadOnly),
         replay_safety: None,

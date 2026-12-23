@@ -121,6 +121,7 @@ fn test_parameter_definition() {
         min: Some(0.0),
         max: Some(1.0),
         options: vec![],
+        secret: false,
     };
 
     assert_eq!(param.name, "threshold");
@@ -150,6 +151,7 @@ fn test_extension_command() {
             min: None,
             max: None,
             options: vec![],
+            secret: false,
         }],
         fixed_values,
         samples: vec![],

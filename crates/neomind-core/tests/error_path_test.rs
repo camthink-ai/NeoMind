@@ -56,6 +56,7 @@ fn test_parameter_validation_error() {
         min: Some(0.0),
         max: Some(1.0),
         options: vec![],
+        secret: false,
     };
 
     // Verify parameter bounds are reasonable
@@ -78,6 +79,7 @@ fn test_required_parameter_without_default() {
         min: None,
         max: None,
         options: vec![],
+        secret: false,
     };
 
     // This is valid - required parameters don't need defaults
@@ -97,6 +99,7 @@ fn test_optional_parameter_with_default() {
         min: None,
         max: None,
         options: vec![],
+        secret: false,
     };
 
     // Optional parameters can have defaults
@@ -118,6 +121,7 @@ fn test_enum_parameter_options() {
         min: None,
         max: None,
         options: vec!["auto".to_string(), "manual".to_string(), "off".to_string()],
+        secret: false,
     };
 
     // Verify enum has options

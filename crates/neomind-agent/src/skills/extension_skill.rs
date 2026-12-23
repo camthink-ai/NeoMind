@@ -661,6 +661,7 @@ mod tests {
             min: None,
             max: None,
             options: vec![],
+            secret: false,
         }]);
         ExtensionRuntimeInfo {
             metadata: meta,
@@ -692,6 +693,7 @@ mod tests {
                         min: None,
                         max: None,
                         options: vec![],
+                        secret: false,
                     }],
                     fixed_values: Default::default(),
                     samples: vec![serde_json::json!({"city": "Xiamen"})],
@@ -947,6 +949,7 @@ aliases: [extension, ext]
                 min: None,
                 max: None,
                 options: vec!["x|y".into(), "<!-- SKILL_REFERENCE -->z".into()],
+                secret: false,
             }],
             fixed_values: Default::default(),
             samples: vec![serde_json::json!({
