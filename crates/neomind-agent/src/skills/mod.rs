@@ -19,6 +19,7 @@
 
 pub mod bm25;
 pub mod distill;
+pub mod extension_skill;
 pub mod matcher;
 pub mod parser;
 pub mod registry;
@@ -26,6 +27,10 @@ pub mod types;
 pub mod validate;
 
 // Re-export main types
+pub use extension_skill::{
+    build_extension_skills, extension_skill_id, load_bundled_extension_skills,
+    synthesize_extension_skill,
+};
 pub use matcher::{SkillMatchExplanation, SkillMatchReport, match_skills, match_skills_detailed};
 pub use registry::{
     SharedSkillRegistry, SkillRegistry, SkillUsageStats, create_shared_registry, is_safe_skill_id,

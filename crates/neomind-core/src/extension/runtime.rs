@@ -49,6 +49,14 @@ pub struct ExtensionRuntimeInfo {
     pub consecutive_crashes: u32,
     /// Human-readable reason for the last crash.
     pub last_crash_reason: Option<String>,
+    /// OS process ID of the isolated runner (if running).
+    pub pid: Option<u32>,
+    /// Last sampled process-group resident memory in MB (if available).
+    pub memory_mb: Option<u64>,
+    /// Number of currently active in-flight IPC requests.
+    pub active_requests: Option<usize>,
+    /// Cumulative events dropped due to backpressure.
+    pub dropped_events: Option<u64>,
 }
 
 /// Single-path extension runtime.
@@ -130,10 +138,30 @@ impl ExtensionRuntime {
             } else {
                 super::proxy::create_proxy(isolated)
             };
-            self.proxy_registry
-                .register(metadata.id.clone(), proxy)
-                .await?;
-            // `register` mints the capability generation token.
+            if self.proxy_registry.contains(&metadata.id).await {
+                // Idempotent load (e.g. concurrent call hit isolated_manager fast-path)
+                // or replacing a stale proxy without wiping EventDispatcher delivery.
+                self.proxy_registry
+                    .replace_proxy(&metadata.id, proxy, Some(path.to_path_buf()))
+                    .await?;
+            } else if let Err(e) = self
+                .proxy_registry
+                .register_with_path(metadata.id.clone(), proxy, Some(path.to_path_buf()))
+                .await
+            {
+                if matches!(e, ExtensionError::AlreadyRegistered(_)) {
+                    // Concurrent load won the registration race; keep the healthy runner alive.
+                    tracing::debug!(
+                        extension_id = %metadata.id,
+                        "Concurrent load already registered proxy; keeping runner alive"
+                    );
+                } else {
+                    // Roll back orphaned runner so it is never invisible to `runtime.list()`.
+                    let _ = self.isolated_manager.unload(&metadata.id).await;
+                    return Err(e);
+                }
+            }
+            // `register_with_path` / `replace_proxy` mints the capability generation token.
         }
 
         Ok(metadata)
@@ -145,6 +173,7 @@ impl ExtensionRuntime {
         // reuse a stale ReadOnly grant against a newer mutating command.
         super::invalidate_instance_capability(id);
 
+        // `isolated_manager.unload` invokes `notify_extension_unloaded` AFTER stopping the process.
         self.isolated_manager
             .unload(id)
             .await
@@ -158,11 +187,9 @@ impl ExtensionRuntime {
     }
 
     /// Rebuild + re-register an extension's proxy after the isolated
-    /// manager restarted its runner process. The manager's crash-restart
-    /// path reloads into ITS map only — the proxy registry keeps serving
-    /// the OLD (dead) instance, so every stream-session call fails
-    /// "Extension not running" until the whole serve restarts (observed
-    /// repeatedly on 2026-09-09: runner respawned fine, sessions dead).
+    /// manager restarted its runner process. Uses `replace_proxy` so
+    /// `EventDispatcher` registrations created by `isolated_manager.load_internal`
+    /// stay intact across crash recovery.
     pub async fn refresh_proxy(&self, id: &str) -> Result<(), ExtensionError> {
         let file_path = self
             .proxy_registry
@@ -183,13 +210,7 @@ impl ExtensionRuntime {
             super::proxy::create_proxy(isolated)
         };
 
-        // Swap under unregister+register: `register` refuses existing ids.
-        if self.proxy_registry.contains(id).await {
-            let _ = self.proxy_registry.unregister(id).await;
-        }
-        self.proxy_registry
-            .register_with_path(id.to_string(), proxy, file_path)
-            .await
+        self.proxy_registry.replace_proxy(id, proxy, file_path).await
     }
 
     /// Alias for unload used by API handlers.
@@ -248,7 +269,10 @@ impl ExtensionRuntime {
     /// this as best-effort and continues with the previous cache.
     pub async fn refresh_descriptor(&self, id: &str) -> Result<(), ExtensionError> {
         match self.isolated_manager.refresh_descriptor(id).await {
-            Ok(()) => Ok(()),
+            Ok(descriptor) => {
+                self.proxy_registry.update_descriptor(id, descriptor).await;
+                Ok(())
+            }
             Err(e) => {
                 tracing::warn!(
                     extension_id = %id,
@@ -269,6 +293,8 @@ impl ExtensionRuntime {
     }
 
     /// Send config hot-reload update to a running extension.
+    /// Also refreshes the cached descriptor on success so config-driven
+    /// dynamic metrics/commands appear immediately without reload.
     pub async fn send_config_update(
         &self,
         id: &str,
@@ -277,7 +303,9 @@ impl ExtensionRuntime {
         self.isolated_manager
             .send_config_update(id, config)
             .await
-            .map_err(|e| ExtensionError::ExecutionFailed(e.to_string()))
+            .map_err(|e| ExtensionError::ExecutionFailed(e.to_string()))?;
+        let _ = self.refresh_descriptor(id).await;
+        Ok(())
     }
 
     /// Get extension statistics.
@@ -343,6 +371,8 @@ impl ExtensionRuntime {
     pub async fn get_info(&self, id: &str) -> Option<ExtensionRuntimeInfo> {
         let entry = self.proxy_registry.get_info(id).await?;
         let runtime_status = self.isolated_manager.get_info(id)?;
+        let metrics = self.isolated_manager.runtime_metrics(id).await;
+        let dispatcher_dropped = self.isolated_manager.event_dispatcher().dropped_events(id);
         Some(ExtensionRuntimeInfo {
             metadata: entry.metadata,
             is_isolated: true,
@@ -353,6 +383,12 @@ impl ExtensionRuntime {
             capability_generation: entry.capability_generation,
             consecutive_crashes: runtime_status.runtime.consecutive_crashes,
             last_crash_reason: runtime_status.runtime.last_crash_reason.clone(),
+            pid: metrics.as_ref().and_then(|m| m.pid),
+            memory_mb: metrics.as_ref().and_then(|m| m.memory_mb),
+            active_requests: metrics.as_ref().map(|m| m.active_requests),
+            dropped_events: Some(
+                metrics.as_ref().map(|m| m.dropped_events).unwrap_or(0) + dispatcher_dropped,
+            ),
         })
     }
 
@@ -365,6 +401,8 @@ impl ExtensionRuntime {
         for entry in self.proxy_registry.list().await {
             let id = entry.metadata.id.clone();
             let runtime_status = self.isolated_manager.get_info(&id);
+            let metrics = self.isolated_manager.runtime_metrics(&id).await;
+            let dispatcher_dropped = self.isolated_manager.event_dispatcher().dropped_events(&id);
             out.push(ExtensionRuntimeInfo {
                 metadata: entry.metadata,
                 is_isolated: true,
@@ -383,6 +421,12 @@ impl ExtensionRuntime {
                 last_crash_reason: runtime_status
                     .as_ref()
                     .and_then(|i| i.runtime.last_crash_reason.clone()),
+                pid: metrics.as_ref().and_then(|m| m.pid),
+                memory_mb: metrics.as_ref().and_then(|m| m.memory_mb),
+                active_requests: metrics.as_ref().map(|m| m.active_requests),
+                dropped_events: Some(
+                    metrics.as_ref().map(|m| m.dropped_events).unwrap_or(0) + dispatcher_dropped,
+                ),
             });
         }
         out

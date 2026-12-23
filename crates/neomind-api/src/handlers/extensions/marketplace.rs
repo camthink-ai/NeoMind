@@ -1029,7 +1029,7 @@ pub async fn install_marketplace_extension_handler(
             download_to_temp_file(package_response, MAX_EXTENSION_DOWNLOAD_SIZE, &req.id)
                 .await
                 .map_err(ErrorResponse::internal)?;
-        let _guard = AutoRemove(tmp_path.clone());
+        let _guard = std::sync::Arc::new(AutoRemove(tmp_path.clone()));
 
         // Verify it's a valid ZIP file by reading only the magic bytes from
         // the temp file (don't load the whole package to check 4 bytes).
@@ -1133,6 +1133,15 @@ pub async fn install_marketplace_extension_handler(
             )));
         }
 
+        if precheck_pkg.get_binary_path().is_none() {
+            return Err(ErrorResponse::bad_request(format!(
+                "Package '{}' does not contain a compatible binary for this platform",
+                req.id
+            )));
+        }
+        let precomputed_checksum = precheck_pkg.checksum.clone();
+        let prev_path = runtime.get_info(&req.id).await.and_then(|i| i.path);
+
         // Unload any currently running instance of `req.id` BEFORE overwriting
         // its binaries on disk (prevents ETXTBSY / Windows file lock / SIGBUS).
         if runtime.contains(&req.id).await {
@@ -1155,11 +1164,18 @@ pub async fn install_marketplace_extension_handler(
         let target_dir = PathBuf::from(data_dir).join("extensions");
 
         // Install from the temp file — streams the ZIP from disk, not memory.
+        // Move `guard_for_install` into `spawn_blocking` so client disconnect cannot delete `tmp_path` mid-install.
         let tmp_path_clone = tmp_path.clone();
         let target_dir_clone = target_dir.clone();
+        let guard_for_install = _guard.clone();
         let install_result = tokio::task::spawn_blocking(move || {
+            let _keep_alive = guard_for_install;
             use neomind_core::extension::package::ExtensionPackage;
-            ExtensionPackage::install_from_file(&tmp_path_clone, &target_dir_clone)
+            ExtensionPackage::install_from_file_with_checksum(
+                &tmp_path_clone,
+                &target_dir_clone,
+                Some(precomputed_checksum),
+            )
         })
         .await;
         // _guard drops here on early return / end of scope → removes tmp_path.
@@ -1183,63 +1199,29 @@ pub async fn install_marketplace_extension_handler(
                         // Determine extension type from binary path
                         let extension_type = "native".to_string();
 
-                        // Save to storage. An upgrade/reinstall overwrites the
-                        // whole row — carry the previous user config (YOLO
-                        // thresholds, bindings, …) into the new record so it
-                        // survives, instead of resetting to defaults.
-                        let store = state.extensions.store.clone();
-                        let preserved_config = store
-                            .load(&ext_id)
-                            .ok()
-                            .flatten()
-                            .and_then(|old| old.config.clone());
-                        {
-                            let mut record = ExtensionRecord::new(
-                                ext_id.clone(),
-                                ext_metadata.name.clone(),
-                                result.binary_path.to_string_lossy().to_string(),
-                                extension_type,
-                                version.clone(),
-                            )
-                            .with_description(ext_metadata.description.clone())
-                            .with_author(ext_metadata.author.clone())
-                            .with_checksum(Some(result.checksum.clone()))
-                            .with_auto_start(true)
-                            .with_frontend_path(
-                                result
-                                    .frontend_dir
-                                    .as_ref()
-                                    .map(|p| p.to_string_lossy().to_string()),
-                            );
-                            if let Some(cfg) = preserved_config.clone() {
-                                record = record.with_config(cfg);
-                            }
-
-                            if let Err(e) = store.save(&record) {
-                                tracing::warn!("Failed to save extension to storage: {}", e);
-                            }
-                        }
+                        // Save to storage preserving user config, enabled, ai_enabled, and disabled_commands,
+                        // and hot-apply the preserved config to the freshly-started runtime.
+                        let record = ExtensionRecord::new(
+                            ext_id.clone(),
+                            ext_metadata.name.clone(),
+                            result.binary_path.to_string_lossy().to_string(),
+                            extension_type,
+                            version.clone(),
+                        )
+                        .with_description(ext_metadata.description.clone())
+                        .with_author(ext_metadata.author.clone())
+                        .with_checksum(Some(result.checksum.clone()))
+                        .with_auto_start(true)
+                        .with_frontend_path(
+                            result
+                                .frontend_dir
+                                .as_ref()
+                                .map(|p| p.to_string_lossy().to_string()),
+                        );
+                        super::packages::upsert_installed_extension_record(&state, record).await;
 
                         // Rebuild tool registry so the new extension's tools are visible to the LLM
                         state.refresh_extension_tools().await;
-
-                        // Push the preserved config to the freshly-started
-                        // runtime — without this the running process stays on
-                        // defaults until the next restart (same gap the reload
-                        // path closes with its send_config_update).
-                        if let Some(cfg) = preserved_config
-                            && let Err(e) = state
-                                .extensions
-                                .runtime
-                                .send_config_update(&ext_id, &cfg)
-                                .await
-                        {
-                            tracing::warn!(
-                                extension_id = %ext_id,
-                                error = %e,
-                                "Failed to apply preserved config after market upgrade"
-                            );
-                        }
 
                         ok(MarketplaceInstallResponse {
                             extension_id: ext_id,
@@ -1248,20 +1230,44 @@ pub async fn install_marketplace_extension_handler(
                             path: Some(result.binary_path.to_string_lossy().to_string()),
                         })
                     }
-                    Err(e) => Err(ErrorResponse::internal(format!(
-                        "Failed to load extension binary for '{}': {}",
-                        req.id, e
-                    ))),
+                    Err(e) => {
+                        let msg = format!("Failed to load extension binary for '{}': {}", req.id, e);
+                        let _ = state.extensions.store.update_error_status(&req.id, &msg);
+                        state.refresh_extension_tools().await;
+                        Err(ErrorResponse::internal(msg))
+                    }
                 }
             }
-            Ok(Err(e)) => Err(ErrorResponse::internal(format!(
-                "Package installation failed for '{}': {}",
-                req.id, e
-            ))),
-            Err(e) => Err(ErrorResponse::internal(format!(
-                "Task join error installing '{}': {}",
-                req.id, e
-            ))),
+            Ok(Err(e)) => {
+                if let Some(old_path) = prev_path
+                    && old_path.exists()
+                    && runtime.load(&old_path).await.is_ok()
+                    && let Ok(Some(record)) = state.extensions.store.load(&req.id)
+                    && let Some(cfg) = record.user_config()
+                {
+                    let _ = runtime.send_config_update(&req.id, &cfg).await;
+                }
+                state.refresh_extension_tools().await;
+                Err(ErrorResponse::internal(format!(
+                    "Package installation failed for '{}': {}",
+                    req.id, e
+                )))
+            }
+            Err(e) => {
+                if let Some(old_path) = prev_path
+                    && old_path.exists()
+                    && runtime.load(&old_path).await.is_ok()
+                    && let Ok(Some(record)) = state.extensions.store.load(&req.id)
+                    && let Some(cfg) = record.user_config()
+                {
+                    let _ = runtime.send_config_update(&req.id, &cfg).await;
+                }
+                state.refresh_extension_tools().await;
+                Err(ErrorResponse::internal(format!(
+                    "Task join error installing '{}': {}",
+                    req.id, e
+                )))
+            }
         }
     } else {
         // Fall back to platform-specific binary download with variant fallback.
@@ -1317,7 +1323,7 @@ pub async fn install_marketplace_extension_handler(
             download_to_temp_file(download_response, MAX_EXTENSION_DOWNLOAD_SIZE, &req.id)
                 .await
                 .map_err(ErrorResponse::internal)?;
-        let _guard = AutoRemove(tmp_path.clone());
+        let _guard = std::sync::Arc::new(AutoRemove(tmp_path.clone()));
 
         // Enforce NEOMIND_STRICT_PACKAGE_SHA256 on legacy binary downloads too.
         let mut expected_sha256 = if build.sha256.is_empty() {
@@ -1366,6 +1372,10 @@ pub async fn install_marketplace_extension_handler(
             }
         }
 
+        // Capture previous binary path (may be a `.nep` install at a different path)
+        // before unloading so any copy/load/ID failure can roll back cleanly.
+        let prev_path = runtime.get_info(&req.id).await.and_then(|i| i.path);
+
         // Unload any currently running instance BEFORE overwriting binary on disk.
         if runtime.contains(&req.id).await {
             tracing::info!(
@@ -1406,36 +1416,73 @@ pub async fn install_marketplace_extension_handler(
             "Installing extension from legacy binary format"
         );
 
-        // Write the extension binary
+        // Write the extension binary with backup so load/ID failure never destroys v1 on disk.
         let filename = format!("libneomind_extension_{}{}", req.id, ext);
         let file_path = extensions_dir.join(&filename);
+        let backup_path = file_path.exists().then(|| {
+            let bak = extensions_dir.join(format!(".{}.bak.{}", filename, uuid::Uuid::new_v4()));
+            std::fs::rename(&file_path, &bak).ok().map(|()| bak)
+        }).flatten();
 
-        std::fs::copy(&tmp_path, &file_path).map_err(|e| {
-            ErrorResponse::internal(format!("Failed to copy extension file: {}", e))
-        })?;
+        if let Err(e) = std::fs::copy(&tmp_path, &file_path) {
+            let restore_path = if let Some(bak) = backup_path {
+                std::fs::rename(&bak, &file_path).ok().map(|()| file_path.clone())
+            } else {
+                prev_path.clone().filter(|p| p.exists())
+            };
+            if let Some(ref p) = restore_path
+                && runtime.load(p).await.is_ok()
+                && let Ok(Some(record)) = state.extensions.store.load(&req.id)
+                && let Some(cfg) = record.user_config()
+            {
+                let _ = runtime.send_config_update(&req.id, &cfg).await;
+            }
+            state.refresh_extension_tools().await;
+            return Err(ErrorResponse::internal(format!(
+                "Failed to copy extension file: {}",
+                e
+            )));
+        }
 
         tracing::info!("Extension downloaded to: {:?}", file_path);
 
         match runtime.load(&file_path).await {
-            Ok(_) => {
-                // Save to persistent storage
-                let store = state.extensions.store.clone();
+            Ok(loaded_meta) if loaded_meta.id != req.id => {
+                let _ = runtime.unload(&loaded_meta.id).await;
+                let _ = std::fs::remove_file(&file_path);
+                let restore_path = if let Some(bak) = backup_path {
+                    std::fs::rename(&bak, &file_path).ok().map(|()| file_path.clone())
+                } else {
+                    prev_path.clone().filter(|p| p.exists())
+                };
+                if let Some(ref p) = restore_path
+                    && runtime.load(p).await.is_ok()
+                    && let Ok(Some(record)) = state.extensions.store.load(&req.id)
+                    && let Some(cfg) = record.user_config()
                 {
-                    let record = ExtensionRecord::new(
-                        metadata.id.clone(),
-                        metadata.name.clone(),
-                        file_path.to_string_lossy().to_string(),
-                        String::new(),
-                        metadata.version.clone(),
-                    )
-                    .with_description(Some(metadata.description.clone()))
-                    .with_author(Some(metadata.author.clone()))
-                    .with_auto_start(true);
-
-                    if let Err(e) = store.save(&record) {
-                        tracing::warn!("Failed to save extension to storage: {}", e);
-                    }
+                    let _ = runtime.send_config_update(&req.id, &cfg).await;
                 }
+                state.refresh_extension_tools().await;
+                Err(ErrorResponse::bad_request(format!(
+                    "Downloaded binary id '{}' does not match requested extension id '{}'",
+                    loaded_meta.id, req.id
+                )))
+            }
+            Ok(_) => {
+                if let Some(bak) = backup_path {
+                    let _ = std::fs::remove_file(&bak);
+                }
+                let record = ExtensionRecord::new(
+                    metadata.id.clone(),
+                    metadata.name.clone(),
+                    file_path.to_string_lossy().to_string(),
+                    "native".to_string(),
+                    metadata.version.clone(),
+                )
+                .with_description(Some(metadata.description.clone()))
+                .with_author(Some(metadata.author.clone()))
+                .with_auto_start(true);
+                super::packages::upsert_installed_extension_record(&state, record).await;
 
                 tracing::info!("Extension {} installed successfully", req.id);
 
@@ -1450,13 +1497,30 @@ pub async fn install_marketplace_extension_handler(
                 })
             }
             Err(e) => {
-                // Clean up the downloaded file on failure
                 let _ = std::fs::remove_file(&file_path);
-
-                Err(ErrorResponse::internal(format!(
-                    "Failed to load extension '{}': {}",
-                    req.id, e
-                )))
+                let restore_path = if let Some(bak) = backup_path {
+                    std::fs::rename(&bak, &file_path).ok().map(|()| file_path.clone())
+                } else {
+                    prev_path.clone().filter(|p| p.exists())
+                };
+                let mut restored = false;
+                if let Some(ref p) = restore_path
+                    && runtime.load(p).await.is_ok()
+                {
+                    restored = true;
+                    if let Ok(Some(record)) = state.extensions.store.load(&req.id)
+                        && let Some(cfg) = record.user_config()
+                    {
+                        let _ = runtime.send_config_update(&req.id, &cfg).await;
+                    }
+                }
+                let msg = format!("Failed to load extension '{}': {}", req.id, e);
+                // Never poison a healthy restored v1 extension with health_status="error".
+                if !restored {
+                    let _ = state.extensions.store.update_error_status(&req.id, &msg);
+                }
+                state.refresh_extension_tools().await;
+                Err(ErrorResponse::internal(msg))
             }
         }
     }

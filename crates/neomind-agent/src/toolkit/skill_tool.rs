@@ -174,12 +174,19 @@ impl ScoreBreakdown {
     }
 }
 
+/// Async callback invoked after a disk-backed user skill is deleted (e.g. to
+/// restore an underlying active extension skill when a fork/override is removed).
+pub type SkillDeleteCallback = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync,
+>;
+
 /// Tool for managing operation guides (skills).
 ///
 /// Skills are reusable step-by-step guides built from available tools.
 pub struct SkillTool {
     registry: skills::SharedSkillRegistry,
     data_dir: Option<std::path::PathBuf>,
+    on_delete: Option<SkillDeleteCallback>,
 }
 
 impl SkillTool {
@@ -188,6 +195,7 @@ impl SkillTool {
         Self {
             registry,
             data_dir: None,
+            on_delete: None,
         }
     }
 
@@ -199,7 +207,14 @@ impl SkillTool {
         Self {
             registry,
             data_dir: Some(data_dir),
+            on_delete: None,
         }
+    }
+
+    /// Attach an async hook invoked after a user skill is deleted.
+    pub fn with_on_delete(mut self, cb: SkillDeleteCallback) -> Self {
+        self.on_delete = Some(cb);
+        self
     }
 
     /// Validate a skill ID contains only safe characters (shared with registry).
@@ -549,37 +564,47 @@ impl Tool for SkillTool {
                 let registry_guard = self.registry.read().await;
                 let mut all: Vec<&skills::Skill> = registry_guard.list();
                 all.sort_by(|a, b| {
-                    let a_rank =
-                        usize::from(a.metadata.origin != crate::skills::types::SkillOrigin::User);
-                    let b_rank =
-                        usize::from(b.metadata.origin != crate::skills::types::SkillOrigin::User);
-                    a_rank
-                        .cmp(&b_rank)
+                    let origin_rank = |o: &crate::skills::types::SkillOrigin| match o {
+                        crate::skills::types::SkillOrigin::User => 0usize,
+                        crate::skills::types::SkillOrigin::Extension => 1usize,
+                        crate::skills::types::SkillOrigin::Builtin => 2usize,
+                    };
+                    origin_rank(&a.metadata.origin)
+                        .cmp(&origin_rank(&b.metadata.origin))
                         .then_with(|| a.metadata.id.cmp(&b.metadata.id))
                 });
                 let user_count = all
                     .iter()
                     .filter(|s| s.metadata.origin == crate::skills::types::SkillOrigin::User)
                     .count();
-                let builtin_count = all.len() - user_count;
+                let extension_count = all
+                    .iter()
+                    .filter(|s| s.metadata.origin == crate::skills::types::SkillOrigin::Extension)
+                    .count();
+                let builtin_count = all.len() - user_count - extension_count;
                 let skills: Vec<serde_json::Value> = all
                     .iter()
                     .map(|s| {
-                        serde_json::json!({
+                        let mut item = serde_json::json!({
                             "id": s.metadata.id,
                             "name": s.metadata.name,
                             "origin": s.metadata.origin.as_str(),
                             "category": format!("{:?}", s.metadata.category).to_lowercase(),
                             "purpose": Self::purpose_of(s),
-                        })
+                        });
+                        if let Some(ref ext_id) = s.metadata.source_extension_id {
+                            item["source_extension_id"] = serde_json::json!(ext_id);
+                        }
+                        item
                     })
                     .collect();
                 Ok(ToolOutput::success(serde_json::json!({
                     "count": skills.len(),
                     "user_count": user_count,
+                    "extension_count": extension_count,
                     "builtin_count": builtin_count,
                     "skills": skills,
-                    "hint": "Use action='load' with id to read a skill, or create/update/delete for user skills (builtin skills are read-only)."
+                    "hint": "Use action='load' with id to read a skill, or create/update/delete for user skills (builtin skills are read-only; extension skills can be overridden via update)."
                 })))
             }
             "search" => {
@@ -961,9 +986,14 @@ impl Tool for SkillTool {
                     Err(e) => {
                         let msg = e.to_string();
                         if msg.contains("already exists") {
-                            Ok(ToolOutput::error(format!(
-                                "Skill already exists as a saved user skill. Call skill(action='update', id='<existing_id>', content='...') to revise it, or stop calling skill and summarize it to the user if already complete — NEVER use file_write to save a skill. Error: {msg}"
-                            )))
+                            let hint = if msg.contains("builtin skill") {
+                                "Skill ID collides with a read-only builtin skill. Pick a different id and retry `skill(action='create')`."
+                            } else if msg.contains("extension-provided skill") {
+                                "Skill ID already exists as an extension-provided skill. Call `skill(action='update', id='<existing_id>', content='...')` to fork/override it, or pick a different id."
+                            } else {
+                                "Skill already exists as a saved user skill. Call skill(action='update', id='<existing_id>', content='...') to revise it, or stop calling skill and summarize it to the user if already complete — NEVER use file_write to save a skill."
+                            };
+                            Ok(ToolOutput::error(format!("{hint} Error: {msg}")))
                         } else if msg.contains("Skill body is empty") {
                             Ok(ToolOutput::error(format!(
                                 "Failed to create skill: {msg} Write concrete numbered Markdown workflow steps and a verification step after the closing `---`, then retry `skill(action='create')` (NEVER use `file_write`)."
@@ -1074,13 +1104,19 @@ impl Tool for SkillTool {
                 }
 
                 let mut registry_guard = self.registry.write().await;
-                if let Some(skill) = registry_guard.get(id)
-                    && skill.metadata.origin == crate::skills::types::SkillOrigin::Builtin
-                {
-                    return Ok(ToolOutput::error(format!(
-                        "Skill '{}' is builtin and read-only — copy it to a user skill instead",
-                        id
-                    )));
+                if let Some(skill) = registry_guard.get(id) {
+                    if skill.metadata.origin == crate::skills::types::SkillOrigin::Builtin {
+                        return Ok(ToolOutput::error(format!(
+                            "Skill '{}' is builtin and read-only — copy it to a user skill instead",
+                            id
+                        )));
+                    }
+                    if skill.metadata.origin == crate::skills::types::SkillOrigin::Extension {
+                        return Ok(ToolOutput::error(format!(
+                            "Skill '{}' is provided by an extension and cannot be deleted directly — disable or uninstall the extension, or override it via update",
+                            id
+                        )));
+                    }
                 }
                 match registry_guard.delete_skill(id) {
                     Ok(skill) => {
@@ -1093,6 +1129,10 @@ impl Tool for SkillTool {
                             )));
                         }
                         let _ = TURN_LOADED_SKILLS.try_with(|tracker| tracker.invalidate_skill(id));
+                        drop(registry_guard);
+                        if let Some(ref cb) = self.on_delete {
+                            cb().await;
+                        }
                         Ok(ToolOutput::success(serde_json::json!({
                             "message": format!("Skill '{}' ('{}') deleted successfully", id, skill.metadata.name),
                         })))
@@ -2345,5 +2385,50 @@ mod tests {
         assert!(msg.contains("action='load'"), "got: {msg}");
         assert!(msg.contains("neomind"), "got: {msg}");
         assert!(msg.contains("rule-management"), "got: {msg}");
+    }
+
+    #[tokio::test]
+    async fn load_with_data_dir_does_not_evict_in_memory_extension_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = SkillRegistry::load_all(None);
+        let parsed = crate::skills::parser::parse_skill(
+            r#"---
+id: ext-demo
+name: Demo Extension
+summary: Demo summary.
+description: Demo description.
+category: extension
+triggers:
+  keywords: [demo]
+---
+
+# Demo Extension
+1. Run `neomind extension status demo`.
+"#,
+        )
+        .unwrap();
+        reg.register_extension_skills("demo", vec![parsed]);
+        let registry = Arc::new(RwLock::new(reg));
+        let tool = SkillTool::with_data_dir(registry.clone(), dir.path().to_path_buf());
+
+        let out = tool
+            .execute(serde_json::json!({
+                "action": "load",
+                "id": "ext-demo"
+            }))
+            .await
+            .unwrap();
+        assert!(out.success, "load must succeed: {out:?}");
+        assert_eq!(out.data["id"], "ext-demo");
+        assert!(
+            out.data
+                .to_string()
+                .contains("neomind extension status demo"),
+            "unexpected load output: {out:?}"
+        );
+        assert!(
+            registry.read().await.get("ext-demo").is_some(),
+            "in-memory extension skill must never be evicted by missing disk file"
+        );
     }
 }

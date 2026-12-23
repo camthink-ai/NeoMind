@@ -116,6 +116,18 @@ pub struct ExtensionDto {
     /// Source of truth for per-command toggles; UI flips membership.
     #[serde(default)]
     pub disabled_commands: Vec<String>,
+    /// OS process ID of the isolated runner (if running).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// Last sampled process-group resident memory in MB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u64>,
+    /// Currently active in-flight IPC requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_requests: Option<usize>,
+    /// Cumulative events dropped due to backpressure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped_events: Option<u64>,
 }
 
 fn default_enabled() -> bool {
@@ -356,6 +368,10 @@ pub(crate) fn extension_info_to_dto(
         enabled,
         ai_enabled,
         disabled_commands,
+        pid: info.pid,
+        memory_mb: info.memory_mb,
+        active_requests: info.active_requests,
+        dropped_events: info.dropped_events,
     }
 }
 

@@ -1,6 +1,6 @@
 # NeoMind Extension SDK
 
-**Version**: 0.8.1 | **ABI version**: 3 | **MSRV**: 1.75 | **License**: MIT OR Apache-2.0
+**Version**: 0.9.0 | **ABI version**: 3 | **MSRV**: 1.75 | **License**: MIT OR Apache-2.0
 
 Unified SDK for developing NeoMind Edge AI Platform extensions — a single codebase
 that compiles to both **Native** (dynamic library, loaded by the extension runner)
@@ -11,7 +11,7 @@ and **WASM** (executed via wasmtime) targets.
 - **Unified SDK** — Native and WASM from one codebase; target-specific details are `#[cfg]`-gated
 - **One-line FFI export** — `neomind_export!(MyExtension)` generates the whole FFI surface
 - **Process isolation** — every extension runs in its own runner process; crashes never take down the NeoMind core
-- **Capability system** — 20 built-in capabilities (devices, events, telemetry, agents, chat, rules) plus custom capabilities
+- **Capability system** — 23 built-in capabilities (devices, events, telemetry, agents, chat, rules, messages) plus custom capabilities
 - **Streaming & push mode** — pull/stateless/stateful sessions and continuous push output
 - **Zero-serialization push** (0.7) — the raw FFI writer moves binary payloads (video access units, 35–300 KB) from your `Vec<u8>` to the IPC segment **without JSON serialization or base64**; only the small metadata is JSON-encoded
 - **Segmented payload codec** (0.7) — `encode_segmented_payload` / `parse_response_payload` eliminate base64 on the runner→core leg too
@@ -44,7 +44,7 @@ Add the SDK to your extension's `Cargo.toml`:
 
 ```toml
 [dependencies]
-neomind-extension-sdk = "0.8"
+neomind-extension-sdk = "0.9"
 
 [lib]
 crate-type = ["cdylib"]
@@ -284,7 +284,7 @@ The SDK compiles to `wasm32-unknown-unknown` with the same API surface:
 
 ```toml
 [dependencies]
-neomind-extension-sdk = "0.8"
+neomind-extension-sdk = "0.9"
 
 [lib]
 crate-type = ["cdylib"]

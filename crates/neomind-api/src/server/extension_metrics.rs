@@ -100,6 +100,8 @@ pub struct ExtensionMetricsCollector {
     config_store: Option<Arc<neomind_storage::extensions::ExtensionStore>>,
     /// Consecutive zero-value cycles before a self-heal reload fires.
     selfheal_threshold: u32,
+    /// Optional shutdown token so the collector exits cleanly on server stop.
+    shutdown_token: Option<tokio_util::sync::CancellationToken>,
 }
 
 impl ExtensionMetricsCollector {
@@ -119,7 +121,14 @@ impl ExtensionMetricsCollector {
             event_bus: None,
             config_store: None,
             selfheal_threshold: 3,
+            shutdown_token: None,
         }
+    }
+
+    /// Attach a shutdown token so the background collector stops promptly on exit.
+    pub fn with_shutdown_token(mut self, token: tokio_util::sync::CancellationToken) -> Self {
+        self.shutdown_token = Some(token);
+        self
     }
 
     /// Set the default collection interval.
@@ -162,23 +171,55 @@ impl ExtensionMetricsCollector {
         self
     }
 
-    /// Get the collect_interval from extension config_parameters.
-    /// Returns None if not configured (use default), Some(0) if disabled.
-    fn get_collect_interval(info: &neomind_core::extension::ExtensionRuntimeInfo) -> Option<u64> {
+    /// Resolve effective `collect_interval` in seconds:
+    /// 1. Persisted user config in `config_store` (`config["collect_interval"]`), clamped to `0` (disabled) or `5..=3600`.
+    ///    Negative values are rejected (`None`) instead of clamping to `0` (disabled).
+    /// 2. Descriptor `config_parameters` default value.
+    ///
+    /// Returns `None` if unconfigured (use `default_interval`), `Some(0)` if disabled.
+    async fn get_collect_interval(
+        &self,
+        info: &neomind_core::extension::ExtensionRuntimeInfo,
+    ) -> Option<u64> {
+        if let Some(ref store) = self.config_store {
+            let store = store.clone();
+            let id = info.metadata.id.clone();
+            if let Ok(Ok(Some(record))) = tokio::task::spawn_blocking(move || store.load(&id)).await
+                && let Some(cfg) = record.user_config()
+                && let Some(val) = cfg.get("collect_interval")
+            {
+                let parsed = val
+                    .as_u64()
+                    .or_else(|| val.as_i64().filter(|&n| n >= 0).map(|n| n as u64))
+                    .or_else(|| {
+                        val.as_f64()
+                            .filter(|&f| f.is_finite() && f >= 0.0)
+                            .map(|f| if f == 0.0 { 0 } else { f.ceil() as u64 })
+                    });
+                if let Some(secs) = parsed {
+                    return Some(if secs == 0 { 0 } else { secs.clamp(5, 3600) });
+                }
+            }
+        }
         if let Some(ref params) = info.metadata.config_parameters {
             for param in params {
-                if param.name == "collect_interval" {
-                    // Try to get the value from default_value
-                    if let Some(ref default) = param.default_value {
-                        match default {
-                            neomind_core::extension::system::ParamMetricValue::Integer(n) => {
-                                return Some(*n as u64);
-                            }
-                            neomind_core::extension::system::ParamMetricValue::Float(f) => {
-                                return Some(*f as u64);
-                            }
-                            _ => {}
+                if param.name == "collect_interval"
+                    && let Some(ref default) = param.default_value
+                {
+                    match default {
+                        neomind_core::extension::system::ParamMetricValue::Integer(n)
+                            if *n >= 0 =>
+                        {
+                            let secs = *n as u64;
+                            return Some(if secs == 0 { 0 } else { secs.clamp(5, 3600) });
                         }
+                        neomind_core::extension::system::ParamMetricValue::Float(f)
+                            if f.is_finite() && *f >= 0.0 =>
+                        {
+                            let secs = if *f == 0.0 { 0 } else { f.ceil() as u64 };
+                            return Some(if secs == 0 { 0 } else { secs.clamp(5, 3600) });
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -195,6 +236,30 @@ impl ExtensionMetricsCollector {
         extension_id: &str,
         info: &neomind_core::extension::ExtensionRuntimeInfo,
     ) {
+        if self
+            .shutdown_token
+            .as_ref()
+            .is_some_and(|t| t.is_cancelled())
+        {
+            return;
+        }
+        // Never resurrect an extension that the admin disabled or uninstalled.
+        if let Some(store) = &self.config_store {
+            let store = store.clone();
+            let id = extension_id.to_string();
+            if let Ok(Ok(Some(record))) = tokio::task::spawn_blocking(move || store.load(&id)).await
+                && (!record.enabled || record.uninstalled)
+            {
+                debug!(
+                    category = "extensions",
+                    extension_id = %extension_id,
+                    enabled = record.enabled,
+                    uninstalled = record.uninstalled,
+                    "self-heal: skipping disabled/uninstalled extension"
+                );
+                return;
+            }
+        }
         let Some(path) = info.path.clone() else {
             warn!(
                 category = "extensions",
@@ -218,19 +283,41 @@ impl ExtensionMetricsCollector {
                 "self-heal: unload failed — trying load() anyway"
             );
         }
+        // Re-check shutdown and enabled/uninstalled right before `runtime.load()`
+        // so a concurrent disable/stop/uninstall during unload is never resurrected.
+        if self
+            .shutdown_token
+            .as_ref()
+            .is_some_and(|t| t.is_cancelled())
+        {
+            return;
+        }
+        if let Some(store) = &self.config_store {
+            let store = store.clone();
+            let id = extension_id.to_string();
+            if let Ok(Ok(Some(record))) = tokio::task::spawn_blocking(move || store.load(&id)).await
+                && (!record.enabled || record.uninstalled)
+            {
+                return;
+            }
+        }
         match self.runtime.load(&path).await {
             Ok(metadata) => {
-                if let Some(store) = &self.config_store
-                    && let Ok(Some(record)) = store.load(extension_id)
-                    && let Some(ref cfg) = record.config
-                    && let Err(e) = self.runtime.send_config_update(&metadata.id, cfg).await
-                {
-                    warn!(
-                        category = "extensions",
-                        extension_id = %extension_id,
-                        error = %e,
-                        "self-heal: failed to re-apply saved config"
-                    );
+                if let Some(store) = &self.config_store {
+                    let store = store.clone();
+                    let id = extension_id.to_string();
+                    if let Ok(Ok(Some(record))) =
+                        tokio::task::spawn_blocking(move || store.load(&id)).await
+                        && let Some(ref cfg) = record.user_config()
+                        && let Err(e) = self.runtime.send_config_update(&metadata.id, cfg).await
+                    {
+                        warn!(
+                            category = "extensions",
+                            extension_id = %extension_id,
+                            error = %e,
+                            "self-heal: failed to re-apply saved config"
+                        );
+                    }
                 }
                 info!(
                     category = "extensions",
@@ -255,22 +342,26 @@ impl ExtensionMetricsCollector {
     /// and stores the returned values in the extension metrics database.
     /// Each extension can have its own collection interval via config_parameters.collect_interval.
     pub async fn run(self) {
+        let shutdown = self.shutdown_token.clone();
         // Wait for server to fully initialize before starting
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        if let Some(ref token) = shutdown {
+            tokio::select! {
+                _ = token.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+        } else {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
 
         info!(
             category = "extensions",
             "Extension metrics collector started (default interval: {:?})", self.default_interval
         );
 
-        // First collection after a short delay (no need to wait full interval)
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        debug!(
-            category = "extensions",
-            "About to collect metrics for first time"
-        );
-
-        if let Err(e) = self.collect_and_store().await {
+        // Cooperative shutdown happens between extensions in `collect_one_extension`,
+        // avoiding dropping an in-flight `heal_extension` mid-`runtime.load()`.
+        let run_result = self.collect_and_store().await;
+        if let Err(e) = run_result {
             warn!(
                 category = "extensions",
                 error = %e,
@@ -278,11 +369,24 @@ impl ExtensionMetricsCollector {
             );
         }
 
+        // Tick at min(5s, default_interval) so per-extension intervals < 60s work accurately.
+        let tick = self.default_interval.min(Duration::from_secs(5));
         loop {
-            tokio::time::sleep(self.default_interval).await;
+            if let Some(ref token) = shutdown {
+                tokio::select! {
+                    _ = token.cancelled() => {
+                        info!(category = "extensions", "Extension metrics collector shutting down");
+                        return;
+                    }
+                    _ = tokio::time::sleep(tick) => {}
+                }
+            } else {
+                tokio::time::sleep(tick).await;
+            }
             debug!(category = "extensions", "Collecting metrics");
 
-            if let Err(e) = self.collect_and_store().await {
+            let cycle_res = self.collect_and_store().await;
+            if let Err(e) = cycle_res {
                 warn!(
                     category = "extensions",
                     error = %e,
@@ -292,415 +396,43 @@ impl ExtensionMetricsCollector {
         }
     }
 
-    /// Collect metrics from all extensions and store them.
+    /// Collect metrics from all due extensions concurrently (bounded to 8).
     async fn collect_and_store(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        use futures::stream::{self, StreamExt};
+
         debug!(category = "extensions", "collect_and_store() - starting");
         let extensions = self.runtime.list().await;
-        debug!(
-            category = "extensions",
-            "Got {} extensions",
-            extensions.len()
-        );
+
+        // Prune removed/uninstalled extensions so stale `failed_heals` / TTLs never linger.
+        let active_ids: std::collections::HashSet<&str> = extensions
+            .iter()
+            .map(|i| i.metadata.id.as_str())
+            .collect();
+        self.extension_states
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id, _| active_ids.contains(id.as_str()));
+        self.descriptor_refresh_at
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id, _| active_ids.contains(id.as_str()));
 
         if extensions.is_empty() {
             debug!("No extensions to collect metrics from");
             return Ok(());
         }
 
-        let now = chrono::Utc::now().timestamp();
-        let mut total_metrics = 0;
-        let mut total_errors = 0;
+        let results: Vec<(usize, usize)> = stream::iter(extensions)
+            .map(|info| self.collect_one_extension(info))
+            .buffer_unordered(8)
+            .collect()
+            .await;
 
-        for info in extensions {
-            let extension_id = info.metadata.id.clone();
-
-            // Best-effort descriptor refresh so dynamic metrics (e.g.
-            // `fps.cam1`) added since the last TTL window become visible
-            // to `/api/extensions`. Errors and timeouts are non-fatal: the
-            // collector continues with whatever descriptor is currently
-            // cached. The timeout is a hard ceiling that protects the
-            // pipeline against old runners that don't recognize the
-            // `GetDescriptor` IPC message (which would otherwise stall for
-            // the full `command_timeout_secs`).
-            let need_refresh = {
-                let map = self
-                    .descriptor_refresh_at
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner());
-                map.get(&extension_id)
-                    .map(|t| t.elapsed() >= self.descriptor_ttl)
-                    .unwrap_or(true)
-            };
-            if need_refresh {
-                debug!(
-                    category = "extensions",
-                    extension_id = %extension_id,
-                    "Refreshing descriptor (TTL elapsed)"
-                );
-                match tokio::time::timeout(
-                    self.descriptor_refresh_timeout,
-                    self.runtime.refresh_descriptor(&extension_id),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => warn!(
-                        category = "extensions",
-                        extension_id = %extension_id,
-                        error = %e,
-                        "Descriptor refresh failed; continuing with cached descriptor"
-                    ),
-                    Err(_) => warn!(
-                        category = "extensions",
-                        extension_id = %extension_id,
-                        timeout_ms = self.descriptor_refresh_timeout.as_millis() as u64,
-                        "Descriptor refresh timed out (old runner or stuck IPC); \
-                         continuing with cached descriptor"
-                    ),
-                }
-                self.descriptor_refresh_at
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(extension_id.clone(), Instant::now());
-            }
-
-            // Re-fetch runtime info after the (possible) refresh so this
-            // cycle uses up-to-date descriptors. The list() call returns
-            // cached info and is cheap. If refresh failed or nothing
-            // changed, this returns the same data.
-            let info = if need_refresh {
-                match self
-                    .runtime
-                    .list()
-                    .await
-                    .into_iter()
-                    .find(|i| i.metadata.id == extension_id)
-                {
-                    Some(fresh) => fresh,
-                    None => info,
-                }
-            } else {
-                info
-            };
-
-            // Skip extensions with no metrics
-            if info.metrics.is_empty() {
-                debug!(
-                    category = "extensions",
-                    "Extension {} has no metrics, skipping", extension_id
-                );
-                continue;
-            }
-
-            // Check if we should collect metrics for this extension based on its collect_interval
-            let should_collect = {
-                let mut states = self
-                    .extension_states
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner());
-                let state = states.entry(extension_id.clone()).or_insert_with(|| {
-                    // Initialize state from extension config
-                    let interval = Self::get_collect_interval(&info);
-                    ExtensionCollectionState {
-                        last_collection: 0,
-                        collect_interval: interval,
-                        consecutive_empty: 0,
-                        failed_heals: 0,
-                        ever_produced: false,
-                    }
-                });
-
-                // Update collect_interval in case config changed
-                state.collect_interval = Self::get_collect_interval(&info);
-
-                match state.collect_interval {
-                    Some(0) => {
-                        // collect_interval = 0 means disabled
-                        debug!(
-                            category = "extensions",
-                            extension_id = %extension_id,
-                            "Extension collection disabled (collect_interval=0)"
-                        );
-                        false
-                    }
-                    Some(interval_secs) => {
-                        // Check if enough time has passed
-                        let elapsed = now - state.last_collection;
-                        if elapsed >= interval_secs as i64 {
-                            state.last_collection = now;
-                            true
-                        } else {
-                            debug!(
-                                category = "extensions",
-                                extension_id = %extension_id,
-                                elapsed_secs = elapsed,
-                                interval_secs = interval_secs,
-                                "Skipping collection, interval not elapsed"
-                            );
-                            false
-                        }
-                    }
-                    None => {
-                        // No interval configured, use default (always collect)
-                        state.last_collection = now;
-                        true
-                    }
-                }
-            };
-
-            if !should_collect {
-                continue;
-            }
-
-            debug!(
-                category = "extensions",
-                "Extension {} has {} metrics",
-                extension_id,
-                info.metrics.len()
-            );
-
-            // For extensions with get_all_metrics command, call it first to populate cache
-            let has_get_all_metrics = info.commands.iter().any(|c| c.name == "get_all_metrics");
-            if has_get_all_metrics {
-                debug!(
-                    category = "extensions",
-                    "Calling get_all_metrics for extension {}", extension_id
-                );
-                let _ = self
-                    .runtime
-                    .execute_command(&extension_id, "get_all_metrics", &serde_json::json!({}))
-                    .await;
-            }
-
-            let metric_values = self.runtime.get_metrics(&extension_id).await;
-
-            debug!(
-                category = "extensions",
-                "Got {} metric values",
-                metric_values.len()
-            );
-
-            if metric_values.is_empty() {
-                // An extension that DECLARES metrics returning zero values
-                // is a broken IPC (stale registration, crashed runner) —
-                // debug hides it until someone notices a flat chart.
-                // Warn with the declared count so it's actionable.
-                if !info.metrics.is_empty() {
-                    // "Ok(empty) since process start" is the SDK default
-                    // produce_metrics (metrics declared, producer never
-                    // implemented — paddle-ocr-v6 shipped like this). A
-                    // reload cannot fix that; warn + self-heal only when
-                    // values USED to flow (a real regression).
-                    let ever_produced = {
-                        let states = self
-                            .extension_states
-                            .read()
-                            .unwrap_or_else(|e| e.into_inner());
-                        states
-                            .get(&extension_id)
-                            .map(|s| s.ever_produced)
-                            .unwrap_or(false)
-                    };
-                    if !ever_produced {
-                        debug!(
-                            category = "extensions",
-                            extension_id = %extension_id,
-                            declared = info.metrics.len(),
-                            "Extension declares metrics but has never produced a value — \
-                             treating as unimplemented produce_metrics (not broken IPC)"
-                        );
-                        continue;
-                    }
-                    warn!(
-                        category = "extensions",
-                        extension_id = %extension_id,
-                        declared = info.metrics.len(),
-                        "Extension declares {} metrics but produced 0 values — IPC may be broken (stale registration or crashed runner)",
-                        info.metrics.len()
-                    );
-
-                    // [self-heal] N consecutive zero-value cycles ⇒ the IPC
-                    // is dead, not flaky. Reload the extension (unload →
-                    // load → re-apply saved config) instead of warning
-                    // forever — the old behavior spammed this warn every
-                    // cycle for the rest of the process lifetime.
-                    // Bounded: a failure a reload cannot fix (extension-side
-                    // metrics bug) would otherwise reload every N cycles
-                    // forever — after MAX_HEALS consecutive ineffective
-                    // reloads, stop and escalate.
-                    const MAX_HEALS: u32 = 3;
-                    let (streak, failed_heals) = {
-                        let mut states = self
-                            .extension_states
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner());
-                        let state = states.entry(extension_id.clone()).or_insert(
-                            ExtensionCollectionState {
-                                last_collection: 0,
-                                collect_interval: Self::get_collect_interval(&info),
-                                consecutive_empty: 0,
-                                failed_heals: 0,
-                                ever_produced: false,
-                            },
-                        );
-                        state.consecutive_empty = state.consecutive_empty.saturating_add(1);
-                        (state.consecutive_empty, state.failed_heals)
-                    };
-                    match heal_action(streak, self.selfheal_threshold, failed_heals, MAX_HEALS) {
-                        HealAction::Watch => {}
-                        HealAction::Reload | HealAction::Escalate => {
-                            // Reset the streak and count the attempt BEFORE
-                            // acting, so a failed attempt cannot re-arm every
-                            // cycle (reload storm) and the escalation fires
-                            // exactly once (failed_heals moves past the cap).
-                            {
-                                let mut states = self
-                                    .extension_states
-                                    .write()
-                                    .unwrap_or_else(|e| e.into_inner());
-                                if let Some(state) = states.get_mut(&extension_id) {
-                                    state.consecutive_empty = 0;
-                                    state.failed_heals += 1;
-                                }
-                            }
-                            if failed_heals < MAX_HEALS {
-                                self.heal_extension(&extension_id, &info).await;
-                            } else {
-                                error!(
-                                    category = "extensions",
-                                    extension_id = %extension_id,
-                                    "self-heal gave up: {} reloads did not restore metric \
-                                     flow — the failure is not process-level (likely an \
-                                     extension-side metrics bug); manual intervention needed",
-                                    MAX_HEALS
-                                );
-                            }
-                        }
-                        HealAction::Silent => {
-                            // Already escalated: consume the streak, stay quiet
-                            // until a healthy collection resets everything.
-                            let mut states = self
-                                .extension_states
-                                .write()
-                                .unwrap_or_else(|e| e.into_inner());
-                            if let Some(state) = states.get_mut(&extension_id) {
-                                state.consecutive_empty = 0;
-                            }
-                        }
-                    }
-                } else {
-                    debug!(
-                        category = "extensions",
-                        extension_id = %extension_id,
-                        "No metric values produced"
-                    );
-                }
-                continue;
-            }
-
-            // Healthy collection — clear the self-heal streak, the
-            // ineffective-reload counter, and latch ever_produced.
-            {
-                let mut states = self
-                    .extension_states
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner());
-                if let Some(state) = states.get_mut(&extension_id) {
-                    state.consecutive_empty = 0;
-                    state.failed_heals = 0;
-                    state.ever_produced = true;
-                }
-            }
-
-            // Store each metric value
-            for metric_value in metric_values {
-                debug!(
-                    category = "extensions",
-                    "Storing metric {}", metric_value.name
-                );
-
-                // Use typed DataSourceId for clean data source identification
-                let source_id = DataSourceId::extension(&extension_id, &metric_value.name);
-
-                // Convert milliseconds to seconds (ExtensionMetricValue uses milliseconds, but storage uses seconds)
-                let timestamp = metric_value.timestamp / 1000;
-
-                // Convert ExtensionMetricValue to MetricValue
-                let value = match metric_value.value {
-                    neomind_core::extension::ParamMetricValue::Integer(n) => {
-                        neomind_devices::mdl::MetricValue::Integer(n)
-                    }
-                    neomind_core::extension::ParamMetricValue::Float(f) => {
-                        neomind_devices::mdl::MetricValue::Float(f)
-                    }
-                    neomind_core::extension::ParamMetricValue::String(s) => {
-                        neomind_devices::mdl::MetricValue::String(s)
-                    }
-                    neomind_core::extension::ParamMetricValue::Boolean(b) => {
-                        neomind_devices::mdl::MetricValue::Boolean(b)
-                    }
-                    _ => {
-                        // Default to string for unknown types
-                        neomind_devices::mdl::MetricValue::String(format!(
-                            "{:?}",
-                            metric_value.value
-                        ))
-                    }
-                };
-
-                // Clone value for event publishing before moving into DataPoint
-                let value_for_event = value.clone();
-                let data_point = neomind_devices::telemetry::DataPoint::new(timestamp, value);
-
-                // Use DataSourceId source_part() and metric_part() for storage API
-                match self
-                    .metrics_storage
-                    .write(
-                        &source_id.source_part(),
-                        source_id.metric_part(),
-                        data_point,
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        debug!(
-                            category = "extensions",
-                            extension_id = %extension_id,
-                            metric = %metric_value.name,
-                            source = %source_id.storage_key(),
-                            "Stored metric value"
-                        );
-                        total_metrics += 1;
-
-                        // Publish ExtensionOutput event to trigger event-driven agents
-                        if let Some(ref bus) = self.event_bus {
-                            // Unified conversion: the producer above only emits
-                            // Float/String/Boolean device values, so the shared
-                            // converter's Array/Binary/Null arms are unreachable here.
-                            let core_value = metric_publish::devices_to_core(&value_for_event);
-                            bus.publish_sync(neomind_core::NeoMindEvent::ExtensionOutput {
-                                extension_id: extension_id.clone(),
-                                output_name: metric_value.name.clone(),
-                                value: core_value,
-                                timestamp: chrono::Utc::now().timestamp(),
-                                labels: None,
-                                quality: None,
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        warn!(
-                            category = "extensions",
-                            extension_id = %extension_id,
-                            metric = %metric_value.name,
-                            source = %source_id.storage_key(),
-                            error = %e,
-                            "Failed to store metric value"
-                        );
-                        total_errors += 1;
-                    }
-                }
-            }
+        let mut total_metrics = 0usize;
+        let mut total_errors = 0usize;
+        for (m, e) in results {
+            total_metrics += m;
+            total_errors += e;
         }
 
         if total_errors > 0 {
@@ -716,6 +448,283 @@ impl ExtensionMetricsCollector {
         }
 
         Ok(())
+    }
+
+    async fn collect_one_extension(
+        &self,
+        info: neomind_core::extension::ExtensionRuntimeInfo,
+    ) -> (usize, usize) {
+        if !info.is_running
+            || self
+                .shutdown_token
+                .as_ref()
+                .is_some_and(|t| t.is_cancelled())
+        {
+            return (0, 0);
+        }
+
+        let now = chrono::Utc::now().timestamp();
+        let extension_id = info.metadata.id.clone();
+
+        let need_refresh = {
+            let map = self
+                .descriptor_refresh_at
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            map.get(&extension_id)
+                .map(|t| t.elapsed() >= self.descriptor_ttl)
+                .unwrap_or(true)
+        };
+        if need_refresh {
+            match tokio::time::timeout(
+                self.descriptor_refresh_timeout,
+                self.runtime.refresh_descriptor(&extension_id),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!(
+                    category = "extensions",
+                    extension_id = %extension_id,
+                    error = %e,
+                    "Descriptor refresh failed; continuing with cached descriptor"
+                ),
+                Err(_) => warn!(
+                    category = "extensions",
+                    extension_id = %extension_id,
+                    timeout_ms = self.descriptor_refresh_timeout.as_millis() as u64,
+                    "Descriptor refresh timed out (old runner or stuck IPC); \
+                     continuing with cached descriptor"
+                ),
+            }
+            self.descriptor_refresh_at
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(extension_id.clone(), Instant::now());
+        }
+
+        let info = if need_refresh {
+            self.runtime
+                .get_info(&extension_id)
+                .await
+                .unwrap_or(info)
+        } else {
+            info
+        };
+
+        if info.metrics.is_empty() {
+            return (0, 0);
+        }
+
+        let configured_interval = self.get_collect_interval(&info).await;
+        let default_secs = self.default_interval.as_secs().max(1);
+        let should_collect = {
+            let mut states = self
+                .extension_states
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let state = states.entry(extension_id.clone()).or_insert_with(|| {
+                ExtensionCollectionState {
+                    last_collection: 0,
+                    collect_interval: configured_interval,
+                    consecutive_empty: 0,
+                    failed_heals: 0,
+                    ever_produced: false,
+                }
+            });
+            state.collect_interval = configured_interval;
+
+            match state.collect_interval {
+                Some(0) => false,
+                Some(interval_secs) => {
+                    if now - state.last_collection >= interval_secs as i64 {
+                        state.last_collection = now;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => {
+                    if now - state.last_collection >= default_secs as i64 {
+                        state.last_collection = now;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        };
+
+        if !should_collect {
+            return (0, 0);
+        }
+
+        let has_get_all_metrics = info.commands.iter().any(|c| c.name == "get_all_metrics");
+        if has_get_all_metrics {
+            let _ = self
+                .runtime
+                .execute_command(&extension_id, "get_all_metrics", &serde_json::json!({}))
+                .await;
+        }
+
+        let metric_values = self.runtime.get_metrics(&extension_id).await;
+        if metric_values.is_empty() {
+            let ever_produced = self
+                .extension_states
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&extension_id)
+                .map(|s| s.ever_produced)
+                .unwrap_or(false);
+            if !ever_produced {
+                return (0, 0);
+            }
+            warn!(
+                category = "extensions",
+                extension_id = %extension_id,
+                declared = info.metrics.len(),
+                "Extension declares {} metrics but produced 0 values — IPC may be broken",
+                info.metrics.len()
+            );
+            const MAX_HEALS: u32 = 3;
+            let (streak, failed_heals) = {
+                let mut states = self
+                    .extension_states
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                let state = states.entry(extension_id.clone()).or_insert(
+                    ExtensionCollectionState {
+                        last_collection: 0,
+                        collect_interval: configured_interval,
+                        consecutive_empty: 0,
+                        failed_heals: 0,
+                        ever_produced: false,
+                    },
+                );
+                state.consecutive_empty = state.consecutive_empty.saturating_add(1);
+                (state.consecutive_empty, state.failed_heals)
+            };
+            match heal_action(streak, self.selfheal_threshold, failed_heals, MAX_HEALS) {
+                HealAction::Watch => {}
+                HealAction::Reload | HealAction::Escalate => {
+                    {
+                        let mut states = self
+                            .extension_states
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if let Some(state) = states.get_mut(&extension_id) {
+                            state.consecutive_empty = 0;
+                            state.failed_heals += 1;
+                        }
+                    }
+                    if failed_heals < MAX_HEALS {
+                        self.heal_extension(&extension_id, &info).await;
+                    } else {
+                        error!(
+                            category = "extensions",
+                            extension_id = %extension_id,
+                            "self-heal gave up after {} reloads",
+                            MAX_HEALS
+                        );
+                    }
+                }
+                HealAction::Silent => {
+                    if let Some(state) = self
+                        .extension_states
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_mut(&extension_id)
+                    {
+                        state.consecutive_empty = 0;
+                    }
+                }
+            }
+            return (0, 0);
+        }
+
+        {
+            let mut states = self
+                .extension_states
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(state) = states.get_mut(&extension_id) {
+                state.consecutive_empty = 0;
+                state.failed_heals = 0;
+                state.ever_produced = true;
+            }
+        }
+
+        // Use buffered `write(...)` so `WriteBuffer` coalesces all metrics across
+        // all extensions into a single redb transaction (instead of `write_batch`
+        // committing an exclusive txn + fsync per series).
+        let now_secs = chrono::Utc::now().timestamp();
+        let mut stored = 0usize;
+        let mut errors = 0usize;
+        for metric_value in metric_values {
+            let source_id = DataSourceId::extension(&extension_id, &metric_value.name);
+            let raw_ts = metric_value.timestamp;
+            let timestamp = if raw_ts <= 0 {
+                now_secs
+            } else if raw_ts > 10_000_000_000_000_000 {
+                raw_ts / 1_000_000_000
+            } else if raw_ts > 10_000_000_000_000 {
+                raw_ts / 1_000_000
+            } else if raw_ts > 10_000_000_000 {
+                raw_ts / 1000
+            } else {
+                raw_ts
+            };
+            let value = match metric_value.value {
+                neomind_core::extension::ParamMetricValue::Integer(n) => {
+                    neomind_devices::mdl::MetricValue::Integer(n)
+                }
+                neomind_core::extension::ParamMetricValue::Float(f) => {
+                    neomind_devices::mdl::MetricValue::Float(f)
+                }
+                neomind_core::extension::ParamMetricValue::String(s) => {
+                    neomind_devices::mdl::MetricValue::String(s)
+                }
+                neomind_core::extension::ParamMetricValue::Boolean(b) => {
+                    neomind_devices::mdl::MetricValue::Boolean(b)
+                }
+                _ => neomind_devices::mdl::MetricValue::String(format!(
+                    "{:?}",
+                    metric_value.value
+                )),
+            };
+            let dp = neomind_devices::telemetry::DataPoint::new(timestamp, value.clone());
+            match self
+                .metrics_storage
+                .write(&source_id.source_part(), source_id.metric_part(), dp)
+                .await
+            {
+                Ok(()) => {
+                    stored += 1;
+                    if let Some(ref bus) = self.event_bus {
+                        let core_value = metric_publish::devices_to_core(&value);
+                        bus.publish_sync(neomind_core::NeoMindEvent::ExtensionOutput {
+                            extension_id: extension_id.clone(),
+                            output_name: metric_value.name,
+                            value: core_value,
+                            timestamp,
+                            labels: None,
+                            quality: None,
+                        });
+                    }
+                }
+                Err(e) => {
+                    warn!(
+                        category = "extensions",
+                        extension_id = %extension_id,
+                        metric = %source_id.metric_part(),
+                        error = %e,
+                        "Failed to store metric value"
+                    );
+                    errors += 1;
+                }
+            }
+        }
+        (stored, errors)
     }
 
     /// Perform a one-time collection of metrics (for manual triggering).

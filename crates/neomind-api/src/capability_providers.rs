@@ -64,15 +64,21 @@ impl DeviceCapabilityProvider {
 
         let mut metrics = serde_json::Map::new();
         if let Some(template) = device_service.get_template(&device.device_type) {
-            for metric_def in &template.metrics {
-                if let Ok(Some(latest)) = telemetry_storage
-                    .latest(&format!("device:{}", device_id), &metric_def.name)
+            let metric_names: Vec<&str> = template
+                .metrics
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect();
+            if !metric_names.is_empty()
+                && let Ok(latest_map) = telemetry_storage
+                    .latest_batch(&format!("device:{}", device_id), &metric_names)
                     .await
-                {
+            {
+                for (name, latest) in latest_map {
                     metrics.insert(
-                        metric_def.name.clone(),
+                        name,
                         json!({
-                            "value": latest.value,
+                            "value": latest.value.to_json_value(),
                             "timestamp": latest.timestamp,
                             "quality": latest.quality,
                         }),
@@ -98,26 +104,78 @@ impl DeviceCapabilityProvider {
             .and_then(|v| v.as_str())
             .ok_or_else(|| CapabilityError::InvalidParameters("Missing device_id".to_string()))?;
 
-        let metric = params
-            .get("metric")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| CapabilityError::InvalidParameters("Missing metric".to_string()))?;
-
-        let value = params
-            .get("value")
-            .ok_or_else(|| CapabilityError::InvalidParameters("Missing value".to_string()))?;
-
-        // Optional timestamp parameter.
-        // Auto-detect seconds vs milliseconds: values > 10_000_000_000 are milliseconds
-        // (corresponds to year 2286 in seconds), otherwise treat as seconds.
-        let timestamp_raw = params
+        let default_ts_raw = params
             .get("timestamp")
             .and_then(|v| v.as_i64())
             .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-        let timestamp_secs = if timestamp_raw > 10_000_000_000 {
-            timestamp_raw / 1000 // milliseconds → seconds
+
+        let normalize_ts = |raw: i64| -> i64 {
+            if raw > 10_000_000_000_000_000 {
+                raw / 1_000_000_000
+            } else if raw > 10_000_000_000_000 {
+                raw / 1_000_000
+            } else if raw > 10_000_000_000 {
+                raw / 1000
+            } else {
+                raw
+            }
+        };
+
+        // Accept both single `{"device_id", "metric", "value"}` and batch
+        // `{"device_id", "metrics": [{"metric"|"name", "value", "timestamp"}, ...]}`.
+        let items: Vec<(String, Value, i64)> = if let Some(arr) =
+            params.get("metrics").and_then(|v| v.as_array())
+        {
+            if arr.is_empty() {
+                return Err(CapabilityError::InvalidParameters(
+                    "Empty 'metrics' array".to_string(),
+                ));
+            }
+            const MAX_BATCH_METRICS: usize = 256;
+            if arr.len() > MAX_BATCH_METRICS {
+                return Err(CapabilityError::InvalidParameters(format!(
+                    "Batch 'metrics' array exceeds max size ({MAX_BATCH_METRICS})"
+                )));
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let name = item
+                    .get("metric")
+                    .or_else(|| item.get("name"))
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        CapabilityError::InvalidParameters(
+                            "Each item in 'metrics' must have 'metric' or 'name'".to_string(),
+                        )
+                    })?
+                    .to_string();
+                let val = item.get("value").cloned().ok_or_else(|| {
+                    CapabilityError::InvalidParameters(format!(
+                        "Missing 'value' for metric '{name}'"
+                    ))
+                })?;
+                let ts = item
+                    .get("timestamp")
+                    .and_then(|v| v.as_i64())
+                    .map(normalize_ts)
+                    .unwrap_or_else(|| normalize_ts(default_ts_raw));
+                out.push((name, val, ts));
+            }
+            out
         } else {
-            timestamp_raw // already in seconds
+            let metric = params
+                .get("metric")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    CapabilityError::InvalidParameters(
+                        "Missing 'metric' (or 'metrics' array)".to_string(),
+                    )
+                })?;
+            let value = params
+                .get("value")
+                .cloned()
+                .ok_or_else(|| CapabilityError::InvalidParameters("Missing value".to_string()))?;
+            vec![(metric.to_string(), value, normalize_ts(default_ts_raw))]
         };
 
         let telemetry_storage: Arc<TimeSeriesStorage> = self
@@ -127,120 +185,267 @@ impl DeviceCapabilityProvider {
                 ExtensionCapability::DeviceMetricsWrite,
             ))?;
 
-        use neomind_devices::mdl::MetricValue;
-        let mut metric_value = if value.is_number() {
-            MetricValue::Float(value.as_f64().unwrap_or(0.0))
-        } else if value.is_string() {
-            MetricValue::String(value.as_str().unwrap_or("").to_string())
-        } else if value.is_boolean() {
-            MetricValue::Boolean(value.as_bool().unwrap_or(false))
-        } else {
-            MetricValue::String(value.to_string())
-        };
-        if let MetricValue::String(ref raw) = metric_value
-            && neomind_devices::image_storage::looks_like_base64_image(raw)
-        {
-            let raw_owned = raw.clone();
-            let dev_id = device_id.to_string();
-            let met_name = metric.to_string();
-            let data_dir = self
-                .services
-                .get::<std::path::PathBuf>(keys::DATA_DIR)
-                .map(|p| (*p).clone())
-                .unwrap_or_else(neomind_core::paths::data_dir);
-            match tokio::task::spawn_blocking(move || {
-                let bytes = neomind_devices::image_storage::try_decode_base64_image(&raw_owned)?;
-                Some(neomind_devices::image_storage::save_image_binary(
-                    &dev_id,
-                    &met_name,
-                    timestamp_secs,
-                    &bytes,
-                    &data_dir,
-                ))
-            })
-            .await
-            {
-                Ok(Some(Ok(url))) => metric_value = MetricValue::String(url),
-                Ok(Some(Err(e))) => {
-                    tracing::warn!(
-                        device_id = %device_id,
-                        metric = %metric,
-                        error = %e,
-                        "Failed to externalize capability base64 image metric; keeping inline value"
-                    );
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    tracing::warn!(
-                        device_id = %device_id,
-                        metric = %metric,
-                        error = %e,
-                        "Capability image externalization blocking task failed; keeping inline value"
-                    );
-                }
-            }
-        }
-
-        // Store with seconds timestamp (internal storage unit is seconds)
-        let data_point = neomind_devices::telemetry::DataPoint {
-            timestamp: timestamp_secs,
-            value: metric_value.clone(),
-            quality: Some(1.0),
-            metadata: None,
-        };
+        let device_service = self.services.get::<DeviceService>(keys::DEVICE_SERVICE);
+        let event_bus = self.services.get::<EventBus>(keys::EVENT_BUS);
+        let data_dir = self
+            .services
+            .get::<std::path::PathBuf>(keys::DATA_DIR)
+            .map(|p| (*p).clone())
+            .unwrap_or_else(neomind_core::paths::data_dir);
 
         let write_source_id = format!("device:{}", device_id);
-        telemetry_storage
-            .write(&write_source_id, metric, data_point)
-            .await
-            .map_err(|e| CapabilityError::ProviderError(e.to_string()))?;
+        let mut max_ts = 0i64;
+        let single_metric_name = (items.len() == 1).then(|| items[0].0.clone());
+        let written = items.len();
 
-        // Update last_seen so the device doesn't show "Never Connected"
-        if let Some(device_service) = self.services.get::<DeviceService>(keys::DEVICE_SERVICE) {
-            device_service
-                .update_last_seen(device_id, timestamp_secs)
-                .await;
-        }
-
-        // Publish DeviceMetric event to EventBus so frontend receives real-time updates.
-        // The is_virtual flag prevents feedback loops: ExtensionEventSubscriptionService
-        // skips re-dispatching virtual DeviceMetric events to extensions, breaking the
-        // cycle: extension → write metric → DeviceMetric → extension → write metric → ...
-        if let Some(event_bus) = self.services.get::<EventBus>(keys::EVENT_BUS) {
-            use neomind_core::event::MetricValue as EventMetricValue;
-
-            let event_value = match &metric_value {
-                MetricValue::Float(f) => EventMetricValue::Float(*f),
-                MetricValue::String(s) => EventMetricValue::String(s.clone()),
-                MetricValue::Boolean(b) => EventMetricValue::Boolean(*b),
-                MetricValue::Integer(i) => EventMetricValue::Integer(*i),
-                MetricValue::Array(arr) => EventMetricValue::Json(
-                    serde_json::to_value(arr).unwrap_or(serde_json::Value::Null),
-                ),
-                MetricValue::Binary(bin) => {
-                    EventMetricValue::String(format!("{} bytes", bin.len()))
+        use neomind_devices::mdl::MetricValue;
+        for (metric, value, timestamp_secs) in items {
+            max_ts = max_ts.max(timestamp_secs);
+            // Preserve integer precision instead of coercing all JSON numbers to Float.
+            let mut metric_value = match &value {
+                Value::Number(n) => {
+                    if let Some(i) = n.as_i64() {
+                        MetricValue::Integer(i)
+                    } else {
+                        MetricValue::Float(n.as_f64().unwrap_or(0.0))
+                    }
                 }
-                MetricValue::Null => EventMetricValue::String("null".to_string()),
+                Value::String(s) => MetricValue::String(s.clone()),
+                Value::Bool(b) => MetricValue::Boolean(*b),
+                _ => MetricValue::String(value.to_string()),
             };
 
-            event_bus
-                .publish(neomind_core::NeoMindEvent::DeviceMetric {
+            if let MetricValue::String(ref raw) = metric_value
+                && neomind_devices::image_storage::looks_like_base64_image(raw)
+            {
+                let raw_owned = raw.clone();
+                let dev_id = device_id.to_string();
+                let met_name = metric.clone();
+                let dir = data_dir.clone();
+                match tokio::task::spawn_blocking(move || {
+                    let bytes =
+                        neomind_devices::image_storage::try_decode_base64_image(&raw_owned)?;
+                    Some(neomind_devices::image_storage::save_image_binary(
+                        &dev_id,
+                        &met_name,
+                        timestamp_secs,
+                        &bytes,
+                        &dir,
+                    ))
+                })
+                .await
+                {
+                    Ok(Some(Ok(url))) => metric_value = MetricValue::String(url),
+                    Ok(Some(Err(e))) => {
+                        tracing::warn!(
+                            device_id = %device_id,
+                            metric = %metric,
+                            error = %e,
+                            "Failed to externalize capability base64 image metric; keeping inline value"
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::warn!(
+                            device_id = %device_id,
+                            metric = %metric,
+                            error = %e,
+                            "Capability image externalization blocking task failed; keeping inline value"
+                        );
+                    }
+                }
+            }
+
+            let data_point = neomind_devices::telemetry::DataPoint {
+                timestamp: timestamp_secs,
+                value: metric_value.clone(),
+                quality: Some(1.0),
+                metadata: None,
+            };
+
+            telemetry_storage
+                .write(&write_source_id, &metric, data_point)
+                .await
+                .map_err(|e| CapabilityError::ProviderError(e.to_string()))?;
+
+            if let Some(ref bus) = event_bus {
+                use neomind_core::event::MetricValue as EventMetricValue;
+
+                let event_value = match &metric_value {
+                    MetricValue::Float(f) => EventMetricValue::Float(*f),
+                    MetricValue::String(s) => EventMetricValue::String(s.clone()),
+                    MetricValue::Boolean(b) => EventMetricValue::Boolean(*b),
+                    MetricValue::Integer(i) => EventMetricValue::Integer(*i),
+                    MetricValue::Array(arr) => EventMetricValue::Json(
+                        serde_json::to_value(arr).unwrap_or(serde_json::Value::Null),
+                    ),
+                    MetricValue::Binary(bin) => {
+                        EventMetricValue::String(format!("{} bytes", bin.len()))
+                    }
+                    MetricValue::Null => EventMetricValue::String("null".to_string()),
+                };
+
+                bus.publish(neomind_core::NeoMindEvent::DeviceMetric {
                     device_id: device_id.to_string(),
-                    metric: metric.to_string(),
+                    metric,
                     value: event_value,
                     timestamp: timestamp_secs,
                     quality: Some(1.0),
                     is_virtual: Some(true),
                 })
                 .await;
+            }
         }
+
+        if let Some(device_service) = device_service
+            && max_ts > 0
+        {
+            device_service.update_last_seen(device_id, max_ts).await;
+        }
+
+        // Stop echoing raw (potentially huge base64 image) values back over IPC.
+        let mut resp = json!({
+            "success": true,
+            "device_id": device_id,
+            "written": written,
+            "timestamp": max_ts,
+            "is_virtual": true,
+        });
+        if let Some(m) = single_metric_name {
+            resp["metric"] = json!(m);
+        }
+        Ok(resp)
+    }
+
+    async fn handle_device_list(&self, params: &Value) -> Result<Value, CapabilityError> {
+        let device_service: Arc<DeviceService> = self
+            .services
+            .get::<DeviceService>(keys::DEVICE_SERVICE)
+            .ok_or(CapabilityError::NotAvailable(
+                ExtensionCapability::DeviceList,
+            ))?;
+
+        let device_type_filter = params
+            .get("device_type")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let status_filter = params
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let devices = match device_type_filter {
+            Some(dt) => device_service.list_devices_by_type(dt),
+            None => device_service.list_devices(),
+        };
+
+        let mut list = Vec::with_capacity(devices.len());
+        for d in devices {
+            let conn = device_service.get_device_connection_status(&d.device_id).await;
+            let status_str = match conn {
+                neomind_devices::adapter::ConnectionStatus::Connected => "connected",
+                neomind_devices::adapter::ConnectionStatus::Disconnected => "disconnected",
+                neomind_devices::adapter::ConnectionStatus::Connecting => "connecting",
+                neomind_devices::adapter::ConnectionStatus::Reconnecting => "reconnecting",
+                neomind_devices::adapter::ConnectionStatus::Error => "error",
+            };
+            if let Some(ref want) = status_filter {
+                let matches = match want.as_str() {
+                    "online" | "connected" => status_str == "connected",
+                    "offline" | "disconnected" => status_str == "disconnected",
+                    other => status_str == other,
+                };
+                if !matches {
+                    continue;
+                }
+            }
+            list.push(json!({
+                "device_id": d.device_id,
+                "name": d.name,
+                "device_type": d.device_type,
+                "status": status_str,
+            }));
+        }
+
+        let total = list.len();
+        Ok(json!({
+            "success": true,
+            "devices": list,
+            "total": total,
+        }))
+    }
+
+    async fn handle_device_status_update(&self, params: &Value) -> Result<Value, CapabilityError> {
+        let device_id = params
+            .get("device_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| CapabilityError::InvalidParameters("Missing device_id".to_string()))?;
+        let status_raw = params
+            .get("status")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| CapabilityError::InvalidParameters("Missing status".to_string()))?;
+        let _reason = params
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("updated by extension");
+
+        let device_service: Arc<DeviceService> = self
+            .services
+            .get::<DeviceService>(keys::DEVICE_SERVICE)
+            .ok_or(CapabilityError::NotAvailable(
+                ExtensionCapability::DeviceStatusUpdate,
+            ))?;
+
+        let caller_ext_id = params.get("_extension_id").and_then(|v| v.as_str());
+        let Some(existing) = device_service.get_device(device_id) else {
+            return Err(CapabilityError::InvalidParameters(format!(
+                "Device '{}' not found",
+                device_id
+            )));
+        };
+        // Allow claiming legacy persisted extension devices (`adapter_type == "extension"` with `adapter_id: None`).
+        let is_legacy_unowned_extension =
+            existing.adapter_type == "extension" && existing.adapter_id.is_none();
+        if let Some(ext_id) = caller_ext_id
+            && existing.adapter_id.as_deref() != Some(ext_id)
+            && !is_legacy_unowned_extension
+        {
+            return Err(CapabilityError::ProviderError(format!(
+                "Permission denied: Extension '{}' cannot update status of device '{}' (owned by '{:?}')",
+                ext_id, device_id, existing.adapter_id
+            )));
+        }
+
+        use neomind_devices::adapter::ConnectionStatus;
+        let conn_status = match status_raw.to_ascii_lowercase().as_str() {
+            "connected" | "online" => ConnectionStatus::Connected,
+            "disconnected" | "offline" => ConnectionStatus::Disconnected,
+            "connecting" => ConnectionStatus::Connecting,
+            "reconnecting" => ConnectionStatus::Reconnecting,
+            "error" => ConnectionStatus::Error,
+            other => {
+                return Err(CapabilityError::InvalidParameters(format!(
+                    "Invalid status '{other}' (expected connected/online, disconnected/offline, connecting, reconnecting, or error)"
+                )));
+            }
+        };
+
+        tracing::info!(
+            device_id = %device_id,
+            status = %status_raw,
+            reason = %_reason,
+            extension_id = ?caller_ext_id,
+            "Extension updated device status"
+        );
+        device_service
+            .update_device_status(device_id, conn_status)
+            .await;
 
         Ok(json!({
             "success": true,
             "device_id": device_id,
-            "metric": metric,
-            "value": value,
-            "is_virtual": true,
+            "status": status_raw,
         }))
     }
 
@@ -399,6 +604,20 @@ impl DeviceCapabilityProvider {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
+        // Prevent cross-extension / MQTT device takeover via `device_register`
+        // (DeviceRegistry::register_device updates existing entries in place), while
+        // allowing bridge extensions to re-claim legacy `adapter_type == "extension", adapter_id: None` devices.
+        if let Some(ref ext_id) = adapter_id
+            && let Some(existing) = device_service.get_device(device_id)
+            && existing.adapter_id.as_deref() != Some(ext_id.as_str())
+            && !(existing.adapter_type == "extension" && existing.adapter_id.is_none())
+        {
+            return Err(CapabilityError::ProviderError(format!(
+                "Permission denied: Extension '{}' cannot overwrite existing device '{}' (owned by '{:?}')",
+                ext_id, device_id, existing.adapter_id
+            )));
+        }
+
         let config = neomind_devices::DeviceConfig {
             device_id: device_id.to_string(),
             name: name.to_string(),
@@ -482,6 +701,8 @@ impl ExtensionCapabilityProvider for DeviceCapabilityProvider {
                 ExtensionCapability::DeviceTemplateRegister,
                 ExtensionCapability::DeviceRegister,
                 ExtensionCapability::DeviceUnregister,
+                ExtensionCapability::DeviceList,
+                ExtensionCapability::DeviceStatusUpdate,
             ],
             api_version: "v1".to_string(),
             min_core_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -503,22 +724,37 @@ impl ExtensionCapabilityProvider for DeviceCapabilityProvider {
             }
             ExtensionCapability::DeviceRegister => self.handle_device_register(params).await,
             ExtensionCapability::DeviceUnregister => self.handle_device_unregister(params).await,
+            ExtensionCapability::DeviceList => self.handle_device_list(params).await,
+            ExtensionCapability::DeviceStatusUpdate => {
+                self.handle_device_status_update(params).await
+            }
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
+
 }
 
 // ============================================================================
 // Event Capability Provider
 // ============================================================================
 
+/// Bounded buffer capacity for each dynamic event subscription.
+const DYNAMIC_EVENT_SUB_BUFFER_CAP: usize = 256;
+
+struct DynamicEventSub {
+    info: EventSubscriptionInfo,
+    buffer: Arc<parking_lot::Mutex<std::collections::VecDeque<Value>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
 /// Provider for event-related capabilities
 pub struct EventCapabilityProvider {
     event_bus: Arc<EventBus>,
     subscriptions: std::sync::Arc<
-        parking_lot::RwLock<std::collections::HashMap<String, EventSubscriptionInfo>>,
+        parking_lot::RwLock<std::collections::HashMap<String, DynamicEventSub>>,
     >,
-    /// Event dispatcher for registering dynamic subscriptions
+    /// Retained for backwards-compatible constructors.
+    #[allow(dead_code)]
     event_dispatcher: Option<std::sync::Arc<neomind_core::extension::EventDispatcher>>,
 }
 
@@ -529,6 +765,15 @@ pub struct EventSubscriptionInfo {
     pub filter: Option<Value>,
     pub extension_id: Option<String>,
     pub created_at: i64,
+}
+
+const MAX_DYNAMIC_SUBS_PER_EXTENSION: usize = 16;
+const MAX_DYNAMIC_SUBS_GLOBAL: usize = 256;
+
+fn event_type_matches(patterns: &[String], event_type: &str) -> bool {
+    patterns
+        .iter()
+        .any(|p| neomind_core::extension::EventDispatcher::pattern_matches(p, event_type))
 }
 
 impl EventCapabilityProvider {
@@ -564,8 +809,6 @@ impl EventCapabilityProvider {
 
         let mut payload = params.get("payload").cloned().unwrap_or(json!({}));
 
-        // Attach authoritative source extension ID so extension-published custom events
-        // are attributable and auditable (overwriting any caller-supplied value).
         if let Some(ext_id) = params.get("_extension_id").and_then(|v| v.as_str()) {
             match &mut payload {
                 Value::Object(map) => {
@@ -600,14 +843,12 @@ impl EventCapabilityProvider {
             CapabilityError::InvalidParameters("Missing subscription".to_string())
         })?;
 
-        let extension_id = subscription
-            .get("extension_id")
+        // Always derive owner authoritatively from host-injected `_extension_id`
+        // (never fall back to caller-supplied `subscription.extension_id`).
+        let extension_id = params
+            .get("_extension_id")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                CapabilityError::InvalidParameters(
-                    "Missing extension_id in subscription".to_string(),
-                )
-            })?;
+            .unwrap_or("unknown");
 
         let event_types: Vec<String> = subscription
             .get("event_types")
@@ -615,49 +856,125 @@ impl EventCapabilityProvider {
             .ok_or_else(|| CapabilityError::InvalidParameters("Missing event_types".to_string()))?
             .iter()
             .filter_map(|v| v.as_str())
+            .filter(|s| !s.is_empty())
             .map(String::from)
             .collect();
 
         if event_types.is_empty() {
             return Err(CapabilityError::InvalidParameters(
-                "No event types specified".to_string(),
+                "No valid non-empty event types specified".to_string(),
             ));
         }
 
+        // Enforce per-extension and global dynamic subscription caps.
+        {
+            let subs = self.subscriptions.read();
+            if subs.len() >= MAX_DYNAMIC_SUBS_GLOBAL {
+                return Err(CapabilityError::ProviderError(format!(
+                    "Global dynamic event subscription limit ({MAX_DYNAMIC_SUBS_GLOBAL}) reached"
+                )));
+            }
+            let per_ext = subs
+                .values()
+                .filter(|s| s.info.extension_id.as_deref() == Some(extension_id))
+                .count();
+            if per_ext >= MAX_DYNAMIC_SUBS_PER_EXTENSION {
+                return Err(CapabilityError::ProviderError(format!(
+                    "Per-extension dynamic event subscription limit ({MAX_DYNAMIC_SUBS_PER_EXTENSION}) reached for '{extension_id}'"
+                )));
+            }
+        }
+
         let subscription_id = uuid::Uuid::new_v4().to_string();
+        let filter = subscription.get("filters").cloned();
         let subscription_info = EventSubscriptionInfo {
             subscription_id: subscription_id.clone(),
             event_types: event_types.clone(),
-            filter: subscription.get("filters").cloned(),
+            filter: filter.clone(),
             extension_id: Some(extension_id.to_string()),
             created_at: chrono::Utc::now().timestamp_millis(),
         };
 
-        // Store subscription info
-        self.subscriptions
-            .write()
-            .insert(subscription_id.clone(), subscription_info);
+        let buffer = Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::with_capacity(
+            DYNAMIC_EVENT_SUB_BUFFER_CAP.min(64),
+        )));
+        let buffer_clone = buffer.clone();
+        let mut rx = self.event_bus.subscribe();
+        let patterns = event_types.clone();
+        let owner_ext_id = extension_id.to_string();
 
-        // Register with EventDispatcher if available
-        // This enables dynamic event subscription at runtime
-        if let Some(dispatcher) = &self.event_dispatcher {
-            // Create a channel for receiving events (for isolated extensions)
-            let (tx, _rx) = tokio::sync::mpsc::channel(100);
+        let task = tokio::spawn(async move {
+            while let Some((event, _meta)) = rx.recv().await {
+                // Prevent feedback loops and avoid leaking chat stream tokens to extensions.
+                if event.is_virtual_metric()
+                    || matches!(event, neomind_core::NeoMindEvent::AgentStreamChunk { .. })
+                {
+                    continue;
+                }
+                if let neomind_core::NeoMindEvent::ExtensionOutput {
+                    extension_id: ref src_ext,
+                    ..
+                } = event
+                    && src_ext == &owner_ext_id
+                {
+                    continue;
+                }
+                if let neomind_core::NeoMindEvent::Custom { ref data, .. } = event
+                    && data.get("_source_extension_id").and_then(|v| v.as_str())
+                        == Some(owner_ext_id.as_str())
+                {
+                    continue;
+                }
+                let et = event.type_name_owned();
+                if !event_type_matches(&patterns, &et) {
+                    continue;
+                }
+                let payload = serde_json::to_value(&event).unwrap_or(Value::Null);
+                if let Some(ref f) = filter
+                    && let Some(dev_filter) = f.get("device_id").and_then(|v| v.as_str())
+                    && payload.get("device_id").and_then(|v| v.as_str()) != Some(dev_filter)
+                {
+                    continue;
+                }
+                let entry = json!({
+                    "event_type": et,
+                    "payload": payload,
+                    "timestamp": chrono::Utc::now().timestamp_millis(),
+                });
+                let mut buf = buffer_clone.lock();
+                if buf.len() >= DYNAMIC_EVENT_SUB_BUFFER_CAP {
+                    buf.pop_front();
+                }
+                buf.push_back(entry);
+            }
+        });
 
-            // Register the subscription with the dispatcher
-            // Note: For in-process extensions, they should use event_subscriptions() method
-            // This dynamic subscription is mainly for isolated extensions
-            dispatcher.register_isolated_extension(
-                format!("dynamic:{}", subscription_id),
-                event_types.clone(),
-                tx,
-            );
-
-            tracing::info!(
-                subscription_id = %subscription_id,
-                extension_id = %extension_id,
-                event_types = ?event_types,
-                "Registered dynamic event subscription with EventDispatcher"
+        // Atomically re-check caps under write lock so concurrent calls cannot bypass limits.
+        {
+            let mut subs = self.subscriptions.write();
+            if subs.len() >= MAX_DYNAMIC_SUBS_GLOBAL {
+                task.abort();
+                return Err(CapabilityError::ProviderError(format!(
+                    "Global dynamic event subscription limit ({MAX_DYNAMIC_SUBS_GLOBAL}) reached"
+                )));
+            }
+            let per_ext = subs
+                .values()
+                .filter(|s| s.info.extension_id.as_deref() == Some(extension_id))
+                .count();
+            if per_ext >= MAX_DYNAMIC_SUBS_PER_EXTENSION {
+                task.abort();
+                return Err(CapabilityError::ProviderError(format!(
+                    "Per-extension dynamic event subscription limit ({MAX_DYNAMIC_SUBS_PER_EXTENSION}) reached for '{extension_id}'"
+                )));
+            }
+            subs.insert(
+                subscription_id.clone(),
+                DynamicEventSub {
+                    info: subscription_info,
+                    buffer,
+                    task,
+                },
             );
         }
 
@@ -665,6 +982,78 @@ impl EventCapabilityProvider {
             "success": true,
             "subscription_id": subscription_id,
             "event_types": event_types,
+        }))
+    }
+
+    fn handle_event_poll(&self, params: &Value) -> Result<Value, CapabilityError> {
+        let subscription_id = params
+            .get("subscription_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                CapabilityError::InvalidParameters("Missing subscription_id".to_string())
+            })?;
+        let limit = params
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|n| n.clamp(1, 256) as usize)
+            .unwrap_or(50);
+
+        let caller_ext_id = params.get("_extension_id").and_then(|v| v.as_str());
+        let buffer = {
+            let subs = self.subscriptions.read();
+            let sub = subs.get(subscription_id).ok_or_else(|| {
+                CapabilityError::InvalidParameters(format!(
+                    "Subscription '{}' not found",
+                    subscription_id
+                ))
+            })?;
+            if let Some(caller) = caller_ext_id
+                && sub.info.extension_id.as_deref() != Some(caller)
+            {
+                return Err(CapabilityError::ProviderError(format!(
+                    "Permission denied: Extension '{}' does not own subscription '{}'",
+                    caller, subscription_id
+                )));
+            }
+            sub.buffer.clone()
+        };
+
+        let mut buf = buffer.lock();
+        let drain_count = buf.len().min(limit);
+        let events: Vec<Value> = buf.drain(..drain_count).collect();
+        let count = events.len();
+        Ok(json!({
+            "success": true,
+            "subscription_id": subscription_id,
+            "events": events,
+            "count": count,
+        }))
+    }
+
+    fn handle_event_list(&self, params: &Value) -> Result<Value, CapabilityError> {
+        let caller_ext_id = params.get("_extension_id").and_then(|v| v.as_str());
+        let subs: Vec<Value> = self
+            .subscriptions
+            .read()
+            .values()
+            .filter(|s| {
+                caller_ext_id.is_none() || s.info.extension_id.as_deref() == caller_ext_id
+            })
+            .map(|s| {
+                json!({
+                    "subscription_id": s.info.subscription_id,
+                    "event_types": s.info.event_types,
+                    "filter": s.info.filter,
+                    "extension_id": s.info.extension_id,
+                    "created_at": s.info.created_at,
+                    "pending_events": s.buffer.lock().len(),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "success": true,
+            "subscriptions": subs,
+            "count": subs.len(),
         }))
     }
 
@@ -676,7 +1065,20 @@ impl EventCapabilityProvider {
                 CapabilityError::InvalidParameters("Missing subscription_id".to_string())
             })?;
 
-        self.subscriptions.write().remove(subscription_id);
+        let caller_ext_id = params.get("_extension_id").and_then(|v| v.as_str());
+        let mut subs = self.subscriptions.write();
+        if let Some(existing) = subs.get(subscription_id)
+            && let Some(caller) = caller_ext_id
+            && existing.info.extension_id.as_deref() != Some(caller)
+        {
+            return Err(CapabilityError::ProviderError(format!(
+                "Permission denied: Extension '{}' does not own subscription '{}'",
+                caller, subscription_id
+            )));
+        }
+        if let Some(sub) = subs.remove(subscription_id) {
+            sub.task.abort();
+        }
 
         Ok(json!({
             "success": true,
@@ -685,12 +1087,25 @@ impl EventCapabilityProvider {
     }
 
     pub fn get_subscriptions(&self) -> Vec<EventSubscriptionInfo> {
-        self.subscriptions.read().values().cloned().collect()
+        self.subscriptions
+            .read()
+            .values()
+            .map(|s| s.info.clone())
+            .collect()
     }
 
     pub fn remove_extension_subscriptions(&self, extension_id: &str) {
         let mut subs = self.subscriptions.write();
-        subs.retain(|_, sub| sub.extension_id.as_deref() != Some(extension_id));
+        let removed_ids: Vec<String> = subs
+            .iter()
+            .filter(|(_, sub)| sub.info.extension_id.as_deref() == Some(extension_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in removed_ids {
+            if let Some(sub) = subs.remove(&id) {
+                sub.task.abort();
+            }
+        }
     }
 }
 
@@ -722,6 +1137,8 @@ impl ExtensionCapabilityProvider for EventCapabilityProvider {
                     .unwrap_or("subscribe");
                 match action {
                     "subscribe" => self.handle_event_subscribe(params),
+                    "poll" => self.handle_event_poll(params),
+                    "list" => self.handle_event_list(params),
                     "unsubscribe" => self.handle_event_unsubscribe(params),
                     _ => Err(CapabilityError::InvalidParameters(format!(
                         "Unknown action: {}",
@@ -731,6 +1148,10 @@ impl ExtensionCapabilityProvider for EventCapabilityProvider {
             }
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
+    }
+
+    fn on_extension_unloaded(&self, extension_id: &str) {
+        self.remove_extension_subscriptions(extension_id);
     }
 }
 
@@ -749,22 +1170,34 @@ impl TelemetryCapabilityProvider {
     }
 
     async fn handle_telemetry_history(&self, params: &Value) -> Result<Value, CapabilityError> {
-        let source_id = params
+        let raw_device_id = params
             .get("device_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| CapabilityError::InvalidParameters("Missing device_id".to_string()))?;
+        let source_id =
+            if raw_device_id.starts_with("device:") || raw_device_id.starts_with("extension:") {
+                raw_device_id.to_string()
+            } else {
+                format!("device:{raw_device_id}")
+            };
 
         let metric = params
             .get("metric")
             .and_then(|v| v.as_str())
             .ok_or_else(|| CapabilityError::InvalidParameters("Missing metric".to_string()))?;
 
+        let normalize_ts = |raw: i64| if raw > 10_000_000_000 { raw / 1000 } else { raw };
         let now = chrono::Utc::now().timestamp();
         let start = params
             .get("start")
             .and_then(|v| v.as_i64())
+            .map(normalize_ts)
             .unwrap_or(now - 86400);
-        let end = params.get("end").and_then(|v| v.as_i64()).unwrap_or(now);
+        let end = params
+            .get("end")
+            .and_then(|v| v.as_i64())
+            .map(normalize_ts)
+            .unwrap_or(now);
 
         let telemetry_storage: Arc<TimeSeriesStorage> = self
             .services
@@ -774,7 +1207,7 @@ impl TelemetryCapabilityProvider {
             ))?;
 
         let points = telemetry_storage
-            .query(source_id, metric, start, end)
+            .query(&source_id, metric, start, end)
             .await
             .map_err(|e| CapabilityError::ProviderError(e.to_string()))?;
 
@@ -790,7 +1223,7 @@ impl TelemetryCapabilityProvider {
             .collect();
 
         Ok(json!({
-            "device_id": source_id,
+            "device_id": raw_device_id,
             "metric": metric,
             "start": start,
             "end": end,
@@ -800,10 +1233,16 @@ impl TelemetryCapabilityProvider {
     }
 
     async fn handle_metrics_aggregate(&self, params: &Value) -> Result<Value, CapabilityError> {
-        let source_id = params
+        let raw_device_id = params
             .get("device_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| CapabilityError::InvalidParameters("Missing device_id".to_string()))?;
+        let source_id =
+            if raw_device_id.starts_with("device:") || raw_device_id.starts_with("extension:") {
+                raw_device_id.to_string()
+            } else {
+                format!("device:{raw_device_id}")
+            };
 
         let metric = params
             .get("metric")
@@ -815,12 +1254,18 @@ impl TelemetryCapabilityProvider {
             .and_then(|v| v.as_str())
             .unwrap_or("avg");
 
+        let normalize_ts = |raw: i64| if raw > 10_000_000_000 { raw / 1000 } else { raw };
         let now = chrono::Utc::now().timestamp();
         let start = params
             .get("start")
             .and_then(|v| v.as_i64())
+            .map(normalize_ts)
             .unwrap_or(now - 86400);
-        let end = params.get("end").and_then(|v| v.as_i64()).unwrap_or(now);
+        let end = params
+            .get("end")
+            .and_then(|v| v.as_i64())
+            .map(normalize_ts)
+            .unwrap_or(now);
 
         let telemetry_storage: Arc<TimeSeriesStorage> = self
             .services
@@ -830,7 +1275,7 @@ impl TelemetryCapabilityProvider {
             ))?;
 
         let aggregated = telemetry_storage
-            .aggregate(source_id, metric, start, end)
+            .aggregate(&source_id, metric, start, end)
             .await
             .map_err(|e| CapabilityError::ProviderError(e.to_string()))?;
 
@@ -844,7 +1289,7 @@ impl TelemetryCapabilityProvider {
         };
 
         Ok(json!({
-            "device_id": source_id,
+            "device_id": raw_device_id,
             "metric": metric,
             "aggregation": aggregation,
             "value": value,
@@ -880,6 +1325,7 @@ impl ExtensionCapabilityProvider for TelemetryCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
+
 }
 
 // ============================================================================
@@ -1014,20 +1460,132 @@ impl ExtensionCapabilityProvider for RuleCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
+
 }
 
 // ============================================================================
 // Extension Call Capability Provider
 // ============================================================================
 
+const MAX_EXTENSION_CALL_DEPTH: usize = 4;
+
+/// RAII guard that decrements an active `caller -> target` edge refcount on drop.
+struct ActiveCallGuard {
+    graph: Arc<parking_lot::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, usize>>>>,
+    caller: String,
+    target: String,
+}
+
+impl Drop for ActiveCallGuard {
+    fn drop(&mut self) {
+        let mut g = self.graph.lock();
+        if let Some(targets) = g.get_mut(&self.caller) {
+            if let Some(cnt) = targets.get_mut(&self.target) {
+                if *cnt <= 1 {
+                    targets.remove(&self.target);
+                } else {
+                    *cnt -= 1;
+                }
+            }
+            if targets.is_empty() {
+                g.remove(&self.caller);
+            }
+        }
+    }
+}
+
+/// Check if adding `caller -> target` introduces a cycle (`target ~> caller`)
+/// or exceeds `MAX_EXTENSION_CALL_DEPTH` using refcounted edges and full
+/// forward + backward DFS.
+fn check_extension_call_cycle(
+    graph: &std::collections::HashMap<String, std::collections::HashMap<String, usize>>,
+    caller: &str,
+    target: &str,
+) -> Result<(), String> {
+    if caller == target {
+        return Err(format!(
+            "Extension '{}' cannot call itself via extension_call",
+            caller
+        ));
+    }
+    // Forward DFS from `target` to detect cycles and compute longest `max_outgoing`.
+    // Tracks `best_depth` per node so diamond DAGs do not undercount path depth.
+    let mut stack = vec![(target, 0usize)];
+    let mut best_out: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut max_outgoing = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        if node == caller {
+            return Err(format!(
+                "Circular extension_call detected: '{}' -> '{}' loops back to '{}'",
+                caller, target, caller
+            ));
+        }
+        max_outgoing = max_outgoing.max(depth);
+        if depth > MAX_EXTENSION_CALL_DEPTH {
+            return Err(format!(
+                "extension_call max depth ({}) exceeded involving '{}'",
+                MAX_EXTENSION_CALL_DEPTH, target
+            ));
+        }
+        if let Some(prev) = best_out.get(node)
+            && *prev >= depth
+        {
+            continue;
+        }
+        best_out.insert(node, depth);
+        if let Some(nexts) = graph.get(node) {
+            for next in nexts.keys() {
+                stack.push((next.as_str(), depth + 1));
+            }
+        }
+    }
+    // Backward DFS over ALL predecessors ending at `caller` to compute longest `max_incoming`.
+    let mut rev_stack = vec![(caller, 0usize)];
+    let mut best_in: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut max_incoming = 0usize;
+    while let Some((node, depth)) = rev_stack.pop() {
+        max_incoming = max_incoming.max(depth);
+        if depth > MAX_EXTENSION_CALL_DEPTH {
+            return Err(format!(
+                "extension_call max depth ({}) exceeded: '{}' -> '{}'",
+                MAX_EXTENSION_CALL_DEPTH, caller, target
+            ));
+        }
+        if let Some(prev) = best_in.get(node)
+            && *prev >= depth
+        {
+            continue;
+        }
+        best_in.insert(node, depth);
+        for (src, dsts) in graph {
+            if dsts.contains_key(node) {
+                rev_stack.push((src.as_str(), depth + 1));
+            }
+        }
+    }
+    if max_incoming + 1 + max_outgoing > MAX_EXTENSION_CALL_DEPTH {
+        return Err(format!(
+            "extension_call max depth ({}) exceeded: '{}' -> '{}'",
+            MAX_EXTENSION_CALL_DEPTH, caller, target
+        ));
+    }
+    Ok(())
+}
+
 /// Provider for extension-to-extension calls
 pub struct ExtensionCallCapabilityProvider {
     services: CapabilityServices,
+    active_calls: Arc<
+        parking_lot::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, usize>>>,
+    >,
 }
 
 impl ExtensionCallCapabilityProvider {
     pub fn new(services: CapabilityServices) -> Self {
-        Self { services }
+        Self {
+            services,
+            active_calls: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+        }
     }
 
     async fn handle_extension_call(&self, params: &Value) -> Result<Value, CapabilityError> {
@@ -1038,16 +1596,25 @@ impl ExtensionCallCapabilityProvider {
                 CapabilityError::InvalidParameters("Missing extension_id".to_string())
             })?;
 
-        // Loop guard: prevent an extension from calling itself via extension_call,
-        // which would deadlock its single-threaded IPC command loop.
-        if let Some(caller_id) = params.get("_extension_id").and_then(|v| v.as_str())
-            && caller_id == extension_id
-        {
-            return Err(CapabilityError::InvalidParameters(format!(
-                "Extension '{}' cannot call itself via extension_call",
-                caller_id
-            )));
-        }
+        let caller_id = params.get("_extension_id").and_then(|v| v.as_str());
+        // Always track and enforce cycles/depth on host-authoritative `active_calls`
+        // (never trust caller-supplied `_call_chain`).
+        let _call_guard = if let Some(caller) = caller_id {
+            let mut g = self.active_calls.lock();
+            check_extension_call_cycle(&g, caller, extension_id)
+                .map_err(CapabilityError::InvalidParameters)?;
+            *g.entry(caller.to_string())
+                .or_default()
+                .entry(extension_id.to_string())
+                .or_insert(0) += 1;
+            Some(ActiveCallGuard {
+                graph: self.active_calls.clone(),
+                caller: caller.to_string(),
+                target: extension_id.to_string(),
+            })
+        } else {
+            None
+        };
 
         let command = params
             .get("command")
@@ -1093,6 +1660,7 @@ impl ExtensionCapabilityProvider for ExtensionCallCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
+
 }
 
 // ============================================================================
@@ -1177,13 +1745,19 @@ impl StorageCapabilityProvider {
 
                     let mut metrics = serde_json::Map::new();
                     if let Some(template) = device_service.get_template(&device.device_type) {
-                        for metric_def in &template.metrics {
-                            if let Ok(Some(latest)) = telemetry_storage
-                                .latest(&format!("device:{}", device_id), &metric_def.name)
+                        let metric_names: Vec<&str> = template
+                            .metrics
+                            .iter()
+                            .map(|m| m.name.as_str())
+                            .collect();
+                        if !metric_names.is_empty()
+                            && let Ok(latest_map) = telemetry_storage
+                                .latest_batch(&format!("device:{}", device_id), &metric_names)
                                 .await
-                            {
+                        {
+                            for (name, latest) in latest_map {
                                 metrics.insert(
-                                    metric_def.name.clone(),
+                                    name,
                                     json!({
                                         "value": latest.value,
                                         "timestamp": latest.timestamp,
@@ -1274,6 +1848,7 @@ impl ExtensionCapabilityProvider for StorageCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
+
 }
 
 // ============================================================================
@@ -1438,6 +2013,7 @@ impl ExtensionCapabilityProvider for AgentCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
+
 }
 
 // ============================================================================
@@ -1503,6 +2079,7 @@ impl ExtensionCapabilityProvider for ChatStreamCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
+
 }
 
 impl ChatStreamCapabilityProvider {
@@ -1745,9 +2322,32 @@ impl ChatStreamCapabilityProvider {
 /// direct mpsc subscriber on SessionManager for host-internal low-latency
 /// delivery (skipping the EventBus hop). Today all delivery goes via
 /// `EventBus::publish` → `EventDispatcher` → IPC, same as Phase 1.
+/// Late-bound broadcast sender holder for forwarding extension-driven chat
+/// lifecycle notices (e.g. `stream_resync`) to connected `/chat` WebSockets.
+pub type SessionPushTxHolder = Arc<
+    tokio::sync::RwLock<
+        Option<tokio::sync::broadcast::Sender<crate::server::state::SessionPushEvent>>,
+    >,
+>;
+
+async fn emit_stream_resync(holder: &SessionPushTxHolder, sid: &str) {
+    if let Some(tx) = holder.read().await.clone() {
+        let _ = tx.send(crate::server::state::SessionPushEvent {
+            session_id: sid.to_string(),
+            json: json!({
+                "type": "stream_resync",
+                "sessionId": sid,
+                "source": "extension",
+            })
+            .to_string(),
+        });
+    }
+}
+
 pub struct ChatSessionCapabilityProvider {
     session_manager: SessionManagerHolder,
     event_bus: Arc<EventBus>,
+    session_push_tx: SessionPushTxHolder,
 }
 
 impl ChatSessionCapabilityProvider {
@@ -1755,7 +2355,13 @@ impl ChatSessionCapabilityProvider {
         Self {
             session_manager,
             event_bus,
+            session_push_tx: Arc::new(tokio::sync::RwLock::new(None)),
         }
+    }
+
+    pub fn with_session_push_tx(mut self, session_push_tx: SessionPushTxHolder) -> Self {
+        self.session_push_tx = session_push_tx;
+        self
     }
 }
 
@@ -1788,6 +2394,7 @@ impl ExtensionCapabilityProvider for ChatSessionCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
+
 }
 
 impl ChatSessionCapabilityProvider {
@@ -1839,8 +2446,15 @@ impl ChatSessionCapabilityProvider {
         let session_id = mgr
             .get_or_create_session_with_options(existing.map(|s| s.to_string()), opts)
             .await;
-        let _ = mgr.claim_session_owner(&session_id, "system:extension");
-        let created = existing.is_none();
+        // Only stamp "system:extension" on newly opened sessions. When a caller
+        // attaches to an existing user-owned session (e.g. voice overlay linked
+        // to the active /chat session), preserve the original owner so turns
+        // stay visible in the user's chat history. If `existing` was stale or
+        // deleted, `get_or_create_session_with_options` returns a fresh UUID.
+        let created = existing != Some(session_id.as_str());
+        if created {
+            let _ = mgr.claim_session_owner(&session_id, "system:extension");
+        }
         tracing::info!(
             session_id = %session_id,
             created,
@@ -1876,11 +2490,107 @@ impl ChatSessionCapabilityProvider {
         // distinguish overlapping turns (today the voice pipeline issues
         // turns serially, but the protocol supports concurrency).
         let turn_id = uuid::Uuid::new_v4().to_string();
+        let enable_thinking = params.get("enable_thinking").and_then(|v| v.as_bool());
+        let reasoning_budget = params
+            .get("reasoning_budget")
+            .and_then(|v| v.as_i64())
+            .and_then(|v| i32::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .map(|v| v.clamp(64, 4096));
+        let system_prompt_suffix = params
+            .get("system_prompt_suffix")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let backend_id = params
+            .get("backend_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let max_tokens = params
+            .get("max_tokens")
+            .and_then(|v| v.as_u64())
+            .filter(|&v| v > 0)
+            .map(|v| v.min(32_768) as usize);
+        let max_tool_iterations = params
+            .get("max_tool_iterations")
+            .and_then(|v| v.as_u64())
+            .filter(|&v| v > 0)
+            .map(|v| v.min(30) as usize);
+        let turn_wall_clock_budget_secs = params
+            .get("turn_wall_clock_budget_secs")
+            .and_then(|v| v.as_u64())
+            .filter(|&v| v > 0)
+            .map(|v| v.min(2400));
+        let skip_semantic_stop_gate = params
+            .get("skip_semantic_stop_gate")
+            .and_then(|v| v.as_bool());
+        let authorize_new_operation = params
+            .get("authorize_new_operation")
+            .and_then(|v| v.as_object())
+            .and_then(|obj| {
+                let req_id = obj
+                    .get("requestId")
+                    .or_else(|| obj.get("request_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let prior_op = obj
+                    .get("priorOperationId")
+                    .or_else(|| obj.get("prior_operation_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let fp = obj
+                    .get("writeFingerprint")
+                    .or_else(|| obj.get("write_fingerprint"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())?;
+                Some(neomind_agent::agent::task_continuity::AuthorizeNewOpSubmit {
+                    request_id: req_id.to_string(),
+                    prior_operation_id: prior_op.to_string(),
+                    write_fingerprint: fp.to_string(),
+                })
+            });
         let sid = session_id.clone();
         let tid = turn_id.clone();
+        let push_tx_holder = self.session_push_tx.clone();
 
         tokio::spawn(async move {
-            let stream = match mgr.process_message_events(&sid, &message).await {
+            let overrides = if enable_thinking.is_some()
+                || reasoning_budget.is_some()
+                || system_prompt_suffix.is_some()
+                || backend_id.is_some()
+                || max_tokens.is_some()
+                || max_tool_iterations.is_some()
+                || turn_wall_clock_budget_secs.is_some()
+                || skip_semantic_stop_gate.is_some()
+            {
+                Some(neomind_agent::TurnOverrides {
+                    system_prompt_suffix,
+                    enable_thinking,
+                    reasoning_budget,
+                    backend_id,
+                    max_tokens,
+                    max_tool_iterations,
+                    turn_wall_clock_budget_secs,
+                    skip_semantic_stop_gate,
+                })
+            } else {
+                None
+            };
+            let stream_res = if overrides.is_some() || authorize_new_operation.is_some() {
+                mgr.process_message_events_with_extension_options(
+                    &sid,
+                    &message,
+                    authorize_new_operation,
+                    overrides,
+                )
+                .await
+            } else {
+                mgr.process_message_events(&sid, &message).await
+            };
+            let stream = match stream_res {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::warn!(
@@ -1891,12 +2601,13 @@ impl ChatSessionCapabilityProvider {
                     );
                     let _ = bus
                         .publish(NeoMindEvent::AgentStreamEnd {
-                            session_id: sid,
+                            session_id: sid.clone(),
                             reason: "error".into(),
                             error: Some(format!("upstream: {}", e)),
                             timestamp: chrono::Utc::now().timestamp_millis(),
                         })
                         .await;
+                    emit_stream_resync(&push_tx_holder, &sid).await;
                     return;
                 }
             };
@@ -1931,12 +2642,13 @@ impl ChatSessionCapabilityProvider {
             );
             let _ = bus
                 .publish(NeoMindEvent::AgentStreamEnd {
-                    session_id: sid,
+                    session_id: sid.clone(),
                     reason: "completed".into(),
                     error: None,
                     timestamp: chrono::Utc::now().timestamp_millis(),
                 })
                 .await;
+            emit_stream_resync(&push_tx_holder, &sid).await;
         });
 
         Ok(json!({ "turn_id": turn_id }))
@@ -2198,7 +2910,7 @@ impl LlmCompleteCapabilityProvider {
             .and_then(|v| v.as_u64())
             .map(|n| n.clamp(1, 4096) as usize)
             .unwrap_or(512);
-        let images = image_parts(params.get("images"))?;
+        let images = image_parts(params.get("images")).await?;
         let has_images = !images.is_empty();
 
         let manager = neomind_agent::llm_backends::get_instance_manager().map_err(|e| {
@@ -2249,7 +2961,7 @@ impl LlmCompleteCapabilityProvider {
     }
 }
 
-fn image_parts(
+async fn image_parts(
     value: Option<&Value>,
 ) -> Result<Vec<neomind_core::message::ContentPart>, CapabilityError> {
     use neomind_core::message::ContentPart;
@@ -2281,6 +2993,32 @@ fn image_parts(
                 ));
             }
             parts.push(ContentPart::image_base64(data, mime));
+        } else if src.starts_with("/api/images/") || src.starts_with("api/images/") {
+            let src_owned = if src.starts_with('/') {
+                src.to_string()
+            } else {
+                format!("/{src}")
+            };
+            let materialized = tokio::task::spawn_blocking(move || {
+                let data_dir = neomind_core::paths::data_dir();
+                let mut v = json!({ "image": src_owned });
+                v = neomind_devices::image_storage::materialize_internal_image_refs_in_value(
+                    &v, &data_dir,
+                )?;
+                Ok::<_, String>(v.get("image").and_then(|x| x.as_str()).unwrap_or_default().to_string())
+            })
+            .await
+            .map_err(|e| CapabilityError::ProviderError(format!("image read join error: {e}")))?
+            .map_err(CapabilityError::InvalidParameters)?;
+
+            if let Some(rest) = materialized.strip_prefix("data:")
+                && let Some((meta, data)) = rest.split_once(',')
+            {
+                let mime = meta.strip_suffix(";base64").unwrap_or(meta);
+                parts.push(ContentPart::image_base64(data, mime));
+            } else {
+                parts.push(ContentPart::image_base64(&materialized, "image/jpeg"));
+            }
         } else {
             parts.push(ContentPart::image_url(src));
         }
@@ -2379,6 +3117,173 @@ impl ExtensionCapabilityProvider for LlmCompleteCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
+
+}
+
+// ============================================================================
+// Message Capability Provider (v1.5.4)
+// ============================================================================
+
+/// Provider allowing extensions to send system or alert messages via `MessageManager`.
+pub struct MessageCapabilityProvider {
+    services: CapabilityServices,
+}
+
+impl MessageCapabilityProvider {
+    pub fn new(services: CapabilityServices) -> Self {
+        Self { services }
+    }
+
+    async fn handle_message_send(&self, params: &Value) -> Result<Value, CapabilityError> {
+        const MAX_TITLE_CHARS: usize = 256;
+        const MAX_BODY_CHARS: usize = 4096;
+        const MAX_TAGS: usize = 16;
+
+        let title = params
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| CapabilityError::InvalidParameters("Missing non-empty 'title'".into()))?;
+        if title.chars().count() > MAX_TITLE_CHARS {
+            return Err(CapabilityError::InvalidParameters(format!(
+                "'title' exceeds max length ({MAX_TITLE_CHARS} chars)"
+            )));
+        }
+        let message_body = params
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                CapabilityError::InvalidParameters("Missing non-empty 'message'".into())
+            })?;
+        if message_body.chars().count() > MAX_BODY_CHARS {
+            return Err(CapabilityError::InvalidParameters(format!(
+                "'message' exceeds max length ({MAX_BODY_CHARS} chars)"
+            )));
+        }
+
+        let manager: Arc<neomind_messages::MessageManager> = self
+            .services
+            .get::<neomind_messages::MessageManager>(keys::MESSAGE_MANAGER)
+            .ok_or(CapabilityError::NotAvailable(
+                ExtensionCapability::MessageSend,
+            ))?;
+
+        let severity = match params
+            .get("severity")
+            .and_then(|v| v.as_str())
+            .unwrap_or("info")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "warning" | "warn" => neomind_messages::MessageSeverity::Warning,
+            "critical" | "error" => neomind_messages::MessageSeverity::Critical,
+            "emergency" => neomind_messages::MessageSeverity::Emergency,
+            _ => neomind_messages::MessageSeverity::Info,
+        };
+        let caller_ext_id = params.get("_extension_id").and_then(|v| v.as_str());
+        let raw_category = params
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("extension")
+            .trim();
+        if raw_category.chars().count() > 64 {
+            return Err(CapabilityError::InvalidParameters(
+                "'category' exceeds max length (64 chars)".into(),
+            ));
+        }
+        let category = if raw_category.is_empty()
+            || (caller_ext_id.is_some()
+                && matches!(
+                    raw_category.to_ascii_lowercase().as_str(),
+                    "system" | "security"
+                ))
+        {
+            "extension"
+        } else {
+            raw_category
+        };
+        // Always derive authoritative source from host-injected `_extension_id`
+        // so extensions cannot spoof `"system"` / `"security"` alerts.
+        let caller_source = params.get("source").and_then(|v| v.as_str());
+        let source = if let Some(ext_id) = caller_ext_id {
+            format!("extension:{ext_id}")
+        } else {
+            "extension".to_string()
+        };
+
+        let mut msg = neomind_messages::Message::new(
+            category.to_string(),
+            severity,
+            title.to_string(),
+            message_body.to_string(),
+            source,
+        );
+        let mut meta = params
+            .get("metadata")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if let Some(sub) = caller_source
+            && caller_ext_id.is_some()
+            && let Value::Object(ref mut m) = meta
+        {
+            let truncated: String = sub.chars().take(64).collect();
+            m.insert("extension_source".to_string(), json!(truncated));
+        }
+        if let Ok(meta_bytes) = serde_json::to_vec(&meta)
+            && meta_bytes.len() > 8192
+        {
+            return Err(CapabilityError::InvalidParameters(
+                "'metadata' exceeds max serialized size (8192 bytes)".into(),
+            ));
+        }
+        if !matches!(meta, Value::Object(ref m) if m.is_empty()) {
+            msg.metadata = Some(meta);
+        }
+        if let Some(tags) = params.get("tags").and_then(|v| v.as_array()) {
+            msg.tags = tags
+                .iter()
+                .take(MAX_TAGS)
+                .filter_map(|v| v.as_str().map(|s| s.chars().take(64).collect()))
+                .collect();
+        }
+
+        let created = manager
+            .create_message(msg)
+            .await
+            .map_err(|e| CapabilityError::ProviderError(e.to_string()))?;
+
+        Ok(json!({
+            "success": true,
+            "id": created.id.to_string(),
+        }))
+    }
+}
+
+#[async_trait]
+impl ExtensionCapabilityProvider for MessageCapabilityProvider {
+    fn capability_manifest(&self) -> CapabilityManifest {
+        CapabilityManifest {
+            capabilities: vec![ExtensionCapability::MessageSend],
+            api_version: "v1".to_string(),
+            min_core_version: env!("CARGO_PKG_VERSION").to_string(),
+            package_name: "neomind-api::message".to_string(),
+        }
+    }
+
+    async fn invoke_capability(
+        &self,
+        capability: ExtensionCapability,
+        params: &Value,
+    ) -> Result<Value, CapabilityError> {
+        match capability {
+            ExtensionCapability::MessageSend => self.handle_message_send(params).await,
+            _ => Err(CapabilityError::NotAvailable(capability)),
+        }
+    }
+
 }
 
 // ============================================================================
@@ -2459,7 +3364,7 @@ pub async fn register_builtin_providers_with_dispatcher(
     context
         .register_provider("neomind-api::agent".to_string(), agent_provider)
         .await;
-    let _ = services;
+    let services_for_message = services;
 
     let chat_stream_provider = Arc::new(ChatStreamCapabilityProvider::new(
         session_manager_holder.clone(),
@@ -2485,7 +3390,12 @@ pub async fn register_builtin_providers_with_dispatcher(
         .register_provider("neomind-api::llm".to_string(), llm_provider)
         .await;
 
-    tracing::info!("Registered all built-in capability providers (10 providers, 21 capabilities)");
+    let message_provider = Arc::new(MessageCapabilityProvider::new(services_for_message));
+    context
+        .register_provider("neomind-api::message".to_string(), message_provider)
+        .await;
+
+    tracing::info!("Registered all built-in capability providers (11 providers, 24 capabilities)");
 }
 
 // ============================================================================
@@ -2534,6 +3444,27 @@ impl CompositeCapabilityProvider {
         session_manager_holder: SessionManagerHolder,
         clean_slate: CleanSlateHolder,
     ) -> Self {
+        Self::with_all_providers_and_push_tx(
+            services,
+            event_bus,
+            event_dispatcher,
+            session_manager_holder,
+            clean_slate,
+            None,
+        )
+    }
+
+    /// Create composite provider with all built-in providers and an optional
+    /// late-bound `SessionPushTxHolder` for notifying `/chat` clients after
+    /// extension-driven chat turns complete.
+    pub fn with_all_providers_and_push_tx(
+        services: CapabilityServices,
+        event_bus: Arc<EventBus>,
+        event_dispatcher: Option<std::sync::Arc<neomind_core::extension::EventDispatcher>>,
+        session_manager_holder: SessionManagerHolder,
+        clean_slate: CleanSlateHolder,
+        session_push_tx_holder: Option<SessionPushTxHolder>,
+    ) -> Self {
         let mut composite = Self::new();
 
         // Clone event_bus for ChatStream provider before it's moved into EventCapabilityProvider below.
@@ -2579,7 +3510,6 @@ impl CompositeCapabilityProvider {
         composite
             .providers
             .insert("neomind-api::agent".to_string(), agent_provider);
-        let _ = services;
 
         // ChatStream provider — needs late-binding session_manager holder.
         let chat_stream_provider = Arc::new(ChatStreamCapabilityProvider::new(
@@ -2593,19 +3523,27 @@ impl CompositeCapabilityProvider {
         // ChatSession provider (Phase 2: persistent session-stream + direct
         // routing). Shares the same session_manager holder + event_bus as
         // ChatStream — they're alternative APIs over the same SessionManager.
-        let chat_session_provider = Arc::new(ChatSessionCapabilityProvider::new(
+        let mut chat_session_provider = ChatSessionCapabilityProvider::new(
             session_manager_holder,
             event_bus_for_chat,
-        ));
+        );
+        if let Some(holder) = session_push_tx_holder {
+            chat_session_provider = chat_session_provider.with_session_push_tx(holder);
+        }
         composite.providers.insert(
             "neomind-api::chat_session".to_string(),
-            chat_session_provider,
+            Arc::new(chat_session_provider),
         );
 
         let llm_provider = Arc::new(LlmCompleteCapabilityProvider::new());
         composite
             .providers
             .insert("neomind-api::llm".to_string(), llm_provider);
+
+        let message_provider = Arc::new(MessageCapabilityProvider::new(services));
+        composite
+            .providers
+            .insert("neomind-api::message".to_string(), message_provider);
 
         composite
     }
@@ -2643,6 +3581,12 @@ impl ExtensionCapabilityProvider for CompositeCapabilityProvider {
             Err(CapabilityError::ProviderNotFound(capability))
         }
     }
+
+    fn on_extension_unloaded(&self, extension_id: &str) {
+        for provider in self.providers.values() {
+            provider.on_extension_unloaded(extension_id);
+        }
+    }
 }
 
 /// Map capability to provider package name
@@ -2653,7 +3597,9 @@ fn capability_to_provider(capability: &ExtensionCapability) -> &'static str {
         | ExtensionCapability::DeviceControl
         | ExtensionCapability::DeviceTemplateRegister
         | ExtensionCapability::DeviceRegister
-        | ExtensionCapability::DeviceUnregister => "neomind-api::device",
+        | ExtensionCapability::DeviceUnregister
+        | ExtensionCapability::DeviceList
+        | ExtensionCapability::DeviceStatusUpdate => "neomind-api::device",
 
         ExtensionCapability::EventPublish | ExtensionCapability::EventSubscribe => {
             "neomind-api::event"
@@ -2671,9 +3617,9 @@ fn capability_to_provider(capability: &ExtensionCapability) -> &'static str {
 
         ExtensionCapability::AgentTrigger => "neomind-api::agent",
 
-        ExtensionCapability::ChatStream => "neomind-api::chat_stream",
-
-        ExtensionCapability::ChatStreamCancel => "neomind-api::chat_stream_cancel",
+        ExtensionCapability::ChatStream | ExtensionCapability::ChatStreamCancel => {
+            "neomind-api::chat_stream"
+        }
 
         ExtensionCapability::ChatSessionOpen
         | ExtensionCapability::ChatSessionSend
@@ -2681,6 +3627,8 @@ fn capability_to_provider(capability: &ExtensionCapability) -> &'static str {
         | ExtensionCapability::ChatStreamCancelTurn => "neomind-api::chat_session",
 
         ExtensionCapability::LlmComplete => "neomind-api::llm",
+
+        ExtensionCapability::MessageSend => "neomind-api::message",
 
         ExtensionCapability::Custom(_) => "neomind-api::custom",
     }
@@ -2879,6 +3827,623 @@ mod tests {
             err.to_string().contains("cannot call itself"),
             "unexpected error: {}",
             err
+        );
+    }
+
+    #[tokio::test]
+    async fn test_chat_session_open_preserves_existing_user_owner() {
+        let mgr = Arc::new(SessionManager::memory());
+        let existing_sid = mgr.get_or_create_session(None).await;
+        assert!(mgr.claim_session_owner(&existing_sid, "user:alice"));
+
+        let holder: SessionManagerHolder = Arc::new(tokio::sync::RwLock::new(Some(mgr.clone())));
+        let bus = Arc::new(EventBus::new());
+        let provider = ChatSessionCapabilityProvider::new(holder, bus);
+
+        let res = provider
+            .invoke_capability(
+                ExtensionCapability::ChatSessionOpen,
+                &json!({ "session_id": existing_sid }),
+            )
+            .await
+            .expect("opening existing session should succeed");
+
+        assert_eq!(res["session_id"].as_str(), Some(existing_sid.as_str()));
+        assert_eq!(res["created"].as_bool(), Some(false));
+        // Existing owner must NOT have been overwritten to "system:extension"
+        assert!(mgr.claim_session_owner(&existing_sid, "user:alice"));
+        assert!(!mgr.claim_session_owner(&existing_sid, "system:extension"));
+
+        // Newly created sessions still default to "system:extension"
+        let created_res = provider
+            .invoke_capability(ExtensionCapability::ChatSessionOpen, &json!({}))
+            .await
+            .expect("creating new session should succeed");
+        let new_sid = created_res["session_id"].as_str().expect("session_id");
+        assert_eq!(created_res["created"].as_bool(), Some(true));
+        assert!(mgr.claim_session_owner(new_sid, "system:extension"));
+        assert!(!mgr.claim_session_owner(new_sid, "user:alice"));
+    }
+
+    #[tokio::test]
+    async fn test_chat_session_send_emits_stream_resync_on_push_tx() {
+        let mgr = Arc::new(SessionManager::memory());
+        let sid = mgr.get_or_create_session(None).await;
+        let holder: SessionManagerHolder = Arc::new(tokio::sync::RwLock::new(Some(mgr)));
+        let (push_tx, mut push_rx) = tokio::sync::broadcast::channel(16);
+        let push_holder: SessionPushTxHolder = Arc::new(tokio::sync::RwLock::new(Some(push_tx)));
+        let bus = Arc::new(EventBus::new());
+        let provider =
+            ChatSessionCapabilityProvider::new(holder, bus).with_session_push_tx(push_holder);
+
+        let _ = provider
+            .invoke_capability(
+                ExtensionCapability::ChatSessionSend,
+                &json!({ "session_id": sid, "message": "hello" }),
+            )
+            .await
+            .expect("send should return turn_id");
+
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(2), push_rx.recv())
+            .await
+            .expect("should receive stream_resync")
+            .expect("broadcast channel open");
+        assert_eq!(ev.session_id, sid);
+        let parsed: serde_json::Value = serde_json::from_str(&ev.json).expect("valid json");
+        assert_eq!(parsed["type"], "stream_resync");
+        assert_eq!(parsed["sessionId"], sid);
+        assert_eq!(parsed["source"], "extension");
+    }
+
+    #[tokio::test]
+    async fn test_chat_session_open_with_stale_id_reports_created_and_claims_owner() {
+        let mgr = Arc::new(SessionManager::memory());
+        let holder: SessionManagerHolder = Arc::new(tokio::sync::RwLock::new(Some(mgr.clone())));
+        let bus = Arc::new(EventBus::new());
+        let provider = ChatSessionCapabilityProvider::new(holder, bus);
+
+        let stale_id = "nonexistent-stale-session-id";
+        let res = provider
+            .invoke_capability(
+                ExtensionCapability::ChatSessionOpen,
+                &json!({ "session_id": stale_id }),
+            )
+            .await
+            .expect("opening stale session id should allocate a new session");
+
+        let new_sid = res["session_id"].as_str().expect("session_id");
+        assert_ne!(new_sid, stale_id);
+        assert_eq!(res["created"].as_bool(), Some(true));
+        assert_eq!(
+            mgr.session_owner(new_sid).as_deref(),
+            Some("system:extension")
+        );
+    }
+
+    #[test]
+    fn test_chat_stream_cancel_routes_to_chat_stream_provider() {
+        assert_eq!(
+            capability_to_provider(&ExtensionCapability::ChatStreamCancel),
+            "neomind-api::chat_stream"
+        );
+        assert_eq!(
+            capability_to_provider(&ExtensionCapability::DeviceList),
+            "neomind-api::device"
+        );
+        assert_eq!(
+            capability_to_provider(&ExtensionCapability::DeviceStatusUpdate),
+            "neomind-api::device"
+        );
+        assert_eq!(
+            capability_to_provider(&ExtensionCapability::MessageSend),
+            "neomind-api::message"
+        );
+    }
+
+    #[test]
+    fn test_extension_call_cycle_and_depth_guard() {
+        let mut graph: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        // Self-call
+        assert!(check_extension_call_cycle(&graph, "a", "a").is_err());
+
+        // A -> B active, then B -> A must be rejected as cycle
+        graph.entry("a".into()).or_default().insert("b".into(), 1);
+        assert!(check_extension_call_cycle(&graph, "b", "a").is_err());
+
+        // A -> B -> C active, then C -> A must be rejected as cycle
+        graph.entry("b".into()).or_default().insert("c".into(), 1);
+        assert!(check_extension_call_cycle(&graph, "c", "a").is_err());
+
+        // Acyclic C -> D is fine (depth 3 <= 4)
+        assert!(check_extension_call_cycle(&graph, "c", "d").is_ok());
+        graph.entry("c".into()).or_default().insert("d".into(), 1);
+        // D -> E pushes chain to 4 (still OK)
+        assert!(check_extension_call_cycle(&graph, "d", "e").is_ok());
+        graph.entry("d".into()).or_default().insert("e".into(), 1);
+        // E -> F exceeds MAX_EXTENSION_CALL_DEPTH (4)
+        assert!(check_extension_call_cycle(&graph, "e", "f").is_err());
+
+        // Combined incoming + 1 + outgoing check: (x -> y -> z) + (m -> n -> o)
+        // linking z -> m creates length 5 > 4
+        let mut split_graph: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        split_graph
+            .entry("x".into())
+            .or_default()
+            .insert("y".into(), 1);
+        split_graph
+            .entry("y".into())
+            .or_default()
+            .insert("z".into(), 1);
+        split_graph
+            .entry("m".into())
+            .or_default()
+            .insert("n".into(), 1);
+        split_graph
+            .entry("n".into())
+            .or_default()
+            .insert("o".into(), 1);
+        assert!(check_extension_call_cycle(&split_graph, "z", "m").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_extension_call_rejects_spoofed_call_chain_bypass_and_diamond_depth() {
+        let provider = ExtensionCallCapabilityProvider::new(CapabilityServices::new());
+        // Seed active_calls with a->b so b->a forms a cycle.
+        provider
+            .active_calls
+            .lock()
+            .entry("a".into())
+            .or_default()
+            .insert("b".into(), 1);
+
+        // Caller-supplied `_call_chain: ["dummy"]` MUST NOT bypass host cycle tracking.
+        let err = provider
+            .invoke_capability(
+                ExtensionCapability::ExtensionCall,
+                &json!({
+                    "extension_id": "a",
+                    "command": "ping",
+                    "_extension_id": "b",
+                    "_call_chain": ["dummy"],
+                }),
+            )
+            .await
+            .expect_err("spoofed _call_chain must not bypass cycle detection");
+        assert!(
+            err.to_string().contains("Circular extension_call"),
+            "unexpected error: {}",
+            err
+        );
+
+        // Diamond DAG longest-path depth test:
+        // caller="s" -> target="t" -> "u" -> "w" -> "x" -> "y" (depth 5 > MAX 4),
+        // even though a shorter edge "t" -> "w" also exists.
+        let mut diamond: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        diamond.entry("t".into()).or_default().insert("w".into(), 1);
+        diamond.entry("t".into()).or_default().insert("u".into(), 1);
+        diamond.entry("u".into()).or_default().insert("w".into(), 1);
+        diamond.entry("w".into()).or_default().insert("x".into(), 1);
+        diamond.entry("x".into()).or_default().insert("y".into(), 1);
+        assert!(
+            check_extension_call_cycle(&diamond, "s", "t").is_err(),
+            "diamond DAG longest path (5) must exceed MAX_EXTENSION_CALL_DEPTH (4)"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_event_subscription_ownership_and_isolation() {
+        let bus = Arc::new(EventBus::new());
+        let provider = EventCapabilityProvider::new(bus);
+
+        let sub_res = provider
+            .invoke_capability(
+                ExtensionCapability::EventSubscribe,
+                &json!({
+                    "action": "subscribe",
+                    "_extension_id": "ext-alpha",
+                    "subscription": { "event_types": ["DeviceMetric"] }
+                }),
+            )
+            .await
+            .expect("subscribe should succeed");
+        let sub_id = sub_res["subscription_id"].as_str().unwrap().to_string();
+
+        // List isolates per extension
+        let list_beta = provider
+            .invoke_capability(
+                ExtensionCapability::EventSubscribe,
+                &json!({ "action": "list", "_extension_id": "ext-beta" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_beta["count"], 0);
+
+        // Cross-extension poll denied
+        let err = provider
+            .invoke_capability(
+                ExtensionCapability::EventSubscribe,
+                &json!({
+                    "action": "poll",
+                    "subscription_id": sub_id,
+                    "_extension_id": "ext-beta",
+                }),
+            )
+            .await
+            .expect_err("ext-beta must not poll ext-alpha subscription");
+        assert!(err.to_string().contains("Permission denied"), "{err}");
+
+        // Cross-extension unsubscribe denied
+        let err = provider
+            .invoke_capability(
+                ExtensionCapability::EventSubscribe,
+                &json!({
+                    "action": "unsubscribe",
+                    "subscription_id": sub_id,
+                    "_extension_id": "ext-beta",
+                }),
+            )
+            .await
+            .expect_err("ext-beta must not unsubscribe ext-alpha subscription");
+        assert!(err.to_string().contains("Permission denied"), "{err}");
+
+        // Owner still sees subscription, and unload hook removes it
+        provider.on_extension_unloaded("ext-alpha");
+        let list_alpha = provider
+            .invoke_capability(
+                ExtensionCapability::EventSubscribe,
+                &json!({ "action": "list", "_extension_id": "ext-alpha" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_alpha["count"], 0);
+    }
+
+    #[tokio::test]
+    async fn test_device_register_and_status_update_enforce_ownership() {
+        let registry = Arc::new(DeviceRegistry::new());
+        let event_bus = EventBus::new();
+        let device_service = Arc::new(DeviceService::new(registry, event_bus));
+        device_service
+            .register_template(neomind_devices::DeviceTypeTemplate::new("sensor", "Sensor"))
+            .await
+            .unwrap();
+        device_service
+            .register_device(DeviceConfig {
+                device_id: "owned-dev".to_string(),
+                name: "Owned Sensor".to_string(),
+                device_type: "sensor".to_string(),
+                adapter_type: "extension".to_string(),
+                connection_config: ConnectionConfig::default(),
+                adapter_id: Some("ext-alpha".to_string()),
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .unwrap();
+
+        let services =
+            CapabilityServices::new().with_service(keys::DEVICE_SERVICE, device_service.clone());
+        let provider = DeviceCapabilityProvider::new(services);
+
+        // ext-beta cannot take over ext-alpha's device via device_register
+        let err = provider
+            .invoke_capability(
+                ExtensionCapability::DeviceRegister,
+                &json!({
+                    "device_id": "owned-dev",
+                    "name": "Hijacked",
+                    "device_type": "sensor",
+                    "_extension_id": "ext-beta",
+                }),
+            )
+            .await
+            .expect_err("device takeover must be rejected");
+        assert!(err.to_string().contains("Permission denied"), "{err}");
+        assert_eq!(
+            device_service
+                .get_device("owned-dev")
+                .unwrap()
+                .adapter_id
+                .as_deref(),
+            Some("ext-alpha")
+        );
+
+        // ext-beta cannot mutate status of ext-alpha's device
+        let err = provider
+            .invoke_capability(
+                ExtensionCapability::DeviceStatusUpdate,
+                &json!({
+                    "device_id": "owned-dev",
+                    "status": "offline",
+                    "_extension_id": "ext-beta",
+                }),
+            )
+            .await
+            .expect_err("cross-extension status update must be rejected");
+        assert!(err.to_string().contains("Permission denied"), "{err}");
+
+        // ext-alpha CAN claim a legacy extension device with adapter_id = None,
+        // while MQTT devices with adapter_id = None remain protected.
+        device_service
+            .register_device(DeviceConfig {
+                device_id: "legacy-ext-dev".to_string(),
+                name: "Legacy Ext Sensor".to_string(),
+                device_type: "sensor".to_string(),
+                adapter_type: "extension".to_string(),
+                connection_config: ConnectionConfig::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .unwrap();
+        let _ = device_service
+            .register_device(DeviceConfig {
+                device_id: "mqtt-dev".to_string(),
+                name: "MQTT Sensor".to_string(),
+                device_type: "sensor".to_string(),
+                adapter_type: "mqtt".to_string(),
+                connection_config: ConnectionConfig::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await;
+        assert!(device_service.get_device("mqtt-dev").is_some());
+        provider
+            .invoke_capability(
+                ExtensionCapability::DeviceRegister,
+                &json!({
+                    "device_id": "legacy-ext-dev",
+                    "name": "Claimed Sensor",
+                    "device_type": "sensor",
+                    "_extension_id": "ext-alpha",
+                }),
+            )
+            .await
+            .expect("bridge extension must be able to claim legacy extension device");
+        assert_eq!(
+            device_service
+                .get_device("legacy-ext-dev")
+                .unwrap()
+                .adapter_id
+                .as_deref(),
+            Some("ext-alpha")
+        );
+        let err = provider
+            .invoke_capability(
+                ExtensionCapability::DeviceRegister,
+                &json!({
+                    "device_id": "mqtt-dev",
+                    "name": "Hijacked MQTT",
+                    "device_type": "sensor",
+                    "_extension_id": "ext-alpha",
+                }),
+            )
+            .await
+            .expect_err("MQTT device must remain protected");
+        assert!(err.to_string().contains("Permission denied"), "{err}");
+
+        // ext-alpha can update status of its own device
+        provider
+            .invoke_capability(
+                ExtensionCapability::DeviceStatusUpdate,
+                &json!({
+                    "device_id": "owned-dev",
+                    "status": "online",
+                    "_extension_id": "ext-alpha",
+                }),
+            )
+            .await
+            .expect("owner status update should succeed");
+    }
+
+    #[tokio::test]
+    async fn test_event_capability_subscribe_poll_list_unsubscribe() {
+        let bus = Arc::new(EventBus::new());
+        let provider = EventCapabilityProvider::new(bus.clone());
+
+        let sub_res = provider
+            .invoke_capability(
+                ExtensionCapability::EventSubscribe,
+                &json!({
+                    "action": "subscribe",
+                    "_extension_id": "ext-a",
+                    "subscription": { "event_types": ["DeviceMetric"] }
+                }),
+            )
+            .await
+            .expect("subscribe should succeed");
+        let sub_id = sub_res["subscription_id"].as_str().unwrap().to_string();
+
+        // List returns our subscription
+        let list_res = provider
+            .invoke_capability(
+                ExtensionCapability::EventSubscribe,
+                &json!({ "action": "list", "_extension_id": "ext-a" }),
+            )
+            .await
+            .expect("list should succeed");
+        assert_eq!(list_res["count"], 1);
+
+        // Give the spawned subscriber task a tick to attach, then publish.
+        tokio::task::yield_now().await;
+        bus.publish(neomind_core::NeoMindEvent::DeviceMetric {
+            device_id: "dev-1".into(),
+            metric: "temp".into(),
+            value: neomind_core::event::MetricValue::Float(24.5),
+            timestamp: 100,
+            quality: Some(1.0),
+            is_virtual: None,
+        })
+        .await;
+
+        let mut polled = Vec::new();
+        for _ in 0..20 {
+            let poll_res = provider
+                .invoke_capability(
+                    ExtensionCapability::EventSubscribe,
+                    &json!({ "action": "poll", "subscription_id": sub_id }),
+                )
+                .await
+                .expect("poll should succeed");
+            if let Some(arr) = poll_res["events"].as_array()
+                && !arr.is_empty()
+            {
+                polled.extend(arr.iter().cloned());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(polled.len(), 1);
+        assert_eq!(polled[0]["event_type"], "DeviceMetric");
+
+        // Unsubscribe removes it cleanly
+        provider
+            .invoke_capability(
+                ExtensionCapability::EventSubscribe,
+                &json!({ "action": "unsubscribe", "subscription_id": sub_id }),
+            )
+            .await
+            .expect("unsubscribe should succeed");
+        let list_after = provider
+            .invoke_capability(
+                ExtensionCapability::EventSubscribe,
+                &json!({ "action": "list", "_extension_id": "ext-a" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_after["count"], 0);
+    }
+
+    #[tokio::test]
+    async fn test_device_batch_write_integer_preservation_and_telemetry_normalization() {
+        let registry = Arc::new(neomind_devices::DeviceRegistry::new());
+        let event_bus = EventBus::new();
+        let device_service = Arc::new(DeviceService::new(registry.clone(), event_bus.clone()));
+        let telemetry = Arc::new(TimeSeriesStorage::memory().unwrap());
+        device_service
+            .set_telemetry_storage(telemetry.clone())
+            .await;
+
+        registry
+            .register_template(neomind_devices::DeviceTypeTemplate::new("sensor", "Sensor"))
+            .await
+            .unwrap();
+        let dev_cfg = neomind_devices::registry::DeviceConfig {
+            device_id: "dev-int".into(),
+            name: "Int Sensor".into(),
+            device_type: "sensor".into(),
+            adapter_type: "manual".into(),
+            connection_config: neomind_devices::ConnectionConfig::default(),
+            adapter_id: None,
+            last_seen: 0,
+            offline_timeout_secs: None,
+        };
+        registry.register_device(dev_cfg).await.unwrap();
+
+        let services = CapabilityServices::new()
+            .with_service(keys::DEVICE_SERVICE, device_service.clone())
+            .with_service(keys::TELEMETRY_STORAGE, telemetry.clone())
+            .with_service(keys::EVENT_BUS, Arc::new(event_bus));
+
+        let dev_provider = DeviceCapabilityProvider::new(services.clone());
+        let write_res = dev_provider
+            .invoke_capability(
+                ExtensionCapability::DeviceMetricsWrite,
+                &json!({
+                    "device_id": "dev-int",
+                    "metrics": [
+                        { "metric": "count", "value": 42, "timestamp": 1_700_000_000_000i64 },
+                        { "metric": "temp", "value": 23.5, "timestamp": 1_700_000_000i64 }
+                    ]
+                }),
+            )
+            .await
+            .expect("batch write should succeed");
+        assert_eq!(write_res["written"], 2);
+        assert!(write_res.get("value").is_none(), "must not echo raw value");
+
+        let count_pt = telemetry
+            .latest("device:dev-int", "count")
+            .await
+            .unwrap()
+            .expect("count point must exist");
+        assert!(
+            matches!(count_pt.value, neomind_devices::mdl::MetricValue::Integer(42)),
+            "integer must stay Integer, got {:?}",
+            count_pt.value
+        );
+
+        // Flush buffered writes so the range query sees them immediately.
+        telemetry.flush().unwrap();
+
+        // Telemetry query with raw device_id (no "device:" prefix) + millisecond range
+        let tel_provider = TelemetryCapabilityProvider::new(services.clone());
+        let hist = tel_provider
+            .invoke_capability(
+                ExtensionCapability::TelemetryHistory,
+                &json!({
+                    "device_id": "dev-int",
+                    "metric": "count",
+                    "start": 1_699_999_000_000i64,
+                    "end": 1_700_001_000_000i64
+                }),
+            )
+            .await
+            .expect("telemetry history should normalize prefix and ms timestamps");
+        assert_eq!(hist["count"], 1);
+
+        // device_status_update + device_list
+        dev_provider
+            .invoke_capability(
+                ExtensionCapability::DeviceStatusUpdate,
+                &json!({ "device_id": "dev-int", "status": "online" }),
+            )
+            .await
+            .expect("status update should succeed");
+        let list = dev_provider
+            .invoke_capability(
+                ExtensionCapability::DeviceList,
+                &json!({ "status": "connected" }),
+            )
+            .await
+            .expect("device_list should succeed");
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["devices"][0]["device_id"], "dev-int");
+    }
+
+    #[tokio::test]
+    async fn test_message_send_capability() {
+        let mm = Arc::new(neomind_messages::MessageManager::new());
+        let services = CapabilityServices::new().with_service(keys::MESSAGE_MANAGER, mm.clone());
+        let provider = MessageCapabilityProvider::new(services);
+
+        let res = provider
+            .invoke_capability(
+                ExtensionCapability::MessageSend,
+                &json!({
+                    "title": "Camera Alert",
+                    "message": "Motion detected",
+                    "severity": "warning",
+                    "source": "system",
+                    "_extension_id": "cam-ext"
+                }),
+            )
+            .await
+            .expect("message_send should succeed");
+        assert_eq!(res["success"], true);
+        let msgs = mm.list_messages().await;
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].title, "Camera Alert");
+        assert_eq!(msgs[0].source, "extension:cam-ext");
+        assert_eq!(
+            msgs[0]
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("extension_source"))
+                .and_then(|v| v.as_str()),
+            Some("system")
         );
     }
 }

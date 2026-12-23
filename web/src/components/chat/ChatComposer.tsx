@@ -1426,9 +1426,12 @@ export function ChatComposer({
                 {filteredSlashSkills.map((sk, i) => {
                   const active = i === safeSlashActive
                   const builtin = isBuiltinSkill(sk)
+                  const isExt = sk.origin === "extension"
                   const originText = builtin
                     ? t("chat:slashSkill.originBuiltin", "系统")
-                    : t("chat:slashSkill.originUser", "自定义")
+                    : isExt
+                      ? t("chat:slashSkill.originExtension", "扩展")
+                      : t("chat:slashSkill.originUser", "自定义")
                   const subtitle = sk.summary?.trim() || sk.description?.trim() || sk.category
                   return (
                     <button
@@ -1467,7 +1470,11 @@ export function ChatComposer({
                             <span
                               className={cn(
                                 "h-1.5 w-1.5 rounded-full",
-                                builtin ? "bg-muted-foreground" : "bg-success",
+                                builtin
+                                  ? "bg-muted-foreground"
+                                  : isExt
+                                    ? "bg-info"
+                                    : "bg-success",
                               )}
                               aria-hidden="true"
                             />
@@ -1606,13 +1613,19 @@ export function ChatComposer({
                 <span
                   className={cn(
                     "h-1.5 w-1.5 rounded-full",
-                    isBuiltinSkill(selectedSkill) ? "bg-muted-foreground" : "bg-success",
+                    isBuiltinSkill(selectedSkill)
+                      ? "bg-muted-foreground"
+                      : selectedSkill.origin === "extension"
+                        ? "bg-info"
+                        : "bg-success",
                   )}
                   aria-hidden="true"
                 />
                 {isBuiltinSkill(selectedSkill)
                   ? t("chat:slashSkill.originBuiltin", "系统")
-                  : t("chat:slashSkill.originUser", "自定义")}
+                  : selectedSkill.origin === "extension"
+                    ? t("chat:slashSkill.originExtension", "扩展")
+                    : t("chat:slashSkill.originUser", "自定义")}
               </span>
               <span className="hidden font-mono text-[11px] font-normal text-muted-foreground sm:inline">
                 {selectedSkill.id}

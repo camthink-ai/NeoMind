@@ -1390,6 +1390,9 @@ pub enum IpcMessage {
 
     /// Hot-reload config update to running extension
     ConfigUpdate {
+        /// Request ID for tracking response (0 for legacy fire-and-forget senders)
+        #[serde(default)]
+        request_id: u64,
         /// New configuration
         config: serde_json::Value,
     },
@@ -1693,6 +1696,9 @@ pub enum IpcResponse {
 
     /// Config update acknowledged
     ConfigUpdated {
+        /// Request ID echoed from `ConfigUpdate` (0 for legacy runners)
+        #[serde(default)]
+        request_id: u64,
         /// Whether config was applied successfully
         success: bool,
         /// Error message if config update failed
@@ -1759,7 +1765,13 @@ impl IpcResponse {
             Self::EventPollResult { request_id, .. } => Some(*request_id),
             Self::CapabilityRequest { request_id, .. } => Some(*request_id),
             Self::ShutdownAck => None,
-            Self::ConfigUpdated { .. } => None,
+            Self::ConfigUpdated { request_id, .. } => {
+                if *request_id == 0 {
+                    None
+                } else {
+                    Some(*request_id)
+                }
+            }
         }
     }
 }
@@ -1832,6 +1844,128 @@ pub fn encode_segmented_payload(header: &[u8], segment: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Encode a segmented IPC frame in a SINGLE allocation:
+/// `[total_frame_len: u32 LE][header_len: u32 LE][header JSON][segment bytes]`.
+///
+/// # Panics
+/// Panics if `header.len()` or `4 + header.len() + segment.len()` exceeds `u32::MAX`.
+pub fn encode_segmented_frame(header: &[u8], segment: &[u8]) -> Vec<u8> {
+    encode_segmented_frame_checked(header, segment).expect("segmented IPC frame exceeds u32 length")
+}
+
+/// Checked variant of [`encode_segmented_frame`] that returns an error instead of
+/// truncating or panicking when lengths exceed `u32::MAX`.
+fn encode_segmented_frame_checked(
+    header: &[u8],
+    segment: &[u8],
+) -> serde_json::Result<Vec<u8>> {
+    use serde::ser::Error as _;
+    let header_len = u32::try_from(header.len())
+        .map_err(|_| serde_json::Error::custom("segmented frame header exceeds u32::MAX"))?;
+    let payload_len = 4usize
+        .checked_add(header.len())
+        .and_then(|n| n.checked_add(segment.len()))
+        .ok_or_else(|| serde_json::Error::custom("segmented frame payload overflows usize"))?;
+    let payload_len_u32 = u32::try_from(payload_len)
+        .map_err(|_| serde_json::Error::custom("segmented frame payload exceeds u32::MAX"))?;
+    let mut out = Vec::with_capacity(4 + payload_len);
+    out.extend_from_slice(&payload_len_u32.to_le_bytes());
+    out.extend_from_slice(&header_len.to_le_bytes());
+    out.extend_from_slice(header);
+    out.extend_from_slice(segment);
+    Ok(out)
+}
+
+/// Encode a host→runner `ProcessStreamChunk` as a single-allocation segmented frame.
+pub fn encode_process_stream_chunk_frame(
+    request_id: u64,
+    session_id: &str,
+    chunk: &StreamDataChunk,
+) -> serde_json::Result<Vec<u8>> {
+    let header = serde_json::json!({
+        "ProcessStreamChunk": {
+            "request_id": request_id,
+            "session_id": session_id,
+            "sequence": chunk.sequence,
+            "data_type": chunk.data_type,
+            "timestamp": chunk.timestamp,
+            "is_last": chunk.is_last,
+            "data_len": chunk.data.len(),
+        }
+    });
+    let header_bytes = serde_json::to_vec(&header)?;
+    encode_segmented_frame_checked(&header_bytes, &chunk.data)
+}
+
+/// Encode a host→runner `ProcessChunk` (stateless) as a single-allocation segmented frame.
+pub fn encode_process_chunk_frame(
+    request_id: u64,
+    chunk: &StreamDataChunk,
+) -> serde_json::Result<Vec<u8>> {
+    let header = serde_json::json!({
+        "ProcessChunk": {
+            "request_id": request_id,
+            "sequence": chunk.sequence,
+            "data_type": chunk.data_type,
+            "timestamp": chunk.timestamp,
+            "is_last": chunk.is_last,
+            "data_len": chunk.data.len(),
+        }
+    });
+    let header_bytes = serde_json::to_vec(&header)?;
+    encode_segmented_frame_checked(&header_bytes, &chunk.data)
+}
+
+/// Encode a runner→host `StreamChunkResult` as a single-allocation segmented frame.
+pub fn encode_stream_chunk_result_frame(
+    request_id: u64,
+    session_id: &str,
+    input_sequence: u64,
+    output_sequence: u64,
+    data_type: &str,
+    processing_ms: f32,
+    data: &[u8],
+) -> serde_json::Result<Vec<u8>> {
+    let header = serde_json::json!({
+        "StreamChunkResult": {
+            "request_id": request_id,
+            "session_id": session_id,
+            "input_sequence": input_sequence,
+            "output_sequence": output_sequence,
+            "data_type": data_type,
+            "processing_ms": processing_ms,
+            "data_len": data.len(),
+        }
+    });
+    let header_bytes = serde_json::to_vec(&header)?;
+    encode_segmented_frame_checked(&header_bytes, data)
+}
+
+/// Encode a runner→host `ChunkResult` as a single-allocation segmented frame.
+pub fn encode_chunk_result_frame(
+    request_id: u64,
+    input_sequence: u64,
+    output_sequence: u64,
+    data_type: &str,
+    processing_ms: f32,
+    metadata: &Option<serde_json::Value>,
+    data: &[u8],
+) -> serde_json::Result<Vec<u8>> {
+    let header = serde_json::json!({
+        "ChunkResult": {
+            "request_id": request_id,
+            "input_sequence": input_sequence,
+            "output_sequence": output_sequence,
+            "data_type": data_type,
+            "processing_ms": processing_ms,
+            "metadata": metadata,
+            "data_len": data.len(),
+        }
+    });
+    let header_bytes = serde_json::to_vec(&header)?;
+    encode_segmented_frame_checked(&header_bytes, data)
+}
+
 /// True when `payload` looks segmented: the first 4 bytes as LE u32 must
 /// be a plausible header length AND byte 4 must open a JSON object. A
 /// legacy whole-JSON payload starts with `{` (0x7B), which reads as a
@@ -1842,12 +1976,93 @@ fn payload_is_segmented(payload: &[u8]) -> bool {
         return false;
     }
     let hlen = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
-    hlen >= 2 && 4 + hlen <= payload.len() && payload[4] == b'{'
+    // Subtract instead of adding `4 + hlen` to avoid overflow on 32-bit targets.
+    hlen >= 2 && hlen <= payload.len() - 4 && payload[4] == b'{'
 }
 
-/// Parse a runner→core response payload, segmented (binary push) or
-/// legacy (whole JSON). Segmented PushOutput headers are reconstructed
-/// with `data = segment` — zero base64 anywhere on this path.
+fn validate_segmented_data_len(
+    v: &serde_json::Value,
+    segment_len: usize,
+    kind: &str,
+) -> std::result::Result<(), serde_json::Error> {
+    use serde::de::Error as _;
+    if let Some(declared) = v.get("data_len").and_then(|x| x.as_u64()) {
+        if declared != segment_len as u64 {
+            return Err(serde_json::Error::custom(format!(
+                "{kind}: declared data_len ({declared}) does not match segment length ({segment_len})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn require_segmented_request_id(
+    v: &serde_json::Value,
+    kind: &str,
+) -> std::result::Result<u64, serde_json::Error> {
+    use serde::de::Error as _;
+    v.get("request_id")
+        .and_then(|x| x.as_u64())
+        .ok_or_else(|| serde_json::Error::custom(format!("{kind}: missing request_id")))
+}
+
+/// Parse a host→runner message payload, segmented binary chunk or legacy whole JSON.
+pub fn parse_message_payload(
+    payload: &[u8],
+) -> std::result::Result<IpcMessage, serde_json::Error> {
+    if !payload_is_segmented(payload) {
+        return IpcMessage::from_bytes(payload);
+    }
+    let hlen = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+    let header: serde_json::Value = serde_json::from_slice(&payload[4..4 + hlen])?;
+    let segment = &payload[4 + hlen..];
+    if let Some(v) = header.get("ProcessStreamChunk") {
+        validate_segmented_data_len(v, segment.len(), "ProcessStreamChunk")?;
+        let request_id = require_segmented_request_id(v, "ProcessStreamChunk")?;
+        return Ok(IpcMessage::ProcessStreamChunk {
+            request_id,
+            session_id: v
+                .get("session_id")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            chunk: StreamDataChunk {
+                sequence: v.get("sequence").and_then(|x| x.as_u64()).unwrap_or(0),
+                data: segment.to_vec(),
+                data_type: v
+                    .get("data_type")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("application/octet-stream")
+                    .to_string(),
+                timestamp: v.get("timestamp").and_then(|x| x.as_i64()).unwrap_or(0),
+                is_last: v.get("is_last").and_then(|x| x.as_bool()).unwrap_or(false),
+            },
+        });
+    }
+    if let Some(v) = header.get("ProcessChunk") {
+        validate_segmented_data_len(v, segment.len(), "ProcessChunk")?;
+        let request_id = require_segmented_request_id(v, "ProcessChunk")?;
+        return Ok(IpcMessage::ProcessChunk {
+            request_id,
+            chunk: StreamDataChunk {
+                sequence: v.get("sequence").and_then(|x| x.as_u64()).unwrap_or(0),
+                data: segment.to_vec(),
+                data_type: v
+                    .get("data_type")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("application/octet-stream")
+                    .to_string(),
+                timestamp: v.get("timestamp").and_then(|x| x.as_i64()).unwrap_or(0),
+                is_last: v.get("is_last").and_then(|x| x.as_bool()).unwrap_or(false),
+            },
+        });
+    }
+    IpcMessage::from_bytes(payload)
+}
+
+/// Parse a runner→core response payload, segmented (binary push/chunk results)
+/// or legacy (whole JSON). Segmented headers are reconstructed with
+/// `data = segment` — zero base64 anywhere on this path.
 pub fn parse_response_payload(
     payload: &[u8],
 ) -> std::result::Result<IpcResponse, serde_json::Error> {
@@ -1856,31 +2071,90 @@ pub fn parse_response_payload(
     }
     let hlen = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
     let header: serde_json::Value = serde_json::from_slice(&payload[4..4 + hlen])?;
-    let Some(v) = header.get("PushOutput") else {
-        // segmented non-PushOutput: not produced today — parse as error
-        return IpcResponse::from_bytes(payload);
-    };
-    Ok(IpcResponse::PushOutput {
-        session_id: v
-            .get("session_id")
-            .and_then(|x| x.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        sequence: v.get("sequence").and_then(|x| x.as_u64()).unwrap_or(0),
-        data: payload[4 + hlen..].to_vec(),
-        data_type: v
-            .get("data_type")
-            .and_then(|x| x.as_str())
-            .unwrap_or("application/octet-stream")
-            .to_string(),
-        timestamp: v
-            .get("timestamp")
-            .and_then(|x| x.as_i64())
-            .unwrap_or_default(),
-        metadata: v
-            .get("metadata")
-            .and_then(|m| if m.is_null() { None } else { Some(m.clone()) }),
-    })
+    let segment = &payload[4 + hlen..];
+    if let Some(v) = header.get("PushOutput") {
+        validate_segmented_data_len(v, segment.len(), "PushOutput")?;
+        return Ok(IpcResponse::PushOutput {
+            session_id: v
+                .get("session_id")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            sequence: v.get("sequence").and_then(|x| x.as_u64()).unwrap_or(0),
+            data: segment.to_vec(),
+            data_type: v
+                .get("data_type")
+                .and_then(|x| x.as_str())
+                .unwrap_or("application/octet-stream")
+                .to_string(),
+            timestamp: v
+                .get("timestamp")
+                .and_then(|x| x.as_i64())
+                .unwrap_or_default(),
+            metadata: v
+                .get("metadata")
+                .and_then(|m| if m.is_null() { None } else { Some(m.clone()) }),
+        });
+    }
+    if let Some(v) = header.get("StreamChunkResult") {
+        validate_segmented_data_len(v, segment.len(), "StreamChunkResult")?;
+        let request_id = require_segmented_request_id(v, "StreamChunkResult")?;
+        return Ok(IpcResponse::StreamChunkResult {
+            request_id,
+            session_id: v
+                .get("session_id")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            input_sequence: v
+                .get("input_sequence")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
+            output_sequence: v
+                .get("output_sequence")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
+            data: segment.to_vec(),
+            data_type: v
+                .get("data_type")
+                .and_then(|x| x.as_str())
+                .unwrap_or("application/octet-stream")
+                .to_string(),
+            processing_ms: v
+                .get("processing_ms")
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.0) as f32,
+        });
+    }
+    if let Some(v) = header.get("ChunkResult") {
+        validate_segmented_data_len(v, segment.len(), "ChunkResult")?;
+        let request_id = require_segmented_request_id(v, "ChunkResult")?;
+        return Ok(IpcResponse::ChunkResult {
+            request_id,
+            input_sequence: v
+                .get("input_sequence")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
+            output_sequence: v
+                .get("output_sequence")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0),
+            data: segment.to_vec(),
+            data_type: v
+                .get("data_type")
+                .and_then(|x| x.as_str())
+                .unwrap_or("application/octet-stream")
+                .to_string(),
+            processing_ms: v
+                .get("processing_ms")
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.0) as f32,
+            metadata: v
+                .get("metadata")
+                .and_then(|m| if m.is_null() { None } else { Some(m.clone()) }),
+        });
+    }
+    IpcResponse::from_bytes(payload)
 }
 
 /// Maximum IPC frame payload size (16 MB)
@@ -1896,7 +2170,7 @@ impl IpcFrame {
 
     /// Encode frame to bytes (length prefix + payload)
     pub fn encode(&self) -> Vec<u8> {
-        let len = self.payload.len() as u32;
+        let len = u32::try_from(self.payload.len()).expect("IPC frame payload exceeds u32::MAX");
         let mut bytes = Vec::with_capacity(4 + self.payload.len());
         bytes.extend_from_slice(&len.to_le_bytes());
         bytes.extend_from_slice(&self.payload);
@@ -2203,5 +2477,158 @@ mod tests {
             }
             other => panic!("wrong variant: {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_segmented_chunk_frames_roundtrip_and_legacy_fallback() {
+        let raw_bytes: Vec<u8> = (0..1024u32).map(|i| (i % 251) as u8).collect();
+        let chunk = StreamDataChunk {
+            sequence: 9,
+            data: raw_bytes.clone(),
+            data_type: "image/jpeg".into(),
+            timestamp: 123456,
+            is_last: true,
+        };
+
+        // ProcessStreamChunk
+        let frame = encode_process_stream_chunk_frame(42, "sess-1", &chunk).unwrap();
+        let total = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
+        assert_eq!(total + 4, frame.len());
+        match parse_message_payload(&frame[4..]).unwrap() {
+            IpcMessage::ProcessStreamChunk {
+                request_id,
+                session_id,
+                chunk: parsed,
+            } => {
+                assert_eq!(request_id, 42);
+                assert_eq!(session_id, "sess-1");
+                assert_eq!(parsed.sequence, 9);
+                assert_eq!(parsed.data, raw_bytes);
+                assert_eq!(parsed.data_type, "image/jpeg");
+                assert_eq!(parsed.timestamp, 123456);
+                assert!(parsed.is_last);
+            }
+            other => panic!("expected ProcessStreamChunk, got {other:?}"),
+        }
+
+        // ProcessChunk
+        let frame = encode_process_chunk_frame(43, &chunk).unwrap();
+        match parse_message_payload(&frame[4..]).unwrap() {
+            IpcMessage::ProcessChunk {
+                request_id,
+                chunk: parsed,
+            } => {
+                assert_eq!(request_id, 43);
+                assert_eq!(parsed.data, raw_bytes);
+                assert!(parsed.is_last);
+            }
+            other => panic!("expected ProcessChunk, got {other:?}"),
+        }
+
+        // Legacy JSON fallback for parse_message_payload
+        let legacy_msg = IpcMessage::Ping {
+            request_id: 7,
+            timestamp: 99,
+        }
+        .to_bytes()
+        .unwrap();
+        assert!(matches!(
+            parse_message_payload(&legacy_msg).unwrap(),
+            IpcMessage::Ping { request_id: 7, .. }
+        ));
+
+        // StreamChunkResult
+        let frame =
+            encode_stream_chunk_result_frame(44, "sess-2", 1, 2, "image/png", 3.5, &raw_bytes)
+                .unwrap();
+        match parse_response_payload(&frame[4..]).unwrap() {
+            IpcResponse::StreamChunkResult {
+                request_id,
+                session_id,
+                input_sequence,
+                output_sequence,
+                data,
+                data_type,
+                processing_ms,
+            } => {
+                assert_eq!(request_id, 44);
+                assert_eq!(session_id, "sess-2");
+                assert_eq!(input_sequence, 1);
+                assert_eq!(output_sequence, 2);
+                assert_eq!(data, raw_bytes);
+                assert_eq!(data_type, "image/png");
+                assert!((processing_ms - 3.5).abs() < 0.01);
+            }
+            other => panic!("expected StreamChunkResult, got {other:?}"),
+        }
+
+        // ChunkResult
+        let meta = Some(serde_json::json!({"fps": 30}));
+        let frame =
+            encode_chunk_result_frame(45, 5, 6, "application/octet-stream", 1.25, &meta, &raw_bytes)
+                .unwrap();
+        match parse_response_payload(&frame[4..]).unwrap() {
+            IpcResponse::ChunkResult {
+                request_id,
+                input_sequence,
+                output_sequence,
+                data,
+                data_type,
+                processing_ms,
+                metadata,
+            } => {
+                assert_eq!(request_id, 45);
+                assert_eq!(input_sequence, 5);
+                assert_eq!(output_sequence, 6);
+                assert_eq!(data, raw_bytes);
+                assert_eq!(data_type, "application/octet-stream");
+                assert!((processing_ms - 1.25).abs() < 0.01);
+                assert_eq!(metadata, meta);
+            }
+            other => panic!("expected ChunkResult, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_config_update_request_id_backward_compat() {
+        // Legacy JSON without request_id must deserialize with request_id = 0
+        let legacy_msg: IpcMessage =
+            serde_json::from_str(r#"{"ConfigUpdate":{"config":{"k":1}}}"#).unwrap();
+        match legacy_msg {
+            IpcMessage::ConfigUpdate { request_id, config } => {
+                assert_eq!(request_id, 0);
+                assert_eq!(config["k"], 1);
+            }
+            other => panic!("expected ConfigUpdate, got {other:?}"),
+        }
+        let legacy_resp: IpcResponse =
+            serde_json::from_str(r#"{"ConfigUpdated":{"success":true,"error":null}}"#).unwrap();
+        assert_eq!(legacy_resp.request_id(), None);
+
+        let keyed_resp = IpcResponse::ConfigUpdated {
+            request_id: 99,
+            success: false,
+            error: Some("bad value".into()),
+        };
+        assert_eq!(keyed_resp.request_id(), Some(99));
+    }
+
+    #[test]
+    fn test_segmented_frame_rejects_bad_len_missing_id_and_huge_header() {
+        // Mismatched declared data_len must fail
+        let bad_len_hdr = br#"{"ProcessChunk":{"request_id":1,"data_len":999}}"#;
+        let bad_len = encode_segmented_frame(bad_len_hdr, b"abc");
+        assert!(parse_message_payload(&bad_len[4..]).is_err());
+
+        // Missing request_id must fail (never coerce to 0)
+        let missing_id_hdr = br#"{"StreamChunkResult":{"session_id":"s","data_len":3}}"#;
+        let missing_id = encode_segmented_frame(missing_id_hdr, b"abc");
+        assert!(parse_response_payload(&missing_id[4..]).is_err());
+
+        // Huge header length near u32::MAX must never overflow or panic
+        let mut huge = vec![0xFFu8, 0xFF, 0xFF, 0xFF, b'{', b'}', 0, 0];
+        assert!(!payload_is_segmented(&huge));
+        huge[0..4].copy_from_slice(&(u32::MAX - 2).to_le_bytes());
+        assert!(!payload_is_segmented(&huge));
     }
 }

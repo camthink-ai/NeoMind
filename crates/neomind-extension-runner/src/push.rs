@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use tracing::{debug, error, warn};
 
-use neomind_extension_sdk::IpcFrame;
 
 use ipc_routing::write_ipc_frame;
 
@@ -114,10 +113,12 @@ pub(crate) unsafe extern "C" fn push_output_raw_writer(
             warn!("PushOutputRawWriter: null/empty fields");
             return -1;
         }
+        let max_ipc = crate::ipc_routing::max_ipc_message_size();
+        let max_data_len = MAX_PUSH_DATA_LEN.min(max_ipc.saturating_sub(4096));
         if session_id_len > MAX_PUSH_SESSION_ID_LEN
             || data_type_len > MAX_PUSH_DATA_TYPE_LEN
             || metadata_len > MAX_PUSH_METADATA_LEN
-            || data_len > MAX_PUSH_DATA_LEN
+            || data_len > max_data_len
         {
             warn!(
                 session_id_len,
@@ -162,9 +163,7 @@ pub(crate) unsafe extern "C" fn push_output_raw_writer(
                 return -3;
             }
         };
-        let payload = neomind_extension_sdk::encode_segmented_payload(&header_bytes, bytes);
-        let frame = IpcFrame::new(payload);
-        let encoded = frame.encode();
+        let encoded = neomind_extension_sdk::encode_segmented_frame(&header_bytes, bytes);
 
         let (lock, cvar) = push_buffer();
         let mut guard = lock.lock().unwrap_or_else(|e| {
@@ -196,10 +195,12 @@ pub(crate) unsafe extern "C" fn push_output_writer(data: *const u8, len: usize) 
             warn!("PushOutputWriter: null/empty data");
             return -1;
         }
-        if len > MAX_PUSH_JSON_LEN {
+        let max_ipc = crate::ipc_routing::max_ipc_message_size();
+        let max_json_len = MAX_PUSH_JSON_LEN.min(max_ipc);
+        if len > max_json_len {
             warn!(
                 len,
-                max = MAX_PUSH_JSON_LEN,
+                max = max_json_len,
                 "PushOutputWriter: payload exceeds cap"
             );
             return -4;
@@ -246,10 +247,11 @@ pub(crate) unsafe extern "C" fn push_output_writer(data: *const u8, len: usize) 
                 .decode(msg.get("data").and_then(|v| v.as_str()).unwrap_or_default())
                 .unwrap_or_default()
         };
-        if decoded.len() > MAX_PUSH_DATA_LEN {
+        let max_data_len = MAX_PUSH_DATA_LEN.min(max_ipc.saturating_sub(4096));
+        if decoded.len() > max_data_len {
             warn!(
                 data_len = decoded.len(),
-                max = MAX_PUSH_DATA_LEN,
+                max = max_data_len,
                 "PushOutputWriter: decoded payload exceeds cap"
             );
             return -4;
@@ -276,10 +278,7 @@ pub(crate) unsafe extern "C" fn push_output_writer(data: *const u8, len: usize) 
             Ok(p) => p,
             Err(_) => return -3,
         };
-        let payload = neomind_extension_sdk::encode_segmented_payload(&header, &decoded);
-
-        let frame = IpcFrame::new(payload);
-        let encoded = frame.encode();
+        let encoded = neomind_extension_sdk::encode_segmented_frame(&header, &decoded);
 
         // Enqueue into bounded buffer (non-blocking).
         // If full, drop the oldest frame so the newest always gets through.

@@ -1,15 +1,18 @@
 use async_trait::async_trait;
 use neomind_extension_sdk::capabilities::CapabilityContext;
 use neomind_extension_sdk::{
-    Extension, ExtensionCommand, ExtensionError, ExtensionMetadata, ExtensionMetricValue,
-    MetricDataType, MetricDescriptor, ParamMetricValue, ParameterDefinition, Result,
-    neomind_export,
+    DataChunk, Extension, ExtensionCommand, ExtensionError, ExtensionMetadata,
+    ExtensionMetricValue, MetricDataType, MetricDescriptor, ParamMetricValue, ParameterDefinition,
+    Result, SessionStats, StreamDataType, StreamError, StreamResult, StreamSession, neomind_export,
 };
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 pub struct NativeCapabilitySmokeExtension {
     last_event_result: Mutex<Option<serde_json::Value>>,
+    sessions: Mutex<HashMap<String, Vec<u64>>>,
+    last_config: Mutex<Option<serde_json::Value>>,
 }
 
 impl Default for NativeCapabilitySmokeExtension {
@@ -22,6 +25,8 @@ impl NativeCapabilitySmokeExtension {
     pub fn new() -> Self {
         Self {
             last_event_result: Mutex::new(None),
+            sessions: Mutex::new(HashMap::new()),
+            last_config: Mutex::new(None),
         }
     }
 }
@@ -167,8 +172,106 @@ impl Extension for NativeCapabilitySmokeExtension {
             "get_last_event_result" => Ok(json!({
                 "last_event_result": self.last_event_result.lock().unwrap().clone(),
             })),
+            "get_last_config" => Ok(json!({
+                "config": self.last_config.lock().unwrap().clone(),
+            })),
+            "sleep" => {
+                let ms = args.get("ms").and_then(|v| v.as_u64()).unwrap_or(500);
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                Ok(json!({ "slept_ms": ms }))
+            }
             _ => Err(ExtensionError::CommandNotFound(command.to_string())),
         }
+    }
+
+    async fn configure(&mut self, config: &serde_json::Value) -> Result<()> {
+        if config.get("reject").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err(ExtensionError::ConfigurationError(
+                "config rejected by smoke extension".to_string(),
+            ));
+        }
+        *self.last_config.lock().unwrap() = Some(config.clone());
+        Ok(())
+    }
+
+    async fn init_session(&self, session: &StreamSession) -> Result<()> {
+        if session
+            .config
+            .get("fail")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            return Err(ExtensionError::ExecutionFailed(
+                "init_session rejected by smoke extension".to_string(),
+            ));
+        }
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(session.id.clone(), Vec::new());
+        Ok(())
+    }
+
+    async fn process_session_chunk(
+        &self,
+        session_id: &str,
+        chunk: DataChunk,
+    ) -> Result<StreamResult> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let seqs = sessions.get_mut(session_id).ok_or_else(|| {
+            ExtensionError::ExecutionFailed(format!("unknown session {session_id}"))
+        })?;
+        seqs.push(chunk.sequence);
+        let out_seq = seqs.len() as u64;
+        drop(sessions);
+
+        if chunk.data.starts_with(b"ERR:") {
+            let msg = String::from_utf8_lossy(&chunk.data[4..]).to_string();
+            return Ok(StreamResult::error(
+                Some(chunk.sequence),
+                StreamError::new("BAD_FRAME", msg, false),
+            ));
+        }
+        Ok(StreamResult::success(
+            Some(chunk.sequence),
+            out_seq,
+            chunk.data,
+            StreamDataType::Binary,
+            1.25,
+        ))
+    }
+
+    async fn close_session(&self, session_id: &str) -> Result<SessionStats> {
+        let seqs = self
+            .sessions
+            .lock()
+            .unwrap()
+            .remove(session_id)
+            .unwrap_or_default();
+        Ok(SessionStats {
+            input_chunks: seqs.len() as u64,
+            output_chunks: seqs.len() as u64,
+            ..Default::default()
+        })
+    }
+
+    async fn process_chunk(&self, chunk: DataChunk) -> Result<StreamResult> {
+        if chunk.data.starts_with(b"ERR:") {
+            let msg = String::from_utf8_lossy(&chunk.data[4..]).to_string();
+            return Ok(StreamResult::error(
+                Some(chunk.sequence),
+                StreamError::new("BAD_FRAME", msg, false),
+            ));
+        }
+        let mut res = StreamResult::success(
+            Some(chunk.sequence),
+            chunk.sequence + 100,
+            chunk.data,
+            chunk.data_type,
+            0.5,
+        );
+        res = res.with_metadata(json!({ "echo": true }));
+        Ok(res)
     }
 
     fn event_subscriptions(&self) -> &[&str] {

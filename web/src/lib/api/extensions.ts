@@ -60,7 +60,8 @@ export const extensionsApi = {
    * Upload and install an extension package (.nep file)
    * POST /api/extensions/upload/file
    *
-   * Uses JSON with base64-encoded file data (required by backend)
+   * Uses streaming `multipart/form-data` so large .nep packages (>24 MiB) do not
+   * hit the server's 32 MiB JSON base64 limit or blow up browser memory.
    * @param file - The .nep file to upload
    * @param signal - Optional AbortSignal for timeout/cancellation
    */
@@ -70,26 +71,15 @@ export const extensionsApi = {
     version: string
     message: string
   }> => {
-    // Read file and convert to base64 using a reliable method
-    const arrayBuffer = await file.arrayBuffer()
-    const bytes = new Uint8Array(arrayBuffer)
-    let binary = ''
-    // Process in chunks to avoid call stack overflow for large files
-    const chunkSize = 8192
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length))
-      binary += String.fromCharCode.apply(null, Array.from(chunk))
-    }
-    const base64Data = btoa(binary)
+    const formData = new FormData()
+    formData.append('file', file, file.name)
 
     // For large file uploads, use the dynamic API base (respects instance switching)
     const uploadApiBase = getApiBase()
 
-    // Get auth token
+    // Get auth token; omit Content-Type so the browser sets the multipart boundary.
     const token = tokenManager.getToken()
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    }
+    const headers: Record<string, string> = {}
     if (token) {
       headers['Authorization'] = `Bearer ${token}`
     }
@@ -97,10 +87,7 @@ export const extensionsApi = {
     const response = await fetch(`${uploadApiBase}/extensions/upload/file`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        data: base64Data,
-        filename: file.name,
-      }),
+      body: formData,
       signal,
     })
 

@@ -58,6 +58,7 @@ pub mod chat;
 pub mod device;
 pub mod event;
 pub mod extension;
+pub mod message;
 pub mod rule;
 pub mod storage;
 

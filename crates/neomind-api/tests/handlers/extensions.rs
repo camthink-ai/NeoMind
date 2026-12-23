@@ -30,6 +30,10 @@ mod tests {
             enabled: true,
             ai_enabled: true,
             disabled_commands: vec![],
+            pid: None,
+            memory_mb: None,
+            active_requests: None,
+            dropped_events: None,
         }
     }
 
@@ -67,6 +71,10 @@ mod tests {
             enabled: true,
             ai_enabled: true,
             disabled_commands: vec![],
+            pid: None,
+            memory_mb: None,
+            active_requests: None,
+            dropped_events: None,
         };
 
         let serialized = serde_json::to_value(&dto).unwrap();
@@ -236,6 +244,10 @@ mod tests {
                 enabled: true,
                 ai_enabled: true,
                 disabled_commands: vec![],
+                pid: None,
+                memory_mb: None,
+                active_requests: None,
+                dropped_events: None,
             };
             assert_eq!(dto.state, state);
         }
@@ -293,6 +305,10 @@ mod tests {
             enabled: true,
             ai_enabled: true,
             disabled_commands: vec![],
+            pid: None,
+            memory_mb: None,
+            active_requests: None,
+            dropped_events: None,
         };
 
         assert_eq!(dto.commands.len(), 1);
@@ -353,6 +369,10 @@ mod tests {
             enabled: true,
             ai_enabled: true,
             disabled_commands: vec![],
+            pid: None,
+            memory_mb: None,
+            active_requests: None,
+            dropped_events: None,
         };
 
         let serialized = serde_json::to_value(&original).unwrap();
@@ -420,6 +440,10 @@ mod tests {
                 enabled: true,
                 ai_enabled: true,
                 disabled_commands: vec![],
+                pid: None,
+                memory_mb: None,
+                active_requests: None,
+                dropped_events: None,
             };
             assert_eq!(dto.version, version);
         }

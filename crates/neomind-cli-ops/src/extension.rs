@@ -148,29 +148,15 @@ pub async fn get_extension_logs(
     Ok(CliResponse::success(data, "Extension logs retrieved"))
 }
 
-/// Install extension from file
+/// Install extension from file (multipart/form-data streaming upload).
 pub async fn install_extension_file(client: &ApiClient, file_path: &str) -> Result<CliResponse> {
     if !std::path::Path::new(file_path).exists() {
         anyhow::bail!("Package file not found: {}", file_path);
     }
 
-    // Extension upload API expects JSON body with base64-encoded file data
-    use std::io::Read;
-    let mut file = std::fs::File::open(file_path)?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
-    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &buf);
-    let filename = std::path::Path::new(file_path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("extension.nep")
-        .to_string();
-
-    let body = json!({
-        "data": b64,
-        "filename": filename,
-    });
-    let data = client.post("/extensions/upload/file", &body).await?;
+    let data = client
+        .post_file_named("/extensions/upload/file", file_path, "file")
+        .await?;
 
     Ok(CliResponse::success(data, "Extension installed"))
 }

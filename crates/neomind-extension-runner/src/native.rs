@@ -22,11 +22,24 @@ use neomind_extension_sdk::{
     SessionStats, StreamCapability, StreamDataChunk, StreamDataType, StreamResult,
 };
 
-use ipc_routing::{SendPtr, safe_ffi_call, safe_ffi_call_with_timeout};
+use ipc_routing::{safe_ffi_call, safe_ffi_call_async, safe_ffi_call_with_timeout};
+
+/// Read a returned C JSON string AND free it on the exact same OS thread so legacy
+/// ABI-3 extensions using `thread_local! LAST_STRINGS` cannot double-free.
+fn read_and_free_json_ptr(ptr: *mut c_char, free_string: FreeStringFn) -> Result<serde_json::Value, String> {
+    if ptr.is_null() {
+        return Err("Native extension returned a null JSON pointer".to_string());
+    }
+    let json_string = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().to_string();
+    unsafe { free_string(ptr) };
+    serde_json::from_str(&json_string)
+        .map_err(|e| format!("Failed to parse native extension JSON response: {}", e))
+}
 
 pub(crate) struct NativeExtensionBridge {
     _library: Arc<libloading::Library>,
     free_string: FreeStringFn,
+    free_bytes: Option<FreeBytesFn>,
     descriptor_json: JsonFn0,
     set_capability_bridge: Option<SetCapabilityBridgeFn>,
     register_push_writer: Option<RegisterPushWriterFn>,
@@ -40,8 +53,10 @@ pub(crate) struct NativeExtensionBridge {
     stream_capability_json: Option<JsonFn0>,
     init_session_json: Option<JsonFn1>,
     process_session_chunk_json: Option<JsonFn1>,
+    process_session_chunk_raw: Option<ProcessSessionChunkRawFn>,
     close_session_json: Option<JsonFn1>,
     process_chunk_json: Option<JsonFn1>,
+    process_chunk_raw: Option<ProcessChunkRawFn>,
     start_push_json: Option<JsonFn1>,
     stop_push_json: Option<JsonFn1>,
     handle_event_json: Option<JsonFn1>,
@@ -68,6 +83,7 @@ impl NativeExtensionBridge {
 
         let bridge = Self {
             free_string: Self::load_symbol(&library, b"neomind_extension_free_string\0")?,
+            free_bytes: Self::load_optional_symbol(&library, b"neomind_extension_free_bytes\0"),
             descriptor_json: Self::load_symbol(&library, b"neomind_extension_descriptor_json\0")?,
             set_capability_bridge: Self::load_optional_symbol(
                 &library,
@@ -114,6 +130,10 @@ impl NativeExtensionBridge {
                 &library,
                 b"neomind_extension_process_session_chunk_json\0",
             ),
+            process_session_chunk_raw: Self::load_optional_symbol(
+                &library,
+                b"neomind_extension_process_session_chunk_raw\0",
+            ),
             close_session_json: Self::load_optional_symbol(
                 &library,
                 b"neomind_extension_close_session_json\0",
@@ -121,6 +141,10 @@ impl NativeExtensionBridge {
             process_chunk_json: Self::load_optional_symbol(
                 &library,
                 b"neomind_extension_process_chunk_json\0",
+            ),
+            process_chunk_raw: Self::load_optional_symbol(
+                &library,
+                b"neomind_extension_process_chunk_raw\0",
             ),
             start_push_json: Self::load_optional_symbol(
                 &library,
@@ -197,20 +221,22 @@ impl NativeExtensionBridge {
         }
     }
 
-    pub(crate) fn execute_command(
+    pub(crate) async fn execute_command(
         &self,
         command: &str,
         args: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let response = self.call_json1(
-            self.execute_command_json,
-            &json!({ "command": command, "args": args }),
-        )?;
+        let response = self
+            .call_json1_async(
+                self.execute_command_json,
+                &json!({ "command": command, "args": args }),
+            )
+            .await?;
         Self::extract_success_value(&response, "result")
     }
 
-    pub(crate) fn produce_metrics(&self) -> Result<Vec<ExtensionMetricValue>, String> {
-        let response = self.call_json0(self.produce_metrics_json)?;
+    pub(crate) async fn produce_metrics(&self) -> Result<Vec<ExtensionMetricValue>, String> {
+        let response = self.call_json0_async(self.produce_metrics_json).await?;
         let metrics = Self::extract_success_value(&response, "metrics")?;
         serde_json::from_value(metrics).map_err(|e| format!("Failed to parse metrics JSON: {}", e))
     }
@@ -218,10 +244,9 @@ impl NativeExtensionBridge {
     /// Re-fetch a fresh descriptor from the extension by re-invoking the
     /// `descriptor_json` FFI symbol. The macro-generated implementation
     /// rebuilds the descriptor on every call, so any runtime changes to
-    /// `metrics()` / `commands()` are reflected. Used to support dynamic
-    /// metrics discovery.
-    pub(crate) fn get_descriptor_fresh(&self) -> Result<ExtensionDescriptor, String> {
-        let descriptor_response = self.call_json0(self.descriptor_json)?;
+    /// `metrics()` / `commands()` are reflected.
+    pub(crate) async fn get_descriptor_fresh(&self) -> Result<ExtensionDescriptor, String> {
+        let descriptor_response = self.call_json0_async(self.descriptor_json).await?;
         let descriptor_json = if descriptor_response
             .get("success")
             .and_then(|v| v.as_bool())
@@ -237,15 +262,15 @@ impl NativeExtensionBridge {
         parse_descriptor_json(&descriptor_json)
     }
 
-    pub(crate) fn configure(&self, config: &serde_json::Value) -> Result<(), String> {
-        self.call_unit_json(self.configure_json, config)
+    pub(crate) async fn configure(&self, config: &serde_json::Value) -> Result<(), String> {
+        self.call_unit_json_async(self.configure_json, config).await
     }
 
-    pub(crate) fn health_check(&self) -> bool {
+    pub(crate) async fn health_check(&self) -> bool {
         let Some(func) = self.health_check_json else {
             return true;
         };
-        match self.call_json0(func) {
+        match self.call_json0_async(func).await {
             Ok(response) => {
                 response
                     .get("success")
@@ -260,11 +285,11 @@ impl NativeExtensionBridge {
         }
     }
 
-    pub(crate) fn get_stats(&self) -> ExtensionStats {
+    pub(crate) async fn get_stats(&self) -> ExtensionStats {
         let Some(func) = self.stats_json else {
             return ExtensionStats::default();
         };
-        let Ok(response) = self.call_json0(func) else {
+        let Ok(response) = self.call_json0_async(func).await else {
             return ExtensionStats::default();
         };
         if !response
@@ -281,11 +306,11 @@ impl NativeExtensionBridge {
             .unwrap_or_default()
     }
 
-    pub(crate) fn event_subscriptions(&self) -> Vec<String> {
+    pub(crate) async fn event_subscriptions(&self) -> Vec<String> {
         let Some(func) = self.event_subscriptions_json else {
             return Vec::new();
         };
-        let Ok(response) = self.call_json0(func) else {
+        let Ok(response) = self.call_json0_async(func).await else {
             return Vec::new();
         };
         if !response
@@ -302,11 +327,11 @@ impl NativeExtensionBridge {
             .unwrap_or_default()
     }
 
-    pub(crate) fn get_stream_capability(&self) -> Result<Option<StreamCapability>, String> {
+    pub(crate) async fn get_stream_capability(&self) -> Result<Option<StreamCapability>, String> {
         let Some(func) = self.stream_capability_json else {
             return Ok(None);
         };
-        let response = self.call_json0(func)?;
+        let response = self.call_json0_async(func).await?;
         if !response
             .get("success")
             .and_then(|v| v.as_bool())
@@ -322,22 +347,115 @@ impl NativeExtensionBridge {
         }
     }
 
-    pub(crate) fn init_session(
+    pub(crate) async fn init_session(
         &self,
         session_id: &str,
         config: serde_json::Value,
     ) -> Result<(), String> {
-        self.call_unit_json(
+        self.call_unit_json_async(
             self.init_session_json,
             &json!({ "session_id": session_id, "config": config }),
         )
+        .await
     }
 
-    pub(crate) fn process_session_chunk(
+    pub(crate) async fn process_session_chunk(
         &self,
         session_id: &str,
         chunk: StreamDataChunk,
     ) -> Result<StreamResult, String> {
+        // Fast path: raw binary FFI (zero JSON number-array overhead).
+        if let (Some(raw_fn), Some(free_bytes)) =
+            (self.process_session_chunk_raw, self.free_bytes)
+        {
+            let free_string = self.free_string;
+            let lib = Arc::clone(&self._library);
+            let sid = session_id.to_string();
+            let dt = chunk.data_type;
+            let data = chunk.data;
+            let seq = chunk.sequence;
+            let ts = chunk.timestamp;
+            let is_last = if chunk.is_last { 1u8 } else { 0u8 };
+            return safe_ffi_call_async("process_session_chunk_raw", move || {
+                let _keep_alive = lib;
+                let mut out_meta: *mut c_char = std::ptr::null_mut();
+                let mut out_data: *mut u8 = std::ptr::null_mut();
+                let mut out_len: usize = 0;
+                let rc = unsafe {
+                    raw_fn(
+                        sid.as_ptr(),
+                        sid.len(),
+                        seq,
+                        dt.as_ptr(),
+                        dt.len(),
+                        ts,
+                        is_last,
+                        std::ptr::null(),
+                        0,
+                        data.as_ptr(),
+                        data.len(),
+                        &mut out_meta,
+                        &mut out_data,
+                        &mut out_len,
+                    )
+                };
+                let meta_res = read_and_free_json_ptr(out_meta, free_string);
+                let max_out = crate::ipc_routing::max_ipc_message_size();
+                let out_bytes = if !out_data.is_null() && out_len > 0 {
+                    if out_len > max_out {
+                        unsafe { free_bytes(out_data, out_len) };
+                        return Err(format!(
+                            "Raw stream chunk output too large ({out_len} bytes > max {max_out} bytes)"
+                        ));
+                    }
+                    let copied = unsafe { std::slice::from_raw_parts(out_data, out_len) }.to_vec();
+                    unsafe { free_bytes(out_data, out_len) };
+                    copied
+                } else {
+                    if !out_data.is_null() {
+                        unsafe { free_bytes(out_data, out_len) };
+                    }
+                    Vec::new()
+                };
+                let meta = meta_res?;
+                if rc != 0
+                    || !meta
+                        .get("success")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                {
+                    return Err(Self::extract_error(&meta));
+                }
+                let mime = meta
+                    .get("data_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("application/octet-stream");
+                let mut res = StreamResult::success(
+                    meta.get("input_sequence").and_then(|v| v.as_u64()),
+                    meta.get("output_sequence")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0),
+                    out_bytes,
+                    StreamDataType::from_mime_type(mime).unwrap_or(StreamDataType::Binary),
+                    meta.get("processing_ms")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32,
+                );
+                if let Some(m) = meta.get("metadata").filter(|m| !m.is_null()) {
+                    res = res.with_metadata(m.clone());
+                }
+                if let Some(err) = meta.get("error").filter(|e| !e.is_null()) {
+                    res.error = serde_json::from_value(err.clone()).ok().or_else(|| {
+                        err.as_str()
+                            .map(|s| neomind_extension_sdk::StreamError::new("EXTENSION_ERROR", s, false))
+                    });
+                }
+                Ok(res)
+            })
+            .await?;
+        }
+
+        // Legacy ABI-3 JSON fallback for older extensions.
         let chunk = DataChunk {
             sequence: chunk.sequence,
             data_type: StreamDataType::from_mime_type(&chunk.data_type)
@@ -347,28 +465,122 @@ impl NativeExtensionBridge {
             metadata: None,
             is_last: chunk.is_last,
         };
-        let response = self.call_required_json1(
-            self.process_session_chunk_json,
-            "native process_session_chunk",
-            &json!({ "session_id": session_id, "chunk": chunk }),
-        )?;
+        let response = self
+            .call_required_json1_async(
+                self.process_session_chunk_json,
+                "native process_session_chunk",
+                &json!({ "session_id": session_id, "chunk": chunk }),
+            )
+            .await?;
         let result = Self::extract_success_value(&response, "result")?;
         serde_json::from_value(result)
             .map_err(|e| format!("Failed to parse native stream result JSON: {}", e))
     }
 
-    pub(crate) fn close_session(&self, session_id: &str) -> Result<SessionStats, String> {
-        let response = self.call_required_json1(
-            self.close_session_json,
-            "native close_session",
-            &json!({ "session_id": session_id }),
-        )?;
+    pub(crate) async fn close_session(&self, session_id: &str) -> Result<SessionStats, String> {
+        let response = self
+            .call_required_json1_async(
+                self.close_session_json,
+                "native close_session",
+                &json!({ "session_id": session_id }),
+            )
+            .await?;
         let stats = Self::extract_success_value(&response, "stats")?;
         serde_json::from_value(stats)
             .map_err(|e| format!("Failed to parse native session stats JSON: {}", e))
     }
 
-    pub(crate) fn process_chunk(&self, chunk: StreamDataChunk) -> Result<StreamResult, String> {
+    pub(crate) async fn process_chunk(
+        &self,
+        chunk: StreamDataChunk,
+    ) -> Result<StreamResult, String> {
+        // Fast path: raw binary FFI (zero JSON number-array overhead).
+        if let (Some(raw_fn), Some(free_bytes)) = (self.process_chunk_raw, self.free_bytes) {
+            let free_string = self.free_string;
+            let lib = Arc::clone(&self._library);
+            let dt = chunk.data_type;
+            let data = chunk.data;
+            let seq = chunk.sequence;
+            let ts = chunk.timestamp;
+            let is_last = if chunk.is_last { 1u8 } else { 0u8 };
+            return safe_ffi_call_async("process_chunk_raw", move || {
+                let _keep_alive = lib;
+                let mut out_meta: *mut c_char = std::ptr::null_mut();
+                let mut out_data: *mut u8 = std::ptr::null_mut();
+                let mut out_len: usize = 0;
+                let rc = unsafe {
+                    raw_fn(
+                        seq,
+                        dt.as_ptr(),
+                        dt.len(),
+                        ts,
+                        is_last,
+                        std::ptr::null(),
+                        0,
+                        data.as_ptr(),
+                        data.len(),
+                        &mut out_meta,
+                        &mut out_data,
+                        &mut out_len,
+                    )
+                };
+                let meta_res = read_and_free_json_ptr(out_meta, free_string);
+                let max_out = crate::ipc_routing::max_ipc_message_size();
+                let out_bytes = if !out_data.is_null() && out_len > 0 {
+                    if out_len > max_out {
+                        unsafe { free_bytes(out_data, out_len) };
+                        return Err(format!(
+                            "Raw chunk output too large ({out_len} bytes > max {max_out} bytes)"
+                        ));
+                    }
+                    let copied = unsafe { std::slice::from_raw_parts(out_data, out_len) }.to_vec();
+                    unsafe { free_bytes(out_data, out_len) };
+                    copied
+                } else {
+                    if !out_data.is_null() {
+                        unsafe { free_bytes(out_data, out_len) };
+                    }
+                    Vec::new()
+                };
+                let meta = meta_res?;
+                if rc != 0
+                    || !meta
+                        .get("success")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                {
+                    return Err(Self::extract_error(&meta));
+                }
+                let mime = meta
+                    .get("data_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("application/octet-stream");
+                let mut res = StreamResult::success(
+                    meta.get("input_sequence").and_then(|v| v.as_u64()),
+                    meta.get("output_sequence")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0),
+                    out_bytes,
+                    StreamDataType::from_mime_type(mime).unwrap_or(StreamDataType::Binary),
+                    meta.get("processing_ms")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32,
+                );
+                if let Some(m) = meta.get("metadata").filter(|m| !m.is_null()) {
+                    res = res.with_metadata(m.clone());
+                }
+                if let Some(err) = meta.get("error").filter(|e| !e.is_null()) {
+                    res.error = serde_json::from_value(err.clone()).ok().or_else(|| {
+                        err.as_str()
+                            .map(|s| neomind_extension_sdk::StreamError::new("EXTENSION_ERROR", s, false))
+                    });
+                }
+                Ok(res)
+            })
+            .await?;
+        }
+
+        // Legacy ABI-3 JSON fallback.
         let chunk = DataChunk {
             sequence: chunk.sequence,
             data_type: StreamDataType::from_mime_type(&chunk.data_type)
@@ -378,41 +590,48 @@ impl NativeExtensionBridge {
             metadata: None,
             is_last: chunk.is_last,
         };
-        let response = self.call_required_json1(
-            self.process_chunk_json,
-            "native process_chunk",
-            &json!({ "chunk": chunk }),
-        )?;
+        let response = self
+            .call_required_json1_async(
+                self.process_chunk_json,
+                "native process_chunk",
+                &json!({ "chunk": chunk }),
+            )
+            .await?;
         let result = Self::extract_success_value(&response, "result")?;
         serde_json::from_value(result)
             .map_err(|e| format!("Failed to parse native chunk result JSON: {}", e))
     }
 
-    pub(crate) fn start_push(&self, session_id: &str) -> Result<(), String> {
-        self.call_unit_json(self.start_push_json, &json!({ "session_id": session_id }))
+    pub(crate) async fn start_push(&self, session_id: &str) -> Result<(), String> {
+        self.call_unit_json_async(self.start_push_json, &json!({ "session_id": session_id }))
+            .await
     }
 
-    pub(crate) fn stop_push(&self, session_id: &str) -> Result<(), String> {
-        self.call_unit_json(self.stop_push_json, &json!({ "session_id": session_id }))
+    pub(crate) async fn stop_push(&self, session_id: &str) -> Result<(), String> {
+        self.call_unit_json_async(self.stop_push_json, &json!({ "session_id": session_id }))
+            .await
     }
 
-    pub(crate) fn handle_event(
+    pub(crate) async fn handle_event(
         &self,
         event_type: &str,
         payload: &serde_json::Value,
     ) -> Result<(), String> {
-        self.call_unit_json(
+        self.call_unit_json_async(
             self.handle_event_json,
             &json!({ "event_type": event_type, "payload": payload }),
         )
+        .await
     }
 
-    pub(crate) fn call_unit_json(
+    pub(crate) async fn call_unit_json_async(
         &self,
         func: Option<JsonFn1>,
         input: &serde_json::Value,
     ) -> Result<(), String> {
-        let response = self.call_required_json1(func, "native bridge function", input)?;
+        let response = self
+            .call_required_json1_async(func, "native bridge function", input)
+            .await?;
         if response
             .get("success")
             .and_then(|v| v.as_bool())
@@ -424,33 +643,44 @@ impl NativeExtensionBridge {
         }
     }
 
-    pub(crate) fn call_required_json1(
+    pub(crate) async fn call_required_json1_async(
         &self,
         func: Option<JsonFn1>,
         name: &str,
         input: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let func = func.ok_or_else(|| format!("{} is not supported by this extension", name))?;
-        self.call_json1(func, input)
+        self.call_json1_async(func, input).await
     }
 
     pub(crate) fn call_json0(&self, func: JsonFn0) -> Result<serde_json::Value, String> {
-        // Keep the Arc<Library> alive inside the spawned FFI closure so that if
-        // this call times out and the thread is detached, dropping
-        // NativeExtensionBridge cannot dlclose() the library while the thread
-        // is still executing inside it (prevents dlclose UAF).
         let lib = Arc::clone(&self._library);
-        let SendPtr(ptr) = safe_ffi_call_with_timeout(
+        let free_string = self.free_string;
+        safe_ffi_call_with_timeout(
             "call_json0",
             AssertUnwindSafe(move || {
                 let _keep_alive = lib;
-                unsafe { SendPtr(func()) }
+                let ptr = unsafe { func() };
+                read_and_free_json_ptr(ptr, free_string)
             }),
-        )?;
-        self.read_json_ptr(ptr)
+        )?
     }
 
-    pub(crate) fn call_json1(
+    pub(crate) async fn call_json0_async(
+        &self,
+        func: JsonFn0,
+    ) -> Result<serde_json::Value, String> {
+        let lib = Arc::clone(&self._library);
+        let free_string = self.free_string;
+        safe_ffi_call_async("call_json0", move || {
+            let _keep_alive = lib;
+            let ptr = unsafe { func() };
+            read_and_free_json_ptr(ptr, free_string)
+        })
+        .await?
+    }
+
+    pub(crate) async fn call_json1_async(
         &self,
         func: JsonFn1,
         input: &serde_json::Value,
@@ -458,27 +688,13 @@ impl NativeExtensionBridge {
         let bytes = serde_json::to_vec(input)
             .map_err(|e| format!("Failed to serialize native bridge input: {}", e))?;
         let lib = Arc::clone(&self._library);
-        let SendPtr(ptr) = safe_ffi_call_with_timeout(
-            "call_json1",
-            AssertUnwindSafe(move || {
-                let _keep_alive = lib;
-                unsafe { SendPtr(func(bytes.as_ptr(), bytes.len())) }
-            }),
-        )?;
-        self.read_json_ptr(ptr)
-    }
-
-    pub(crate) fn read_json_ptr(&self, ptr: *mut c_char) -> Result<serde_json::Value, String> {
-        if ptr.is_null() {
-            return Err("Native extension returned a null JSON pointer".to_string());
-        }
-        let json_string = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().to_string();
-        safe_ffi_call(
-            "free_string",
-            AssertUnwindSafe(|| unsafe { (self.free_string)(ptr) }),
-        )?;
-        serde_json::from_str(&json_string)
-            .map_err(|e| format!("Failed to parse native extension JSON response: {}", e))
+        let free_string = self.free_string;
+        safe_ffi_call_async("call_json1", move || {
+            let _keep_alive = lib;
+            let ptr = unsafe { func(bytes.as_ptr(), bytes.len()) };
+            read_and_free_json_ptr(ptr, free_string)
+        })
+        .await?
     }
 
     pub(crate) fn extract_success_value(
@@ -563,92 +779,117 @@ pub(crate) fn parse_descriptor_json(
         .get("metadata")
         .ok_or("Missing 'metadata' in descriptor")?;
 
-    // Parse metadata
-    let id = metadata_json
-        .get("id")
-        .and_then(|v| v.as_str())
-        .ok_or("Missing 'id' in metadata")?
-        .to_string();
-    let name = metadata_json
-        .get("name")
-        .and_then(|v| v.as_str())
-        .ok_or("Missing 'name' in metadata")?
-        .to_string();
-    let version_str = metadata_json
-        .get("version")
-        .and_then(|v| v.as_str())
-        .unwrap_or("1.0.0");
-    let version = semver::Version::parse(version_str).unwrap_or(semver::Version::new(1, 0, 0));
-    let description = metadata_json
-        .get("description")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let author = metadata_json
-        .get("author")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    let mut metadata = ExtensionMetadata::new(id, name, version.to_string());
-    metadata.description = description;
-    metadata.author = author;
-
-    // Parse config_parameters from metadata JSON
+    // Parse full metadata via serde (preserves homepage, license, file_path, config_parameters).
+    let mut metadata: ExtensionMetadata = serde_json::from_value(metadata_json.clone())
+        .or_else(|_| {
+            // Resilient fallback for minimal legacy descriptors
+            let id = metadata_json
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'id' in metadata")?
+                .to_string();
+            let name = metadata_json
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'name' in metadata")?
+                .to_string();
+            let version_str = metadata_json
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("1.0.0");
+            let version =
+                semver::Version::parse(version_str).unwrap_or(semver::Version::new(1, 0, 0));
+            let mut m = ExtensionMetadata::new(id, name, version.to_string());
+            m.description = metadata_json
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            m.author = metadata_json
+                .get("author")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            m.homepage = metadata_json
+                .get("homepage")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            m.license = metadata_json
+                .get("license")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            if let Some(config_params_json) = metadata_json.get("config_parameters")
+                && let Some(arr) = config_params_json.as_array()
+            {
+                let parsed: Vec<ParameterDefinition> =
+                    arr.iter().filter_map(parse_parameter_compat).collect();
+                if !parsed.is_empty() || arr.is_empty() {
+                    m.config_parameters = Some(parsed);
+                }
+            }
+            Ok::<_, String>(m)
+        })?;
     if let Some(config_params_json) = metadata_json.get("config_parameters")
-        && let Ok(config_params) =
-            serde_json::from_value::<Vec<ParameterDefinition>>(config_params_json.clone())
+        && let Some(arr) = config_params_json.as_array()
     {
-        metadata.config_parameters = Some(config_params);
+        let parsed: Vec<ParameterDefinition> =
+            arr.iter().filter_map(parse_parameter_compat).collect();
+        if !parsed.is_empty() || arr.is_empty() {
+            metadata.config_parameters = Some(parsed);
+        }
+    }
+    if metadata.version.is_empty() {
+        metadata.version = "1.0.0".to_string();
     }
 
-    // Parse metrics
+    // Parse metrics via serde (preserves MetricDataType::Enum { options }, etc.).
     let metrics: Vec<MetricDescriptor> = json
         .get("metrics")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
                 .filter_map(|m| {
-                    let name = m.get("name")?.as_str()?.to_string();
-                    let display_name = m
-                        .get("display_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&name)
-                        .to_string();
-                    let data_type_str = m
-                        .get("data_type")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("string");
-                    let data_type = match data_type_str {
-                        "float" => MetricDataType::Float,
-                        "integer" => MetricDataType::Integer,
-                        "boolean" => MetricDataType::Boolean,
-                        "binary" => MetricDataType::Binary,
-                        _ => MetricDataType::String,
-                    };
-                    let unit = m
-                        .get("unit")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let min = m.get("min").and_then(|v| v.as_f64());
-                    let max = m.get("max").and_then(|v| v.as_f64());
-                    let required = m.get("required").and_then(|v| v.as_bool()).unwrap_or(false);
-
-                    Some(MetricDescriptor {
-                        name,
-                        display_name,
-                        data_type,
-                        unit,
-                        min,
-                        max,
-                        required,
-                    })
+                    let mut desc = serde_json::from_value::<MetricDescriptor>(m.clone())
+                        .ok()
+                        .or_else(|| {
+                            let name = m.get("name")?.as_str()?.to_string();
+                            let display_name = m
+                                .get("display_name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&name)
+                                .to_string();
+                            let data_type = m
+                                .get("data_type")
+                                .cloned()
+                                .and_then(|dt| serde_json::from_value::<MetricDataType>(dt).ok())
+                                .unwrap_or(MetricDataType::String);
+                            Some(MetricDescriptor {
+                                name,
+                                display_name,
+                                data_type,
+                                unit: m
+                                    .get("unit")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                min: m.get("min").and_then(|v| v.as_f64()),
+                                max: m.get("max").and_then(|v| v.as_f64()),
+                                required: m
+                                    .get("required")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                            })
+                        })?;
+                    if desc.display_name.is_empty() && m.get("display_name").is_none() {
+                        desc.display_name = desc.name.clone();
+                    }
+                    Some(desc)
                 })
                 .collect()
         })
         .unwrap_or_default();
 
-    // Parse commands — capability fields pass through as Option; illegal
-    // values fail the whole descriptor (contract error).
+    // Parse commands — capability fields stay fail-closed via `parse_optional_cap`,
+    // while parameter constraints (default_value, min, max, options, Enum),
+    // payload_template, fixed_values, and parameter_groups are preserved via serde.
     let commands: Vec<ExtensionCommand> = match json.get("commands").and_then(|v| v.as_array()) {
         None => Vec::new(),
         Some(arr) => {
@@ -657,75 +898,38 @@ pub(crate) fn parse_descriptor_json(
                 let Some(name) = c.get("name").and_then(|v| v.as_str()).map(str::to_string) else {
                     continue;
                 };
-                let display_name = c
-                    .get("display_name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&name)
-                    .to_string();
-                let description = c
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let ai_exposed = c
-                    .get("ai_exposed")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-
                 let effect: Option<CommandEffect> = parse_optional_cap(c, "effect", &name)?;
                 let replay_safety: Option<CommandReplaySafety> =
                     parse_optional_cap(c, "replay_safety", &name)?;
                 let execution: Option<CommandExecutionKind> =
                     parse_optional_cap(c, "execution", &name)?;
 
+                let ai_exposed = match c.get("ai_exposed") {
+                    None | Some(serde_json::Value::Null) => true,
+                    Some(serde_json::Value::Bool(b)) => *b,
+                    Some(other) => {
+                        return Err(format!(
+                            "command '{name}' has invalid 'ai_exposed' value {other} — expected boolean, refusing silent coercion"
+                        ));
+                    }
+                };
+
                 let parameters: Vec<ParameterDefinition> = c
                     .get("parameters")
                     .and_then(|v| v.as_array())
-                    .map(|params| {
-                        params
-                            .iter()
-                            .filter_map(|p| {
-                                let param_name = p.get("name")?.as_str()?.to_string();
-                                let param_display_name = p
-                                    .get("display_name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&param_name)
-                                    .to_string();
-                                let param_desc = p
-                                    .get("description")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let param_type_str = p
-                                    .get("param_type")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("string");
-                                let param_type = match param_type_str {
-                                    "float" => MetricDataType::Float,
-                                    "integer" => MetricDataType::Integer,
-                                    "boolean" => MetricDataType::Boolean,
-                                    "binary" => MetricDataType::Binary,
-                                    _ => MetricDataType::String,
-                                };
-                                let required =
-                                    p.get("required").and_then(|v| v.as_bool()).unwrap_or(true);
-
-                                Some(ParameterDefinition {
-                                    name: param_name,
-                                    display_name: param_display_name,
-                                    description: param_desc,
-                                    param_type,
-                                    required,
-                                    default_value: None,
-                                    min: None,
-                                    max: None,
-                                    options: Vec::new(),
-                                })
-                            })
-                            .collect()
-                    })
+                    .map(|params| params.iter().filter_map(parse_parameter_compat).collect())
                     .unwrap_or_default();
 
+                let fixed_values: HashMap<String, serde_json::Value> = c
+                    .get("fixed_values")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let parameter_groups = c
+                    .get("parameter_groups")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
                 let samples: Vec<serde_json::Value> = c
                     .get("samples")
                     .and_then(|v| v.as_array())
@@ -733,15 +937,27 @@ pub(crate) fn parse_descriptor_json(
                     .unwrap_or_default();
 
                 out.push(ExtensionCommand {
-                    name,
-                    display_name,
-                    description,
-                    payload_template: String::new(),
+                    name: name.clone(),
+                    display_name: c
+                        .get("display_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&name)
+                        .to_string(),
+                    description: c
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    payload_template: c
+                        .get("payload_template")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                     parameters,
                     ai_exposed,
-                    fixed_values: HashMap::new(),
+                    fixed_values,
                     samples,
-                    parameter_groups: Vec::new(),
+                    parameter_groups,
                     effect,
                     replay_safety,
                     execution,
@@ -754,6 +970,87 @@ pub(crate) fn parse_descriptor_json(
     Ok(ExtensionDescriptor::with_capabilities(
         metadata, commands, metrics,
     ))
+}
+
+fn parse_metric_value_compat(
+    v: &serde_json::Value,
+) -> Option<neomind_extension_sdk::MetricValue> {
+    if let Ok(mv) = serde_json::from_value::<neomind_extension_sdk::MetricValue>(v.clone()) {
+        return Some(mv);
+    }
+    match v {
+        serde_json::Value::Bool(b) => Some(neomind_extension_sdk::MetricValue::Boolean(*b)),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Some(neomind_extension_sdk::MetricValue::Integer(i))
+            } else {
+                n.as_f64().map(neomind_extension_sdk::MetricValue::Float)
+            }
+        }
+        serde_json::Value::String(s) => Some(neomind_extension_sdk::MetricValue::String(s.clone())),
+        serde_json::Value::Null => Some(neomind_extension_sdk::MetricValue::Null),
+        _ => None,
+    }
+}
+
+fn parse_parameter_compat(
+    p: &serde_json::Value,
+) -> Option<neomind_extension_sdk::ParameterDefinition> {
+    let mut param = serde_json::from_value::<neomind_extension_sdk::ParameterDefinition>(p.clone())
+        .ok()
+        .or_else(|| {
+            let param_name = p.get("name")?.as_str()?.to_string();
+            let param_type = p
+                .get("param_type")
+                .cloned()
+                .and_then(|dt| {
+                    serde_json::from_value::<neomind_extension_sdk::MetricDataType>(dt).ok()
+                })
+                .unwrap_or(neomind_extension_sdk::MetricDataType::String);
+            Some(neomind_extension_sdk::ParameterDefinition {
+                name: param_name.clone(),
+                display_name: p
+                    .get("display_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&param_name)
+                    .to_string(),
+                description: p
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                param_type,
+                required: p
+                    .get("required")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true),
+                default_value: p
+                    .get("default_value")
+                    .filter(|v| !v.is_null())
+                    .and_then(parse_metric_value_compat),
+                min: p.get("min").and_then(|v| v.as_f64()),
+                max: p.get("max").and_then(|v| v.as_f64()),
+                options: p
+                    .get("options")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default(),
+            })
+        })?;
+    // Preserve pre-v1.5.4 defaults when minimal/legacy descriptors omit keys.
+    if p.get("required").is_none() {
+        param.required = true;
+    }
+    if param.display_name.is_empty() && p.get("display_name").is_none() {
+        param.display_name = param.name.clone();
+    }
+    if param.default_value.is_none()
+        && let Some(dv) = p.get("default_value")
+        && !dv.is_null()
+    {
+        param.default_value = parse_metric_value_compat(dv);
+    }
+    Some(param)
 }
 
 #[cfg(test)]
@@ -827,5 +1124,64 @@ mod capability_field_parse_tests {
         .unwrap_err();
         assert!(err.contains("invalid 'effect'"), "{err}");
         assert!(err.contains("refusing silent coercion"), "{err}");
+    }
+
+    #[test]
+    fn parse_descriptor_preserves_parameter_constraints_enum_and_metadata() {
+        let d = parse_descriptor_json(&json!({
+            "metadata": {
+                "id": "rich-ext",
+                "name": "Rich Ext",
+                "version": "2.1.0",
+                "homepage": "https://example.com",
+                "license": "MIT"
+            },
+            "metrics": [{
+                "name": "mode",
+                "display_name": "Mode",
+                "data_type": { "enum": { "options": ["fast", "accurate"] } },
+                "unit": "",
+                "required": true
+            }],
+            "commands": [{
+                "name": "configure_fps",
+                "display_name": "Configure FPS",
+                "payload_template": "{\"fps\":{{fps}}}",
+                "fixed_values": { "unit": "hz" },
+                "parameter_groups": [{ "name": "g1", "display_name": "Stream", "description": "Stream settings", "parameters": ["fps"] }],
+                "parameters": [{
+                    "name": "fps",
+                    "display_name": "FPS",
+                    "param_type": "integer",
+                    "required": false,
+                    "default_value": { "integer": 15 },
+                    "min": 1.0,
+                    "max": 60.0,
+                    "options": ["15", "30", "60"]
+                }]
+            }]
+        }))
+        .unwrap();
+
+        assert_eq!(d.metadata.homepage.as_deref(), Some("https://example.com"));
+        assert_eq!(d.metadata.license.as_deref(), Some("MIT"));
+        assert_eq!(
+            d.metrics[0].data_type,
+            neomind_extension_sdk::MetricDataType::Enum {
+                options: vec!["fast".into(), "accurate".into()]
+            }
+        );
+        let cmd = &d.commands[0];
+        assert_eq!(cmd.payload_template, "{\"fps\":{{fps}}}");
+        assert!(cmd.fixed_values.contains_key("unit"));
+        assert_eq!(cmd.parameter_groups.len(), 1);
+        let p = &cmd.parameters[0];
+        assert_eq!(p.min, Some(1.0));
+        assert_eq!(p.max, Some(60.0));
+        assert_eq!(p.options, vec!["15", "30", "60"]);
+        assert!(matches!(
+            p.default_value,
+            Some(neomind_extension_sdk::MetricValue::Integer(15))
+        ));
     }
 }

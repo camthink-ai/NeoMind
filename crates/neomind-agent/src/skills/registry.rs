@@ -275,6 +275,119 @@ impl SkillRegistry {
         Some(true)
     }
 
+    /// Replace all `SkillOrigin::Extension` skills owned by `extension_id`.
+    /// Never overwrites `Builtin` or `User` overrides (user edits take precedence).
+    pub fn register_extension_skills(
+        &mut self,
+        extension_id: &str,
+        skills: Vec<Skill>,
+    ) -> Vec<String> {
+        let mut changed = Vec::new();
+        let incoming_ids: std::collections::HashSet<String> =
+            skills.iter().map(|s| s.metadata.id.clone()).collect();
+
+        // Remove stale extension-origin skills previously owned by this extension.
+        let stale: Vec<String> = self
+            .skills
+            .iter()
+            .filter(|(id, s)| {
+                s.metadata.origin == SkillOrigin::Extension
+                    && s.metadata.source_extension_id.as_deref() == Some(extension_id)
+                    && !incoming_ids.contains(*id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            self.skills.remove(&id);
+            self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            changed.push(id);
+        }
+
+        // Collect protected IDs and aliases from Builtin/User skills so extensions
+        // can never hijack IDs (case-insensitive) or poison builtin aliases.
+        let protected_ids_lower: std::collections::HashSet<String> = self
+            .skills
+            .iter()
+            .filter(|(_, s)| s.metadata.origin != SkillOrigin::Extension)
+            .map(|(k, _)| k.to_ascii_lowercase())
+            .collect();
+        let protected_aliases_lower: std::collections::HashSet<String> = self
+            .skills
+            .values()
+            .filter(|s| s.metadata.origin != SkillOrigin::Extension)
+            .flat_map(|s| s.metadata.aliases.iter().map(|a| a.trim().to_ascii_lowercase()))
+            .collect();
+
+        for mut skill in skills.into_iter().take(super::extension_skill::MAX_SKILLS_PER_EXTENSION) {
+            let id = skill.metadata.id.clone();
+            // Case-insensitive collision check against existing Builtin, User, or other-extension skills.
+            if let Some((existing_key, existing)) = self
+                .skills
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&id))
+            {
+                if existing.metadata.origin != SkillOrigin::Extension {
+                    tracing::warn!(
+                        skill_id = %id,
+                        existing_id = %existing_key,
+                        origin = ?existing.metadata.origin,
+                        extension_id = %extension_id,
+                        "Skipping extension skill colliding with Builtin/User skill"
+                    );
+                    continue;
+                }
+                if existing.metadata.source_extension_id.as_deref() != Some(extension_id) {
+                    tracing::warn!(
+                        skill_id = %id,
+                        existing_id = %existing_key,
+                        owner = ?existing.metadata.source_extension_id,
+                        incoming = %extension_id,
+                        "Skipping extension skill ID collision across extensions"
+                    );
+                    continue;
+                }
+                if existing_key == &id
+                    && existing.metadata == skill.metadata
+                    && existing.body == skill.body
+                {
+                    continue;
+                }
+            }
+            // Strip any alias colliding with a Builtin/User skill ID or alias.
+            skill.metadata.aliases.retain(|a| {
+                let norm = a.trim().to_ascii_lowercase();
+                !norm.is_empty()
+                    && !protected_ids_lower.contains(&norm)
+                    && !protected_aliases_lower.contains(&norm)
+            });
+            skill.metadata.origin = SkillOrigin::Extension;
+            skill.metadata.source_extension_id = Some(extension_id.to_string());
+            self.insert(skill);
+            self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            changed.push(id);
+        }
+        changed
+    }
+
+    /// Remove all `SkillOrigin::Extension` skills owned by `extension_id`.
+    /// Never removes `User` overrides or `Builtin` skills.
+    pub fn unregister_extension_skills(&mut self, extension_id: &str) -> Vec<String> {
+        let removed: Vec<String> = self
+            .skills
+            .iter()
+            .filter(|(_, s)| {
+                s.metadata.origin == SkillOrigin::Extension
+                    && s.metadata.source_extension_id.as_deref() == Some(extension_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &removed {
+            self.skills.remove(id);
+            self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        }
+        removed
+    }
+
     /// Apply a pre-read directory snapshot into the in-memory registry, pruning
     /// deleted user skills. Returns IDs inserted, updated, or removed.
     pub fn apply_user_skills_snapshot(
@@ -322,6 +435,14 @@ impl SkillRegistry {
             return false;
         }
         if !file_exists {
+            // Only prune disk-backed User skills; NEVER evict in-memory Extension (or Builtin) skills.
+            let is_user = self
+                .skills
+                .get(id)
+                .is_some_and(|s| s.metadata.origin == SkillOrigin::User);
+            if !is_user {
+                return false;
+            }
             let removed = self.skills.remove(id).is_some();
             if removed {
                 self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
@@ -403,7 +524,8 @@ impl SkillRegistry {
         if want.is_empty() {
             return None;
         }
-        let mut hit: Option<&Skill> = None;
+        let mut non_ext_hits: Vec<&Skill> = Vec::new();
+        let mut ext_hits: Vec<&Skill> = Vec::new();
         for skill in self.skills.values() {
             if skill
                 .metadata
@@ -411,13 +533,21 @@ impl SkillRegistry {
                 .iter()
                 .any(|a| a.trim().to_lowercase() == want)
             {
-                if hit.is_some() {
-                    return None; // ambiguous declared alias — never guess
+                if skill.metadata.origin == SkillOrigin::Extension {
+                    ext_hits.push(skill);
+                } else {
+                    non_ext_hits.push(skill);
                 }
-                hit = Some(skill);
             }
         }
-        hit
+        // Prefer a unique Builtin/User match so extensions can never DoS builtin aliases.
+        if non_ext_hits.len() == 1 {
+            return Some(non_ext_hits[0]);
+        }
+        if non_ext_hits.is_empty() && ext_hits.len() == 1 {
+            return Some(ext_hits[0]);
+        }
+        None
     }
 
     /// List all skills.
@@ -465,10 +595,10 @@ impl SkillRegistry {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(&skill.metadata.id))
         {
-            let kind = if existing.metadata.origin == SkillOrigin::Builtin {
-                "a builtin skill (read-only)"
-            } else {
-                "an existing user skill"
+            let kind = match existing.metadata.origin {
+                SkillOrigin::Builtin => "a builtin skill (read-only)",
+                SkillOrigin::Extension => "an extension-provided skill (use update to fork/override it)",
+                SkillOrigin::User => "an existing user skill",
             };
             return Err(format!(
                 "Skill id '{}' already exists as {} — use update to change it, or pick a new id",
@@ -545,6 +675,12 @@ impl SkillRegistry {
         if existing.metadata.origin == SkillOrigin::Builtin {
             return Err(format!(
                 "Skill '{}' is builtin and read-only — copy it to a user skill instead",
+                id
+            ));
+        }
+        if existing.metadata.origin == SkillOrigin::Extension {
+            return Err(format!(
+                "Skill '{}' is provided by an extension and cannot be deleted directly — disable or uninstall the extension, or override it via update",
                 id
             ));
         }

@@ -86,6 +86,14 @@ pub struct ExtensionRecord {
     #[serde(default = "default_health_status")]
     pub health_status: String,
 
+    /// Installed package SHA-256 checksum (separate from user `config`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum: Option<String>,
+
+    /// Extracted frontend directory path (separate from user `config`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontend_path: Option<String>,
+
     /// Last updated timestamp
     pub updated_at: i64,
 
@@ -128,6 +136,8 @@ impl ExtensionRecord {
             last_error: None,
             last_error_at: None,
             health_status: "unknown".to_string(),
+            checksum: None,
+            frontend_path: None,
             updated_at: now,
             registered_at: now,
         }
@@ -157,35 +167,60 @@ impl ExtensionRecord {
         self
     }
 
-    /// Builder pattern: set checksum
+    /// Builder pattern: set checksum (stored in dedicated field, not `config`).
     pub fn with_checksum(mut self, checksum: Option<String>) -> Self {
-        // Note: checksum is stored in config for now
-        // In the future, we might add a dedicated checksum field
-        if let Some(checksum) = checksum {
-            let mut config = self.config.unwrap_or_else(|| serde_json::json!({}));
-            if let Some(obj) = config.as_object_mut() {
-                obj.insert("checksum".to_string(), serde_json::Value::String(checksum));
-            }
-            self.config = Some(config);
-        }
+        self.checksum = checksum;
         self
     }
 
-    /// Builder pattern: set frontend path
+    /// Builder pattern: set frontend path (stored in dedicated field, not `config`).
     pub fn with_frontend_path(mut self, frontend_path: Option<String>) -> Self {
-        // Note: frontend_path is stored in config for now
-        // In the future, we might add a dedicated frontend_path field
-        if let Some(frontend_path) = frontend_path {
-            let mut config = self.config.unwrap_or_else(|| serde_json::json!({}));
-            if let Some(obj) = config.as_object_mut() {
-                obj.insert(
-                    "frontend_path".to_string(),
-                    serde_json::Value::String(frontend_path),
-                );
-            }
-            self.config = Some(config);
-        }
+        self.frontend_path = frontend_path;
         self
+    }
+
+    /// Get package checksum, falling back to legacy `config["checksum"]` for
+    /// pre-1.5.4 records.
+    pub fn checksum(&self) -> Option<&str> {
+        self.checksum.as_deref().or_else(|| {
+            self.config
+                .as_ref()
+                .and_then(|c| c.get("checksum"))
+                .and_then(|v| v.as_str())
+        })
+    }
+
+    /// Get extracted frontend path, falling back to legacy
+    /// `config["frontend_path"]` for pre-1.5.4 records.
+    pub fn frontend_path(&self) -> Option<&str> {
+        self.frontend_path.as_deref().or_else(|| {
+            self.config
+                .as_ref()
+                .and_then(|c| c.get("frontend_path"))
+                .and_then(|v| v.as_str())
+        })
+    }
+
+    /// Return user configuration with any legacy platform metadata keys
+    /// (`checksum`, `frontend_path`) stripped so they never leak into
+    /// `configure()` or the config UI.
+    pub fn user_config(&self) -> Option<serde_json::Value> {
+        let cfg = self.config.as_ref()?;
+        if let Some(map) = cfg.as_object() {
+            if !map.contains_key("checksum") && !map.contains_key("frontend_path") {
+                return Some(cfg.clone());
+            }
+            let mut clean = map.clone();
+            clean.remove("checksum");
+            clean.remove("frontend_path");
+            if clean.is_empty() {
+                None
+            } else {
+                Some(serde_json::Value::Object(clean))
+            }
+        } else {
+            Some(cfg.clone())
+        }
     }
 
     /// Update the timestamp
@@ -203,7 +238,7 @@ impl ExtensionRecord {
             return Err("Extension name cannot be empty".to_string());
         }
 
-        if self.file_path.is_empty() {
+        if self.file_path.is_empty() && self.health_status != "error" && !self.uninstalled {
             return Err("File path cannot be empty".to_string());
         }
 
@@ -376,59 +411,40 @@ impl ExtensionStore {
     /// a transiently missing runner binary) kept listing "Error" on every
     /// later healthy boot (observed 2026-09-10).
     pub fn clear_error_status(&self, id: &str) -> Result<(), Error> {
-        let read_txn = self.db.begin_read()?;
-        let table = read_txn.open_table(EXTENSIONS_TABLE)?;
-        if table.get(id)?.is_none() {
-            return Ok(()); // nothing recorded, nothing to clear
-        }
-        let bytes = match table.get(id)? {
-            Some(guard) => guard.value().to_vec(),
-            None => return Ok(()),
-        };
-        drop(read_txn);
-
-        let mut record: ExtensionRecord =
-            serde_json::from_slice(&bytes).map_err(|e| Error::Serialization(e.to_string()))?;
-        if record.last_error.is_none() && record.health_status == "ok" {
-            return Ok(()); // already clean — skip the write txn
-        }
-        record.last_error = None;
-        record.last_error_at = None;
-        record.health_status = "ok".to_string();
-        record.touch();
-        self.save(&record)
-    }
-
-    pub fn update_error_status(&self, id: &str, error: &str) -> Result<(), Error> {
-        let read_txn = self.db.begin_read()?;
-        let table = read_txn.open_table(EXTENSIONS_TABLE)?;
-
-        if table.get(id)?.is_none() {
-            drop(read_txn);
-            // Extension not found, create a new record with error status
-            let mut record = ExtensionRecord::new(
-                id.to_string(),
-                id.to_string(),
-                String::new(),
-                "unknown".to_string(),
-                "unknown".to_string(),
-            );
-            record.last_error = Some(error.to_string());
-            record.last_error_at = Some(Utc::now().timestamp());
-            record.health_status = "error".to_string();
-            return self.save(&record);
-        }
-        drop(read_txn);
-
         let write_txn = self.db.begin_write()?;
         {
             let mut table = write_txn.open_table(EXTENSIONS_TABLE)?;
-            // Re-check existence inside the write txn: the extension may have
-            // been uninstalled between the read txn above and this write txn.
-            // Previously this used `.expect()` which would panic the process
-            // under a concurrent uninstall. Read bytes into an owned Vec so
-            // the AccessGuard is released before the mutable insert below.
-            let new_value: Option<Vec<u8>> = match table.get(id)? {
+            let bytes = match table.get(id)? {
+                Some(guard) => guard.value().to_vec(),
+                None => return Ok(()),
+            };
+            let mut record: ExtensionRecord =
+                serde_json::from_slice(&bytes).map_err(|e| Error::Serialization(e.to_string()))?;
+            if record.last_error.is_none() && record.health_status == "ok" && !record.file_path.is_empty() {
+                return Ok(()); // already clean — no insert needed
+            }
+            if record.file_path.is_empty() {
+                // Synthetic error stub has no binary path; remove instead of persisting an invalid "ok" row.
+                table.remove(id)?;
+            } else {
+                record.last_error = None;
+                record.last_error_at = None;
+                record.health_status = "ok".to_string();
+                record.touch();
+                let updated =
+                    serde_json::to_vec(&record).map_err(|e| Error::Serialization(e.to_string()))?;
+                table.insert(id, updated.as_slice())?;
+            }
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    pub fn update_error_status(&self, id: &str, error: &str) -> Result<(), Error> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(EXTENSIONS_TABLE)?;
+            let new_value: Vec<u8> = match table.get(id)? {
                 Some(guard) => {
                     let bytes = guard.value().to_vec();
                     drop(guard);
@@ -438,16 +454,25 @@ impl ExtensionStore {
                     record.last_error_at = Some(Utc::now().timestamp());
                     record.health_status = "error".to_string();
                     record.touch();
-                    Some(
-                        serde_json::to_vec(&record)
-                            .map_err(|e| Error::Serialization(e.to_string()))?,
-                    )
+                    serde_json::to_vec(&record).map_err(|e| Error::Serialization(e.to_string()))?
                 }
-                None => None,
+                None => {
+                    // Atomically create a synthetic error stub inside the same write txn so
+                    // concurrent install() can never be clobbered by a read-then-write race.
+                    let mut record = ExtensionRecord::new(
+                        id.to_string(),
+                        id.to_string(),
+                        String::new(),
+                        "unknown".to_string(),
+                        "unknown".to_string(),
+                    );
+                    record.last_error = Some(error.to_string());
+                    record.last_error_at = Some(Utc::now().timestamp());
+                    record.health_status = "error".to_string();
+                    serde_json::to_vec(&record).map_err(|e| Error::Serialization(e.to_string()))?
+                }
             };
-            if let Some(value) = new_value {
-                table.insert(id, value.as_slice())?;
-            }
+            table.insert(id, new_value.as_slice())?;
         }
         write_txn.commit()?;
         Ok(())
@@ -455,39 +480,45 @@ impl ExtensionStore {
 
     /// Update extension health status
     pub fn update_health_status(&self, id: &str, status: &str) -> Result<(), Error> {
-        let read_txn = self.db.begin_read()?;
-        let table = read_txn.open_table(EXTENSIONS_TABLE)?;
-
-        if table.get(id)?.is_none() {
-            return Ok(()); // Extension not found, do nothing
-        }
-        drop(read_txn);
-
         let write_txn = self.db.begin_write()?;
         {
             let mut table = write_txn.open_table(EXTENSIONS_TABLE)?;
-            // Re-check inside write txn (concurrent uninstall safety).
-            let new_value: Option<Vec<u8>> = match table.get(id)? {
+            enum Action {
+                None,
+                Remove,
+                Upsert(Vec<u8>),
+            }
+            let action = match table.get(id)? {
                 Some(guard) => {
                     let bytes = guard.value().to_vec();
                     drop(guard);
                     let mut record: ExtensionRecord = serde_json::from_slice(&bytes)
                         .map_err(|e| Error::Serialization(e.to_string()))?;
-                    record.health_status = status.to_string();
-                    if status == "ok" {
-                        record.last_error = None;
-                        record.last_error_at = None;
+                    if record.file_path.is_empty() && status != "error" {
+                        Action::Remove
+                    } else {
+                        record.health_status = status.to_string();
+                        if status == "ok" {
+                            record.last_error = None;
+                            record.last_error_at = None;
+                        }
+                        record.touch();
+                        Action::Upsert(
+                            serde_json::to_vec(&record)
+                                .map_err(|e| Error::Serialization(e.to_string()))?,
+                        )
                     }
-                    record.touch();
-                    Some(
-                        serde_json::to_vec(&record)
-                            .map_err(|e| Error::Serialization(e.to_string()))?,
-                    )
                 }
-                None => None,
+                None => Action::None,
             };
-            if let Some(value) = new_value {
-                table.insert(id, value.as_slice())?;
+            match action {
+                Action::None => {}
+                Action::Remove => {
+                    table.remove(id)?;
+                }
+                Action::Upsert(value) => {
+                    table.insert(id, value.as_slice())?;
+                }
             }
         }
         write_txn.commit()?;
@@ -678,5 +709,70 @@ mod tests {
             "ai_enabled=false must still auto-start; enabled=false must not"
         );
         assert!(!loaded[0].ai_enabled);
+    }
+
+    #[test]
+    fn checksum_and_frontend_path_are_decoupled_from_user_config() {
+        let record = ExtensionRecord::new(
+            "ext".into(),
+            "Ext".into(),
+            "/tmp/ext.dylib".into(),
+            "native".into(),
+            "1.0.0".into(),
+        )
+        .with_checksum(Some("abc123".into()))
+        .with_frontend_path(Some("/tmp/frontend".into()));
+
+        assert_eq!(record.checksum(), Some("abc123"));
+        assert_eq!(record.frontend_path(), Some("/tmp/frontend"));
+        assert!(record.config.is_none());
+        assert!(record.user_config().is_none());
+
+        // Legacy row with checksum/frontend_path embedded in config still resolves cleanly.
+        let legacy = ExtensionRecord::new(
+            "legacy".into(),
+            "Legacy".into(),
+            "/tmp/legacy.dylib".into(),
+            "native".into(),
+            "1.0.0".into(),
+        )
+        .with_config(serde_json::json!({
+            "checksum": "old-sum",
+            "frontend_path": "/old/fe",
+            "api_url": "https://example.com"
+        }));
+
+        assert_eq!(legacy.checksum(), Some("old-sum"));
+        assert_eq!(legacy.frontend_path(), Some("/old/fe"));
+        let clean = legacy.user_config().unwrap();
+        assert_eq!(clean, serde_json::json!({ "api_url": "https://example.com" }));
+    }
+
+    #[test]
+    fn update_error_status_on_missing_record_and_atomic_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ExtensionStore::open(dir.path().join("extensions.redb")).unwrap();
+        store
+            .update_error_status("missing-ext", "boom on discover")
+            .expect("error stub must pass validate()");
+        let loaded = store.load("missing-ext").unwrap().unwrap();
+        assert_eq!(loaded.health_status, "error");
+        assert_eq!(loaded.last_error.as_deref(), Some("boom on discover"));
+
+        store.clear_error_status("missing-ext").unwrap();
+        assert!(
+            store.load("missing-ext").unwrap().is_none(),
+            "synthetic empty-file_path error stub must be deleted instead of persisting invalid ok row"
+        );
+
+        let mut tombstoned = ExtensionRecord::new(
+            "tomb".into(),
+            "Tomb".into(),
+            String::new(),
+            "unknown".into(),
+            "1.0.0".into(),
+        );
+        tombstoned.uninstalled = true;
+        assert!(tombstoned.validate().is_ok());
     }
 }

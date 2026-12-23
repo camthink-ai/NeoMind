@@ -47,12 +47,23 @@ pub async fn upload_extension_package_handler(
         "Processing extension package upload"
     );
 
+    // Validate platform binary BEFORE unloading an already-running v1 extension.
+    if package.get_binary_path().is_none() {
+        return Err(ErrorResponse::bad_request(format!(
+            "Package '{}' has no compatible binary for this platform",
+            ext_id
+        )));
+    }
+
     // Check if extension is already registered
     let runtime = &state.extensions.runtime;
+    let prev_path = runtime
+        .get_info(&ext_id)
+        .await
+        .and_then(|i| i.path);
     let is_registered = runtime.contains(&ext_id).await;
 
     if is_registered {
-        // Unregister existing version first
         tracing::info!("Extension {} already registered, will replace", ext_id);
         runtime.unregister(&ext_id).await.map_err(|e| {
             ErrorResponse::internal(format!("Failed to unregister existing: {}", e))
@@ -65,10 +76,21 @@ pub async fn upload_extension_package_handler(
         .to_string();
     let target_dir = PathBuf::from(data_dir).join("extensions");
 
-    let install_result = package
-        .install(&target_dir)
-        .await
-        .map_err(|e| ErrorResponse::internal(format!("Installation failed: {}", e)))?;
+    let install_result = match package.install(&target_dir).await {
+        Ok(res) => res,
+        Err(e) => {
+            if let Some(old_path) = prev_path
+                && old_path.exists()
+                && runtime.load(&old_path).await.is_ok()
+                && let Ok(Some(record)) = state.extensions.store.load(&ext_id)
+                && let Some(cfg) = record.user_config()
+            {
+                let _ = runtime.send_config_update(&ext_id, &cfg).await;
+            }
+            state.refresh_extension_tools().await;
+            return Err(ErrorResponse::internal(format!("Installation failed: {}", e)));
+        }
+    };
 
     tracing::info!(
         extension_id = %install_result.extension_id,
@@ -80,13 +102,17 @@ pub async fn upload_extension_package_handler(
     );
 
     // Load and register the extension binary (handles both isolated and in-process)
-    let _metadata = runtime
-        .load(&install_result.binary_path)
-        .await
-        .map_err(|e| ErrorResponse::internal(format!("Failed to load extension binary: {}", e)))?;
+    let _metadata = match runtime.load(&install_result.binary_path).await {
+        Ok(meta) => meta,
+        Err(e) => {
+            let msg = format!("Failed to load extension binary: {}", e);
+            let _ = state.extensions.store.update_error_status(&ext_id, &msg);
+            state.refresh_extension_tools().await;
+            return Err(ErrorResponse::internal(msg));
+        }
+    };
 
-    // Save to storage
-    let store = state.extensions.store.clone();
+    // Save to storage preserving user config, enabled, ai_enabled, and disabled_commands.
     {
         let record = ExtensionRecord::new(
             ext_id.clone(),
@@ -106,9 +132,7 @@ pub async fn upload_extension_package_handler(
                 .map(|p| p.to_string_lossy().to_string()),
         );
 
-        if let Err(e) = store.save(&record) {
-            tracing::warn!("Failed to save extension to storage: {}", e);
-        }
+        upsert_installed_extension_record(&state, record).await;
     }
 
     // Rebuild tool registry so the new extension's tools are visible to the LLM
@@ -333,42 +357,134 @@ pub struct UploadExtensionFileRequest {
 )]
 pub async fn upload_extension_file_handler(
     State(state): State<ServerState>,
-    Json(req): Json<UploadExtensionFileRequest>,
+    req: axum::extract::Request,
 ) -> HandlerResult<serde_json::Value> {
-    // Log upload request details
-    let data_len = req.data.len();
-    let filename = req.filename.as_deref().unwrap_or("unknown");
-    tracing::info!(
-        "Extension upload request received: filename={}, base64_size={}MB",
-        filename,
-        data_len / 1_000_000
-    );
+    use axum::extract::FromRequest;
+    use tokio::io::AsyncWriteExt;
 
-    // Decode base64 data
-    let body_bytes = STANDARD
-        .decode(&req.data)
-        .map_err(|e| ErrorResponse::bad_request(format!("Invalid base64 data: {}", e)))?;
+    struct TempFileGuard(PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
 
-    tracing::info!(
-        "Base64 decoded successfully: binary_size={}MB",
-        body_bytes.len() / 1_000_000
-    );
+    let tmp_dir = neomind_core::paths::data_dir().join("tmp");
+    tokio::fs::create_dir_all(&tmp_dir)
+        .await
+        .map_err(|e| ErrorResponse::internal(format!("Failed to create temp dir: {e}")))?;
+    let temp_path = tmp_dir.join(format!("ext-upload-{}.nep", uuid::Uuid::new_v4()));
+    let temp_guard = std::sync::Arc::new(TempFileGuard(temp_path.clone()));
 
-    // Check if this looks like a ZIP file
-    if body_bytes.len() < 4 {
+    let content_type = req
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let mut total_bytes: u64 = 0;
+    let mut magic = [0u8; 4];
+    let mut magic_len: usize = 0;
+    let max_size = crate::server::types::MAX_EXTENSION_UPLOAD_SIZE as u64;
+
+    if content_type.starts_with("multipart/form-data") {
+        let mut multipart = axum::extract::Multipart::from_request(req, &state)
+            .await
+            .map_err(|e| ErrorResponse::bad_request(format!("Invalid multipart body: {e}")))?;
+
+        let mut file = tokio::fs::File::create(&temp_path)
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Failed to create temp file: {e}")))?;
+        let mut found_field = false;
+
+        while let Some(mut field) = multipart
+            .next_field()
+            .await
+            .map_err(|e| ErrorResponse::bad_request(format!("Multipart read error: {e}")))?
+        {
+            let name = field.name().unwrap_or("");
+            if !found_field && (name == "file" || name == "package" || field.file_name().is_some()) {
+                found_field = true;
+                while let Some(chunk) = field
+                    .chunk()
+                    .await
+                    .map_err(|e| ErrorResponse::bad_request(format!("Chunk read error: {e}")))?
+                {
+                    total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+                    if total_bytes > max_size {
+                        return Err(ErrorResponse::bad_request(format!(
+                            "Package exceeds upload limit ({} bytes)",
+                            max_size
+                        )));
+                    }
+                    if magic_len < 4 {
+                        let copy = (4 - magic_len).min(chunk.len());
+                        magic[magic_len..magic_len + copy].copy_from_slice(&chunk[..copy]);
+                        magic_len += copy;
+                    }
+                    file.write_all(&chunk)
+                        .await
+                        .map_err(|e| ErrorResponse::internal(format!("Temp write error: {e}")))?;
+                }
+                break;
+            }
+        }
+        file.flush()
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Temp flush error: {e}")))?;
+        if !found_field {
+            return Err(ErrorResponse::bad_request(
+                "Multipart upload missing 'file' field",
+            ));
+        }
+    } else {
+        // Cap JSON base64 uploads at 32 MiB to prevent ~1.4 GiB peak RAM OOM on
+        // edge devices; large packages must use streaming `multipart/form-data`.
+        const MAX_JSON_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
+        let raw_bytes = axum::body::to_bytes(req.into_body(), MAX_JSON_UPLOAD_BYTES)
+            .await
+            .map_err(|e| {
+                ErrorResponse::new(
+                    "PAYLOAD_TOO_LARGE",
+                    format!("JSON base64 upload exceeds 32 MiB limit ({e}); use multipart/form-data for large .nep packages"),
+                    axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                )
+            })?;
+        let payload: UploadExtensionFileRequest = serde_json::from_slice(&raw_bytes)
+            .map_err(|e| ErrorResponse::bad_request(format!("Invalid upload JSON: {e}")))?;
+        drop(raw_bytes);
+        let decoded = STANDARD
+            .decode(&payload.data)
+            .map_err(|e| ErrorResponse::bad_request(format!("Invalid base64 data: {}", e)))?;
+        drop(payload);
+
+        total_bytes = decoded.len() as u64;
+        if decoded.len() >= 4 {
+            magic.copy_from_slice(&decoded[..4]);
+            magic_len = 4;
+        }
+        let mut file = tokio::fs::File::create(&temp_path)
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Failed to create temp file: {e}")))?;
+        file.write_all(&decoded)
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Temp write error: {e}")))?;
+        file.flush()
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Temp flush error: {e}")))?;
+        drop(decoded);
+    }
+
+    if total_bytes < 4 || magic_len < 4 {
         return Err(ErrorResponse::bad_request(
             "File too small to be a valid package",
         ));
     }
 
-    let zip_magic: &[u8] = &[0x50, 0x4B, 0x03, 0x04];
-    let zip_empty: &[u8] = &[0x50, 0x4B, 0x05, 0x06];
-    let zip_spanned: &[u8] = &[0x50, 0x4B, 0x07, 0x08];
-
-    let is_zip = body_bytes.starts_with(zip_magic)
-        || body_bytes.starts_with(zip_empty)
-        || body_bytes.starts_with(zip_spanned);
-
+    let is_zip = magic == [0x50, 0x4B, 0x03, 0x04]
+        || magic == [0x50, 0x4B, 0x05, 0x06]
+        || magic == [0x50, 0x4B, 0x07, 0x08];
     if !is_zip {
         return Err(ErrorResponse::bad_request(
             "File is not a valid ZIP archive",
@@ -376,38 +492,27 @@ pub async fn upload_extension_file_handler(
     }
 
     // Prepare target directory
-    let data_dir = neomind_core::paths::data_dir()
-        .to_string_lossy()
-        .to_string();
-    let target_dir = PathBuf::from(data_dir).join("extensions");
+    let target_dir = neomind_core::paths::data_dir().join("extensions");
 
-    // Step 1: Parse the package to get extension ID (validation only, no install yet)
-    // This allows us to check if the extension is registered BEFORE overwriting files
-    let body_bytes_for_validate = body_bytes.clone();
-    let (ext_id, version) = tokio::task::spawn_blocking(move || {
-        use neomind_core::extension::package::ExtensionPackage;
-        let package = ExtensionPackage::from_bytes(body_bytes_for_validate)
-            .map_err(|e| format!("Package parse error: {}", e))?;
-        Ok::<_, String>((
-            package.manifest.id.clone(),
-            package.manifest.version.clone(),
-        ))
-    })
-    .await
-    .map_err(|e| ErrorResponse::internal(format!("Task join error: {}", e)))?
-    .map_err(|e| ErrorResponse::internal(format!("Package validation failed: {}", e)))?;
+    // Step 1: Parse manifest from temp file (streaming, no full buffer in RAM).
+    let package = neomind_core::extension::package::ExtensionPackage::load(&temp_path)
+        .await
+        .map_err(|e| ErrorResponse::bad_request(format!("Package validation failed: {}", e)))?;
+    let ext_id = package.manifest.id.clone();
+    let version = package.manifest.version.clone();
+    let precomputed_checksum = package.checksum.clone();
 
-    tracing::info!(
-        extension_id = %ext_id,
-        version = %version,
-        "Package validated successfully"
-    );
+    if package.get_binary_path().is_none() {
+        return Err(ErrorResponse::bad_request(format!(
+            "Package '{}' has no compatible binary for this platform",
+            ext_id
+        )));
+    }
 
-    // Step 2: Check if already registered and unload FIRST (before overwriting files)
-    // This is critical on macOS where overwriting a dylib that's in use can cause issues
+    // Step 2: Unload existing instance before swapping on macOS/Windows.
     let runtime = state.extensions.runtime.clone();
+    let prev_path = runtime.get_info(&ext_id).await.and_then(|i| i.path);
     let is_registered = runtime.contains(&ext_id).await;
-
     if is_registered {
         tracing::info!(
             "Extension {} already registered, unloading before update",
@@ -416,73 +521,87 @@ pub async fn upload_extension_file_handler(
         runtime.unload(&ext_id).await.map_err(|e| {
             ErrorResponse::internal(format!("Failed to unload existing extension: {}", e))
         })?;
-        // Wait a moment for the process to fully terminate and release file handles
-        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
     }
 
-    // Step 3: Now install the package (safe to overwrite files)
-    // body_bytes is no longer needed after this point, move it directly
+    // Step 3: Stream-install atomically from temp file (reusing computed checksum).
+    // Move `temp_guard` into `spawn_blocking` so the temp file cannot be deleted
+    // mid-install if the HTTP client disconnects.
+    let temp_for_install = temp_path.clone();
     let target_dir_clone = target_dir.clone();
-    let install_result = tokio::task::spawn_blocking(move || {
-        use neomind_core::extension::package::ExtensionPackage;
-        ExtensionPackage::install_sync(&body_bytes, &target_dir_clone)
+    let guard_for_install = temp_guard.clone();
+    let install_result = match tokio::task::spawn_blocking(move || {
+        let _keep_alive = guard_for_install;
+        neomind_core::extension::package::ExtensionPackage::install_from_file_with_checksum(
+            &temp_for_install,
+            &target_dir_clone,
+            Some(precomputed_checksum),
+        )
     })
     .await
-    .map_err(|e| {
-        tracing::error!("install_sync task join error for {}: {}", ext_id, e);
-        ErrorResponse::internal(format!("Task join error: {}", e))
-    })?
-    .map_err(|e| {
-        tracing::error!("install_sync failed for {}: {} (kind={:?})", ext_id, e, e);
-        ErrorResponse::internal(format!("Installation failed: {}", e))
-    })?;
-
-    tracing::info!(
-        extension_id = %install_result.extension_id,
-        binary_path = %install_result.binary_path.display(),
-        frontend_dir = ?install_result.frontend_dir,
-        components_count = install_result.components.len(),
-        "Package installed successfully"
-    );
-
-    // Step 4: Load and register the extension binary with process isolation
-    let metadata = runtime
-        .load(&install_result.binary_path)
-        .await
-        .map_err(|e| ErrorResponse::internal(format!("Failed to load extension binary: {}", e)))?;
-
-    let extension_type = "native".to_string();
-
-    // Save to storage
-    let store = state.extensions.store.clone();
     {
-        let record = ExtensionRecord::new(
-            ext_id.clone(),
-            metadata.name.clone(),
-            install_result.binary_path.to_string_lossy().to_string(),
-            extension_type,
-            version.clone(),
-        )
-        .with_description(metadata.description.clone())
-        .with_author(metadata.author.clone())
-        .with_checksum(Some(install_result.checksum.clone()))
-        .with_auto_start(true)
-        .with_frontend_path(
-            install_result
-                .frontend_dir
-                .as_ref()
-                .map(|p| p.to_string_lossy().to_string()),
-        );
-
-        if let Err(e) = store.save(&record) {
-            tracing::warn!("Failed to save extension to storage: {}", e);
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => {
+            tracing::error!("install_from_file failed for {}: {}", ext_id, e);
+            if let Some(old_path) = prev_path
+                && old_path.exists()
+                && runtime.load(&old_path).await.is_ok()
+                && let Ok(Some(record)) = state.extensions.store.load(&ext_id)
+                && let Some(cfg) = record.user_config()
+            {
+                let _ = runtime.send_config_update(&ext_id, &cfg).await;
+            }
+            state.refresh_extension_tools().await;
+            return Err(ErrorResponse::internal(format!("Installation failed: {}", e)));
         }
-    }
+        Err(e) => {
+            tracing::error!("install_from_file task join error for {}: {}", ext_id, e);
+            if let Some(old_path) = prev_path
+                && old_path.exists()
+                && runtime.load(&old_path).await.is_ok()
+                && let Ok(Some(record)) = state.extensions.store.load(&ext_id)
+                && let Some(cfg) = record.user_config()
+            {
+                let _ = runtime.send_config_update(&ext_id, &cfg).await;
+            }
+            state.refresh_extension_tools().await;
+            return Err(ErrorResponse::internal(format!("Task join error: {}", e)));
+        }
+    };
+
+    // Step 4: Load and register the extension binary with process isolation.
+    let metadata = match runtime.load(&install_result.binary_path).await {
+        Ok(meta) => meta,
+        Err(e) => {
+            let msg = format!("Failed to load extension binary: {}", e);
+            let _ = state.extensions.store.update_error_status(&ext_id, &msg);
+            state.refresh_extension_tools().await;
+            return Err(ErrorResponse::internal(msg));
+        }
+    };
+
+    let record = ExtensionRecord::new(
+        ext_id.clone(),
+        metadata.name.clone(),
+        install_result.binary_path.to_string_lossy().to_string(),
+        "native".to_string(),
+        version.clone(),
+    )
+    .with_description(metadata.description.clone())
+    .with_author(metadata.author.clone())
+    .with_checksum(Some(install_result.checksum.clone()))
+    .with_auto_start(true)
+    .with_frontend_path(
+        install_result
+            .frontend_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string()),
+    );
+    upsert_installed_extension_record(&state, record).await;
 
     // Rebuild tool registry so the new extension's tools are visible to the LLM
     state.refresh_extension_tools().await;
 
-    // Build response
     ok(serde_json::json!({
         "message": "Extension package installed successfully",
         "extension_id": ext_id,
@@ -504,6 +623,63 @@ pub async fn upload_extension_file_handler(
         })).collect::<Vec<_>>(),
         "replaced": is_registered
     }))
+}
+
+/// Shared helper to upsert an installed/upgraded `ExtensionRecord` while
+/// preserving user `config`, `enabled`, `ai_enabled`, and `disabled_commands`
+/// (only from live non-tombstone records) and hot-applying the preserved config
+/// to the running process. Returns an optional warning if hot-applying config failed.
+pub(crate) async fn upsert_installed_extension_record(
+    state: &ServerState,
+    mut record: ExtensionRecord,
+) -> Option<String> {
+    let store = state.extensions.store.clone();
+    let old_opt = store
+        .load(&record.id)
+        .ok()
+        .flatten()
+        .filter(|old| !old.uninstalled);
+    let preserved_config = old_opt.as_ref().and_then(|old| old.user_config());
+    if let Some(old) = old_opt {
+        record.enabled = old.enabled;
+        record.ai_enabled = old.ai_enabled;
+        record.disabled_commands = old.disabled_commands;
+    }
+    record.health_status = "ok".to_string();
+    record.last_error = None;
+    record.last_error_at = None;
+    record.touch();
+    if record.config.is_none()
+        && let Some(cfg) = preserved_config.clone()
+    {
+        record = record.with_config(cfg);
+    }
+    if let Err(e) = store.save(&record) {
+        tracing::warn!(
+            extension_id = %record.id,
+            error = %e,
+            "Failed to save extension record"
+        );
+    }
+    if !record.enabled {
+        // Respect preserved disabled state — unload if a handler started it for inspection.
+        if state.extensions.runtime.contains(&record.id).await {
+            let _ = state.extensions.runtime.unload(&record.id).await;
+        }
+        return None;
+    }
+    if let Some(cfg) = preserved_config
+        && let Err(e) = state
+            .extensions
+            .runtime
+            .send_config_update(&record.id, &cfg)
+            .await
+    {
+        let msg = format!("Failed to apply preserved config after install/upgrade: {e}");
+        tracing::warn!(extension_id = %record.id, error = %e, "{}", msg);
+        return Some(msg);
+    }
+    None
 }
 
 /// POST /api/extensions/sync
@@ -537,52 +713,25 @@ pub(crate) async fn register_installed_package(
 
     let extension_type = "native".to_string();
 
-    let store = state.extensions.store.clone();
-    let preserved_config = store
-        .load(&pkg.extension_id)
-        .ok()
-        .flatten()
-        .and_then(|old| old.config.clone());
-    {
-        let mut record = ExtensionRecord::new(
-            pkg.extension_id.clone(),
-            metadata.name.clone(),
-            pkg.binary_path.to_string_lossy().to_string(),
-            extension_type,
-            pkg.version.clone(),
-        )
-        .with_description(metadata.description.clone())
-        .with_author(metadata.author.clone())
-        .with_checksum(Some(pkg.checksum.clone()))
-        .with_auto_start(true)
-        .with_frontend_path(
-            pkg.frontend_dir
-                .as_ref()
-                .map(|p| p.to_string_lossy().to_string()),
-        );
-        if let Some(cfg) = preserved_config.clone() {
-            record = record.with_config(cfg);
-        }
-        if let Err(e) = store.save(&record) {
-            tracing::warn!(
-                extension_id = %pkg.extension_id,
-                error = %e,
-                "Failed to save extension record after sync install"
-            );
-        }
-    }
+    let record = ExtensionRecord::new(
+        pkg.extension_id.clone(),
+        metadata.name.clone(),
+        pkg.binary_path.to_string_lossy().to_string(),
+        extension_type,
+        pkg.version.clone(),
+    )
+    .with_description(metadata.description.clone())
+    .with_author(metadata.author.clone())
+    .with_checksum(Some(pkg.checksum.clone()))
+    .with_auto_start(true)
+    .with_frontend_path(
+        pkg.frontend_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string()),
+    );
+    upsert_installed_extension_record(state, record).await;
 
     state.refresh_extension_tools().await;
-
-    if let Some(cfg) = preserved_config
-        && let Err(e) = runtime.send_config_update(&pkg.extension_id, &cfg).await
-    {
-        tracing::warn!(
-            extension_id = %pkg.extension_id,
-            error = %e,
-            "Failed to apply preserved config after sync install"
-        );
-    }
 
     Ok(())
 }

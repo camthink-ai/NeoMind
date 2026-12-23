@@ -170,10 +170,11 @@ pub fn match_skills_detailed(
         if bm25_raw > 1.0 {
             total_score += (bm25_raw - 1.0) * 0.3;
         }
-        // Only boost User-authored skills and apply priority when real relevance matched.
+        // Only boost User skills and apply priority when real relevance matched.
         if total_score > 0.0 {
-            if skill.metadata.origin == SkillOrigin::User {
-                total_score += user_boost;
+            match skill.metadata.origin {
+                SkillOrigin::User => total_score += user_boost,
+                SkillOrigin::Builtin | SkillOrigin::Extension => {}
             }
             total_score += (skill.metadata.priority as f32 / 100.0) * 0.1;
             positive_rows.push(ScoredRow {
@@ -705,6 +706,7 @@ Control."#;
                 anti_triggers: SkillAntiTriggers {
                     keywords: vec!["".into()],
                 },
+                source_extension_id: None,
             },
             body: "Steps".into(),
         });
@@ -739,6 +741,7 @@ Control."#;
                     tool_target: vec![],
                 },
                 anti_triggers: SkillAntiTriggers::default(),
+                source_extension_id: None,
             },
             body: "Generic builtin guide".into(),
         });

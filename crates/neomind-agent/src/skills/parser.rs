@@ -253,6 +253,7 @@ fn parse_frontmatter(yaml: &str) -> Result<SkillMetadata, ParseError> {
         anti_triggers: SkillAntiTriggers {
             keywords: anti_trigger_keywords,
         },
+        source_extension_id: None,
     })
 }
 
@@ -458,6 +459,7 @@ Step-by-step guide here.
                     tool_target: vec![],
                 },
                 anti_triggers: SkillAntiTriggers { keywords: vec![] },
+                source_extension_id: None,
             },
             body: "ABCD\n\nEFGH\n\nIJKL".to_string(),
         };

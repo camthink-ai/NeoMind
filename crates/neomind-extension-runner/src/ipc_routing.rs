@@ -22,9 +22,16 @@ type ResponseSender = Sender<IpcResponse>;
 static PENDING_REQUESTS: std::sync::OnceLock<DashMap<u64, ResponseSender>> =
     std::sync::OnceLock::new();
 
-/// Channel-based event queue for main loop (replaces polling)
+/// Channel-based control RPC queue (blocking send — NEVER drops RPCs under event floods)
+static CONTROL_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<IpcMessage>> =
+    std::sync::OnceLock::new();
+
+/// Channel-based event push queue (bounded — drops oldest/excess events with counter)
 static EVENT_TX: std::sync::OnceLock<tokio::sync::mpsc::Sender<IpcMessage>> =
     std::sync::OnceLock::new();
+
+/// Cumulative number of EventPush messages dropped due to full event queue.
+static DROPPED_EVENT_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Global mutex for stdout writes — prevents interleaved frames from
 /// `send_response()` and the push-output callback running concurrently.
@@ -117,13 +124,25 @@ pub(crate) fn is_shutdown_requested() -> bool {
 
 /// Signal runner shutdown (used on stdin EOF or fatal framing error).
 /// Sets the atomic flag, wakes the main select loop via `Notify`, and best-effort
-/// enqueues `IpcMessage::Shutdown` into `EVENT_TX`.
+/// enqueues `IpcMessage::Shutdown` into `CONTROL_TX`.
 pub(crate) fn signal_shutdown() {
     SHUTDOWN_REQUESTED.store(true, Ordering::Release);
     shutdown_notify().notify_waiters();
-    if let Some(tx) = EVENT_TX.get() {
+    if let Some(tx) = CONTROL_TX.get() {
+        let _ = tx.try_send(IpcMessage::Shutdown);
+    } else if let Some(tx) = EVENT_TX.get() {
         let _ = tx.try_send(IpcMessage::Shutdown);
     }
+}
+
+/// Choose capability IPC wait timeout aligned with host provider limits.
+fn capability_timeout(capability: &str) -> std::time::Duration {
+    let secs = match capability {
+        "llm_complete" => 130,
+        "extension_call" | "agent_trigger" | "chat_stream" | "chat_session_send" => 60,
+        _ => 30,
+    };
+    std::time::Duration::from_secs(secs)
 }
 
 /// Synchronous IPC client for host capability invocation.
@@ -168,6 +187,26 @@ impl SyncIpcClient {
             }
         };
 
+        let max_size = max_ipc_message_size();
+        if payload.len() > max_size {
+            warn!(
+                capability,
+                request_id,
+                len = payload.len(),
+                max = max_size,
+                "SyncIpcClient: outbound request exceeds max IPC frame size"
+            );
+            get_pending_requests().remove(&request_id);
+            return json!({
+                "success": false,
+                "error": format!(
+                    "Capability request exceeds max IPC frame size ({} bytes > max {} bytes)",
+                    payload.len(),
+                    max_size
+                )
+            });
+        }
+
         let frame = IpcFrame::new(payload);
         let bytes = frame.encode();
 
@@ -179,7 +218,7 @@ impl SyncIpcClient {
 
         debug!("SyncIpcClient: request sent, waiting for response");
 
-        match response_rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        match response_rx.recv_timeout(capability_timeout(capability)) {
             Ok(response) => {
                 debug!("SyncIpcClient: received response");
                 match response {
@@ -260,22 +299,18 @@ where
 }
 
 /// Maximum time an FFI call is allowed to run before we consider it hung.
-/// Default 120s. Override via `NEOMIND_FFI_TIMEOUT_SECS` env var.
+/// Default 310s (above `llm_complete` 130s and host `command_timeout_secs` 300s).
+/// Override via `NEOMIND_FFI_TIMEOUT_SECS` env var.
 fn ffi_call_timeout() -> std::time::Duration {
     static TIMEOUT: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
     *TIMEOUT.get_or_init(|| {
         let secs = std::env::var("NEOMIND_FFI_TIMEOUT_SECS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(120);
+            .unwrap_or(310);
         std::time::Duration::from_secs(secs.max(10))
     })
 }
-
-/// Wrapper that makes a raw pointer `Send` for crossing thread boundaries.
-/// SAFETY: The pointer is only moved between threads, not accessed concurrently.
-pub(crate) struct SendPtr<T>(pub *mut T);
-unsafe impl<T> Send for SendPtr<T> {}
 
 /// Like [`safe_ffi_call`] but also enforces a wall-clock timeout.
 ///
@@ -351,9 +386,80 @@ pub(crate) fn get_pending_requests() -> &'static DashMap<u64, ResponseSender> {
     PENDING_REQUESTS.get_or_init(DashMap::new)
 }
 
-/// Create the event channel and return the receiver (call once at startup)
+/// Async variant executed on Tokio's reusable blocking thread pool (avoids
+/// spawning a brand-new OS thread per FFI call and avoids blocking async workers).
+pub(crate) async fn safe_ffi_call_async<F, T>(label: &str, f: F) -> Result<T, String>
+where
+    F: FnOnce() -> T + UnwindSafe + Send + 'static,
+    T: Send + 'static,
+{
+    let timeout = ffi_call_timeout();
+    let label_owned = label.to_string();
+    let label_done = label_owned.clone();
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let timed_out_worker = Arc::clone(&timed_out);
+    let join_handle = tokio::task::spawn_blocking(move || {
+        let res = safe_ffi_call(&label_done, f);
+        if timed_out_worker.load(Ordering::Acquire) {
+            let remaining = ACTIVE_HUNG_FFI_THREADS
+                .fetch_sub(1, Ordering::Relaxed)
+                .saturating_sub(1);
+            warn!(
+                label = %label_done,
+                active_hung_threads = remaining,
+                "Previously timed-out FFI blocking task finally returned"
+            );
+        }
+        res
+    });
+    match tokio::time::timeout(timeout, join_handle).await {
+        Ok(Ok(inner)) => {
+            CONSECUTIVE_HUNG_FFI_THREADS.store(0, Ordering::Relaxed);
+            inner
+        }
+        Ok(Err(join_err)) => Err(format!("FFI blocking task panicked in {label}: {join_err}")),
+        Err(_) => {
+            timed_out.store(true, Ordering::Release);
+            let consecutive = CONSECUTIVE_HUNG_FFI_THREADS.fetch_add(1, Ordering::Relaxed) + 1;
+            let active = ACTIVE_HUNG_FFI_THREADS.fetch_add(1, Ordering::Relaxed) + 1;
+            error!(
+                label = label,
+                timeout_secs = timeout.as_secs(),
+                consecutive_hung_threads = consecutive,
+                active_hung_threads = active,
+                "FFI call timed out on blocking pool (library kept alive)"
+            );
+            if consecutive >= 3 {
+                error!(
+                    label = label,
+                    consecutive_hung_threads = consecutive,
+                    active_hung_threads = active,
+                    "CRITICAL: {} consecutive hung FFI calls — extension appears deadlocked",
+                    consecutive
+                );
+            }
+            Err(format!(
+                "FFI call timed out after {}s in {} (consecutive hung calls: {})",
+                timeout.as_secs(),
+                label,
+                consecutive
+            ))
+        }
+    }
+}
+
+/// Create the dedicated control RPC channel (call once at startup).
+pub(crate) fn create_control_channel() -> tokio::sync::mpsc::Receiver<IpcMessage> {
+    let (tx, rx) = tokio::sync::mpsc::channel(512);
+    CONTROL_TX
+        .set(tx)
+        .expect("control channel already initialized");
+    rx
+}
+
+/// Create the event push channel and return the receiver (call once at startup).
 pub(crate) fn create_event_channel() -> tokio::sync::mpsc::Receiver<IpcMessage> {
-    let (tx, rx) = tokio::sync::mpsc::channel(128);
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
     EVENT_TX.set(tx).expect("event channel already initialized");
     rx
 }
@@ -373,6 +479,7 @@ pub(crate) fn complete_pending_request(request_id: u64, response: IpcResponse) {
 }
 
 /// Push an event to the channel for main loop processing
+#[cfg(test)]
 pub(crate) fn push_event(message: IpcMessage) {
     if let Some(tx) = EVENT_TX.get() {
         // Use try_send with backpressure handling - if channel is full, log a warning
@@ -388,6 +495,52 @@ pub(crate) fn push_event(message: IpcMessage) {
     }
 }
 
+/// Cached max IPC frame size (defaults to SDK `MAX_IPC_FRAME_SIZE` = 16 MB,
+/// honors `NEOMIND_IPC_MAX_SIZE` env var once at startup).
+pub(crate) fn max_ipc_message_size() -> usize {
+    static MAX_SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MAX_SIZE.get_or_init(|| {
+        std::env::var("NEOMIND_IPC_MAX_SIZE")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n >= 64 * 1024)
+            .unwrap_or(neomind_extension_sdk::MAX_IPC_FRAME_SIZE)
+    })
+}
+
+/// Route a parsed host→runner IPC message to either `EVENT_TX` (EventPush only)
+/// or `CONTROL_TX` (blocking send — never drops RPCs).
+pub(crate) fn dispatch_incoming_message(message: IpcMessage) {
+    match message {
+        IpcMessage::EventPush { .. } => {
+            if let Some(tx) = EVENT_TX.get()
+                && let Err(e) = tx.try_send(message)
+            {
+                let dropped = DROPPED_EVENT_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                if dropped == 1 || dropped.is_multiple_of(100) {
+                    warn!(
+                        dropped,
+                        "IPC event channel full or closed, dropping EventPush: {}", e
+                    );
+                }
+            }
+        }
+        other => {
+            if let Some(tx) = CONTROL_TX.get() {
+                if let Err(e) = tx.blocking_send(other) {
+                    error!("IPC control channel closed, dropping RPC: {}", e);
+                }
+            } else if let Some(tx) = EVENT_TX.get() {
+                if let Err(e) = tx.try_send(other) {
+                    warn!("IPC fallback event channel full/closed: {}", e);
+                }
+            } else {
+                error!("IPC channels not initialized, dropping message");
+            }
+        }
+    }
+}
+
 /// Start the stdin reader thread
 /// This thread reads all messages from stdin and routes them appropriately
 pub(crate) fn start_stdin_reader() -> std::thread::JoinHandle<()> {
@@ -395,6 +548,8 @@ pub(crate) fn start_stdin_reader() -> std::thread::JoinHandle<()> {
         debug!("StdinReader started");
 
         let mut stdin = std::io::stdin().lock();
+        let max_size = max_ipc_message_size();
+        let mut scratch: Vec<u8> = Vec::with_capacity(64 * 1024);
 
         'read_loop: loop {
             // Read length prefix (retrying EINTR transparently)
@@ -414,15 +569,8 @@ pub(crate) fn start_stdin_reader() -> std::thread::JoinHandle<()> {
             }
 
             let len = u32::from_le_bytes(len_bytes) as usize;
-            let max_size = std::env::var("NEOMIND_IPC_MAX_SIZE")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(10 * 1024 * 1024);
             if len > max_size {
                 warn!(len, max_size, "Message too large, draining");
-                // Drain the oversized payload in chunks to keep stdin aligned;
-                // on any read error, break out of the outer loop instead of
-                // continuing on a desynced stream.
                 let mut remaining = len;
                 let mut drain_buf = [0u8; 4096];
                 while remaining > 0 {
@@ -440,10 +588,10 @@ pub(crate) fn start_stdin_reader() -> std::thread::JoinHandle<()> {
                 continue;
             }
 
-            // Read payload; on any read error, break instead of continuing on a
-            // partially consumed / desynced frame.
-            let mut payload = vec![0u8; len];
-            if let Err(e) = read_exact_retry(&mut stdin, &mut payload) {
+            // Reuse scratch buffer across frames; shrink back after oversized spikes.
+            scratch.clear();
+            scratch.resize(len, 0);
+            if let Err(e) = read_exact_retry(&mut stdin, &mut scratch) {
                 error!(
                     error = %e,
                     expected_len = len,
@@ -452,8 +600,8 @@ pub(crate) fn start_stdin_reader() -> std::thread::JoinHandle<()> {
                 break 'read_loop;
             }
 
-            // Parse message
-            let message: IpcMessage = match IpcMessage::from_bytes(&payload) {
+            // Parse segmented binary chunk frames OR legacy whole-JSON messages.
+            let message: IpcMessage = match neomind_extension_sdk::parse_message_payload(&scratch) {
                 Ok(m) => m,
                 Err(e) => {
                     warn!("Failed to parse IPC message: {e}");
@@ -461,10 +609,13 @@ pub(crate) fn start_stdin_reader() -> std::thread::JoinHandle<()> {
                 }
             };
 
+            if scratch.capacity() > 2 * 1024 * 1024 {
+                scratch = Vec::with_capacity(64 * 1024);
+            }
+
             // Route message
             match &message {
                 IpcMessage::CapabilityResult { request_id, .. } => {
-                    // Convert to IpcResponse and route to waiting invoke()
                     let response = IpcResponse::CapabilityResult {
                         request_id: *request_id,
                         result: match message {
@@ -480,14 +631,11 @@ pub(crate) fn start_stdin_reader() -> std::thread::JoinHandle<()> {
                     trace!(request_id, "Routed CapabilityResult");
                 }
                 _ => {
-                    // Push to event queue for main loop
-                    push_event(message);
+                    dispatch_incoming_message(message);
                 }
             }
         }
 
-        // Notify the main loop so the runner exits cleanly instead of lingering
-        // as an orphan process when the parent closes stdin or crashes.
         signal_shutdown();
         debug!("StdinReader exiting");
     })
@@ -727,6 +875,7 @@ mod tests {
                 command,
                 args,
                 request_id,
+                ..
             } => {
                 assert_eq!(command, "test_cmd");
                 assert_eq!(args["arg1"], "val1");
@@ -812,6 +961,7 @@ mod tests {
     #[test]
     fn test_ipc_message_config_update_roundtrip() {
         let msg = IpcMessage::ConfigUpdate {
+            request_id: 77,
             config: json!({"new_setting": true}),
         };
 
@@ -819,7 +969,8 @@ mod tests {
         let parsed = IpcMessage::from_bytes(&bytes).unwrap();
 
         match parsed {
-            IpcMessage::ConfigUpdate { config } => {
+            IpcMessage::ConfigUpdate { request_id, config } => {
+                assert_eq!(request_id, 77);
                 assert_eq!(config["new_setting"], true);
             }
             _ => panic!("Expected ConfigUpdate"),
@@ -1506,5 +1657,50 @@ mod tests {
         let mut eof_buf = [0u8; 2];
         let err = read_exact_retry(&mut reader, &mut eof_buf).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn test_capability_timeout_alignment() {
+        assert_eq!(
+            capability_timeout("llm_complete"),
+            std::time::Duration::from_secs(130)
+        );
+        assert_eq!(
+            capability_timeout("extension_call"),
+            std::time::Duration::from_secs(60)
+        );
+        assert_eq!(
+            capability_timeout("device_metrics_read"),
+            std::time::Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn test_event_flood_does_not_block_or_drop_control_rpc() {
+        let mut control_rx = create_control_channel();
+        // EVENT_TX may already be initialized by another unit test in the same binary;
+        // dispatch_incoming_message handles both initialized and saturated states.
+        let _ = EVENT_TX.set(tokio::sync::mpsc::channel(2).0);
+
+        for i in 0..10 {
+            dispatch_incoming_message(IpcMessage::EventPush {
+                event_type: "DeviceMetric".into(),
+                payload: json!({ "i": i }),
+                timestamp: i,
+            });
+        }
+        dispatch_incoming_message(IpcMessage::Ping {
+            request_id: 777,
+            timestamp: 123,
+        });
+
+        let msg = control_rx.try_recv().expect("control RPC must arrive");
+        assert!(matches!(
+            msg,
+            IpcMessage::Ping {
+                request_id: 777,
+                timestamp: 123
+            }
+        ));
     }
 }

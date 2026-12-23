@@ -91,13 +91,16 @@ fn inject_extension_id(mut params: Value, extension_id: &str) -> Value {
             );
             Value::Object(map)
         }
-        _ => params,
+        other => serde_json::json!({
+            "_extension_id": extension_id,
+            "value": other.take(),
+        }),
     }
 }
 
 /// Read optional capability allowlist from `<extension_dir>/manifest.json`.
-/// Checks `required_capabilities` first, then `permissions`. Returns `None` when
-/// no manifest is present or both fields are omitted/empty (backward compatible).
+/// Only enforces explicit `required_capabilities`; historical free-form
+/// `permissions` is ignored so legacy `.nep` packages never break silently.
 fn load_manifest_allowed_capabilities(extension_dir: &std::path::Path) -> Option<HashSet<String>> {
     let manifest_path = extension_dir.join("manifest.json");
     let raw = std::fs::read_to_string(&manifest_path).ok()?;
@@ -106,13 +109,7 @@ fn load_manifest_allowed_capabilities(extension_dir: &std::path::Path) -> Option
     let list = manifest
         .get("required_capabilities")
         .and_then(|v| v.as_array())
-        .filter(|arr| !arr.is_empty())
-        .or_else(|| {
-            manifest
-                .get("permissions")
-                .and_then(|v| v.as_array())
-                .filter(|arr| !arr.is_empty())
-        })?;
+        .filter(|arr| !arr.is_empty())?;
 
     let set: HashSet<String> = list
         .iter()
@@ -138,20 +135,51 @@ async fn send_message_to_extension(
     stdin_tx: &StdinSenderSlot,
     extension_id: &str,
     message: IpcMessage,
-) {
-    let encoded = match message.to_bytes() {
-        Ok(bytes) => {
-            let frame = IpcFrame::new(bytes);
-            frame.encode()
-        }
+) -> bool {
+    let cap_req_id = if let IpcMessage::CapabilityResult { request_id, .. } = &message {
+        Some(*request_id)
+    } else {
+        None
+    };
+    let max_size = max_ipc_frame_size();
+    let payload = match message.to_bytes() {
+        Ok(bytes) => bytes,
         Err(e) => {
             warn!(
                 extension_id = %extension_id,
                 error = %e,
                 "Failed to serialize message"
             );
-            return;
+            return false;
         }
+    };
+    let encoded = if payload.len() > max_size {
+        warn!(
+            extension_id = %extension_id,
+            len = payload.len(),
+            max = max_size,
+            "Refusing to send oversized IPC frame to extension"
+        );
+        if let Some(request_id) = cap_req_id {
+            // Reply immediately with a compact error so runner SyncIpcClient does not hang 30-130s.
+            let fallback = IpcMessage::CapabilityResult {
+                request_id,
+                result: Value::Null,
+                error: Some(format!(
+                    "Capability response exceeds max IPC frame size ({} bytes > max {} bytes)",
+                    payload.len(),
+                    max_size
+                )),
+            };
+            match fallback.to_bytes() {
+                Ok(bytes) => IpcFrame::new(bytes).encode(),
+                Err(_) => return false,
+            }
+        } else {
+            return false;
+        }
+    } else {
+        IpcFrame::new(payload).encode()
     };
 
     let tx_opt = stdin_tx
@@ -167,18 +195,20 @@ async fn send_message_to_extension(
             extension_id = %extension_id,
             "Cannot send message to extension: stdin writer not initialized"
         );
-        return;
+        return false;
     };
 
     match tokio::time::timeout(STDIN_SEND_TIMEOUT, tx.send(encoded)).await {
         Ok(Ok(())) => {
             debug!(extension_id = %extension_id, "Message sent to extension");
+            true
         }
         Ok(Err(_)) => {
             warn!(
                 extension_id = %extension_id,
                 "Failed to send message to extension: stdin writer channel closed"
             );
+            false
         }
         Err(_) => {
             warn!(
@@ -186,117 +216,31 @@ async fn send_message_to_extension(
                 timeout_secs = STDIN_SEND_TIMEOUT.as_secs(),
                 "Timed out sending message to extension: stdin writer queue full"
             );
+            false
         }
     }
 }
 
-// ✨ FIX: IPC 缓冲区池配置
-const IPC_MAX_BUFFER_SIZE: usize = 10 * 1024 * 1024; // 10MB 最大缓冲区
-
-// Tiered buffer pool configuration
-const TIERED_POOL_SMALL_SIZE: usize = 4 * 1024; // 4KB - 控制消息
-const TIERED_POOL_MEDIUM_SIZE: usize = 64 * 1024; // 64KB - 小数据
-const TIERED_POOL_LARGE_SIZE: usize = 1024 * 1024; // 1MB - 大数据/视频帧
-const TIERED_POOL_SMALL_COUNT: usize = 16;
-const TIERED_POOL_MEDIUM_COUNT: usize = 8;
-const TIERED_POOL_LARGE_COUNT: usize = 4;
-const TIERED_POOL_MAX_SIZE: usize = 16; // Maximum buffers per tier
-
-/// Tiered IPC buffer pool for optimal memory management
-/// Uses different buffer sizes based on payload requirements
-#[derive(Debug)]
-struct TieredBufferPool {
-    small: Arc<std::sync::Mutex<Vec<Vec<u8>>>>, // 4KB - 控制消息
-    medium: Arc<std::sync::Mutex<Vec<Vec<u8>>>>, // 64KB - 小数据
-    large: Arc<std::sync::Mutex<Vec<Vec<u8>>>>, // 1MB - 大数据/视频帧
+/// Unified host IPC frame payload size limit (defaults to SDK `MAX_IPC_FRAME_SIZE` = 16 MB,
+/// honors `NEOMIND_IPC_MAX_SIZE` env var once at process startup).
+fn max_ipc_frame_size() -> usize {
+    static MAX_SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MAX_SIZE.get_or_init(|| {
+        std::env::var("NEOMIND_IPC_MAX_SIZE")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n >= 64 * 1024)
+            .unwrap_or(neomind_extension_sdk::MAX_IPC_FRAME_SIZE)
+    })
 }
 
-impl TieredBufferPool {
-    /// Create a new tiered buffer pool
-    fn new() -> Self {
-        Self {
-            small: Arc::new(std::sync::Mutex::new(Self::init_pool(
-                TIERED_POOL_SMALL_SIZE,
-                TIERED_POOL_SMALL_COUNT,
-            ))),
-            medium: Arc::new(std::sync::Mutex::new(Self::init_pool(
-                TIERED_POOL_MEDIUM_SIZE,
-                TIERED_POOL_MEDIUM_COUNT,
-            ))),
-            large: Arc::new(std::sync::Mutex::new(Self::init_pool(
-                TIERED_POOL_LARGE_SIZE,
-                TIERED_POOL_LARGE_COUNT,
-            ))),
-        }
-    }
-
-    /// Initialize a buffer pool with pre-allocated buffers
-    fn init_pool(capacity: usize, count: usize) -> Vec<Vec<u8>> {
-        (0..count).map(|_| Vec::with_capacity(capacity)).collect()
-    }
-
-    /// Acquire a buffer suitable for the given size
-    /// Returns a ReusableBuffer that will automatically return to the pool when dropped
-    fn acquire(&self, size: usize) -> ReusableBuffer {
-        let (pool, capacity) = if size < TIERED_POOL_SMALL_SIZE {
-            (&self.small, TIERED_POOL_SMALL_SIZE)
-        } else if size < TIERED_POOL_MEDIUM_SIZE {
-            (&self.medium, TIERED_POOL_MEDIUM_SIZE)
-        } else {
-            (&self.large, TIERED_POOL_LARGE_SIZE)
-        };
-
-        let mut buffers = pool.lock().unwrap_or_else(|e| {
-            tracing::error!(error = %e, "Buffer pool mutex poisoned, recovering");
-            e.into_inner()
-        });
-        let data = buffers
-            .pop()
-            .unwrap_or_else(|| Vec::with_capacity(capacity));
-
-        ReusableBuffer {
-            data,
-            pool: pool.clone(),
-            max_size: TIERED_POOL_MAX_SIZE,
-        }
-    }
-}
-
-/// RAII wrapper for reusable buffers
-/// Automatically returns the buffer to the pool when dropped
-#[derive(Debug)]
-struct ReusableBuffer {
-    data: Vec<u8>,
-    pool: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
-    max_size: usize,
-}
-
-impl ReusableBuffer {
-    /// Get mutable reference to the underlying data
-    fn as_mut(&mut self) -> &mut Vec<u8> {
-        &mut self.data
-    }
-
-    /// Get reference to the underlying data
-    fn as_ref(&self) -> &[u8] {
-        &self.data
-    }
-}
-
-impl Drop for ReusableBuffer {
-    fn drop(&mut self) {
-        if !self.data.is_empty() {
-            // Clear and return to pool
-            self.data.clear();
-            // In Drop, we can't do much if the lock is poisoned - just skip returning to pool
-            if let Ok(mut buffers) = self.pool.lock() {
-                if buffers.len() < self.max_size {
-                    buffers.push(std::mem::take(&mut self.data));
-                }
-            }
-            // If lock is poisoned, we lose this buffer but don't panic
-        }
-    }
+/// Lightweight runtime observability snapshot for an isolated extension process.
+#[derive(Debug, Clone, Default)]
+pub struct IsolatedRuntimeMetrics {
+    pub pid: Option<u32>,
+    pub memory_mb: Option<u64>,
+    pub active_requests: usize,
+    pub dropped_events: u64,
 }
 
 /// Configuration for isolated extension
@@ -454,6 +398,101 @@ impl LogBuffer {
     }
 }
 
+/// Return total resident memory (KB) for the process group `pgid` on Linux.
+/// Falls back to reading `/proc/<pgid>/status` if `/proc` enumeration yields nothing.
+#[cfg(target_os = "linux")]
+fn get_process_group_memory_linux_kb(pgid: u32) -> Result<u64, std::io::Error> {
+    let mut total_kb: u64 = 0;
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(pid_str) = name.to_str() else {
+                continue;
+            };
+            if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let stat_path = entry.path().join("stat");
+            let Ok(stat) = std::fs::read_to_string(stat_path) else {
+                continue;
+            };
+            // Format: pid (comm) state ppid pgrp ...
+            let Some(rparen) = stat.rfind(')') else {
+                continue;
+            };
+            let rest: Vec<&str> = stat[rparen + 1..].split_whitespace().collect();
+            if rest.len() >= 3 && rest[2].parse::<u32>().ok() == Some(pgid) {
+                if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
+                    for line in status.lines() {
+                        if let Some(val) = line.strip_prefix("VmRSS:") {
+                            if let Some(kb) = val.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                                total_kb = total_kb.saturating_add(kb);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if total_kb > 0 {
+        return Ok(total_kb);
+    }
+
+    let status_path = format!("/proc/{}/status", pgid);
+    let content = std::fs::read_to_string(status_path)?;
+    for line in content.lines() {
+        if let Some(val) = line.strip_prefix("VmRSS:") {
+            if let Some(kb) = val.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                return Ok(kb);
+            }
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "VmRSS not found",
+    ))
+}
+
+/// Return total resident memory (bytes) for process group `pgid` on macOS.
+/// Falls back to querying `-p <pgid>` if `-g` returns nothing.
+#[cfg(target_os = "macos")]
+fn get_process_group_memory_macos_bytes(pgid: u32) -> Result<u64, std::io::Error> {
+    use std::process::Command;
+
+    let sum_rss = |flag: &str| -> Option<u64> {
+        let output = Command::new("ps")
+            .args(["-o", "rss=", flag, &pgid.to_string()])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let rss_str = String::from_utf8_lossy(&output.stdout);
+        let mut total_kb: u64 = 0;
+        let mut saw_any = false;
+        for line in rss_str.lines() {
+            if let Ok(kb) = line.trim().parse::<u64>() {
+                total_kb = total_kb.saturating_add(kb);
+                saw_any = true;
+            }
+        }
+        saw_any.then_some(total_kb * 1024)
+    };
+
+    if let Some(bytes) = sum_rss("-g") {
+        return Ok(bytes);
+    }
+    if let Some(bytes) = sum_rss("-p") {
+        return Ok(bytes);
+    }
+
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "Failed to get memory",
+    ))
+}
+
 /// Process-isolated extension wrapper
 pub struct IsolatedExtension {
     /// Extension ID
@@ -468,6 +507,8 @@ pub struct IsolatedExtension {
     in_flight: InFlightRequests,
     /// Shutdown signal for the receiver thread
     shutdown_tx: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    /// Dedicated oneshot waiter for `IpcResponse::ShutdownAck` (never collides with request_id=0)
+    shutdown_ack_tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     /// Extension descriptor (set after initialization)
     descriptor: Mutex<Option<super::super::system::ExtensionDescriptor>>,
     /// Configuration
@@ -495,8 +536,6 @@ pub struct IsolatedExtension {
     /// Uses std::sync::Mutex for thread safety in receiver thread
     /// Bounded (256) to provide backpressure when WebSocket clients are slow
     push_output_tx: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<super::PushOutputData>>>>,
-    /// ✨ FIX: Tiered IPC buffer pool for optimal memory management
-    ipc_buffer_pool: Arc<TieredBufferPool>,
     /// ✨ FIX: Active stream sessions - used to notify clients when extension restarts
     active_sessions: Arc<tokio::sync::RwLock<std::collections::HashSet<String>>>,
     /// ✨ FIX: Session invalidation callback - called when extension restarts
@@ -517,6 +556,10 @@ pub struct IsolatedExtension {
     last_crash_time: Arc<Mutex<Option<Instant>>>,
     /// Ring buffer capturing stderr output as structured log entries
     log_buffer: Arc<LogBuffer>,
+    /// Last sampled process-group resident memory in MB (`u64::MAX` = unknown)
+    last_memory_mb: Arc<std::sync::atomic::AtomicU64>,
+    /// Cumulative events dropped due to backpressure
+    dropped_events: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl IsolatedExtension {
@@ -526,9 +569,6 @@ impl IsolatedExtension {
         extension_path: impl Into<std::path::PathBuf>,
         config: IsolatedExtensionConfig,
     ) -> Self {
-        // ✨ FIX: Use tiered IPC buffer pool for optimal performance
-        let ipc_buffer_pool = Arc::new(TieredBufferPool::new());
-
         Self {
             extension_id: extension_id.into(),
             extension_path: extension_path.into(),
@@ -536,6 +576,7 @@ impl IsolatedExtension {
             stdin_tx: Arc::new(std::sync::RwLock::new(None)),
             in_flight: InFlightRequests::new(Duration::from_secs(config.command_timeout_secs)),
             shutdown_tx: Mutex::new(None),
+            shutdown_ack_tx: Arc::new(std::sync::Mutex::new(None)),
             descriptor: Mutex::new(None),
             config,
             running: Arc::new(AtomicBool::new(false)),
@@ -547,7 +588,6 @@ impl IsolatedExtension {
             last_resource_check: Mutex::new(None),
             event_push_tx: Mutex::new(None),
             push_output_tx: Arc::new(std::sync::Mutex::new(None)),
-            ipc_buffer_pool,
             active_sessions: Arc::new(tokio::sync::RwLock::new(std::collections::HashSet::new())),
             session_invalidation_tx: Mutex::new(None),
             death_tx: Arc::new(std::sync::Mutex::new(None)),
@@ -559,6 +599,25 @@ impl IsolatedExtension {
             last_crash_reason: Arc::new(tokio::sync::Mutex::new(None)),
             last_crash_time: Arc::new(Mutex::new(None)),
             log_buffer: Arc::new(LogBuffer::new()),
+            last_memory_mb: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
+            dropped_events: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    /// Return a lightweight snapshot of runtime observability metrics.
+    pub async fn runtime_metrics(&self) -> IsolatedRuntimeMetrics {
+        let pid = *self.process_id.lock().await;
+        let raw_mem = self.last_memory_mb.load(Ordering::Relaxed);
+        let memory_mb = if raw_mem == u64::MAX {
+            None
+        } else {
+            Some(raw_mem)
+        };
+        IsolatedRuntimeMetrics {
+            pid,
+            memory_mb,
+            active_requests: self.in_flight.pending_count(),
+            dropped_events: self.dropped_events.load(Ordering::Relaxed),
         }
     }
 
@@ -756,6 +815,7 @@ impl IsolatedExtension {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        configure_extension_process_group(&mut cmd);
 
         // Add the extension's binary directory to the platform-specific library search path
         // so bundled shared libraries (onnxruntime, ffmpeg, etc.) are found at runtime.
@@ -870,7 +930,7 @@ impl IsolatedExtension {
         }
         let writer_ext_id = self.extension_id.clone();
         let writer_running = self.running.clone();
-        std::thread::Builder::new()
+        let writer_spawn_res = std::thread::Builder::new()
             .name(format!("ext-stdin-{}", self.extension_id))
             .spawn(move || {
                 let mut writer = BufWriter::new(child_stdin);
@@ -899,7 +959,12 @@ impl IsolatedExtension {
                     "Failed to spawn stdin writer thread: {}",
                     e
                 ))
-            })?;
+            });
+        if let Err(e) = writer_spawn_res {
+            self.stopping.store(true, Ordering::SeqCst);
+            self.kill_internal(&mut process_guard, false).await;
+            return Err(e);
+        }
 
         // Start the background receiver thread
         let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel();
@@ -928,6 +993,7 @@ impl IsolatedExtension {
         let extension_id_for_push = self.extension_id.clone();
         let stdin_tx_ref = self.stdin_tx.clone();
         let running_for_push = self.running.clone();
+        let dropped_events_for_push = self.dropped_events.clone();
 
         tokio::spawn(async move {
             while running_for_push.load(Ordering::SeqCst) {
@@ -945,7 +1011,11 @@ impl IsolatedExtension {
                             timestamp: chrono::Utc::now().timestamp_millis(),
                         };
 
-                        send_message_to_extension(&stdin_tx_ref, &extension_id_for_push, msg).await;
+                        if !send_message_to_extension(&stdin_tx_ref, &extension_id_for_push, msg)
+                            .await
+                        {
+                            dropped_events_for_push.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                     None => {
                         tracing::info!(
@@ -966,50 +1036,65 @@ impl IsolatedExtension {
         let rx = self.in_flight.register_with_id(0);
         let mut init_guard = InFlightGuard::new(&self.in_flight, 0);
 
-        // Then send the Init message
-        self.send_message(&IpcMessage::Init {
-            config: serde_json::json!({}),
-        })
-        .await?;
+        // Then send the Init message; kill spawned child if send fails.
+        if let Err(e) = self
+            .send_message(&IpcMessage::Init {
+                config: serde_json::json!({}),
+            })
+            .await
+        {
+            self.stopping.store(true, Ordering::SeqCst);
+            self.kill_internal(&mut process_guard, false).await;
+            return Err(e);
+        }
 
-        // Wait for ready response with timeout
+        // Wait for ready response with timeout; kill spawned child on error/timeout.
         let extension_id_for_error = self.extension_id.clone();
         let log_buffer_ref = self.log_buffer.clone();
-        let response = self
+        let response = match self
             .in_flight
             .wait_with_timeout(0, rx, Duration::from_secs(self.config.startup_timeout_secs))
             .await
-            .map_err(|e| match e {
-                super::in_flight::InFlightError::Timeout(ms) => IsolatedExtensionError::Timeout(ms),
-                super::in_flight::InFlightError::ChannelClosed => {
-                    // Collect recent stderr logs to help diagnose why the runner crashed
-                    let all_logs = log_buffer_ref.snapshot();
-                    let recent_logs: Vec<String> = all_logs
-                        .iter()
-                        .rev()
-                        .take(10)
-                        .cloned()
-                        .map(|entry| entry.message)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
-                    let log_suffix = if recent_logs.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\n\nRecent runner logs:\n{}", recent_logs.join("\n"))
-                    };
-                    tracing::error!(
-                        extension_id = %extension_id_for_error,
-                        recent_logs = ?recent_logs,
-                        "Extension runner process exited before sending Ready response"
-                    );
-                    IsolatedExtensionError::IpcError(format!(
-                        "Response channel closed (runner process exited unexpectedly){}",
-                        log_suffix
-                    ))
-                }
-            })?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                self.stopping.store(true, Ordering::SeqCst);
+                self.kill_internal(&mut process_guard, false).await;
+                return Err(match e {
+                    super::in_flight::InFlightError::Timeout(ms) => {
+                        IsolatedExtensionError::Timeout(ms)
+                    }
+                    super::in_flight::InFlightError::ChannelClosed => {
+                        // Collect recent stderr logs to help diagnose why the runner crashed
+                        let all_logs = log_buffer_ref.snapshot();
+                        let recent_logs: Vec<String> = all_logs
+                            .iter()
+                            .rev()
+                            .take(10)
+                            .cloned()
+                            .map(|entry| entry.message)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        let log_suffix = if recent_logs.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\n\nRecent runner logs:\n{}", recent_logs.join("\n"))
+                        };
+                        tracing::error!(
+                            extension_id = %extension_id_for_error,
+                            recent_logs = ?recent_logs,
+                            "Extension runner process exited before sending Ready response"
+                        );
+                        IsolatedExtensionError::IpcError(format!(
+                            "Response channel closed (runner process exited unexpectedly){}",
+                            log_suffix
+                        ))
+                    }
+                });
+            }
+        };
         init_guard.disarm();
 
         match response {
@@ -1021,10 +1106,12 @@ impl IsolatedExtension {
                 Ok(())
             }
             IpcResponse::Error { error, .. } => {
+                self.stopping.store(true, Ordering::SeqCst);
                 self.kill_internal(&mut process_guard, false).await;
                 Err(IsolatedExtensionError::SpawnFailed(error))
             }
             _ => {
+                self.stopping.store(true, Ordering::SeqCst);
                 self.kill_internal(&mut process_guard, false).await;
                 Err(IsolatedExtensionError::InvalidResponse(
                     "Expected Ready response".to_string(),
@@ -1055,8 +1142,6 @@ impl IsolatedExtension {
         let consecutive_crashes = self.consecutive_crashes.clone();
         let last_crash_reason = self.last_crash_reason.clone();
         let last_crash_time = self.last_crash_time.clone();
-        // ✨ FIX: Pass buffer pool to receiver thread
-        let ipc_buffer_pool = self.ipc_buffer_pool.clone();
         // Push output channel for forwarding PushOutput messages
         let push_output_tx = self.push_output_tx.clone();
         // Capability provider for handling InvokeCapability requests
@@ -1067,10 +1152,13 @@ impl IsolatedExtension {
         let stdin_tx = self.stdin_tx.clone();
         // Death notification channel
         let death_tx = self.death_tx.clone();
+        let shutdown_ack_tx = self.shutdown_ack_tx.clone();
 
         std::thread::spawn(move || {
             debug!(extension_id = %extension_id, "Receiver thread started");
             let mut exit_crash: Option<(CrashEvent, std::io::Error)> = None;
+            // Single reusable receive buffer owned exclusively by this thread (zero mutex overhead).
+            let mut payload: Vec<u8> = Vec::new();
 
             'recv_loop: loop {
                 // Check for shutdown signal (non-blocking)
@@ -1120,8 +1208,9 @@ impl IsolatedExtension {
                 let len = u32::from_le_bytes(len_bytes) as usize;
 
                 // Sanity check — drain oversized payload to keep stream aligned
-                if len > IPC_MAX_BUFFER_SIZE {
-                    error!(extension_id = %extension_id, len, max = IPC_MAX_BUFFER_SIZE, "Response too large, draining payload");
+                let max_buf = max_ipc_frame_size();
+                if len > max_buf {
+                    error!(extension_id = %extension_id, len, max = max_buf, "Response too large, draining payload");
                     let mut remaining = len;
                     let mut drain_buf = [0u8; 4096];
                     while remaining > 0 {
@@ -1155,11 +1244,12 @@ impl IsolatedExtension {
                     continue;
                 }
 
-                // ✨ FIX: Get buffer from tiered pool instead of allocating
-                let mut payload = ipc_buffer_pool.acquire(len);
-                payload.as_mut().resize(len, 0);
+                if payload.capacity() > 2 * 1024 * 1024 && len <= 64 * 1024 {
+                    payload = Vec::new();
+                }
+                payload.resize(len, 0);
 
-                if let Err(e) = stdout.read_exact(payload.as_mut()) {
+                if let Err(e) = stdout.read_exact(&mut payload[..len]) {
                     if is_graceful_shutdown(&stopping) {
                         debug!(
                             extension_id = %extension_id,
@@ -1187,7 +1277,7 @@ impl IsolatedExtension {
                 // Parse response — segmented binary payloads (push hot
                 // path) are handled by the SDK parser; legacy whole-JSON
                 // payloads parse exactly as before.
-                let response = match neomind_extension_sdk::parse_response_payload(payload.as_ref())
+                let response = match neomind_extension_sdk::parse_response_payload(&payload[..len])
                 {
                     Ok(r) => {
                         // Debug: log StreamSessionInit responses specifically
@@ -1339,6 +1429,12 @@ impl IsolatedExtension {
                             });
                         }
                     }
+                } else if matches!(response, IpcResponse::ShutdownAck) {
+                    if let Ok(mut tx_opt) = shutdown_ack_tx.lock()
+                        && let Some(tx) = tx_opt.take()
+                    {
+                        let _ = tx.send(());
+                    }
                 } else if let Some(request_id) = response.request_id() {
                     debug!(
                         extension_id = %extension_id,
@@ -1380,13 +1476,25 @@ impl IsolatedExtension {
                         }
                     }
                 } else {
-                    // Response without request_id (e.g., Ready during init)
-                    // Route to request_id 0
-                    debug!(
-                        extension_id = %extension_id,
-                        "Routing response without request_id to request_id=0"
-                    );
-                    in_flight.complete(0, response);
+                    // Only Ready and ShutdownAck legitimately use request_id=0.
+                    // Never let stray/legacy responses (e.g. ConfigUpdated without request_id)
+                    // falsely satisfy ShutdownAck or Ready.
+                    match &response {
+                        IpcResponse::Ready { .. } | IpcResponse::ShutdownAck => {
+                            debug!(
+                                extension_id = %extension_id,
+                                "Routing lifecycle response without request_id to request_id=0"
+                            );
+                            in_flight.complete(0, response);
+                        }
+                        other => {
+                            warn!(
+                                extension_id = %extension_id,
+                                response = ?std::mem::discriminant(other),
+                                "Ignoring unexpected response without request_id (not Ready/ShutdownAck)"
+                            );
+                        }
+                    }
                 }
                 // Note: payload is automatically returned to pool when dropped (RAII)
             }
@@ -1449,7 +1557,7 @@ impl IsolatedExtension {
                                 pid = child_pid,
                                 "Extension process still alive after stdout EOF/error, force killing to reap"
                             );
-                            let _ = child.kill();
+                            kill_process_tree(&mut child);
                             if let Ok(status) = child.wait() {
                                 observed_exit_code = status.code();
                                 #[cfg(unix)]
@@ -1462,27 +1570,16 @@ impl IsolatedExtension {
                         }
                     }
                 }
-                if !reaped {
-                    #[cfg(unix)]
-                    {
-                        let pid = child_pid as libc::pid_t;
-                        let mut status: libc::c_int = 0;
-                        let ret = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-                        if ret > 0 {
-                            if libc::WIFEXITED(status) {
-                                observed_exit_code = Some(libc::WEXITSTATUS(status));
-                            } else if libc::WIFSIGNALED(status) {
-                                observed_signal = Some(libc::WTERMSIG(status));
-                            }
-                            debug!(
-                                extension_id = %extension_id,
-                                pid = child_pid,
-                                exit_code = ?observed_exit_code,
-                                signal = ?observed_signal,
-                                "Reaped crashed extension process (waitpid)"
-                            );
-                        }
-                    }
+                // Note: never call raw `libc::waitpid` outside `self.process` lock — reaping
+                // behind `std::process::Child`'s back risks PID reuse races.
+                let _ = reaped;
+                // Sweep the runner's dedicated process group on unexpected exit
+                // (crash/panic/OOM) so grandchild helpers such as
+                // `neomind-rkvoice-server` never linger as orphans. During a
+                // graceful `stop()`, `stop()` exclusively owns reaping and
+                // sweeping so we do not cut short its 5s shutdown window.
+                if !stopping.load(Ordering::Acquire) {
+                    sweep_process_group_after_exit(child_pid);
                 }
 
                 if matches!(crash_event, CrashEvent::UnexpectedExit { .. })
@@ -1536,6 +1633,33 @@ impl IsolatedExtension {
         });
     }
 
+    /// Non-blocking best-effort teardown safe inside `Drop` on ANY Tokio runtime
+    /// flavor (`current_thread`, `LocalSet`, or `MultiThread`).
+    pub(crate) fn force_stop_nonblocking(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.running.store(false, Ordering::SeqCst);
+        if let Ok(mut tx) = self.shutdown_tx.try_lock()
+            && let Some(tx) = tx.take()
+        {
+            let _ = tx.send(());
+        }
+        if let Ok(mut tx_slot) = self.stdin_tx.write() {
+            *tx_slot = None;
+        }
+        self.in_flight.cancel_all();
+        if let Ok(mut process_guard) = self.process.try_lock()
+            && let Some(mut child) = process_guard.take()
+        {
+            kill_process_tree(&mut child);
+            // Reap asynchronously without blocking `Drop` so Unix never leaks `<defunct>` zombies.
+            let _ = std::thread::Builder::new()
+                .name(format!("ext-reap-{}", self.extension_id))
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+        }
+    }
+
     /// Stop the extension process
     pub async fn stop(&self) -> IsolatedResult<()> {
         self.stopping.store(true, Ordering::SeqCst);
@@ -1544,13 +1668,19 @@ impl IsolatedExtension {
         let mut process_guard = self.process.lock().await;
 
         if process_guard.is_none() {
+            let _ = self.close_all_stream_sessions_internal(false).await;
             return Err(IsolatedExtensionError::NotRunning);
         }
 
-        // Register for ShutdownAck before sending Shutdown message.
-        // The runner should respond with IpcResponse::ShutdownAck.
-        let rx = self.in_flight.register_with_id(0);
-        let mut shutdown_ack_guard = InFlightGuard::new(&self.in_flight, 0);
+        // Notify the still-running extension to close active stream sessions BEFORE
+        // sending `Shutdown` (runner calls `std::process::exit(0)` on `Shutdown`).
+        let _ = self.close_all_stream_sessions_internal(true).await;
+
+        // Install a dedicated oneshot for ShutdownAck so no request_id=0 Error/Pong can cut stop short.
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        if let Ok(mut slot) = self.shutdown_ack_tx.lock() {
+            *slot = Some(ack_tx);
+        }
 
         // Send shutdown message with a short 1s timeout so a wedged extension
         // (full stdin pipe) cannot block stop(); proceed immediately to SIGKILL if blocked.
@@ -1562,25 +1692,25 @@ impl IsolatedExtension {
         if shutdown_sent {
             // Wait for ShutdownAck with a 2-second timeout (instead of blind sleep).
             // This gives the extension time to flush state via its stop() lifecycle.
-            match self
-                .in_flight
-                .wait_with_timeout(0, rx, std::time::Duration::from_secs(2))
-                .await
-            {
-                Ok(_) => {
-                    shutdown_ack_guard.disarm();
+            match tokio::time::timeout(std::time::Duration::from_secs(2), ack_rx).await {
+                Ok(Ok(())) => {
                     debug!(extension_id = %self.extension_id, "Received ShutdownAck from extension");
+                }
+                Ok(Err(_)) => {
+                    warn!(extension_id = %self.extension_id, "ShutdownAck channel dropped, proceeding with shutdown");
                 }
                 Err(_) => {
                     warn!(extension_id = %self.extension_id, "Timeout waiting for ShutdownAck, proceeding with shutdown");
                 }
             }
         } else {
-            drop(shutdown_ack_guard);
             warn!(
                 extension_id = %self.extension_id,
                 "Failed or timed out sending Shutdown to extension, proceeding immediately to SIGKILL"
             );
+        }
+        if let Ok(mut slot) = self.shutdown_ack_tx.lock() {
+            slot.take();
         }
 
         // Now send shutdown signal to receiver thread
@@ -1598,8 +1728,9 @@ impl IsolatedExtension {
         // If Shutdown couldn't be sent (wedged pipe), force kill immediately;
         // otherwise poll asynchronously with tokio::time::sleep up to 5 seconds.
         if let Some(mut child) = process_guard.take() {
+            let child_pid = child.id();
             if !shutdown_sent {
-                let _ = child.kill();
+                kill_process_tree(&mut child);
                 let _ = child.wait();
             } else {
                 let start = std::time::Instant::now();
@@ -1609,12 +1740,13 @@ impl IsolatedExtension {
                     match child.try_wait() {
                         Ok(Some(status)) => {
                             debug!(extension_id = %self.extension_id, ?status, "Extension process exited");
+                            sweep_process_group_after_exit_async(child_pid).await;
                             break;
                         }
                         Ok(None) => {
                             if start.elapsed() >= timeout {
                                 warn!(extension_id = %self.extension_id, "Process did not exit, force killing");
-                                let _ = child.kill();
+                                kill_process_tree(&mut child);
                                 let _ = child.wait();
                                 break;
                             }
@@ -1630,7 +1762,7 @@ impl IsolatedExtension {
                             } else {
                                 warn!(extension_id = %self.extension_id, error = %e, "Error waiting for process");
                             }
-                            let _ = child.kill();
+                            kill_process_tree(&mut child);
                             let _ = child.wait();
                             break;
                         }
@@ -1644,8 +1776,8 @@ impl IsolatedExtension {
         // Cancel any pending requests
         self.in_flight.cancel_all();
 
-        // ✅ FIX: Close all active stream sessions to prevent state inconsistency
-        let _ = self.close_all_stream_sessions().await;
+        // ✅ FIX: Drain any stream sessions registered concurrently during teardown
+        let _ = self.close_all_stream_sessions_internal(false).await;
 
         debug!(extension_id = %self.extension_id, "Extension stopped");
         Ok(())
@@ -1729,6 +1861,15 @@ impl IsolatedExtension {
                 r
             }
             Err(super::in_flight::InFlightError::Timeout(ms)) => {
+                // Advisory GC commands (`gc_memory`) must never kill a healthy extension on timeout.
+                if command == "gc_memory" {
+                    tracing::warn!(
+                        extension_id = %self.extension_id,
+                        timeout_ms = ms,
+                        "Advisory gc_memory command timed out; leaving extension running"
+                    );
+                    return Err(IsolatedExtensionError::Timeout(ms));
+                }
                 // The extension process is stuck (infinite loop, deadlock,
                 // unreachable network call). Previously we only cancelled the
                 // in-flight tracker and returned Timeout, leaving the process
@@ -1824,7 +1965,9 @@ impl IsolatedExtension {
     /// metrics (e.g. per-stream `fps.cam1`, `fps.cam2`) become visible
     /// through `/api/extensions`. Failures are non-fatal: callers fall
     /// back to the previously cached descriptor.
-    pub async fn refresh_descriptor(&self) -> IsolatedResult<()> {
+    pub async fn refresh_descriptor(
+        &self,
+    ) -> IsolatedResult<super::super::system::ExtensionDescriptor> {
         if !self.running.load(Ordering::SeqCst) {
             return Err(IsolatedExtensionError::NotRunning);
         }
@@ -1860,8 +2003,8 @@ impl IsolatedExtension {
 
         match response {
             IpcResponse::Descriptor { descriptor, .. } => {
-                *self.descriptor.lock().await = Some(descriptor);
-                Ok(())
+                *self.descriptor.lock().await = Some(descriptor.clone());
+                Ok(descriptor)
             }
             IpcResponse::Error { error, .. } => Err(IsolatedExtensionError::IpcError(error)),
             _ => Err(IsolatedExtensionError::InvalidResponse(
@@ -2169,9 +2312,6 @@ impl IsolatedExtension {
             return Err(IsolatedExtensionError::NotRunning);
         }
 
-        // Register session as active
-        self.register_session(session_id).await;
-
         let client_info = super::StreamClientInfo {
             client_id: "host".to_string(),
             ip_addr: None,
@@ -2205,7 +2345,11 @@ impl IsolatedExtension {
         in_flight_guard.disarm();
 
         match response {
-            IpcResponse::StreamSessionInit { success: true, .. } => Ok(()),
+            IpcResponse::StreamSessionInit { success: true, .. } => {
+                // Only record the session as active after the runner confirms init succeeded.
+                self.register_session(session_id).await;
+                Ok(())
+            }
             IpcResponse::StreamSessionInit {
                 success: false,
                 error: Some(e),
@@ -2250,13 +2394,15 @@ impl IsolatedExtension {
         let (request_id, rx) = self.in_flight.register();
         let mut in_flight_guard = InFlightGuard::new(&self.in_flight, request_id);
 
-        // Send message with request_id
-        self.send_message(&IpcMessage::ProcessStreamChunk {
+        // Send segmented binary frame (zero base64 on the wire)
+        let frame_bytes = neomind_extension_sdk::encode_process_stream_chunk_frame(
             request_id,
-            session_id: session_id.to_string(),
-            chunk: stream_chunk,
-        })
-        .await?;
+            session_id,
+            &stream_chunk,
+        )
+        .map_err(|e| IsolatedExtensionError::IpcError(format!("Serialization error: {}", e)))?;
+        self.send_raw_frame_with_timeout(frame_bytes, STDIN_SEND_TIMEOUT)
+            .await?;
 
         // Wait for response with timeout (10s for streaming operations, auto-cancels on timeout)
         let response = self
@@ -2350,6 +2496,7 @@ impl IsolatedExtension {
         match response {
             IpcResponse::StreamSessionClosed { total_frames, .. } => {
                 Ok(super::super::stream::SessionStats {
+                    input_chunks: total_frames,
                     output_chunks: total_frames,
                     // [unit fix] this wrote a DURATION into a timestamp field —
                     // the API computes now_millis - last_activity for duration_ms,
@@ -2369,6 +2516,14 @@ impl IsolatedExtension {
     /// This ensures the extension cleans up frame queues and session state
     /// Also notifies clients that their sessions are invalid
     pub async fn close_all_stream_sessions(&self) -> IsolatedResult<()> {
+        self.close_all_stream_sessions_internal(self.running.load(Ordering::SeqCst))
+            .await
+    }
+
+    async fn close_all_stream_sessions_internal(
+        &self,
+        notify_process: bool,
+    ) -> IsolatedResult<()> {
         // Get all active sessions
         let sessions: Vec<String> = {
             let sessions = self.active_sessions.read().await;
@@ -2409,15 +2564,37 @@ impl IsolatedExtension {
             active.clear();
         }
 
-        // Try to send close messages to extension process
-        if self.running.load(Ordering::SeqCst) {
+        // Send close messages with a short bounded timeout and wait briefly for replies
+        // so the extension executes `close_session()` before `Shutdown` exits.
+        if notify_process {
+            let mut waiters = Vec::with_capacity(sessions.len());
             for session_id in &sessions {
-                let _ = self
-                    .send_message(&IpcMessage::CloseStreamSession {
-                        request_id: 0,
-                        session_id: session_id.clone(),
-                    })
+                let (req_id, rx) = self.in_flight.register();
+                let send_res = self
+                    .send_message_with_timeout(
+                        &IpcMessage::CloseStreamSession {
+                            request_id: req_id,
+                            session_id: session_id.clone(),
+                        },
+                        Duration::from_millis(500),
+                    )
                     .await;
+                if send_res.is_err() {
+                    self.in_flight.cancel(req_id);
+                    break;
+                }
+                let in_flight = self.in_flight.clone();
+                waiters.push(async move {
+                    let _ = rx.await;
+                    in_flight.cancel(req_id);
+                });
+            }
+            if !waiters.is_empty() {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    futures::future::join_all(waiters),
+                )
+                .await;
             }
         }
 
@@ -2511,12 +2688,13 @@ impl IsolatedExtension {
             "Sending ProcessChunk request"
         );
 
-        // Send the request
-        self.send_message(&IpcMessage::ProcessChunk {
-            request_id,
-            chunk: stream_chunk,
-        })
-        .await?;
+        // Send segmented binary frame (zero base64 on the wire)
+        let frame_bytes =
+            neomind_extension_sdk::encode_process_chunk_frame(request_id, &stream_chunk).map_err(
+                |e| IsolatedExtensionError::IpcError(format!("Serialization error: {}", e)),
+            )?;
+        self.send_raw_frame_with_timeout(frame_bytes, STDIN_SEND_TIMEOUT)
+            .await?;
 
         // Wait for the response with timeout
         let response = self
@@ -2803,24 +2981,26 @@ impl IsolatedExtension {
             .await
     }
 
-    async fn send_message_with_timeout(
+    async fn send_raw_frame_with_timeout(
         &self,
-        msg: &IpcMessage,
+        bytes: Vec<u8>,
         timeout: Duration,
     ) -> IsolatedResult<()> {
+        let max_size = max_ipc_frame_size();
+        if bytes.len() > max_size.saturating_add(4) {
+            return Err(IsolatedExtensionError::IpcError(format!(
+                "Outbound IPC frame too large ({} bytes > max {} bytes)",
+                bytes.len(),
+                max_size
+            )));
+        }
+
         let tx = self
             .stdin_tx
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or(IsolatedExtensionError::NotInitialized)?;
-
-        let payload = msg
-            .to_bytes()
-            .map_err(|e| IsolatedExtensionError::IpcError(format!("Serialization error: {}", e)))?;
-
-        let frame = IpcFrame::new(payload);
-        let bytes = frame.encode();
 
         match tokio::time::timeout(timeout, tx.send(bytes)).await {
             Ok(Ok(())) => Ok(()),
@@ -2829,6 +3009,29 @@ impl IsolatedExtension {
             )),
             Err(_) => Err(IsolatedExtensionError::Timeout(timeout.as_millis() as u64)),
         }
+    }
+
+    async fn send_message_with_timeout(
+        &self,
+        msg: &IpcMessage,
+        timeout: Duration,
+    ) -> IsolatedResult<()> {
+        let payload = msg
+            .to_bytes()
+            .map_err(|e| IsolatedExtensionError::IpcError(format!("Serialization error: {}", e)))?;
+
+        let max_size = max_ipc_frame_size();
+        if payload.len() > max_size {
+            return Err(IsolatedExtensionError::IpcError(format!(
+                "Outbound IPC frame too large ({} bytes > max {} bytes)",
+                payload.len(),
+                max_size
+            )));
+        }
+
+        let frame = IpcFrame::new(payload);
+        let bytes = frame.encode();
+        self.send_raw_frame_with_timeout(bytes, timeout).await
     }
 
     /// 🔧 Phase 2: Send message with retry logic for transient failures
@@ -2889,19 +3092,52 @@ impl IsolatedExtension {
         .await
     }
 
-    /// Send a config hot-reload update to the running extension.
+    /// Send a config hot-reload update to the running extension and wait for its ack.
     ///
-    /// This sends a ConfigUpdate IPC message (fire-and-forget).
-    /// The extension's `configure()` method will be called in the runner process.
+    /// Uses a correlated `request_id` so errors from `configure()` are surfaced
+    /// truthfully instead of being swallowed or colliding with `ShutdownAck`.
     pub async fn send_config_update(&self, config: &serde_json::Value) -> IsolatedResult<()> {
         if !self.running.load(Ordering::SeqCst) {
             return Err(IsolatedExtensionError::NotRunning);
         }
 
+        let (request_id, rx) = self.in_flight.register();
+        let mut in_flight_guard = InFlightGuard::new(&self.in_flight, request_id);
+
         self.send_message_with_retry(&IpcMessage::ConfigUpdate {
+            request_id,
             config: config.clone(),
         })
-        .await
+        .await?;
+
+        let response = self
+            .in_flight
+            .wait_with_timeout(request_id, rx, Duration::from_secs(30))
+            .await
+            .map_err(|e| match e {
+                super::in_flight::InFlightError::Timeout(ms) => IsolatedExtensionError::Timeout(ms),
+                super::in_flight::InFlightError::ChannelClosed => {
+                    IsolatedExtensionError::IpcError("Response channel closed".to_string())
+                }
+            })?;
+        in_flight_guard.disarm();
+
+        match response {
+            IpcResponse::ConfigUpdated {
+                success: true, ..
+            } => Ok(()),
+            IpcResponse::ConfigUpdated {
+                success: false,
+                error,
+                ..
+            } => Err(IsolatedExtensionError::ExtensionError(
+                error.unwrap_or_else(|| "Extension rejected config update".to_string()),
+            )),
+            IpcResponse::Error { error, .. } => Err(IsolatedExtensionError::ExtensionError(error)),
+            _ => Err(IsolatedExtensionError::InvalidResponse(
+                "Expected ConfigUpdated response".to_string(),
+            )),
+        }
     }
 
     async fn kill_internal(&self, process_guard: &mut Option<Child>, notify_death: bool) {
@@ -2917,7 +3153,7 @@ impl IsolatedExtension {
         }
 
         if let Some(mut child) = process_guard.take() {
-            let _ = child.kill();
+            kill_process_tree(&mut child);
             let _ = child.wait();
         }
         self.running.store(false, Ordering::SeqCst);
@@ -2969,6 +3205,9 @@ impl IsolatedExtension {
             if let Some(child) = process_guard.as_mut() {
                 match child.try_wait() {
                     Ok(Some(status)) => {
+                        if self.stopping.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
                         // Process has exited
                         warn!(
                             extension_id = %self.extension_id,
@@ -3003,6 +3242,9 @@ impl IsolatedExtension {
             if let Some(child) = process_guard.as_mut() {
                 match child.try_wait() {
                     Ok(Some(status)) => {
+                        if self.stopping.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
                         warn!(
                             extension_id = %self.extension_id,
                             exit_code = status.code(),
@@ -3027,149 +3269,73 @@ impl IsolatedExtension {
             }
         }
 
-        // Check memory usage (platform-specific)
-        #[cfg(target_os = "linux")]
-        {
-            if let Ok(memory_kb) = self.get_process_memory_linux(pid) {
-                let memory_mb = memory_kb / 1024;
-
-                // ✨ FIX: Dynamic memory management with multiple thresholds
-                if memory_mb > self.config.max_memory_mb as u64 {
-                    // CRITICAL: Memory critically high, force restart
-                    error!(
-                        extension_id = %self.extension_id,
-                        memory_mb,
-                        max_memory_mb = self.config.max_memory_mb,
-                        "Extension exceeded CRITICAL memory limit, forcing restart"
-                    );
-
-                    let mut process_guard = self.process.lock().await;
-                    self.kill_internal(&mut process_guard, false).await;
-                    drop(process_guard);
-
-                    let reason = format!(
-                        "Memory limit exceeded: {}MB > {}MB",
-                        memory_mb, self.config.max_memory_mb
-                    );
-                    self.record_crash(&reason).await;
-
-                    // Self-restart inline without racing death_monitor; notify only if self-restart disabled.
-                    if self.config.restart_on_crash {
-                        if let Err(e) = self.should_allow_restart().await {
-                            return Err(e);
-                        }
-                        return self.start().await;
-                    }
-                    notify_death_once(&self.death_tx, &self.death_notified, &self.stopping);
-                    return Err(IsolatedExtensionError::Crashed(reason));
-                } else if memory_mb > (self.config.max_memory_mb as u64 * 80 / 100) {
-                    // WARNING: Memory at 80%, trigger GC
-                    warn!(
-                        extension_id = %self.extension_id,
-                        memory_mb,
-                        threshold_mb = self.config.max_memory_mb * 80 / 100,
-                        "Extension memory at 80%, triggering GC"
-                    );
-
-                    // Send GC trigger to extension
-                    let _ = self.trigger_memory_cleanup().await;
-                }
+        // Check memory usage (platform-specific, executed off the Tokio worker threads).
+        // Never restart inline here — delegate restart exclusively to
+        // `IsolatedExtensionManager::start_death_monitoring` so EventDispatcher,
+        // saved config, restart counters, and unload races stay single-owner.
+        let sampled_mb: Option<u64> = {
+            #[cfg(target_os = "linux")]
+            {
+                tokio::task::spawn_blocking(move || get_process_group_memory_linux_kb(pid))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .map(|kb| kb / 1024)
             }
-        }
+            #[cfg(target_os = "macos")]
+            {
+                tokio::task::spawn_blocking(move || get_process_group_memory_macos_bytes(pid))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .map(|bytes| bytes / (1024 * 1024))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                let _ = pid;
+                None
+            }
+        };
 
-        #[cfg(target_os = "macos")]
-        {
-            if let Ok(memory_bytes) = self.get_process_memory_macos(pid) {
-                let memory_mb = memory_bytes / (1024 * 1024);
+        if let Some(memory_mb) = sampled_mb {
+            self.last_memory_mb.store(memory_mb, Ordering::Relaxed);
 
-                // ✨ FIX: Dynamic memory management with multiple thresholds
-                if memory_mb > self.config.max_memory_mb as u64 {
-                    // CRITICAL: Memory critically high, force restart
+            if self.config.max_memory_mb > 0 {
+                let limit_mb = self.config.max_memory_mb as u64;
+                if memory_mb > limit_mb {
+                    // Re-check stopping/process presence after awaiting spawn_blocking
+                    // so we never kill/resurrect an already-unloaded extension.
+                    let mut process_guard = self.process.lock().await;
+                    if self.stopping.load(Ordering::Acquire) || process_guard.is_none() {
+                        return Ok(());
+                    }
+                    let reason = format!("Memory limit exceeded: {}MB > {}MB", memory_mb, limit_mb);
                     error!(
                         extension_id = %self.extension_id,
                         memory_mb,
-                        max_memory_mb = self.config.max_memory_mb,
-                        "Extension exceeded CRITICAL memory limit, forcing restart"
-                    );
-
-                    let mut process_guard = self.process.lock().await;
-                    self.kill_internal(&mut process_guard, false).await;
-                    drop(process_guard);
-
-                    let reason = format!(
-                        "Memory limit exceeded: {}MB > {}MB",
-                        memory_mb, self.config.max_memory_mb
+                        max_memory_mb = limit_mb,
+                        "Extension exceeded CRITICAL memory limit — killing for death_monitor recovery"
                     );
                     self.record_crash(&reason).await;
-
-                    // Self-restart inline without racing death_monitor; notify only if self-restart disabled.
-                    if self.config.restart_on_crash {
-                        if let Err(e) = self.should_allow_restart().await {
-                            return Err(e);
-                        }
-                        return self.start().await;
-                    }
-                    notify_death_once(&self.death_tx, &self.death_notified, &self.stopping);
+                    self.kill_internal(&mut process_guard, true).await;
                     return Err(IsolatedExtensionError::Crashed(reason));
-                } else if memory_mb > (self.config.max_memory_mb as u64 * 80 / 100) {
-                    // WARNING: Memory at 80%, trigger GC
+                } else if memory_mb > (limit_mb * 80 / 100) {
                     warn!(
                         extension_id = %self.extension_id,
                         memory_mb,
-                        threshold_mb = self.config.max_memory_mb * 80 / 100,
-                        "Extension memory at 80%, triggering GC"
+                        threshold_mb = limit_mb * 80 / 100,
+                        "Extension memory at 80%, triggering non-fatal GC"
                     );
-
-                    // Send GC trigger to extension
-                    let _ = self.trigger_memory_cleanup().await;
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        self.trigger_memory_cleanup(),
+                    )
+                    .await;
                 }
             }
         }
 
         Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn get_process_memory_linux(&self, pid: u32) -> Result<u64, std::io::Error> {
-        let status_path = format!("/proc/{}/status", pid);
-        let content = std::fs::read_to_string(status_path)?;
-
-        for line in content.lines() {
-            if line.starts_with("VmRSS:") {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 2 {
-                    if let Ok(kb) = parts[1].parse::<u64>() {
-                        return Ok(kb);
-                    }
-                }
-            }
-        }
-
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "VmRSS not found",
-        ))
-    }
-
-    #[cfg(target_os = "macos")]
-    fn get_process_memory_macos(&self, pid: u32) -> Result<u64, std::io::Error> {
-        use std::process::Command;
-
-        let output = Command::new("ps")
-            .args(["-o", "rss=", "-p", &pid.to_string()])
-            .output()?;
-
-        if output.status.success() {
-            let rss_str = String::from_utf8_lossy(&output.stdout);
-            if let Ok(rss_kb) = rss_str.trim().parse::<u64>() {
-                return Ok(rss_kb * 1024); // Convert KB to bytes
-            }
-        }
-
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "Failed to get memory",
-        ))
     }
 
     /// Get the event push channel for this extension
@@ -3366,20 +3532,15 @@ impl IsolatedExtension {
                     );
                     return;
                 }
-                // Busy runner ≠ hung runner. The runner's message pump handles
-                // one message at a time and native commands run as a single
-                // sync FFI call, so a legitimate long command (model load,
-                // batch inference — command_timeout_secs is 300s by default)
-                // blocks Ping for its whole duration. Probing during a command
-                // would kill healthy extensions mid-command; the command's own
-                // timeout already owns the hang path while one is executing.
-                if this.in_flight.pending_count() > 0 {
-                    debug!(
+                // Background resource check covers ALL extension types (push, command, streaming),
+                // not just chunk-streaming extensions.
+                if let Err(e) = this.check_resources().await {
+                    warn!(
                         extension_id = %this.extension_id,
-                        "Health probe skipped: command(s) in flight"
+                        error = %e,
+                        "Background resource check detected extension failure"
                     );
-                    consecutive_failures = 0;
-                    continue;
+                    return;
                 }
                 match this.ping().await {
                     Ok(()) => consecutive_failures = 0,
@@ -3428,6 +3589,93 @@ impl IsolatedExtension {
         );
     }
 }
+
+/// Place each extension runner in its own process group (`pgid == child pid`)
+/// so force-killing or sweeping after exit also reaps grandchild helper
+/// processes (e.g. `neomind-rkvoice-server`) and never leaks orphans.
+#[cfg(unix)]
+fn configure_extension_process_group(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+}
+
+#[cfg(not(unix))]
+fn configure_extension_process_group(_cmd: &mut Command) {}
+
+/// Terminate an extension runner and any descendants in its dedicated process group.
+fn kill_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as libc::pid_t;
+        if pid > 0 {
+            // SAFETY: negative pid targets only the child's dedicated process group
+            // created via `cmd.process_group(0)`.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+}
+
+/// Best-effort SIGTERM sweep for any grandchild remaining in an exited runner's
+/// process group, escalating to SIGKILL if the group is still alive after 250ms.
+/// Returns immediately if the initial `SIGTERM` reports `ESRCH`.
+#[cfg(unix)]
+fn sweep_process_group_after_exit(pid: u32) {
+    let pgid = pid as libc::pid_t;
+    if pgid <= 0 {
+        return;
+    }
+    // SAFETY: negative pgid targets only the exited child's dedicated process group.
+    let ret = unsafe { libc::kill(-pgid, libc::SIGTERM) };
+    if ret == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return;
+    }
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let alive = unsafe { libc::kill(-pgid, 0) };
+        if alive == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return;
+        }
+    }
+    // Escalate if any grandchild ignored SIGTERM or is wedged.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn sweep_process_group_after_exit(_pid: u32) {}
+
+/// Async counterpart of [`sweep_process_group_after_exit`] for `async fn stop()`
+/// so waiting for grandchildren to exit never blocks a Tokio worker thread.
+#[cfg(unix)]
+async fn sweep_process_group_after_exit_async(pid: u32) {
+    let pgid = pid as libc::pid_t;
+    if pgid <= 0 {
+        return;
+    }
+    // SAFETY: negative pgid targets only the exited child's dedicated process group.
+    let ret = unsafe { libc::kill(-pgid, libc::SIGTERM) };
+    if ret == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return;
+    }
+    for _ in 0..10 {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let alive = unsafe { libc::kill(-pgid, 0) };
+        if alive == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return;
+        }
+    }
+    // Escalate if any grandchild ignored SIGTERM or is wedged.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+async fn sweep_process_group_after_exit_async(_pid: u32) {}
 
 /// On Linux, spawn extension runner processes from a single persistent OS
 /// thread so `PR_SET_PDEATHSIG` binds to a process-lifetime thread TID rather
@@ -3618,6 +3866,7 @@ impl Drop for IsolatedExtension {
 
                 // Spawn background thread for graceful-then-forceful shutdown
                 std::thread::spawn(move || {
+                    let child_pid = proc.id();
                     // Phase 1: Try graceful shutdown via stdin close
                     // Closing stdin signals the runner to exit its event loop
                     drop(proc.stdin.take());
@@ -3629,6 +3878,7 @@ impl Drop for IsolatedExtension {
                     loop {
                         match proc.try_wait() {
                             Ok(Some(_)) => {
+                                sweep_process_group_after_exit(child_pid);
                                 tracing::debug!(
                                     extension_id = %extension_id,
                                     "Extension process exited gracefully"
@@ -3641,16 +3891,19 @@ impl Drop for IsolatedExtension {
                                 }
                                 std::thread::sleep(std::time::Duration::from_millis(50));
                             }
-                            Err(_) => return, // Already reaped
+                            Err(_) => {
+                                sweep_process_group_after_exit(child_pid);
+                                return; // Already reaped
+                            }
                         }
                     }
 
-                    // Phase 2: Force kill after graceful timeout
+                    // Phase 2: Force kill process tree after graceful timeout
                     tracing::warn!(
                         extension_id = %extension_id,
-                        "Extension did not exit gracefully, sending SIGKILL"
+                        "Extension did not exit gracefully, killing process tree"
                     );
-                    let _ = proc.kill();
+                    kill_process_tree(&mut proc);
 
                     let kill_deadline =
                         std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -3659,7 +3912,7 @@ impl Drop for IsolatedExtension {
                             Ok(Some(_)) => {
                                 tracing::debug!(
                                     extension_id = %extension_id,
-                                    "Extension process reaped after SIGKILL"
+                                    "Extension process reaped after kill_process_tree"
                                 );
                                 return;
                             }
@@ -3947,6 +4200,14 @@ mod tests {
         std::fs::write(tmp.join("manifest.json"), r#"{"id":"e","permissions":[]}"#).unwrap();
         assert!(load_manifest_allowed_capabilities(&tmp).is_none());
 
+        // Legacy free-form permissions field must NOT silently block capabilities.
+        std::fs::write(
+            tmp.join("manifest.json"),
+            r#"{"id":"e","permissions":["network","filesystem"]}"#,
+        )
+        .unwrap();
+        assert!(load_manifest_allowed_capabilities(&tmp).is_none());
+
         // Manifest with explicit required_capabilities -> enforced
         std::fs::write(
             tmp.join("manifest.json"),
@@ -4085,5 +4346,89 @@ mod tests {
         let weak = Arc::downgrade(&ext);
         drop(ext);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_tree_reaps_grandchild_in_process_group() {
+        use std::io::{BufRead, BufReader};
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        configure_extension_process_group(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sh");
+        let stdout = child.stdout.take().expect("stdout pipe");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("read grandchild pid");
+        let grandchild_pid: libc::pid_t = line.trim().parse().expect("valid grandchild pid");
+        assert!(grandchild_pid > 0);
+
+        // Confirm grandchild is alive before kill_process_tree.
+        let alive_before = unsafe { libc::kill(grandchild_pid, 0) };
+        assert_eq!(alive_before, 0, "grandchild should be running");
+
+        kill_process_tree(&mut child);
+        let _ = child.wait();
+
+        let mut gone = false;
+        for _ in 0..50 {
+            let ret = unsafe { libc::kill(grandchild_pid, 0) };
+            if ret == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(gone, "grandchild pid {grandchild_pid} should be terminated with its process group");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_process_group_after_exit_reaps_orphan_grandchild_ignoring_sigterm() {
+        use std::io::{BufRead, BufReader};
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "trap '' TERM; sleep 60 </dev/null >/dev/null 2>&1 & echo $!; exit 0",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        configure_extension_process_group(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sh");
+        let child_pid = child.id();
+        let stdout = child.stdout.take().expect("stdout pipe");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("read grandchild pid");
+        let grandchild_pid: libc::pid_t = line.trim().parse().expect("valid grandchild pid");
+        assert!(grandchild_pid > 0);
+
+        // Wait for the direct child to exit and be reaped; the grandchild remains.
+        let _ = child.wait().expect("wait direct child");
+        let alive_before = unsafe { libc::kill(grandchild_pid, 0) };
+        assert_eq!(
+            alive_before, 0,
+            "orphan grandchild ignoring SIGTERM should still be alive before sweep"
+        );
+
+        sweep_process_group_after_exit(child_pid);
+
+        let mut gone = false;
+        for _ in 0..50 {
+            let ret = unsafe { libc::kill(grandchild_pid, 0) };
+            if ret == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            gone,
+            "orphan grandchild pid {grandchild_pid} should be terminated by SIGTERM->SIGKILL sweep"
+        );
     }
 }

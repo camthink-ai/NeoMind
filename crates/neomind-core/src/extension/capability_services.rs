@@ -66,4 +66,6 @@ pub mod keys {
     pub const SESSION_MANAGER: &str = "session_manager";
     /// Data directory key (`Arc<std::path::PathBuf>`)
     pub const DATA_DIR: &str = "data_dir";
+    /// Message manager key (`Arc<neomind_messages::MessageManager>`)
+    pub const MESSAGE_MANAGER: &str = "message_manager";
 }

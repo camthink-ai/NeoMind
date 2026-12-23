@@ -6,6 +6,7 @@ export interface SkillSummary {
   aliases?: string[]
   category: string
   origin: string
+  source_extension_id?: string | null
   priority: number
   token_budget: number
   keywords: string[]

@@ -126,7 +126,7 @@ pub async fn execute_extension_command_handler(
     .await?;
     // NM-314: host-side materialize `/api/images/` → raw base64 before IPC.
     // Fingerprint/claim already used the short reference form.
-    materialize_prepared_image_params(&mut prepared)?;
+    materialize_prepared_image_params(&mut prepared).await?;
 
     // Consume the bound prepared invoke (generation + canonical params).
     // Do not re-resolve by id alone — a reload must refuse, not swap instances.
@@ -248,7 +248,7 @@ pub async fn invoke_extension_handler(
     .await?;
     // NM-314: CLI-only Chat `extension invoke` lands here — resolve platform
     // image handles on the host before the child process sees params.
-    materialize_prepared_image_params(&mut prepared)?;
+    materialize_prepared_image_params(&mut prepared).await?;
 
     let result = match runtime.execute_prepared(&prepared).await {
         Ok(r) => r,
@@ -328,16 +328,17 @@ fn ai_policy_from_loaded_record(
 ///
 /// Must run **after** claim/fingerprint (mint keeps the short reference) and
 /// **before** [`ExtensionRuntime::execute_prepared`].
-fn materialize_prepared_image_params(
+async fn materialize_prepared_image_params(
     prepared: &mut neomind_core::extension::PreparedInvoke,
 ) -> Result<(), ErrorResponse> {
     let data_dir = neomind_core::paths::data_dir();
-    prepared.canonical_params =
-        neomind_devices::image_storage::materialize_internal_image_refs_in_value(
-            &prepared.canonical_params,
-            &data_dir,
-        )
-        .map_err(ErrorResponse::bad_request)?;
+    let params = std::mem::take(&mut prepared.canonical_params);
+    prepared.canonical_params = tokio::task::spawn_blocking(move || {
+        neomind_devices::image_storage::materialize_internal_image_refs_in_value(&params, &data_dir)
+    })
+    .await
+    .map_err(|e| ErrorResponse::internal(format!("image materialization task failed: {e}")))?
+    .map_err(ErrorResponse::bad_request)?;
     Ok(())
 }
 
@@ -782,6 +783,7 @@ pub async fn set_extension_command_enabled_handler(
         .map_err(|e| ErrorResponse::internal(format!("Save extension: {e}")))?;
 
     refresh_tool_registry_disabled(&state).await;
+    state.sync_extension_skills(&id).await;
 
     tracing::info!(
         extension = %id,

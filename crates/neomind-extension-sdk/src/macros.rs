@@ -72,27 +72,39 @@ macro_rules! neomind_export_with_constructor {
                 // Initialize static storage once - this creates only ONE extension instance
                 // for the entire lifetime of the library to get metadata
                 let (id, name, version, description, author, metric_count, command_count) = METADATA_STORAGE.get_or_init(|| {
-                    // Create a temporary instance to get metadata
-                    // This is the ONLY place where we create an instance for metadata
-                    let ext = <$extension_type>::$constructor();
-                    let meta = <$extension_type as $crate::Extension>::metadata(&ext);
-                    let metrics = <$extension_type as $crate::Extension>::metrics(&ext);
-                    let commands = <$extension_type as $crate::Extension>::commands(&ext);
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        // Create a temporary instance to get metadata
+                        // This is the ONLY place where we create an instance for metadata
+                        let ext = <$extension_type>::$constructor();
+                        let meta = <$extension_type as $crate::Extension>::metadata(&ext);
+                        let metrics = <$extension_type as $crate::Extension>::metrics(&ext);
+                        let commands = <$extension_type as $crate::Extension>::commands(&ext);
 
-                    // Convert to C-compatible format and leak the strings
-                    let id = std::ffi::CString::new(&meta.id[..]).unwrap_or_else(|_| std::ffi::CString::new("unknown").unwrap());
-                    let name = std::ffi::CString::new(&meta.name[..]).unwrap_or_else(|_| std::ffi::CString::new("Unknown").unwrap());
-                    let version_str = meta.version.to_string();
-                    let version = std::ffi::CString::new(&version_str[..]).unwrap_or_else(|_| std::ffi::CString::new("0.0.0").unwrap());
-                    let description = meta.description.as_ref()
-                        .map(|d| std::ffi::CString::new(&d[..]).unwrap_or_else(|_| std::ffi::CString::new("").unwrap()))
-                        .unwrap_or_else(|| std::ffi::CString::new("").unwrap());
-                    let author = meta.author.as_ref()
-                        .map(|a| std::ffi::CString::new(&a[..]).unwrap_or_else(|_| std::ffi::CString::new("").unwrap()))
-                        .unwrap_or_else(|| std::ffi::CString::new("").unwrap());
+                        // Convert to C-compatible format and leak the strings
+                        let id = std::ffi::CString::new(&meta.id[..]).unwrap_or_else(|_| std::ffi::CString::new("unknown").unwrap());
+                        let name = std::ffi::CString::new(&meta.name[..]).unwrap_or_else(|_| std::ffi::CString::new("Unknown").unwrap());
+                        let version_str = meta.version.to_string();
+                        let version = std::ffi::CString::new(&version_str[..]).unwrap_or_else(|_| std::ffi::CString::new("0.0.0").unwrap());
+                        let description = meta.description.as_ref()
+                            .map(|d| std::ffi::CString::new(&d[..]).unwrap_or_else(|_| std::ffi::CString::new("").unwrap()))
+                            .unwrap_or_else(|| std::ffi::CString::new("").unwrap());
+                        let author = meta.author.as_ref()
+                            .map(|a| std::ffi::CString::new(&a[..]).unwrap_or_else(|_| std::ffi::CString::new("").unwrap()))
+                            .unwrap_or_else(|| std::ffi::CString::new("").unwrap());
 
-                    // ext is dropped here, releasing any resources
-                    (id, name, version, description, author, metrics.len(), commands.len())
+                        // ext is dropped here, releasing any resources
+                        (id, name, version, description, author, metrics.len(), commands.len())
+                    })).unwrap_or_else(|_| {
+                        (
+                            std::ffi::CString::new("unknown").unwrap(),
+                            std::ffi::CString::new("Unknown").unwrap(),
+                            std::ffi::CString::new("0.0.0").unwrap(),
+                            std::ffi::CString::new("").unwrap(),
+                            std::ffi::CString::new("").unwrap(),
+                            0,
+                            0,
+                        )
+                    })
                 });
 
                 $crate::CExtensionMetadata {
@@ -113,15 +125,16 @@ macro_rules! neomind_export_with_constructor {
 
             fn extension_instance(
             ) -> std::sync::Arc<tokio::sync::RwLock<std::boxed::Box<dyn $crate::Extension>>> {
-                // Fast path: read lock
+                // Fast path: read lock (recover from poison so a prior constructor panic
+                // never bricks subsequent calls in the same runner process).
                 {
-                    let guard = EXTENSION_INSTANCE.read().unwrap();
+                    let guard = EXTENSION_INSTANCE.read().unwrap_or_else(|e| e.into_inner());
                     if let Some(ref instance) = *guard {
                         return instance.clone();
                     }
                 }
                 // Slow path: write lock with double-check
-                let mut guard = EXTENSION_INSTANCE.write().unwrap();
+                let mut guard = EXTENSION_INSTANCE.write().unwrap_or_else(|e| e.into_inner());
                 if let Some(ref instance) = *guard {
                     return instance.clone();
                 }
@@ -136,37 +149,19 @@ macro_rules! neomind_export_with_constructor {
             /// Called by the runner when re-initializing an extension.
             #[no_mangle]
             pub extern "C" fn neomind_extension_reset_instance() {
-                let mut guard = EXTENSION_INSTANCE.write().unwrap();
-                *guard = None;
-            }
-
-            /// Thread-local buffer tracking recent CString allocations as a safety net.
-            /// If `free_string` is never called by the host, the last 4 allocations
-            /// per thread are automatically freed on rotation.
-            thread_local! {
-                static LAST_STRINGS: std::cell::RefCell<Vec<*mut std::os::raw::c_char>> = std::cell::RefCell::new(Vec::with_capacity(4));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut guard = EXTENSION_INSTANCE.write().unwrap_or_else(|e| e.into_inner());
+                    *guard = None;
+                }));
             }
 
             fn json_ptr(value: serde_json::Value) -> *mut std::os::raw::c_char {
                 let json = serde_json::to_string(&value).unwrap_or_else(|_| {
                     "{\"success\":false,\"error\":\"failed to serialize native response\"}".to_string()
                 });
-                let ptr = std::ffi::CString::new(json)
+                std::ffi::CString::new(json)
                     .unwrap_or_else(|_| std::ffi::CString::new("{}").unwrap())
-                    .into_raw();
-
-                // Track allocation; free oldest if buffer is full
-                LAST_STRINGS.with(|buf| {
-                    let mut buf = buf.borrow_mut();
-                    if buf.len() >= 4 {
-                        // Free the oldest tracked allocation
-                        let old = buf.remove(0);
-                        unsafe { drop(std::ffi::CString::from_raw(old)); }
-                    }
-                    buf.push(ptr);
-                });
-
-                ptr
+                    .into_raw()
             }
 
             fn error_ptr(message: impl Into<String>) -> *mut std::os::raw::c_char {
@@ -242,20 +237,38 @@ macro_rules! neomind_export_with_constructor {
                 })
             }
 
+            fn catch_json_ffi(
+                op: &'static str,
+                f: impl FnOnce() -> *mut std::os::raw::c_char,
+            ) -> *mut std::os::raw::c_char {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                    Ok(ptr) => ptr,
+                    Err(_) => error_ptr(format!("extension panicked in {op}")),
+                }
+            }
+
             #[no_mangle]
             pub extern "C" fn neomind_extension_free_string(ptr: *mut std::os::raw::c_char) {
-                if !ptr.is_null() {
-                    // Remove from tracking buffer to avoid double-free
-                    LAST_STRINGS.with(|buf| {
-                        let mut buf = buf.borrow_mut();
-                        if let Some(pos) = buf.iter().position(|&p| p == ptr) {
-                            buf.remove(pos);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if !ptr.is_null() {
+                        unsafe {
+                            let _ = std::ffi::CString::from_raw(ptr);
                         }
-                    });
-                    unsafe {
-                        let _ = std::ffi::CString::from_raw(ptr);
                     }
-                }
+                }));
+            }
+
+            /// Free a raw byte buffer returned by `*_raw` streaming FFI functions.
+            #[no_mangle]
+            pub extern "C" fn neomind_extension_free_bytes(ptr: *mut u8, len: usize) {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if !ptr.is_null() && len > 0 {
+                        unsafe {
+                            let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
+                            let _ = Box::from_raw(slice_ptr);
+                        }
+                    }
+                }));
             }
 
             #[no_mangle]
@@ -263,15 +276,17 @@ macro_rules! neomind_export_with_constructor {
                 invoke: $crate::NativeCapabilityInvokeFn,
                 free: $crate::NativeCapabilityFreeFn,
             ) {
-                $crate::set_native_capability_bridge(invoke, free);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    $crate::set_native_capability_bridge(invoke, free);
+                }));
             }
 
             #[no_mangle]
             pub extern "C" fn neomind_extension_descriptor_json() -> *mut std::os::raw::c_char {
-                match descriptor_json_value() {
+                catch_json_ffi("descriptor_json", || match descriptor_json_value() {
                     Ok(value) => json_ptr(value),
                     Err(e) => error_ptr(e),
-                }
+                })
             }
 
             #[no_mangle]
@@ -279,28 +294,33 @@ macro_rules! neomind_export_with_constructor {
                 input_ptr: *const u8,
                 input_len: usize,
             ) -> *mut std::os::raw::c_char {
-                let input = match parse_input_json(input_ptr, input_len) {
-                    Ok(value) => value,
-                    Err(e) => return error_ptr(e),
-                };
-                let command = input
-                    .get("command")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let args = input.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    let result = ext.execute_command(&command, &args).await?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
-                        "success": true,
-                        "result": result,
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("execute_command_json", || {
+                    let input = match parse_input_json(input_ptr, input_len) {
+                        Ok(value) => value,
+                        Err(e) => return error_ptr(e),
+                    };
+                    let command = input
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let args = input
+                        .get("args")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        let result = ext.execute_command(&command, &args).await?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                            "success": true,
+                            "result": result,
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
@@ -308,99 +328,115 @@ macro_rules! neomind_export_with_constructor {
                 input_ptr: *const u8,
                 input_len: usize,
             ) -> *mut std::os::raw::c_char {
-                let input = match parse_input_json(input_ptr, input_len) {
-                    Ok(value) => value,
-                    Err(e) => return error_ptr(e),
-                };
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let mut ext = instance.write().await;
-                    ext.configure(&input).await?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
-                        "success": true,
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("configure_json", || {
+                    let input = match parse_input_json(input_ptr, input_len) {
+                        Ok(value) => value,
+                        Err(e) => return error_ptr(e),
+                    };
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let mut ext = instance.write().await;
+                        ext.configure(&input).await?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                            "success": true,
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
             pub extern "C" fn neomind_extension_produce_metrics_json() -> *mut std::os::raw::c_char {
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    let metrics = ext.produce_metrics()?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
-                        "success": true,
-                        "metrics": metrics,
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("produce_metrics_json", || {
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        let metrics = ext.produce_metrics()?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                            "success": true,
+                            "metrics": metrics,
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
             pub extern "C" fn neomind_extension_health_check_json() -> *mut std::os::raw::c_char {
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    let healthy = ext.health_check().await?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
-                        "success": true,
-                        "healthy": healthy,
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("health_check_json", || {
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        let healthy = ext.health_check().await?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                            "success": true,
+                            "healthy": healthy,
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
             pub extern "C" fn neomind_extension_stats_json() -> *mut std::os::raw::c_char {
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    Ok::<serde_json::Value, String>(serde_json::json!({
-                        "success": true,
-                        "stats": ext.get_stats(),
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("stats_json", || {
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        Ok::<serde_json::Value, String>(serde_json::json!({
+                            "success": true,
+                            "stats": ext.get_stats(),
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
             pub extern "C" fn neomind_extension_event_subscriptions_json() -> *mut std::os::raw::c_char {
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    let event_types: Vec<String> = ext.event_subscriptions().iter().map(|s| s.to_string()).collect();
-                    Ok::<serde_json::Value, String>(serde_json::json!({
-                        "success": true,
-                        "event_types": event_types,
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("event_subscriptions_json", || {
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        let event_types: Vec<String> = ext
+                            .event_subscriptions()
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect();
+                        Ok::<serde_json::Value, String>(serde_json::json!({
+                            "success": true,
+                            "event_types": event_types,
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
             pub extern "C" fn neomind_extension_stream_capability_json() -> *mut std::os::raw::c_char {
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    Ok::<serde_json::Value, String>(serde_json::json!({
-                        "success": true,
-                        "capability": ext.stream_capability(),
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("stream_capability_json", || {
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        Ok::<serde_json::Value, String>(serde_json::json!({
+                            "success": true,
+                            "capability": ext.stream_capability(),
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
@@ -408,31 +444,42 @@ macro_rules! neomind_export_with_constructor {
                 input_ptr: *const u8,
                 input_len: usize,
             ) -> *mut std::os::raw::c_char {
-                let input = match parse_input_json(input_ptr, input_len) {
-                    Ok(value) => value,
-                    Err(e) => return error_ptr(e),
-                };
-                let session_id = input.get("session_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                let config = input.get("config").cloned().unwrap_or_else(|| serde_json::json!({}));
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    let session = $crate::StreamSession::new(
-                        session_id,
-                        ext.metadata().id.clone(),
-                        config,
-                        $crate::ClientInfo {
-                            client_id: "runner".to_string(),
-                            ip_addr: None,
-                            user_agent: None,
-                        },
-                    );
-                    ext.init_session(&session).await?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({ "success": true }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("init_session_json", || {
+                    let input = match parse_input_json(input_ptr, input_len) {
+                        Ok(value) => value,
+                        Err(e) => return error_ptr(e),
+                    };
+                    let session_id = input
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let config = input
+                        .get("config")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        let session = $crate::StreamSession::new(
+                            session_id,
+                            ext.metadata().id.clone(),
+                            config,
+                            $crate::ClientInfo {
+                                client_id: "runner".to_string(),
+                                ip_addr: None,
+                                user_agent: None,
+                            },
+                        );
+                        ext.init_session(&session).await?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(
+                            serde_json::json!({ "success": true }),
+                        )
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
@@ -440,30 +487,36 @@ macro_rules! neomind_export_with_constructor {
                 input_ptr: *const u8,
                 input_len: usize,
             ) -> *mut std::os::raw::c_char {
-                let input = match parse_input_json(input_ptr, input_len) {
-                    Ok(value) => value,
-                    Err(e) => return error_ptr(e),
-                };
-                let session_id = input.get("session_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                let chunk: $crate::DataChunk = match input.get("chunk").cloned() {
-                    Some(value) => match serde_json::from_value(value) {
-                        Ok(chunk) => chunk,
-                        Err(e) => return error_ptr(format!("Invalid stream chunk JSON: {}", e)),
-                    },
-                    None => return error_ptr("Missing stream chunk"),
-                };
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    let result = ext.process_session_chunk(&session_id, chunk).await?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
-                        "success": true,
-                        "result": result,
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("process_session_chunk_json", || {
+                    let input = match parse_input_json(input_ptr, input_len) {
+                        Ok(value) => value,
+                        Err(e) => return error_ptr(e),
+                    };
+                    let session_id = input
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let chunk: $crate::DataChunk = match input.get("chunk").cloned() {
+                        Some(value) => match serde_json::from_value(value) {
+                            Ok(chunk) => chunk,
+                            Err(e) => return error_ptr(format!("Invalid stream chunk JSON: {}", e)),
+                        },
+                        None => return error_ptr("Missing stream chunk"),
+                    };
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        let result = ext.process_session_chunk(&session_id, chunk).await?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                            "success": true,
+                            "result": result,
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
@@ -471,23 +524,29 @@ macro_rules! neomind_export_with_constructor {
                 input_ptr: *const u8,
                 input_len: usize,
             ) -> *mut std::os::raw::c_char {
-                let input = match parse_input_json(input_ptr, input_len) {
-                    Ok(value) => value,
-                    Err(e) => return error_ptr(e),
-                };
-                let session_id = input.get("session_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    let stats = ext.close_session(&session_id).await?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
-                        "success": true,
-                        "stats": stats,
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("close_session_json", || {
+                    let input = match parse_input_json(input_ptr, input_len) {
+                        Ok(value) => value,
+                        Err(e) => return error_ptr(e),
+                    };
+                    let session_id = input
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        let stats = ext.close_session(&session_id).await?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                            "success": true,
+                            "stats": stats,
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
@@ -495,29 +554,31 @@ macro_rules! neomind_export_with_constructor {
                 input_ptr: *const u8,
                 input_len: usize,
             ) -> *mut std::os::raw::c_char {
-                let input = match parse_input_json(input_ptr, input_len) {
-                    Ok(value) => value,
-                    Err(e) => return error_ptr(e),
-                };
-                let chunk: $crate::DataChunk = match input.get("chunk").cloned() {
-                    Some(value) => match serde_json::from_value(value) {
-                        Ok(chunk) => chunk,
-                        Err(e) => return error_ptr(format!("Invalid chunk JSON: {}", e)),
-                    },
-                    None => return error_ptr("Missing chunk"),
-                };
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    let result = ext.process_chunk(chunk).await?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
-                        "success": true,
-                        "result": result,
-                    }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("process_chunk_json", || {
+                    let input = match parse_input_json(input_ptr, input_len) {
+                        Ok(value) => value,
+                        Err(e) => return error_ptr(e),
+                    };
+                    let chunk: $crate::DataChunk = match input.get("chunk").cloned() {
+                        Some(value) => match serde_json::from_value(value) {
+                            Ok(chunk) => chunk,
+                            Err(e) => return error_ptr(format!("Invalid chunk JSON: {}", e)),
+                        },
+                        None => return error_ptr("Missing chunk"),
+                    };
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        let result = ext.process_chunk(chunk).await?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({
+                            "success": true,
+                            "result": result,
+                        }))
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
@@ -525,20 +586,28 @@ macro_rules! neomind_export_with_constructor {
                 input_ptr: *const u8,
                 input_len: usize,
             ) -> *mut std::os::raw::c_char {
-                let input = match parse_input_json(input_ptr, input_len) {
-                    Ok(value) => value,
-                    Err(e) => return error_ptr(e),
-                };
-                let session_id = input.get("session_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    ext.start_push(&session_id).await?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({ "success": true }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("start_push_json", || {
+                    let input = match parse_input_json(input_ptr, input_len) {
+                        Ok(value) => value,
+                        Err(e) => return error_ptr(e),
+                    };
+                    let session_id = input
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        ext.start_push(&session_id).await?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(
+                            serde_json::json!({ "success": true }),
+                        )
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
@@ -546,20 +615,28 @@ macro_rules! neomind_export_with_constructor {
                 input_ptr: *const u8,
                 input_len: usize,
             ) -> *mut std::os::raw::c_char {
-                let input = match parse_input_json(input_ptr, input_len) {
-                    Ok(value) => value,
-                    Err(e) => return error_ptr(e),
-                };
-                let session_id = input.get("session_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    ext.stop_push(&session_id).await?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({ "success": true }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("stop_push_json", || {
+                    let input = match parse_input_json(input_ptr, input_len) {
+                        Ok(value) => value,
+                        Err(e) => return error_ptr(e),
+                    };
+                    let session_id = input
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        ext.stop_push(&session_id).await?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(
+                            serde_json::json!({ "success": true }),
+                        )
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             #[no_mangle]
@@ -567,21 +644,32 @@ macro_rules! neomind_export_with_constructor {
                 input_ptr: *const u8,
                 input_len: usize,
             ) -> *mut std::os::raw::c_char {
-                let input = match parse_input_json(input_ptr, input_len) {
-                    Ok(value) => value,
-                    Err(e) => return error_ptr(e),
-                };
-                let event_type = input.get("event_type").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-                let payload = input.get("payload").cloned().unwrap_or_else(|| serde_json::json!({}));
-                let instance = extension_instance().clone();
-                match block_on_result(async move {
-                    let ext = instance.read().await;
-                    ext.handle_event(&event_type, &payload)?;
-                    Ok::<serde_json::Value, $crate::ExtensionError>(serde_json::json!({ "success": true }))
-                }) {
-                    Ok(value) => json_ptr(value),
-                    Err(e) => error_ptr(e),
-                }
+                catch_json_ffi("handle_event_json", || {
+                    let input = match parse_input_json(input_ptr, input_len) {
+                        Ok(value) => value,
+                        Err(e) => return error_ptr(e),
+                    };
+                    let event_type = input
+                        .get("event_type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let payload = input
+                        .get("payload")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    let instance = extension_instance().clone();
+                    match block_on_result(async move {
+                        let ext = instance.read().await;
+                        ext.handle_event(&event_type, &payload)?;
+                        Ok::<serde_json::Value, $crate::ExtensionError>(
+                            serde_json::json!({ "success": true }),
+                        )
+                    }) {
+                        Ok(value) => json_ptr(value),
+                        Err(e) => error_ptr(e),
+                    }
+                })
             }
 
             /// Called by the runner at init time to register a push-output callback
@@ -590,8 +678,11 @@ macro_rules! neomind_export_with_constructor {
             pub extern "C" fn neomind_extension_register_push_writer(
                 writer: $crate::PushOutputWriterFn,
             ) -> i32 {
-                $crate::set_push_output_writer(writer);
-                0
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    $crate::set_push_output_writer(writer);
+                    0
+                }))
+                .unwrap_or(-1)
             }
 
             /// Raw (zero-serialization) variant — runners that support it
@@ -604,8 +695,202 @@ macro_rules! neomind_export_with_constructor {
             pub extern "C" fn neomind_extension_register_push_writer_raw(
                 writer: $crate::PushOutputRawWriterFn,
             ) -> i32 {
-                $crate::set_push_output_writer_raw(writer);
-                0
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    $crate::set_push_output_writer_raw(writer);
+                    0
+                }))
+                .unwrap_or(-1)
+            }
+
+            /// Raw binary variant of `process_session_chunk` (zero JSON array / base64 overhead).
+            /// Runners probe this optional symbol via `load_optional_symbol` and fall back to
+            /// `neomind_extension_process_session_chunk_json` for older ABI-3 extensions.
+            #[no_mangle]
+            pub unsafe extern "C" fn neomind_extension_process_session_chunk_raw(
+                session_id_ptr: *const u8,
+                session_id_len: usize,
+                sequence: u64,
+                data_type_ptr: *const u8,
+                data_type_len: usize,
+                timestamp: i64,
+                is_last: u8,
+                metadata_ptr: *const u8,
+                metadata_len: usize,
+                data_ptr: *const u8,
+                data_len: usize,
+                out_meta_ptr: *mut *mut std::os::raw::c_char,
+                out_data_ptr: *mut *mut u8,
+                out_data_len: *mut usize,
+            ) -> i32 {
+                if out_meta_ptr.is_null() || out_data_ptr.is_null() || out_data_len.is_null() {
+                    return -1;
+                }
+                *out_meta_ptr = std::ptr::null_mut();
+                *out_data_ptr = std::ptr::null_mut();
+                *out_data_len = 0;
+
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let session_id = if session_id_ptr.is_null() || session_id_len == 0 {
+                        String::new()
+                    } else {
+                        String::from_utf8_lossy(std::slice::from_raw_parts(session_id_ptr, session_id_len)).into_owned()
+                    };
+                    let dt_str = if data_type_ptr.is_null() || data_type_len == 0 {
+                        "application/octet-stream"
+                    } else {
+                        std::str::from_utf8(std::slice::from_raw_parts(data_type_ptr, data_type_len))
+                            .unwrap_or("application/octet-stream")
+                    };
+                    let data_type = $crate::StreamDataType::from_mime_type(dt_str)
+                        .unwrap_or($crate::StreamDataType::Binary);
+                    let metadata = if metadata_ptr.is_null() || metadata_len == 0 {
+                        None
+                    } else {
+                        serde_json::from_slice(std::slice::from_raw_parts(metadata_ptr, metadata_len)).ok()
+                    };
+                    let data = if data_ptr.is_null() || data_len == 0 {
+                        Vec::new()
+                    } else {
+                        std::slice::from_raw_parts(data_ptr, data_len).to_vec()
+                    };
+                    let chunk = $crate::DataChunk {
+                        sequence,
+                        data_type,
+                        data,
+                        timestamp,
+                        metadata,
+                        is_last: is_last != 0,
+                    };
+                    let instance = extension_instance().clone();
+                    block_on_result(async move {
+                        let ext = instance.read().await;
+                        ext.process_session_chunk(&session_id, chunk).await
+                    })
+                }));
+
+                match res {
+                    Ok(Ok(result)) => {
+                        let meta = serde_json::json!({
+                            "success": true,
+                            "input_sequence": result.input_sequence,
+                            "output_sequence": result.output_sequence,
+                            "data_type": result.data_type.mime_type(),
+                            "processing_ms": result.processing_ms,
+                            "metadata": result.metadata,
+                            "error": result.error,
+                        });
+                        let boxed: Box<[u8]> = result.data.into_boxed_slice();
+                        let len = boxed.len();
+                        let ptr = if len == 0 {
+                            std::ptr::null_mut()
+                        } else {
+                            Box::into_raw(boxed) as *mut u8
+                        };
+                        *out_meta_ptr = json_ptr(meta);
+                        *out_data_ptr = ptr;
+                        *out_data_len = len;
+                        0
+                    }
+                    Ok(Err(e)) => {
+                        *out_meta_ptr = error_ptr(e);
+                        -1
+                    }
+                    Err(_) => {
+                        *out_meta_ptr = error_ptr("extension panicked in process_session_chunk_raw");
+                        -1
+                    }
+                }
+            }
+
+            /// Raw binary variant of `process_chunk` (stateless, zero JSON array / base64 overhead).
+            #[no_mangle]
+            pub unsafe extern "C" fn neomind_extension_process_chunk_raw(
+                sequence: u64,
+                data_type_ptr: *const u8,
+                data_type_len: usize,
+                timestamp: i64,
+                is_last: u8,
+                metadata_ptr: *const u8,
+                metadata_len: usize,
+                data_ptr: *const u8,
+                data_len: usize,
+                out_meta_ptr: *mut *mut std::os::raw::c_char,
+                out_data_ptr: *mut *mut u8,
+                out_data_len: *mut usize,
+            ) -> i32 {
+                if out_meta_ptr.is_null() || out_data_ptr.is_null() || out_data_len.is_null() {
+                    return -1;
+                }
+                *out_meta_ptr = std::ptr::null_mut();
+                *out_data_ptr = std::ptr::null_mut();
+                *out_data_len = 0;
+
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let dt_str = if data_type_ptr.is_null() || data_type_len == 0 {
+                        "application/octet-stream"
+                    } else {
+                        std::str::from_utf8(std::slice::from_raw_parts(data_type_ptr, data_type_len))
+                            .unwrap_or("application/octet-stream")
+                    };
+                    let data_type = $crate::StreamDataType::from_mime_type(dt_str)
+                        .unwrap_or($crate::StreamDataType::Binary);
+                    let metadata = if metadata_ptr.is_null() || metadata_len == 0 {
+                        None
+                    } else {
+                        serde_json::from_slice(std::slice::from_raw_parts(metadata_ptr, metadata_len)).ok()
+                    };
+                    let data = if data_ptr.is_null() || data_len == 0 {
+                        Vec::new()
+                    } else {
+                        std::slice::from_raw_parts(data_ptr, data_len).to_vec()
+                    };
+                    let chunk = $crate::DataChunk {
+                        sequence,
+                        data_type,
+                        data,
+                        timestamp,
+                        metadata,
+                        is_last: is_last != 0,
+                    };
+                    let instance = extension_instance().clone();
+                    block_on_result(async move {
+                        let ext = instance.read().await;
+                        ext.process_chunk(chunk).await
+                    })
+                }));
+
+                match res {
+                    Ok(Ok(result)) => {
+                        let meta = serde_json::json!({
+                            "success": true,
+                            "input_sequence": result.input_sequence,
+                            "output_sequence": result.output_sequence,
+                            "data_type": result.data_type.mime_type(),
+                            "processing_ms": result.processing_ms,
+                            "metadata": result.metadata,
+                            "error": result.error,
+                        });
+                        let boxed: Box<[u8]> = result.data.into_boxed_slice();
+                        let len = boxed.len();
+                        let ptr = if len == 0 {
+                            std::ptr::null_mut()
+                        } else {
+                            Box::into_raw(boxed) as *mut u8
+                        };
+                        *out_meta_ptr = json_ptr(meta);
+                        *out_data_ptr = ptr;
+                        *out_data_len = len;
+                        0
+                    }
+                    Ok(Err(e)) => {
+                        *out_meta_ptr = error_ptr(e);
+                        -1
+                    }
+                    Err(_) => {
+                        *out_meta_ptr = error_ptr("extension panicked in process_chunk_raw");
+                        -1
+                    }
+                }
             }
         }
 

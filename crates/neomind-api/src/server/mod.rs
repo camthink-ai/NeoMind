@@ -32,7 +32,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use neomind_storage::ExtensionStore;
 use tower_http::timeout::RequestBodyTimeoutLayer;
 
 /// Start the web server on a specific address.
@@ -102,6 +101,130 @@ impl From<tokio_util::sync::CancellationToken> for ShutdownHandle {
 /// Create a new [`ShutdownHandle`] for controlling [`start_server_with_shutdown`].
 pub fn new_shutdown_handle() -> ShutdownHandle {
     ShutdownHandle::new()
+}
+
+fn is_env_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn ensure_auto_tls_certs(tls_dir: &std::path::Path) -> anyhow::Result<(String, String)> {
+    use rcgen::{
+        CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, SanType,
+    };
+
+    let cert_path = tls_dir.join("https-server.crt");
+    let key_path = tls_dir.join("https-server.key");
+    let san_path = tls_dir.join("https-server.san");
+
+    let mut dns_sans: Vec<String> = vec!["localhost".to_string()];
+    if let Some(host) = hostname::get()
+        .ok()
+        .and_then(|h| h.into_string().ok())
+        .map(|h| h.trim().to_string())
+        .filter(|h| {
+            !h.is_empty()
+                && h.is_ascii()
+                && h.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        })
+    {
+        dns_sans.push(host);
+    }
+    dns_sans.sort();
+    dns_sans.dedup();
+
+    let mut ip_sans: Vec<std::net::IpAddr> = vec![
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+    ];
+    if let Ok(ifaces) = get_if_addrs::get_if_addrs() {
+        for iface in ifaces {
+            if !iface.is_loopback()
+                && let get_if_addrs::IfAddr::V4(addr) = iface.addr
+            {
+                ip_sans.push(std::net::IpAddr::V4(addr.ip));
+            }
+        }
+    }
+    ip_sans.sort();
+    ip_sans.dedup();
+
+    let mut fp_lines: Vec<String> = Vec::with_capacity(dns_sans.len() + ip_sans.len());
+    for d in &dns_sans {
+        fp_lines.push(format!("DNS:{d}"));
+    }
+    for ip in &ip_sans {
+        fp_lines.push(format!("IP:{ip}"));
+    }
+    let fingerprint = fp_lines.join("\n");
+
+    let reusable = cert_path.is_file()
+        && key_path.is_file()
+        && std::fs::read_to_string(&san_path)
+            .ok()
+            .is_some_and(|saved| saved.trim() == fingerprint)
+        && std::fs::metadata(&cert_path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|mtime| std::time::SystemTime::now().duration_since(mtime).ok())
+            .is_some_and(|age| age < std::time::Duration::from_secs(300 * 86_400));
+
+    if reusable {
+        return Ok((
+            cert_path.to_string_lossy().to_string(),
+            key_path.to_string_lossy().to_string(),
+        ));
+    }
+
+    std::fs::create_dir_all(tls_dir)?;
+
+    let key_pair = KeyPair::generate()?;
+    let mut params = CertificateParams::new(Vec::<String>::new())?;
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "NeoMind HTTPS");
+    params
+        .distinguished_name
+        .push(DnType::OrganizationName, "NeoMind");
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+
+    let now = time::OffsetDateTime::now_utc();
+    params.not_before = now - time::Duration::hours(1);
+    params.not_after = now + time::Duration::days(365);
+
+    for d in &dns_sans {
+        if let Ok(ia5) = d.clone().try_into() {
+            params.subject_alt_names.push(SanType::DnsName(ia5));
+        }
+    }
+    for ip in &ip_sans {
+        params.subject_alt_names.push(SanType::IpAddress(*ip));
+    }
+
+    let cert = params.self_signed(&key_pair)?;
+    std::fs::write(&cert_path, cert.pem())?;
+    crate::handlers::mqtt::cert_gen::write_private_key_file(
+        &key_path,
+        key_pair.serialize_pem().as_bytes(),
+    )?;
+    std::fs::write(&san_path, format!("{fingerprint}\n"))?;
+
+    Ok((
+        cert_path.to_string_lossy().to_string(),
+        key_path.to_string_lossy().to_string(),
+    ))
 }
 
 /// Compute the TLS proxy bind address from the bound HTTP listener address.
@@ -376,15 +499,16 @@ pub async fn run_with_shutdown(
     // secure contexts. Edge deployments are usually reached over plain HTTP
     // on a LAN IP, so we offer an in-process TLS reverse proxy: TLS on
     // NEOMIND_TLS_PORT (default 9376) → loopback to the plaintext listener.
-    // Enable by setting NEOMIND_TLS_CERT + NEOMIND_TLS_KEY (PEM paths).
+    // Enable by setting NEOMIND_TLS_CERT + NEOMIND_TLS_KEY (PEM paths), or opt into
+    // auto-generated self-signed certs via NEOMIND_TLS_AUTO=1 (default OFF).
+    let tls_port: u16 = std::env::var("NEOMIND_TLS_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(9376);
     if let (Ok(cert), Ok(key)) = (
         std::env::var("NEOMIND_TLS_CERT"),
         std::env::var("NEOMIND_TLS_KEY"),
     ) {
-        let tls_port: u16 = std::env::var("NEOMIND_TLS_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(9376);
         let tls_bind = tls_proxy_bind_addr(bound_addr, tls_port);
         let target = tls_proxy_target_addr(bound_addr).to_string();
         let tls_shutdown = state.shutdown_token.clone();
@@ -394,6 +518,32 @@ pub async fn run_with_shutdown(
                 Err(e) => tracing::error!(error = %e, listen = %tls_bind, "TLS proxy terminated"),
             }
         });
+    } else if is_env_truthy("NEOMIND_TLS_AUTO") {
+        let data_dir = std::env::var("NEOMIND_DATA_DIR").unwrap_or_else(|_| "data".to_string());
+        let tls_dir = std::path::PathBuf::from(data_dir).join("tls");
+        match ensure_auto_tls_certs(&tls_dir) {
+            Ok((cert, key)) => {
+                let tls_bind = tls_proxy_bind_addr(bound_addr, tls_port);
+                let target = tls_proxy_target_addr(bound_addr).to_string();
+                let tls_shutdown = state.shutdown_token.clone();
+                tracing::info!(
+                    listen = %tls_bind,
+                    cert = %cert,
+                    "Auto TLS proxy enabled (NEOMIND_TLS_AUTO=1)"
+                );
+                tokio::spawn(async move {
+                    match run_tls_proxy(&cert, &key, tls_bind, &target, tls_shutdown).await {
+                        Ok(()) => tracing::info!(listen = %tls_bind, "TLS proxy stopped cleanly"),
+                        Err(e) => {
+                            tracing::error!(error = %e, listen = %tls_bind, "TLS proxy terminated")
+                        }
+                    }
+                });
+            }
+            Err(e) => {
+                tracing::error!(error = %e, tls_dir = %tls_dir.display(), "Failed to prepare auto TLS certificates");
+            }
+        }
     }
 
     // ── Phase B: Deferred background services (after listener starts serving) ──
@@ -406,13 +556,15 @@ pub async fn run_with_shutdown(
     // configuration instead of resetting the extension to defaults.
     let extension_config_store = state.extensions.store.clone();
     let event_bus_for_metrics = state.core.event_bus.clone();
+    let metrics_shutdown = state.shutdown_token.clone();
     tokio::spawn(async move {
         use crate::server::extension_metrics::ExtensionMetricsCollector;
         use std::time::Duration;
 
         let mut collector = ExtensionMetricsCollector::new(runtime, metrics_storage)
             .with_interval(Duration::from_secs(60))
-            .with_config_store(extension_config_store);
+            .with_config_store(extension_config_store)
+            .with_shutdown_token(metrics_shutdown);
 
         if let Some(bus) = event_bus_for_metrics {
             collector = collector.with_event_bus(bus);
@@ -748,13 +900,16 @@ pub async fn run_with_shutdown(
             // Publish `ExtensionLifecycle` when death monitoring sees an isolated runner exit.
             {
                 let death_bus = bg_state.core.event_bus.clone();
+                let death_state = bg_state.clone();
                 bg_state.extensions.runtime.set_on_extension_died(Arc::new(
                     move |extension_id: &str, reason: Option<&str>| {
-                        if let Some(ref bus) = death_bus {
-                            let ext_id = extension_id.to_string();
-                            let msg = reason.map(|s| s.to_string());
-                            let bus = bus.clone();
-                            tokio::spawn(async move {
+                        let ext_id = extension_id.to_string();
+                        let msg = reason.map(|s| s.to_string());
+                        let bus_opt = death_bus.clone();
+                        let st = death_state.clone();
+                        tokio::spawn(async move {
+                            st.sync_extension_skills(&ext_id).await;
+                            if let Some(bus) = bus_opt {
                                 let _ = bus
                                     .publish(neomind_core::NeoMindEvent::ExtensionLifecycle {
                                         extension_id: ext_id,
@@ -763,8 +918,8 @@ pub async fn run_with_shutdown(
                                         timestamp: chrono::Utc::now().timestamp(),
                                     })
                                     .await;
-                            });
-                        }
+                            }
+                        });
                     },
                 ));
             }
@@ -773,11 +928,15 @@ pub async fn run_with_shutdown(
             {
                 let runtime = bg_state.extensions.runtime.clone();
                 let restart_bus = bg_state.core.event_bus.clone();
+                let restart_store = bg_state.extensions.store.clone();
+                let restart_state = bg_state.clone();
                 bg_state.extensions.runtime.set_on_crash_recovery_restart(Arc::new(
                     move |extension_id: &str, _path: &std::path::Path| {
                         let ext_id = extension_id.to_string();
                         let rt = runtime.clone();
                         let bus = restart_bus.clone();
+                        let store = restart_store.clone();
+                        let st = restart_state.clone();
                         tokio::spawn(async move {
                             // The manager's crash-restart rebuilt its own map;
                             // swap the proxy registry to the fresh instance
@@ -802,35 +961,31 @@ pub async fn run_with_shutdown(
                                     })
                                     .await;
                             }
-                            if let Ok(store) = ExtensionStore::open(crate::server::paths::extension_store_path()) {
+                            if let Ok(Some(mut record)) = store.load(&ext_id) {
                                 // Clear error status after successful crash recovery
-                                if let Ok(Some(mut record)) = store.load(&ext_id) {
-                                    record.health_status = "ok".to_string();
-                                    record.last_error = None;
-                                    record.last_error_at = None;
-                                    let _ = store.save(&record);
+                                record.health_status = "ok".to_string();
+                                record.last_error = None;
+                                record.last_error_at = None;
+                                record.touch();
+                                let _ = store.save(&record);
 
-                                    // Apply saved config via ConfigUpdate IPC (NOT
-                                    // execute_command, because "configure" is a
-                                    // lifecycle method, not a registered command).
-                                    if let Some(ref config) = record.config {
-                                        tracing::info!(
+                                // Apply saved user config via ConfigUpdate IPC
+                                // (strips legacy checksum/frontend_path metadata keys).
+                                if let Some(ref config) = record.user_config() {
+                                    tracing::info!(
+                                        extension_id = %ext_id,
+                                        "Applying saved config to extension after crash recovery"
+                                    );
+                                    if let Err(e) = rt.send_config_update(&ext_id, config).await {
+                                        tracing::warn!(
                                             extension_id = %ext_id,
-                                            "Applying saved config to extension after crash recovery"
+                                            error = %e,
+                                            "Failed to apply saved config after crash recovery"
                                         );
-                                        if let Err(e) = rt
-                                            .send_config_update(&ext_id, config)
-                                            .await
-                                        {
-                                            tracing::warn!(
-                                                extension_id = %ext_id,
-                                                error = %e,
-                                                "Failed to apply saved config after crash recovery"
-                                            );
-                                        }
                                     }
                                 }
                             }
+                            st.sync_extension_skills(&ext_id).await;
                         });
                     },
                 ));
@@ -860,9 +1015,8 @@ pub async fn run_with_shutdown(
                                     })
                                     .await;
                             }
-                            if let Ok(store) = ExtensionStore::open(crate::server::paths::extension_store_path()) {
-                                let _ = store.update_error_status(&ext_id, &err_msg);
-                            }
+                            let _ = notify.extensions.store.update_error_status(&ext_id, &err_msg);
+                            notify.sync_extension_skills(&ext_id).await;
                             let title = format!("Extension '{ext_id}' stopped auto-restarting");
                             let body = format!(
                                 "Extension '{ext_id}' crashed repeatedly and auto-restart has been \
@@ -1867,5 +2021,40 @@ mod server_tests {
         assert!(is_long_running_http_route("/api/chat"));
         assert!(!is_long_running_http_route("/api/devices"));
         assert!(!is_long_running_http_route("/api/health/ready"));
+    }
+
+    #[test]
+    fn auto_tls_certs_generate_and_reuse_in_temp_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cert1, key1) = ensure_auto_tls_certs(tmp.path()).unwrap();
+        assert!(std::path::Path::new(&cert1).is_file());
+        assert!(std::path::Path::new(&key1).is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&key1).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "private key must be 0600, got {:o}", mode);
+        }
+
+        let certs: Vec<_> = {
+            let f = std::fs::File::open(&cert1).unwrap();
+            let mut r = std::io::BufReader::new(f);
+            rustls_pemfile::certs(&mut r).collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(certs.len(), 1);
+        let key = {
+            let f = std::fs::File::open(&key1).unwrap();
+            let mut r = std::io::BufReader::new(f);
+            rustls_pemfile::private_key(&mut r).unwrap()
+        };
+        assert!(key.is_some());
+
+        let mtime1 = std::fs::metadata(&cert1).unwrap().modified().unwrap();
+        let (cert2, key2) = ensure_auto_tls_certs(tmp.path()).unwrap();
+        let mtime2 = std::fs::metadata(&cert2).unwrap().modified().unwrap();
+        assert_eq!(cert1, cert2);
+        assert_eq!(key1, key2);
+        assert_eq!(mtime1, mtime2, "identical SANs must reuse existing cert");
     }
 }

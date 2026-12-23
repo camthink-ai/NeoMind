@@ -866,6 +866,7 @@
     "matchPhrases": "Matched phrases",
     "matchAntiTriggered": "Anti-triggered by",
     "originCustom": "Custom",
+    "originExtension": "Extension",
     "originBuiltin": "Built-in",
     "importBtn": "Import",
     "exportBtn": "Export All",

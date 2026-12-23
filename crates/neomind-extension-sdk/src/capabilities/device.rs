@@ -57,7 +57,56 @@ pub async fn get_metric(
     metric_name: &str,
 ) -> Result<Option<Value>, CapabilityError> {
     let metrics = get_metrics(context, device_id).await?;
-    Ok(metrics.get(metric_name).cloned())
+    Ok(extract_metric_value(&metrics, metric_name))
+}
+
+/// Extract a metric value from either the host's nested
+/// `{"device_id": ..., "metrics": {name: {"value": v, "timestamp": t, ...}}}`
+/// payload or a legacy flat map. Never leaks top-level envelope fields
+/// (such as `"status"`, `"name"`, `"device_id"`, or `"timestamp"`) when a
+/// nested `"metrics"` object is present.
+pub(crate) fn extract_metric_value(metrics: &Value, metric_name: &str) -> Option<Value> {
+    let raw = if let Some(metrics_field) = metrics.get("metrics") {
+        // When an envelope contains a `"metrics"` key (even if null/non-object),
+        // never fall back to top-level envelope keys like `"status"` / `"device_id"`.
+        let nested = metrics_field.as_object()?;
+        nested.get(metric_name)?
+    } else {
+        metrics.get(metric_name)?
+    };
+    let unwrapped = raw
+        .as_object()
+        .filter(|o| {
+            o.contains_key("value")
+                && o.contains_key("timestamp")
+                && o.keys()
+                    .all(|k| matches!(k.as_str(), "value" | "timestamp" | "quality" | "metadata"))
+        })
+        .and_then(|o| o.get("value"))
+        .unwrap_or(raw);
+    Some(unwrap_externally_tagged_metric_value(unwrapped))
+}
+
+/// Unwrap externally-tagged `neomind_devices::mdl::MetricValue` wire values
+/// (e.g. `{"Float": 22.5}`, `{"Integer": 42}`, `"Null"`) for backward compatibility
+/// with hosts that serialize `MetricValue` directly instead of `to_json_value()`.
+fn unwrap_externally_tagged_metric_value(val: &Value) -> Value {
+    if val.as_str() == Some("Null") {
+        return Value::Null;
+    }
+    if let Some(obj) = val.as_object() {
+        if obj.len() == 1 {
+            if let Some((k, inner)) = obj.iter().next() {
+                if matches!(
+                    k.as_str(),
+                    "Float" | "Integer" | "String" | "Boolean" | "Array" | "Binary"
+                ) {
+                    return inner.clone();
+                }
+            }
+        }
+    }
+    val.clone()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -121,8 +170,8 @@ pub async fn get_metrics_multiple(
     let metrics = get_metrics(context, device_id).await?;
     let mut results = Vec::new();
     for name in metric_names {
-        if let Some(value) = metrics.get(*name) {
-            results.push((name.to_string(), value.clone()));
+        if let Some(value) = extract_metric_value(&metrics, name) {
+            results.push((name.to_string(), value));
         }
     }
     Ok(results)
@@ -655,6 +704,85 @@ pub fn unregister_device(context: &Context, device_id: &str) -> Result<Value, Ca
 }
 
 // ============================================================================
+// Device List & Status Update (v1.5.4)
+// ============================================================================
+
+/// List registered devices with optional `device_type` and `status` filters.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn list_devices(
+    context: &Context,
+    device_type: Option<&str>,
+    status: Option<&str>,
+) -> Result<Value, CapabilityError> {
+    let mut params = serde_json::Map::new();
+    if let Some(dt) = device_type {
+        params.insert("device_type".to_string(), json!(dt));
+    }
+    if let Some(st) = status {
+        params.insert("status".to_string(), json!(st));
+    }
+    context
+        .invoke_capability(ExtensionCapability::DeviceList, &Value::Object(params))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn list_devices(
+    context: &Context,
+    device_type: Option<&str>,
+    status: Option<&str>,
+) -> Result<Value, CapabilityError> {
+    let mut params = serde_json::Map::new();
+    if let Some(dt) = device_type {
+        params.insert("device_type".to_string(), json!(dt));
+    }
+    if let Some(st) = status {
+        params.insert("status".to_string(), json!(st));
+    }
+    context.invoke_capability("device_list", &Value::Object(params))
+}
+
+/// Update a device's connection status (`"connected"`/`"online"`,
+/// `"disconnected"`/`"offline"`, `"connecting"`, or `"error"`).
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn update_device_status(
+    context: &Context,
+    device_id: &str,
+    status: &str,
+    reason: Option<&str>,
+) -> Result<Value, CapabilityError> {
+    let mut params = json!({
+        "device_id": device_id,
+        "status": status,
+    });
+    if let Some(r) = reason {
+        params["reason"] = json!(r);
+    }
+    context
+        .invoke_capability(ExtensionCapability::DeviceStatusUpdate, &params)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn update_device_status(
+    context: &Context,
+    device_id: &str,
+    status: &str,
+    reason: Option<&str>,
+) -> Result<Value, CapabilityError> {
+    let mut params = json!({
+        "device_id": device_id,
+        "status": status,
+    });
+    if let Some(r) = reason {
+        params["reason"] = json!(r);
+    }
+    context.invoke_capability("device_status_update", &params)
+}
+
+// ============================================================================
 // Tests
 // ============================================================================
 
@@ -740,5 +868,73 @@ mod tests {
         let metrics = params["metrics"].as_array().unwrap();
         assert_eq!(metrics.len(), 2);
         assert_eq!(metrics[0]["name"], "temp");
+    }
+
+    #[test]
+    fn test_extract_metric_value_nested_and_flat() {
+        let host_payload = json!({
+            "device_id": "sensor-1",
+            "name": "Temp Sensor",
+            "status": "connected",
+            "last_seen": 1_700_000_000,
+            "timestamp": 1_700_000_001,
+            "metrics": {
+                "temperature": { "value": 22.5, "timestamp": 1_700_000_000, "quality": 1.0 },
+                "online": { "value": true, "timestamp": 1_700_000_000, "quality": 1.0 },
+                "raw_scalar": 42
+            }
+        });
+        assert_eq!(
+            extract_metric_value(&host_payload, "temperature"),
+            Some(json!(22.5))
+        );
+        let parsed: f64 =
+            serde_json::from_value(extract_metric_value(&host_payload, "temperature").unwrap())
+                .unwrap();
+        assert!((parsed - 22.5).abs() < f64::EPSILON);
+        assert_eq!(
+            extract_metric_value(&host_payload, "online"),
+            Some(json!(true))
+        );
+        assert_eq!(
+            extract_metric_value(&host_payload, "raw_scalar"),
+            Some(json!(42))
+        );
+        assert_eq!(extract_metric_value(&host_payload, "missing"), None);
+        // Must NEVER leak top-level device envelope keys as fake metrics.
+        assert_eq!(extract_metric_value(&host_payload, "status"), None);
+        assert_eq!(extract_metric_value(&host_payload, "name"), None);
+        assert_eq!(extract_metric_value(&host_payload, "device_id"), None);
+        assert_eq!(extract_metric_value(&host_payload, "timestamp"), None);
+
+        let flat = json!({ "temp": 19.0 });
+        assert_eq!(extract_metric_value(&flat, "temp"), Some(json!(19.0)));
+
+        // `"metrics": null` must NOT fall back to top-level envelope keys.
+        let null_metrics = json!({ "status": "connected", "metrics": null });
+        assert_eq!(extract_metric_value(&null_metrics, "status"), None);
+
+        // User JSON object metric with extra keys must NOT be stripped as a DataPoint envelope.
+        let user_obj = json!({
+            "metrics": {
+                "reading": { "value": 1, "timestamp": 2, "extra": "keep-me" }
+            }
+        });
+        assert_eq!(
+            extract_metric_value(&user_obj, "reading"),
+            Some(json!({ "value": 1, "timestamp": 2, "extra": "keep-me" }))
+        );
+
+        // Externally-tagged `MetricValue` wire values must unwrap cleanly.
+        let tagged = json!({
+            "metrics": {
+                "temp": { "value": { "Float": 22.5 }, "timestamp": 1_700_000_000, "quality": 1.0 },
+                "cnt": { "value": { "Integer": 42 }, "timestamp": 1_700_000_000 },
+                "empty": { "value": "Null", "timestamp": 1_700_000_000 }
+            }
+        });
+        assert_eq!(extract_metric_value(&tagged, "temp"), Some(json!(22.5)));
+        assert_eq!(extract_metric_value(&tagged, "cnt"), Some(json!(42)));
+        assert_eq!(extract_metric_value(&tagged, "empty"), Some(Value::Null));
     }
 }

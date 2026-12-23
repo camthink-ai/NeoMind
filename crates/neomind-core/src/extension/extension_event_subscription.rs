@@ -138,6 +138,10 @@ impl ExtensionEventSubscriptionService {
             ref extension_id, ..
         } = event
         {
+            let event_type = event.type_name_owned();
+            if !event_dispatcher.has_subscribers_excluding(&event_type, extension_id) {
+                return;
+            }
             trace!(
                 extension_id = %extension_id,
                 "Dispatching ExtensionOutput event, excluding source extension"
@@ -149,14 +153,16 @@ impl ExtensionEventSubscriptionService {
             return;
         }
 
+        // Fast-path: skip JSON serialization completely when no extension subscribes.
+        let event_type = event.type_name_owned();
+        if !event_dispatcher.has_subscribers(&event_type) {
+            return;
+        }
+
         // Convert NeoMindEvent to extension format (automatic)
         let (event_type, payload) = Self::convert_to_extension_format(&event);
 
-        if event_type == "AgentStreamChunk" {
-            info!(event_type = %event_type, "Subscription service forwarding AgentStreamChunk to dispatcher");
-        } else {
-            trace!(event_type = %event_type, "Forwarding event from EventBus to extensions");
-        }
+        trace!(event_type = %event_type, "Forwarding event from EventBus to extensions");
 
         // Dispatch to extensions via EventDispatcher (async)
         event_dispatcher.dispatch_event(&event_type, payload).await;

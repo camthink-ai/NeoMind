@@ -77,6 +77,7 @@ fn test_ipc_message_execute_command() {
             command,
             args,
             request_id,
+            ..
         } => {
             assert_eq!(command, "test_command");
             assert_eq!(args["param"], "value");
@@ -788,6 +789,7 @@ fn test_full_message_roundtrip() {
             command,
             args,
             request_id,
+            ..
         } => {
             assert_eq!(command, "process_data");
             assert_eq!(request_id, 42);

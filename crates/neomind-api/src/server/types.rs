@@ -1062,6 +1062,8 @@ impl ServerState {
         // holder at invocation time.
         let session_manager_holder: crate::capability_providers::SessionManagerHolder =
             Arc::new(tokio::sync::RwLock::new(None));
+        let session_push_tx_holder: crate::capability_providers::SessionPushTxHolder =
+            Arc::new(tokio::sync::RwLock::new(None));
         // Late-bound clean-slate runtime — filled after AgentStore opens below.
         let clean_slate_holder: crate::server::state::CleanSlateHolder =
             Arc::new(tokio::sync::RwLock::new(None));
@@ -1095,10 +1097,14 @@ impl ServerState {
                 .with_service(
                     neomind_core::extension::keys::DATA_DIR,
                     Arc::new(data_dir.clone()),
+                )
+                .with_service(
+                    neomind_core::extension::keys::MESSAGE_MANAGER,
+                    core.message_manager.clone(),
                 );
 
             let event_dispatcher = extensions.get_event_dispatcher();
-            let composite_provider = Arc::new(CompositeCapabilityProvider::with_all_providers(
+            let composite_provider = Arc::new(CompositeCapabilityProvider::with_all_providers_and_push_tx(
                 services,
                 event_bus
                     .clone()
@@ -1106,6 +1112,7 @@ impl ServerState {
                 event_dispatcher,
                 session_manager_holder.clone(),
                 clean_slate_holder.clone(),
+                Some(session_push_tx_holder.clone()),
             ));
 
             extensions.set_capability_provider(composite_provider).await;
@@ -1253,6 +1260,7 @@ impl ServerState {
         // Late-bind SessionManager into the ChatStream capability holder so
         // ChatStream invocations from isolated extensions can resolve it.
         *session_manager_holder.write().await = Some(agents.session_manager.clone());
+        *session_push_tx_holder.write().await = Some(agents.session_push_tx.clone());
 
         // Build clean-slate HostedAiAgentRuntime on the shared agents.redb
         // with production host ports (LLM / telemetry / notify / side-effects /
@@ -2359,10 +2367,17 @@ impl ServerState {
         if !neomind_agent::skills::disabled_by_env() {
             let skill_registry = self.agents.session_manager.skill_registry();
             {
+                let sync_state = self.clone();
                 let tool = neomind_agent::toolkit::skill_tool::SkillTool::with_data_dir(
                     skill_registry.clone(),
                     self.data_dir.clone(),
-                );
+                )
+                .with_on_delete(Arc::new(move || {
+                    let st = sync_state.clone();
+                    Box::pin(async move {
+                        st.sync_all_extension_skills().await;
+                    })
+                }));
                 registry.register(Arc::new(tool));
             }
         }
@@ -2468,10 +2483,17 @@ impl ServerState {
         if !neomind_agent::skills::disabled_by_env() {
             let skill_registry = self.agents.session_manager.skill_registry();
             {
+                let sync_state = self.clone();
                 let tool = neomind_agent::toolkit::skill_tool::SkillTool::with_data_dir(
                     skill_registry.clone(),
                     self.data_dir.clone(),
-                );
+                )
+                .with_on_delete(Arc::new(move || {
+                    let st = sync_state.clone();
+                    Box::pin(async move {
+                        st.sync_all_extension_skills().await;
+                    })
+                }));
                 registry.register(Arc::new(tool));
             }
         }
@@ -2485,6 +2507,10 @@ impl ServerState {
             ),
         ));
         registry.register(Arc::new(neomind_agent::toolkit::WebFetchTool::new()));
+
+        // Keep Extension-contributed / auto-synthesized skills synchronized with
+        // the live extension runtime and enabled/disabled/ai_enabled toggles.
+        self.sync_all_extension_skills().await;
         registry.register(Arc::new(neomind_agent::toolkit::FileReadTool::new(
             self.data_dir.clone(),
         )));
@@ -2550,6 +2576,158 @@ impl ServerState {
             "Tool registry refreshed with {} tools (extensions now loaded)",
             tool_count
         );
+    }
+
+    /// Synchronize bundled or auto-synthesized skills for a single extension
+    /// with the shared `SkillRegistry`. Respects `enabled`, `ai_enabled`,
+    /// `uninstalled`, and `disabled_commands`, and never overwrites `Builtin`
+    /// or `User`-overridden skills.
+    async fn sync_extension_skills_for_info(
+        &self,
+        info: neomind_core::extension::ExtensionRuntimeInfo,
+    ) -> bool {
+        let extension_id = info.metadata.id.clone();
+        let skill_registry = self.agents.session_manager.skill_registry();
+        let record_opt = self.extensions.store.load(&extension_id).ok().flatten();
+        let allowed = match &record_opt {
+            Some(rec) => info.is_running && rec.enabled && rec.ai_enabled && !rec.uninstalled,
+            None => info.is_running,
+        };
+        if !allowed {
+            skill_registry
+                .write()
+                .await
+                .unregister_extension_skills(&extension_id);
+            return false;
+        }
+        let disabled_commands = record_opt
+            .as_ref()
+            .map(|r| r.disabled_commands.clone())
+            .unwrap_or_default();
+        let data_dir = self.data_dir.clone();
+        let ext_id_for_scan = extension_id.clone();
+        let skills = tokio::task::spawn_blocking(move || {
+            let ext_dir = Self::resolve_extension_package_dir_in(
+                &data_dir,
+                &ext_id_for_scan,
+                info.path.as_deref(),
+            );
+            neomind_agent::skills::build_extension_skills(
+                ext_dir.as_deref(),
+                &info,
+                &disabled_commands,
+            )
+        })
+        .await
+        .unwrap_or_default();
+        let changed = skill_registry
+            .write()
+            .await
+            .register_extension_skills(&extension_id, skills);
+        if !changed.is_empty() {
+            tracing::debug!(
+                extension_id = %extension_id,
+                skills = ?changed,
+                "Synchronized extension skills"
+            );
+        }
+        true
+    }
+
+    pub async fn sync_extension_skills(&self, extension_id: &str) {
+        if let Some(info) = self.extensions.runtime.get_info(extension_id).await {
+            self.sync_extension_skills_for_info(info).await;
+        } else {
+            self.agents
+                .session_manager
+                .skill_registry()
+                .write()
+                .await
+                .unregister_extension_skills(extension_id);
+        }
+    }
+
+    /// Synchronize extension-contributed skills for ALL extensions, pruning
+    /// entries whose owning extension was stopped, disabled, or uninstalled.
+    pub async fn sync_all_extension_skills(&self) {
+        let infos = self.extensions.runtime.list().await;
+        let skill_registry = self.agents.session_manager.skill_registry();
+        let mut active_ids = std::collections::HashSet::new();
+
+        for info in infos {
+            let ext_id = info.metadata.id.clone();
+            if self.sync_extension_skills_for_info(info).await {
+                active_ids.insert(ext_id);
+            }
+        }
+
+        // Re-snapshot active runtime IDs immediately before pruning so a concurrent
+        // background install/load (`sync_nep_cache`) is never evicted mid-sync.
+        let latest_active: std::collections::HashSet<String> = self
+            .extensions
+            .runtime
+            .list()
+            .await
+            .into_iter()
+            .filter(|i| i.is_running)
+            .map(|i| i.metadata.id)
+            .collect();
+        active_ids.extend(latest_active);
+
+        // Prune any orphaned extension-origin skills no longer present in runtime.
+        let stale_ext_ids: Vec<String> = {
+            let guard = skill_registry.read().await;
+            guard
+                .list()
+                .into_iter()
+                .filter_map(|s| {
+                    if s.metadata.origin == neomind_agent::skills::types::SkillOrigin::Extension {
+                        s.metadata
+                            .source_extension_id
+                            .clone()
+                            .filter(|id| !active_ids.contains(id))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        if !stale_ext_ids.is_empty() {
+            let mut guard = skill_registry.write().await;
+            for ext_id in stale_ext_ids {
+                guard.unregister_extension_skills(&ext_id);
+            }
+        }
+    }
+
+    /// Resolve the package root directory containing `manifest.json` from an
+    /// extension binary path (`<ext_dir>/binaries/<plat>/<lib>` -> `<ext_dir>`),
+    /// confined strictly inside `<data_dir>/extensions/<dir>` and verified to
+    /// match `expected_ext_id` (prevents ancestor escape for legacy flat binaries).
+    fn resolve_extension_package_dir_in(
+        data_dir: &std::path::Path,
+        expected_ext_id: &str,
+        binary_path: Option<&std::path::Path>,
+    ) -> Option<std::path::PathBuf> {
+        let extensions_root = std::fs::canonicalize(data_dir.join("extensions")).ok()?;
+        let mut cur = binary_path?.parent()?;
+        for _ in 0..4 {
+            let manifest_path = cur.join("manifest.json");
+            if manifest_path.is_file() {
+                let canon_dir = std::fs::canonicalize(cur).ok()?;
+                if canon_dir == extensions_root || !canon_dir.starts_with(&extensions_root) {
+                    return None;
+                }
+                let raw = std::fs::read_to_string(&manifest_path).ok()?;
+                let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+                if val.get("id").and_then(|v| v.as_str()) == Some(expected_ext_id) {
+                    return Some(canon_dir);
+                }
+                return None;
+            }
+            cur = cur.parent()?;
+        }
+        None
     }
 
     /// Initialize extension event subscription.
@@ -4228,6 +4406,8 @@ mod boot_resilience_tests {
             uninstalled: false,
             disabled_commands: vec![],
             config: None,
+            checksum: None,
+            frontend_path: None,
             last_error: None,
             last_error_at: None,
             health_status: "healthy".into(),
@@ -4281,6 +4461,8 @@ mod boot_resilience_tests {
             uninstalled: false,
             disabled_commands: vec![],
             config: None,
+            checksum: None,
+            frontend_path: None,
             last_error: None,
             last_error_at: None,
             health_status: "healthy".into(),

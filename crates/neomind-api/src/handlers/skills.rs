@@ -71,6 +71,8 @@ pub struct SkillSummary {
     pub hit_count: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_extension_id: Option<String>,
 }
 
 impl From<&Skill> for SkillSummary {
@@ -97,6 +99,7 @@ impl From<&Skill> for SkillSummary {
             body_length: skill.body.len(),
             hit_count: 0,
             last_used_at: None,
+            source_extension_id: skill.metadata.source_extension_id.clone(),
         }
     }
 }
@@ -129,6 +132,8 @@ pub struct SkillDetail {
     pub hit_count: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_extension_id: Option<String>,
     pub body: String,
 }
 
@@ -174,6 +179,7 @@ impl From<&Skill> for SkillDetail {
             body_length: skill.body.len(),
             hit_count: 0,
             last_used_at: None,
+            source_extension_id: skill.metadata.source_extension_id.clone(),
             body: skill.body.clone(),
         }
     }
@@ -572,6 +578,10 @@ pub async fn delete_skill_handler(
                 )
                     .into_response();
             }
+            drop(guard);
+            // If this User skill was a fork/override of an active extension skill,
+            // immediately restore the underlying extension skill instead of split-brain.
+            state.sync_all_extension_skills().await;
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "message": format!("Skill '{}' deleted", id) })),
@@ -602,10 +612,13 @@ pub async fn reload_skills_handler(State(state): State<ServerState>) -> Response
     let new_registry = SkillRegistry::load_all(Some(&state.data_dir));
 
     let registry = state.agents.session_manager.skill_registry();
-    let mut guard = registry.write().await;
-    *guard = new_registry;
-
-    let total = guard.len();
+    {
+        let mut guard = registry.write().await;
+        *guard = new_registry;
+    }
+    // Re-sync live extension skills so reload never wipes `SkillOrigin::Extension`.
+    state.sync_all_extension_skills().await;
+    let total = registry.read().await.len();
 
     (
         StatusCode::OK,

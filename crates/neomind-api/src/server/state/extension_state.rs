@@ -81,6 +81,19 @@ impl ExtensionMetricsStorage {
             .map_err(|e| format!("Storage write failed: {}", e))
     }
 
+    /// Batch-write metric values for a single `(source_id, metric)`.
+    pub async fn write_batch(
+        &self,
+        source_id: &str,
+        metric: &str,
+        points: Vec<neomind_devices::telemetry::DataPoint>,
+    ) -> Result<(), String> {
+        self.inner
+            .write_batch(source_id, metric, points)
+            .await
+            .map_err(|e| format!("Storage batch write failed: {}", e))
+    }
+
     /// Query metric data from storage.
     pub async fn query(
         &self,
@@ -319,7 +332,7 @@ impl ExtensionState {
             let record_id = record.id.clone();
             let record_name = record.name.clone();
             let record_type = record.extension_type.clone();
-            let record_config = record.config.clone();
+            let record_config = record.user_config();
 
             handles.push(tokio::spawn(async move {
                 let Ok(_permit) = permit.acquire().await else {

@@ -89,6 +89,9 @@ define_capabilities! {
     DeviceTemplateRegister => DEVICE_TEMPLATE_REGISTER => "device_template_register" => "Register device type templates",
     DeviceRegister => DEVICE_REGISTER => "device_register" => "Register device instances",
     DeviceUnregister => DEVICE_UNREGISTER => "device_unregister" => "Unregister device instances",
+    DeviceList => DEVICE_LIST => "device_list" => "List registered devices with optional filters",
+    DeviceStatusUpdate => DEVICE_STATUS_UPDATE => "device_status_update" => "Update device connection status (online/offline)",
+    MessageSend => MESSAGE_SEND => "message_send" => "Create and dispatch system/alert messages via MessageManager",
 }
 
 impl ExtensionCapability {
@@ -115,6 +118,9 @@ impl ExtensionCapability {
             ExtensionCapability::DeviceTemplateRegister => "Device Template Register".to_string(),
             ExtensionCapability::DeviceRegister => "Device Register".to_string(),
             ExtensionCapability::DeviceUnregister => "Device Unregister".to_string(),
+            ExtensionCapability::DeviceList => "Device List".to_string(),
+            ExtensionCapability::DeviceStatusUpdate => "Device Status Update".to_string(),
+            ExtensionCapability::MessageSend => "Message Send".to_string(),
             ExtensionCapability::Custom(name) => format!("Custom: {}", name),
         }
     }
@@ -173,6 +179,16 @@ impl ExtensionCapability {
             }
             ExtensionCapability::DeviceRegister => "Register device instances".to_string(),
             ExtensionCapability::DeviceUnregister => "Unregister device instances".to_string(),
+            ExtensionCapability::DeviceList => {
+                "List registered devices with optional type and status filters".to_string()
+            }
+            ExtensionCapability::DeviceStatusUpdate => {
+                "Update device connection status (connected/disconnected/connecting/error)"
+                    .to_string()
+            }
+            ExtensionCapability::MessageSend => {
+                "Create and dispatch system or alert messages via MessageManager".to_string()
+            }
             ExtensionCapability::Custom(_) => "Custom capability".to_string(),
         }
     }
@@ -184,7 +200,10 @@ impl ExtensionCapability {
             | ExtensionCapability::DeviceControl
             | ExtensionCapability::DeviceTemplateRegister
             | ExtensionCapability::DeviceRegister
-            | ExtensionCapability::DeviceUnregister => "device".to_string(),
+            | ExtensionCapability::DeviceUnregister
+            | ExtensionCapability::DeviceList
+            | ExtensionCapability::DeviceStatusUpdate => "device".to_string(),
+            ExtensionCapability::MessageSend => "message".to_string(),
             ExtensionCapability::StorageQuery => "storage".to_string(),
             ExtensionCapability::EventPublish | ExtensionCapability::EventSubscribe => {
                 "event".to_string()
@@ -243,6 +262,11 @@ pub trait ExtensionCapabilityProvider: Send + Sync {
         capability: ExtensionCapability,
         params: &serde_json::Value,
     ) -> std::result::Result<serde_json::Value, CapabilityError>;
+
+    /// Optional lifecycle hook invoked when an extension is unloaded, stopped,
+    /// or uninstalled so stateful providers (e.g. dynamic event subscriptions)
+    /// can release per-extension resources.
+    fn on_extension_unloaded(&self, _extension_id: &str) {}
 }
 
 // ============================================================================
@@ -382,17 +406,29 @@ impl ExtensionContext {
             CapabilityError::ProviderError(format!("Provider '{}' not found", package_name))
         })?;
 
-        // Inject extension_id into params for device_register
-        let params = match capability {
-            ExtensionCapability::DeviceRegister => {
-                let mut p = params.as_object().cloned().unwrap_or_default();
+        // Authoritatively inject `_extension_id` for ALL capabilities (not only
+        // DeviceRegister) so providers can enforce ownership.
+        let params = match params {
+            serde_json::Value::Object(map) => {
+                let mut p = map.clone();
                 p.insert(
                     "_extension_id".to_string(),
                     serde_json::json!(self.config.extension_id),
                 );
                 serde_json::Value::Object(p)
             }
-            _ => params.clone(),
+            serde_json::Value::Null => {
+                let mut p = serde_json::Map::new();
+                p.insert(
+                    "_extension_id".to_string(),
+                    serde_json::json!(self.config.extension_id),
+                );
+                serde_json::Value::Object(p)
+            }
+            other => serde_json::json!({
+                "_extension_id": self.config.extension_id,
+                "value": other,
+            }),
         };
         provider.invoke_capability(capability, &params).await
     }

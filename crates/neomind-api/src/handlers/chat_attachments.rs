@@ -1295,6 +1295,7 @@ async fn hydrate_entity(state: &ServerState, cand: EntityCandidate) -> Option<Ch
                     });
                     let (label, tone) = match skill.metadata.origin {
                         SkillOrigin::Builtin => ("builtin", "muted"),
+                        SkillOrigin::Extension => ("extension", "info"),
                         SkillOrigin::User => ("custom", "ok"),
                     };
                     Some(ChatAttachment {

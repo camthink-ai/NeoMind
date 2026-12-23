@@ -571,6 +571,7 @@ async fn test_native_isolated_capability_ipc() {
         .await
         .expect("failed to unload smoke extension");
 }
+
 #[tokio::test]
 #[serial_test::serial]
 #[ignore = "Requires compiled runner binary and native smoke extension"]
@@ -640,6 +641,160 @@ async fn test_native_isolated_event_capability_ipc() {
     );
     assert_eq!(capability_response.get("value"), Some(&json!("from-event")));
     assert_eq!(capability_response.get("is_virtual"), Some(&json!(true)));
+
+    manager
+        .unload("smoke-test")
+        .await
+        .expect("failed to unload smoke extension");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+#[ignore = "Requires compiled runner binary and native smoke extension"]
+async fn test_native_isolated_raw_chunk_and_segmented_ipc() {
+    build_test_binaries();
+    let original_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![runner_dir()];
+    paths.extend(std::env::split_paths(&original_path));
+    unsafe {
+        std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+    }
+
+    let mut config = IsolatedManagerConfig::default();
+    config.extension_config.startup_timeout_secs = 60;
+    let manager = Arc::new(IsolatedExtensionManager::new(config));
+    manager
+        .load(&smoke_extension_path())
+        .await
+        .expect("failed to load smoke extension");
+    let ext = manager.get("smoke-test").await.expect("missing handle");
+
+    // Failed init_session must NOT leak active_sessions on host or queue on runner.
+    let err = ext
+        .init_session("bad-sess", json!({"fail": true}))
+        .await
+        .expect_err("init_session should fail");
+    assert!(err.to_string().contains("rejected"), "{err}");
+    assert_eq!(ext.get_active_sessions().await.len(), 0);
+
+    // Valid session: 20 sequential non-UTF-8 binary chunks + empty chunk + error chunk.
+    ext.init_session("fifo-sess", json!({}))
+        .await
+        .expect("init_session should succeed");
+    for seq in 1..=20u64 {
+        let payload = vec![0xFF, 0x00, seq as u8, 0x80, 0x7F];
+        let res = ext
+            .process_session_chunk(
+                "fifo-sess",
+                neomind_core::extension::stream::DataChunk::binary(seq, payload.clone()),
+            )
+            .await
+            .expect("process_session_chunk should succeed");
+        assert_eq!(res.input_sequence, Some(seq));
+        assert_eq!(res.output_sequence, seq, "chunks must execute strictly FIFO");
+        assert_eq!(res.data, payload);
+    }
+
+    // Empty payload roundtrip over raw FFI + segmented frames.
+    let empty_res = ext
+        .process_session_chunk(
+            "fifo-sess",
+            neomind_core::extension::stream::DataChunk::binary(21, Vec::new()),
+        )
+        .await
+        .expect("empty chunk should succeed");
+    assert!(empty_res.data.is_empty());
+    assert_eq!(empty_res.output_sequence, 21);
+
+    // StreamResult::error must propagate instead of becoming silent empty Ok.
+    let err_res = ext
+        .process_session_chunk(
+            "fifo-sess",
+            neomind_core::extension::stream::DataChunk::binary(22, b"ERR:bad frame".to_vec()),
+        )
+        .await
+        .expect_err("ERR: chunk must propagate error");
+    assert!(err_res.to_string().contains("bad frame"), "{err_res}");
+
+    let stats = ext
+        .close_session("fifo-sess")
+        .await
+        .expect("close_session should succeed");
+    assert_eq!(stats.input_chunks, 22);
+
+    // Stateless process_chunk roundtrip with non-UTF-8 binary data & metadata.
+    let raw = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF];
+    let stateless = ext
+        .process_chunk(neomind_core::extension::stream::DataChunk::binary(
+            7,
+            raw.clone(),
+        ))
+        .await
+        .expect("process_chunk should succeed");
+    assert_eq!(stateless.data, raw);
+    assert_eq!(stateless.output_sequence, 107);
+    assert_eq!(stateless.metadata, Some(json!({ "echo": true })));
+
+    manager
+        .unload("smoke-test")
+        .await
+        .expect("failed to unload smoke extension");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+#[ignore = "Requires compiled runner binary and native smoke extension"]
+async fn test_native_isolated_config_update_and_concurrent_ping() {
+    build_test_binaries();
+    let original_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![runner_dir()];
+    paths.extend(std::env::split_paths(&original_path));
+    unsafe {
+        std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+    }
+
+    let mut config = IsolatedManagerConfig::default();
+    config.extension_config.startup_timeout_secs = 60;
+    let manager = Arc::new(IsolatedExtensionManager::new(config));
+    manager
+        .load(&smoke_extension_path())
+        .await
+        .expect("failed to load smoke extension");
+    let ext = manager.get("smoke-test").await.expect("missing handle");
+
+    // Synchronous ConfigUpdate ACK on valid config.
+    ext.send_config_update(&json!({ "fps": 25 }))
+        .await
+        .expect("valid ConfigUpdate should succeed");
+    let cfg_resp = ext
+        .execute_command("get_last_config", &json!({}))
+        .await
+        .expect("get_last_config failed");
+    assert_eq!(cfg_resp["config"]["fps"], 25);
+
+    // Synchronous ConfigUpdate rejection on invalid config.
+    let reject_err = ext
+        .send_config_update(&json!({ "reject": true }))
+        .await
+        .expect_err("rejected ConfigUpdate must return Err");
+    assert!(reject_err.to_string().contains("rejected"), "{reject_err}");
+
+    // Inline Ping must respond immediately while a slow command is blocked on FFI.
+    let ext_slow = ext.clone();
+    let slow_task = tokio::spawn(async move {
+        ext_slow
+            .execute_command("sleep", &json!({ "ms": 1200 }))
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let ping_start = std::time::Instant::now();
+    ext.ping().await.expect("ping during slow command must succeed");
+    let ping_elapsed = ping_start.elapsed();
+    assert!(
+        ping_elapsed < std::time::Duration::from_millis(300),
+        "ping took {ping_elapsed:?} during slow command (expected <300ms)"
+    );
+    slow_task.await.unwrap().expect("slow command should finish");
 
     manager
         .unload("smoke-test")

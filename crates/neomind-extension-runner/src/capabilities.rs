@@ -19,6 +19,8 @@ pub(crate) const ALLOWED_CAPABILITIES: &[&str] = &[
     cap::DEVICE_TEMPLATE_REGISTER,
     cap::DEVICE_REGISTER,
     cap::DEVICE_UNREGISTER,
+    cap::DEVICE_LIST,
+    cap::DEVICE_STATUS_UPDATE,
     cap::STORAGE_QUERY,
     cap::EVENT_PUBLISH,
     cap::EVENT_SUBSCRIBE,
@@ -34,6 +36,7 @@ pub(crate) const ALLOWED_CAPABILITIES: &[&str] = &[
     cap::CHAT_STREAM_CANCEL_TURN,
     cap::LLM_COMPLETE,
     cap::RULE_TRIGGER,
+    cap::MESSAGE_SEND,
 ];
 
 pub(crate) unsafe extern "C" fn runner_native_capability_invoke(
@@ -60,8 +63,8 @@ pub(crate) unsafe extern "C" fn runner_native_capability_invoke(
             return error_json("empty native capability bridge input".to_string());
         }
 
-        // Cap input size to prevent OOM from malicious extensions (1 MB)
-        const MAX_CAPABILITY_INPUT: usize = 1024 * 1024;
+        // Cap input size to prevent OOM from malicious extensions (8 MB — fits base64 camera frames)
+        const MAX_CAPABILITY_INPUT: usize = 8 * 1024 * 1024;
         if input_len > MAX_CAPABILITY_INPUT {
             return error_json(format!(
                 "capability input too large: {} bytes (max {})",

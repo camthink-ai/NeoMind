@@ -61,7 +61,11 @@ export function SkillMatchTesterDialog({
 
   const renderOriginBadge = (origin: string) => (
     <Badge variant="outline" className="text-[11px]">
-      {origin === "user" ? t("agents:skills.originCustom") : t("agents:skills.originBuiltin")}
+      {origin === "user"
+        ? t("agents:skills.originCustom")
+        : origin === "extension"
+          ? t("agents:skills.originExtension", "Extension")
+          : t("agents:skills.originBuiltin")}
     </Badge>
   )
 

@@ -92,6 +92,7 @@ export function SkillInspectorView({
 
   const displayId = skill.id || entityId || ""
   const isBuiltin = skill.origin === "builtin"
+  const isExtension = skill.origin === "extension"
   const categoryLabel = getCategoryLabel(skill.category, isZh)
   const blurb = skill.summary?.trim() || skill.description?.trim() || ""
   const bodyText = skill.body ?? ""
@@ -137,7 +138,11 @@ export function SkillInspectorView({
               <span
                 className={cn(
                   "h-1.5 w-1.5 rounded-full",
-                  isBuiltin ? "bg-muted-foreground" : "bg-success"
+                  isBuiltin
+                    ? "bg-muted-foreground"
+                    : isExtension
+                      ? "bg-info"
+                      : "bg-success"
                 )}
                 aria-hidden="true"
               />
@@ -145,9 +150,13 @@ export function SkillInspectorView({
                 ? isZh
                   ? "内置"
                   : "Builtin"
-                : isZh
-                  ? "自定义"
-                  : "Custom"}
+                : isExtension
+                  ? isZh
+                    ? "扩展"
+                    : "Extension"
+                  : isZh
+                    ? "自定义"
+                    : "Custom"}
             </Badge>
             <Badge variant="secondary" className="font-normal">
               {categoryLabel}

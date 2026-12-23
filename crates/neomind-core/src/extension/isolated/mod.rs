@@ -15,7 +15,9 @@ pub use super::system::{
     PushOutputData, StreamClientInfo, StreamDataChunk,
 };
 pub use manager::{IsolatedExtensionInfo, IsolatedExtensionManager, IsolatedManagerConfig};
-pub use process::{ExtensionLogEntry, IsolatedExtension, IsolatedExtensionConfig};
+pub use process::{
+    ExtensionLogEntry, IsolatedExtension, IsolatedExtensionConfig, IsolatedRuntimeMetrics,
+};
 
 /// Result type for isolated extension operations
 pub type IsolatedResult<T> = std::result::Result<T, IsolatedExtensionError>;

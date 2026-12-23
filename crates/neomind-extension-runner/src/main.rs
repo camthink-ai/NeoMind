@@ -84,10 +84,16 @@ struct Args {
 
 /// Extension runner state
 struct Runner {
-    /// Loaded native extension
-    extension: Option<NativeExtensionBridge>,
-    /// Extension descriptor (unified capabilities)
-    descriptor: ExtensionDescriptor,
+    /// Loaded native extension (shared across concurrent dispatch tasks)
+    extension: Option<Arc<NativeExtensionBridge>>,
+    /// Extension descriptor (unified capabilities, refreshed on demand)
+    descriptor: Arc<tokio::sync::RwLock<ExtensionDescriptor>>,
+    /// Per-session bounded FIFO queues to preserve strict ordering for stream init/chunks/close/push
+    session_queues: Arc<
+        dashmap::DashMap<String, (u64, tokio::sync::mpsc::Sender<neomind_extension_sdk::IpcMessage>)>,
+    >,
+    /// Bounded concurrency permit pool for data-plane spawned RPC handlers
+    concurrency_limit: Arc<tokio::sync::Semaphore>,
     /// Running flag
     running: bool,
 }
@@ -95,6 +101,39 @@ struct Runner {
 type JsonFn0 = unsafe extern "C" fn() -> *mut c_char;
 type JsonFn1 = unsafe extern "C" fn(*const u8, usize) -> *mut c_char;
 type FreeStringFn = unsafe extern "C" fn(*mut c_char);
+type FreeBytesFn = unsafe extern "C" fn(*mut u8, usize);
+#[allow(clippy::too_many_arguments)]
+type ProcessSessionChunkRawFn = unsafe extern "C" fn(
+    *const u8,
+    usize,
+    u64,
+    *const u8,
+    usize,
+    i64,
+    u8,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *mut *mut c_char,
+    *mut *mut u8,
+    *mut usize,
+) -> i32;
+#[allow(clippy::too_many_arguments)]
+type ProcessChunkRawFn = unsafe extern "C" fn(
+    u64,
+    *const u8,
+    usize,
+    i64,
+    u8,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *mut *mut c_char,
+    *mut *mut u8,
+    *mut usize,
+) -> i32;
 type SetCapabilityBridgeFn = unsafe extern "C" fn(HostCapabilityInvokeFn, HostCapabilityFreeFn);
 type HostCapabilityInvokeFn = unsafe extern "C" fn(*const u8, usize) -> *mut c_char;
 type HostCapabilityFreeFn = unsafe extern "C" fn(*mut c_char);

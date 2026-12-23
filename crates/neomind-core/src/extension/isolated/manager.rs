@@ -493,6 +493,7 @@ impl IsolatedExtensionManager {
                                     self.config.extension_config.max_restart_attempts,
                                     self.config.extension_config.restart_cooldown_secs
                                 );
+                                self.notify_extension_unloaded(&ext_id).await;
                                 self.notify_crash_recovery_failed(
                                     &ext_id,
                                     "Crash recovery skipped: restart policy limit reached",
@@ -607,6 +608,7 @@ impl IsolatedExtensionManager {
                                                 if let Some(old_ext) = old_ext_opt {
                                                     old_ext.mark_stopping();
                                                     let _ = old_ext.stop().await;
+                                                    self.notify_extension_unloaded(&ext_id).await;
                                                 }
                                                 // Call load_internal directly while holding loading_lock.
                                                 match self.load_internal(&path).await {
@@ -681,6 +683,7 @@ impl IsolatedExtensionManager {
                             match outcome {
                                 CrashRecoveryOutcome::Skipped => {}
                                 CrashRecoveryOutcome::PolicyLimitReached => {
+                                    self.notify_extension_unloaded(&ext_id).await;
                                     self.notify_crash_recovery_failed(
                                         &ext_id,
                                         "Crash recovery skipped: restart policy limit reached",
@@ -694,6 +697,7 @@ impl IsolatedExtensionManager {
                                     }
                                 }
                                 CrashRecoveryOutcome::Failed(msg) => {
+                                    self.notify_extension_unloaded(&ext_id).await;
                                     self.notify_crash_recovery_failed(&ext_id, &msg);
                                 }
                             }
@@ -720,6 +724,14 @@ impl IsolatedExtensionManager {
         let extensions = self.extensions.read().await;
         for ext in extensions.values() {
             ext.set_capability_provider(provider.clone());
+        }
+    }
+
+    /// Notify the installed capability provider that an extension was unloaded
+    /// so stateful providers (e.g. dynamic event subscriptions) release resources.
+    pub async fn notify_extension_unloaded(&self, extension_id: &str) {
+        if let Some(provider) = self.capability_provider.read().await.as_ref() {
+            provider.on_extension_unloaded(extension_id);
         }
     }
 
@@ -1071,6 +1083,10 @@ impl IsolatedExtensionManager {
             );
         }
 
+        // Notify capability providers AFTER the runner process has stopped so no
+        // late EventSubscribe call can leak a dangling EventBus task.
+        self.notify_extension_unloaded(id).await;
+
         // Clean up loading lock while still holding `_guard`, and only if no
         // concurrent waiter references this Mutex (prevents key-eviction races).
         self.release_loading_lock_if_idle(id, &loading_lock).await;
@@ -1228,6 +1244,7 @@ impl IsolatedExtensionManager {
                                 );
                                 old_ext.mark_stopping();
                                 let _ = old_ext.stop().await;
+                                self.notify_extension_unloaded(id).await;
                             }
 
                             tracing::info!(
@@ -1293,10 +1310,27 @@ impl IsolatedExtensionManager {
     }
 
     /// Refresh the cached descriptor of an isolated extension so that
-    /// runtime-discovered dynamic metrics become visible.
-    pub async fn refresh_descriptor(&self, id: &str) -> IsolatedResult<()> {
+    /// runtime-discovered dynamic metrics become visible, updating `info_cache`
+    /// and returning the fresh descriptor.
+    pub async fn refresh_descriptor(
+        &self,
+        id: &str,
+    ) -> IsolatedResult<crate::extension::system::ExtensionDescriptor> {
         let isolated = self.clone_extension(id).await?;
-        isolated.refresh_descriptor().await
+        let descriptor = isolated.refresh_descriptor().await?;
+        if let Some(info) = self.info_cache.write().get_mut(id) {
+            info.descriptor = descriptor.clone();
+        }
+        Ok(descriptor)
+    }
+
+    /// Snapshot runtime observability metrics (PID, RSS, active requests, dropped events).
+    pub async fn runtime_metrics(
+        &self,
+        id: &str,
+    ) -> Option<super::process::IsolatedRuntimeMetrics> {
+        let isolated = self.extensions.read().await.get(id).cloned()?;
+        Some(isolated.runtime_metrics().await)
     }
 
     /// Send config hot-reload update to a running extension
@@ -1402,6 +1436,7 @@ impl IsolatedExtensionManager {
         for (_, isolated) in &drained {
             isolated.mark_stopping();
         }
+        let stopped_ids: Vec<String> = drained.iter().map(|(id, _)| id.clone()).collect();
         futures::future::join_all(drained.into_iter().map(|(id, isolated)| async move {
             if let Err(e) = isolated.stop().await {
                 tracing::warn!(
@@ -1412,6 +1447,9 @@ impl IsolatedExtensionManager {
             }
         }))
         .await;
+        for id in &stopped_ids {
+            self.notify_extension_unloaded(id).await;
+        }
 
         self.loading_locks.write().await.clear();
 
@@ -1441,24 +1479,11 @@ impl Drop for IsolatedExtensionManager {
             drop(extensions); // Release read lock
 
             for (id, isolated) in to_stop {
-                isolated.mark_stopping();
                 tracing::warn!(
                     extension_id = %id,
-                    "Extension still running during drop, stopping"
+                    "Extension still running during drop, forcing non-blocking teardown"
                 );
-                // Use block_in_place to allow async inside drop
-                tokio::task::block_in_place(|| {
-                    // Create a new runtime for the stop operation
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .ok();
-                    if let Some(rt) = rt {
-                        rt.block_on(async {
-                            let _ = isolated.stop().await;
-                        });
-                    }
-                });
+                isolated.force_stop_nonblocking();
             }
         }
 
@@ -1613,5 +1638,23 @@ mod tests {
         assert!(manager.get_info(ext_id).is_none());
         assert!(manager.try_lazy_restart(ext_id).await.is_none());
         assert!(!manager.loading_locks.read().await.contains_key(ext_id));
+    }
+
+    #[test]
+    fn test_drop_manager_on_current_thread_runtime_does_not_panic_or_deadlock() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let manager = IsolatedExtensionManager::with_defaults();
+            let ext = Arc::new(IsolatedExtension::new(
+                "drop-test",
+                "/nonexistent/ext.dylib",
+                IsolatedExtensionConfig::default(),
+            ));
+            manager.extensions.write().await.insert("drop-test".into(), ext);
+            drop(manager);
+        });
     }
 }

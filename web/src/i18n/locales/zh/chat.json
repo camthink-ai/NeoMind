@@ -319,6 +319,7 @@
     "filterUser": "我的",
     "filterBuiltin": "系统",
     "originUser": "自定义",
+    "originExtension": "扩展",
     "originBuiltin": "系统",
     "loading": "正在加载技能…",
     "loadFailed": "技能列表加载失败",

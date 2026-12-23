@@ -9,23 +9,29 @@ export function isBuiltinSkill(skill: Pick<SkillSummary, 'origin'>): boolean {
   return skill.origin === 'builtin'
 }
 
+export function isExtensionSkill(skill: Pick<SkillSummary, 'origin'>): boolean {
+  return skill.origin === 'extension'
+}
+
 export function filterSlashSkillsByOrigin(
   skills: SkillSummary[],
   filter: SlashSkillOriginFilter,
 ): SkillSummary[] {
   if (filter === 'all') return skills
   if (filter === 'builtin') return skills.filter(isBuiltinSkill)
-  return skills.filter((s) => !isBuiltinSkill(s))
+  return skills.filter((s) => s.origin === 'user')
 }
 
 export function sortSlashSkills(skills: SkillSummary[]): SkillSummary[] {
   const custom: SkillSummary[] = []
+  const extension: SkillSummary[] = []
   const builtin: SkillSummary[] = []
   for (const s of skills) {
     if (isBuiltinSkill(s)) builtin.push(s)
+    else if (isExtensionSkill(s)) extension.push(s)
     else custom.push(s)
   }
-  return [...custom, ...builtin]
+  return [...custom, ...extension, ...builtin]
 }
 
 const LEADING_SLASH_REGEX = /^\s*\/([^\s/]*)$/

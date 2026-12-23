@@ -82,6 +82,10 @@ fn stored_record_to_dto(record: neomind_storage::extensions::ExtensionRecord) ->
         enabled: record.enabled,
         ai_enabled: record.ai_enabled,
         disabled_commands: record.disabled_commands,
+        pid: None,
+        memory_mb: None,
+        active_requests: None,
+        dropped_events: None,
     }
 }
 
@@ -348,6 +352,7 @@ pub async fn unregister_extension_handler(
     // Clean up extension metrics data from telemetry.redb
     // Extension metrics are stored with source_part = "extension:{extension_id}"
     cleanup_extension_metrics(&state, &id).await;
+    state.refresh_extension_tools().await;
 
     ok(serde_json::json!({
         "message": "Extension unregistered",
@@ -373,22 +378,74 @@ pub async fn unregister_extension_handler(
     )
 )]
 pub async fn start_extension_handler(
-    State(_state): State<ServerState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
 ) -> HandlerResult<serde_json::Value> {
-    // Extensions are always active in the new system
+    let runtime = &state.extensions.runtime;
+    if let Some(info) = runtime.get_info(&id).await {
+        if info.is_running {
+            return ok(serde_json::json!({
+                "message": "Extension is already running",
+                "extension_id": id,
+                "already_running": true,
+            }));
+        }
+        // Crashed/dead handle still registered — unload before restarting.
+        let _ = runtime.unload(&id).await;
+    }
+
+    let store = state.extensions.store.clone();
+    let mut record = store
+        .load(&id)
+        .map_err(|e| ErrorResponse::internal(format!("Failed to load extension record: {e}")))?
+        .filter(|r| !r.uninstalled)
+        .ok_or_else(|| ErrorResponse::not_found(format!("Extension {}", id)))?;
+
+    let path = std::path::Path::new(&record.file_path);
+    if !path.exists() {
+        return Err(ErrorResponse::not_found(format!(
+            "Extension binary not found: {}",
+            record.file_path
+        )));
+    }
+
+    if let Err(e) = runtime.load(path).await {
+        let msg = format!("Failed to start extension: {e}");
+        let _ = store.update_error_status(&id, &msg);
+        state.refresh_extension_tools().await;
+        return Err(ErrorResponse::internal(msg));
+    }
+
+    if let Some(cfg) = record.user_config()
+        && let Err(e) = runtime.send_config_update(&id, &cfg).await
+    {
+        tracing::warn!(
+            extension_id = %id,
+            error = %e,
+            "Failed to apply saved config after starting extension"
+        );
+    }
+
+    record.enabled = true;
+    record.health_status = "ok".to_string();
+    record.last_error = None;
+    record.last_error_at = None;
+    record.touch();
+    if let Err(e) = store.save(&record) {
+        tracing::warn!(extension_id = %id, error = %e, "Failed to update extension record on start");
+    }
+
+    state.refresh_extension_tools().await;
+
     ok(serde_json::json!({
-        "message": "Extension is active",
+        "message": "Extension started",
         "extension_id": id,
-        "note": "Extensions are always active once registered"
+        "started": true,
     }))
 }
 
 /// POST /api/extensions/:id/stop
-/// Stop an extension.
-///
-/// Note: In the new extension system, extensions cannot be stopped.
-/// They remain active until unregistered. This endpoint exists for API compatibility only.
+/// Stop a running extension process without uninstalling it.
 #[utoipa::path(
     post,
     path = "/api/extensions/{id}/stop",
@@ -402,14 +459,45 @@ pub async fn start_extension_handler(
     )
 )]
 pub async fn stop_extension_handler(
-    State(_state): State<ServerState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
 ) -> HandlerResult<serde_json::Value> {
-    // Extensions cannot be stopped in the new system
+    let runtime = &state.extensions.runtime;
+    // Check `get_info` (includes crashed handles in proxy_registry/info_cache, not only live runner map).
+    let in_memory = runtime.get_info(&id).await.is_some();
+    let store = state.extensions.store.clone();
+    let record_opt = store
+        .load(&id)
+        .map_err(|e| ErrorResponse::internal(format!("Failed to load extension record: {e}")))?
+        .filter(|r| !r.uninstalled);
+
+    if !in_memory && record_opt.is_none() {
+        return Err(ErrorResponse::not_found(format!("Extension {}", id)));
+    }
+
+    if in_memory {
+        runtime
+            .unload(&id)
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Failed to stop extension: {e}")))?;
+    }
+
+    // Persist `enabled = false` so a manually stopped extension displays as
+    // "Stopped" (not "Failed") and stays stopped after server restart.
+    if let Some(mut record) = record_opt {
+        record.enabled = false;
+        record.touch();
+        if let Err(e) = store.save(&record) {
+            tracing::warn!(extension_id = %id, error = %e, "Failed to persist stopped state");
+        }
+    }
+
+    state.refresh_extension_tools().await;
+
     ok(serde_json::json!({
-        "message": "Extensions cannot be stopped",
+        "message": "Extension stopped",
         "extension_id": id,
-        "note": "To deactivate an extension, unregister it instead"
+        "stopped": true,
     }))
 }
 

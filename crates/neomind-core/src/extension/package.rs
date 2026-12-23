@@ -132,6 +132,340 @@ pub struct ExtensionPackageManifest {
     pub env_hints: Option<HashMap<String, String>>,
 }
 
+/// Outcome of preserving an extension's `data/` directory across atomic swap.
+enum DataMoveOutcome {
+    /// Directory was atomically renamed (`src` no longer exists).
+    Renamed,
+    /// Cross-device fallback copied `src -> dst` while leaving `src` intact.
+    Copied,
+}
+
+/// Preserve `src` into `dst` without destructively deleting `src` on EXDEV.
+/// On `EXDEV` (Unix 18 / Windows 17), recursively copies `src -> dst` (preserving
+/// symlinks and permissions) and leaves `src` untouched until swap commit so a
+/// mountpoint or rollback can never destroy the only copy of user `data/`.
+fn is_cross_device_or_busy(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(err.raw_os_error(), Some(libc::EXDEV) | Some(libc::EBUSY))
+    }
+    #[cfg(windows)]
+    {
+        matches!(err.raw_os_error(), Some(17))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+fn preserve_entry(src: &Path, dst: &Path) -> std::io::Result<DataMoveOutcome> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(DataMoveOutcome::Renamed),
+        Err(e) if is_cross_device_or_busy(&e) => {
+            let meta = std::fs::symlink_metadata(src)?;
+            if meta.file_type().is_symlink() {
+                #[cfg(unix)]
+                {
+                    let link_target = std::fs::read_link(src)?;
+                    std::os::unix::fs::symlink(link_target, dst)?;
+                }
+                #[cfg(not(unix))]
+                {
+                    if src.is_dir() {
+                        if let Err(copy_err) = copy_dir_recursive_sync(src, dst) {
+                            let _ = std::fs::remove_dir_all(dst);
+                            return Err(copy_err);
+                        }
+                    } else if let Err(copy_err) = std::fs::copy(src, dst) {
+                        let _ = std::fs::remove_file(dst);
+                        return Err(copy_err);
+                    }
+                }
+            } else if meta.is_dir() {
+                if let Err(copy_err) = copy_dir_recursive_sync(src, dst) {
+                    let _ = std::fs::remove_dir_all(dst);
+                    return Err(copy_err);
+                }
+            } else {
+                if let Err(copy_err) = std::fs::copy(src, dst) {
+                    let _ = std::fs::remove_file(dst);
+                    return Err(copy_err);
+                }
+                #[cfg(unix)]
+                {
+                    if let Ok(src_meta) = std::fs::metadata(src) {
+                        let _ = std::fs::set_permissions(dst, src_meta.permissions());
+                    }
+                }
+            }
+            Ok(DataMoveOutcome::Copied)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let src_path = entry.path();
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive_sync(&src_path, &target)?;
+        } else if file_type.is_symlink() {
+            #[cfg(unix)]
+            {
+                let link_target = std::fs::read_link(&src_path)?;
+                std::os::unix::fs::symlink(link_target, &target)?;
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = std::fs::copy(&src_path, &target);
+            }
+        } else if file_type.is_file() {
+            std::fs::copy(&src_path, &target)?;
+            #[cfg(unix)]
+            {
+                if let Ok(meta) = std::fs::metadata(&src_path) {
+                    let _ = std::fs::set_permissions(&target, meta.permissions());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove `backup_dir` safely after swap commit without wiping any
+/// EXDEV/EBUSY-copied source entry or any mounted / bind-mounted subdirectory
+/// on a different filesystem.
+fn remove_dir_preserving_mounts(
+    path: &Path,
+    parent_dev: Option<u64>,
+    skip_paths: &[std::path::PathBuf],
+) -> bool {
+    if skip_paths.iter().any(|p| p == path) {
+        tracing::warn!(
+            path = %path.display(),
+            "Skipping deletion of backup entry after EXDEV/EBUSY copy (may be a mount/bind-mount)"
+        );
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return true;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        let _ = std::fs::remove_file(path);
+        return true;
+    }
+    #[cfg(unix)]
+    let child_parent_dev = {
+        use std::os::unix::fs::MetadataExt;
+        let dev = meta.dev();
+        if let Some(pdev) = parent_dev
+            && dev != pdev
+        {
+            tracing::warn!(
+                path = %path.display(),
+                "Skipping deletion of backup directory on a different filesystem (mount/bind-mount)"
+            );
+            return false;
+        }
+        Some(dev)
+    };
+    #[cfg(not(unix))]
+    let child_parent_dev = {
+        let _ = parent_dev;
+        None
+    };
+
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return false;
+    };
+    let mut all_removed = true;
+    for entry in entries.flatten() {
+        if !remove_dir_preserving_mounts(&entry.path(), child_parent_dev, skip_paths) {
+            all_removed = false;
+        }
+    }
+    if all_removed {
+        std::fs::remove_dir(path).is_ok()
+    } else {
+        false
+    }
+}
+
+fn remove_backup_dir_safely(backup_dir: &Path, copied_backup_paths: &[std::path::PathBuf]) {
+    let _ = remove_dir_preserving_mounts(backup_dir, None, copied_backup_paths);
+}
+
+fn is_dynamic_library_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".dylib")
+        || lower.ends_with(".so")
+        || lower.ends_with(".dll")
+        || lower.ends_with(".wasm")
+        || lower.contains(".so.")
+}
+
+fn is_legacy_root_state_file(backup_dir: &Path, name: &str) -> bool {
+    if name.eq_ignore_ascii_case("manifest.json")
+        || name.eq_ignore_ascii_case("SKILL.md")
+        || is_dynamic_library_filename(name)
+    {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() > 5 && bytes[bytes.len() - 5..].eq_ignore_ascii_case(b".json") {
+        let stem = &name[..name.len() - 5];
+        for ext in [".dylib", ".so", ".dll", ".wasm"] {
+            if std::fs::symlink_metadata(backup_dir.join(format!("{stem}{ext}"))).is_ok() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn preserve_unpacked_models_dir(
+    src_dir: &Path,
+    dst_dir: &Path,
+    moved: &mut Vec<(std::path::PathBuf, std::path::PathBuf, DataMoveOutcome)>,
+) -> std::io::Result<()> {
+    let dst_meta = std::fs::symlink_metadata(dst_dir);
+    if dst_meta.is_err() {
+        let outcome = preserve_entry(src_dir, dst_dir)?;
+        moved.push((src_dir.to_path_buf(), dst_dir.to_path_buf(), outcome));
+        return Ok(());
+    }
+    if dst_meta.map(|m| m.is_dir()).unwrap_or(false) {
+        for entry in std::fs::read_dir(src_dir)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let src_child = entry.path();
+            let dst_child = dst_dir.join(entry.file_name());
+            let dst_child_meta = std::fs::symlink_metadata(&dst_child);
+            if dst_child_meta.is_err() {
+                if file_type.is_file() || file_type.is_dir() || file_type.is_symlink() {
+                    let outcome = preserve_entry(&src_child, &dst_child)?;
+                    moved.push((src_child, dst_child, outcome));
+                }
+            } else if file_type.is_dir()
+                && dst_child_meta.map(|m| m.is_dir()).unwrap_or(false)
+            {
+                preserve_unpacked_models_dir(&src_child, &dst_child, moved)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn preserve_upgrade_state(
+    backup_dir: &Path,
+    staging_dir: &Path,
+    moved: &mut Vec<(std::path::PathBuf, std::path::PathBuf, DataMoveOutcome)>,
+) -> std::io::Result<()> {
+    let backup_data = backup_dir.join("data");
+    if std::fs::symlink_metadata(&backup_data).is_ok() {
+        let staged_data = staging_dir.join("data");
+        let outcome = preserve_entry(&backup_data, &staged_data)?;
+        moved.push((backup_data, staged_data, outcome));
+    }
+
+    for entry in std::fs::read_dir(backup_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !is_legacy_root_state_file(backup_dir, name) {
+            continue;
+        }
+        let backup_child = entry.path();
+        let staged_child = staging_dir.join(&file_name);
+        if std::fs::symlink_metadata(&staged_child).is_err() {
+            let outcome = preserve_entry(&backup_child, &staged_child)?;
+            moved.push((backup_child, staged_child, outcome));
+        }
+    }
+
+    let backup_models = backup_dir.join("models");
+    let staged_models = staging_dir.join("models");
+    match std::fs::symlink_metadata(&backup_models) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if std::fs::symlink_metadata(&staged_models).is_err() {
+                let outcome = preserve_entry(&backup_models, &staged_models)?;
+                moved.push((backup_models, staged_models, outcome));
+            } else {
+                tracing::warn!(
+                    backup_models = %backup_models.display(),
+                    "New package ships bundled models/; replacing legacy models symlink (symlink target left untouched)"
+                );
+            }
+        }
+        Ok(meta) if meta.is_dir() => {
+            preserve_unpacked_models_dir(&backup_models, &staged_models, moved)?;
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+fn rollback_preserved_entries(
+    ext_id: &str,
+    moved: &[(std::path::PathBuf, std::path::PathBuf, DataMoveOutcome)],
+) -> bool {
+    let mut all_restored = true;
+    for (backup_path, staged_path, outcome) in moved.iter().rev() {
+        if !matches!(outcome, DataMoveOutcome::Renamed) {
+            continue;
+        }
+        if let Err(re) = preserve_entry(staged_path, backup_path) {
+            // CRITICAL: never let StagingGuard delete the only copy of user state/models.
+            tracing::error!(
+                extension_id = %ext_id,
+                staged_path = %staged_path.display(),
+                backup_path = %backup_path.display(),
+                error = %re,
+                "CRITICAL: failed to restore preserved entry during install rollback — keeping staging directory intact for manual recovery"
+            );
+            all_restored = false;
+        }
+    }
+    all_restored
+}
+
+fn rollback_backup_dir(
+    ext_id: &str,
+    backup_dir: &Path,
+    ext_dir: &Path,
+    moved_entries: &[(std::path::PathBuf, std::path::PathBuf, DataMoveOutcome)],
+) -> bool {
+    if rollback_preserved_entries(ext_id, moved_entries) {
+        if let Err(restore_err) = std::fs::rename(backup_dir, ext_dir) {
+            tracing::error!(
+                extension_id = %ext_id,
+                backup_dir = %backup_dir.display(),
+                ext_dir = %ext_dir.display(),
+                error = %restore_err,
+                "CRITICAL: failed to restore backup directory during install rollback — keeping backup intact for manual recovery"
+            );
+        }
+        true
+    } else {
+        false
+    }
+}
+
 fn default_abi_version() -> u32 {
     CURRENT_ABI_VERSION
 }
@@ -168,17 +502,26 @@ pub struct ExtensionPageDef {
     pub page_type: String,
     /// Display title (used as page heading fallback and nav tooltip)
     pub title: String,
+    /// Optional localized display titles keyed by language code (e.g. "en", "zh")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_i18n: Option<std::collections::HashMap<String, String>>,
     #[serde(default)]
     pub description: String,
+    /// Optional localized descriptions keyed by language code
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_i18n: Option<std::collections::HashMap<String, String>>,
     /// Route path inside the main app, e.g. "/devices/wifi-onboarding"
     pub route: String,
     /// Nav placement: "main" appends to the primary group, a known section
     /// id (e.g. "devices") inserts after that item. Empty = route only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nav_section: Option<String>,
-    /// Nav label (plain text; extensions may ship localized strings client-side)
+    /// Nav label (plain text fallback; extensions may supply nav_label_i18n)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nav_label: Option<String>,
+    /// Optional localized nav labels keyed by language code
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_label_i18n: Option<std::collections::HashMap<String, String>>,
     /// Icon name from the lucide set (e.g. "wifi"); default puzzle
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -511,23 +854,17 @@ impl ExtensionPackage {
             });
         }
 
-        // Validate extension ID
-        if manifest.id.is_empty() {
-            return Err(PackageError::InvalidManifest(
-                "Extension ID is required".to_string(),
-            ));
-        }
-        // Reject path-traversal characters — the id is joined directly into the
-        // install path (`target_dir.join(ext_id)`), so an id like
-        // "../../etc/cron.d/x" would write files outside the install dir
-        // (RCE-equivalent once the marketplace opens to third-party packages).
-        if manifest.id.contains("..")
-            || manifest.id.contains('/')
-            || manifest.id.contains('\\')
-            || manifest.id.contains('\0')
+        // Validate extension ID — unified with API `validate_extension_id`:
+        // 1..=128 ASCII alphanumeric, '-', or '_' (rejects ".", "..", ".hidden", spaces, paths).
+        if manifest.id.is_empty()
+            || manifest.id.len() > 128
+            || !manifest
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         {
             return Err(PackageError::InvalidManifest(format!(
-                "Extension ID contains invalid path characters: {:?}",
+                "Invalid extension ID {:?}: must be 1-128 ASCII alphanumeric, '-', or '_' characters",
                 manifest.id
             )));
         }
@@ -539,6 +876,91 @@ impl ExtensionPackage {
             ));
         }
 
+        // Enforce optional `neomind.min_version` semver requirement (fail closed).
+        if let Some(min_ver_raw) = manifest
+            .neomind
+            .as_ref()
+            .and_then(|n| n.min_version.as_deref())
+        {
+            Self::validate_min_version(min_ver_raw, env!("CARGO_PKG_VERSION"))?;
+        }
+
+        Ok(())
+    }
+
+    /// Parse and enforce `neomind.min_version` against `current_version` (fail closed).
+    /// Supports plain versions (`"1.5.0"`, `"v1.5.0"`, `"V1.5"`, `"1.5"`), `">= v1.5.0"`,
+    /// and standard semver requirements (`"^1.5.0"`, `">=1.5.0, <2.0.0"`).
+    /// When `current_version` is a pre-release of the same major.minor.patch as a
+    /// release requirement with no pre-release tag, treats the pre-release candidate
+    /// as satisfying the base version.
+    pub(crate) fn validate_min_version(
+        min_ver_raw: &str,
+        current_version: &str,
+    ) -> Result<(), PackageError> {
+        let trimmed = min_ver_raw.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let current = semver::Version::parse(current_version).map_err(|e| {
+            PackageError::InvalidManifest(format!(
+                "Host version '{}' is not valid semver: {}",
+                current_version, e
+            ))
+        })?;
+
+        // Strip leading ">=" and optional whitespace + leading 'v'/'V'
+        let stripped = trimmed
+            .strip_prefix(">=")
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        let stripped = stripped
+            .strip_prefix('v')
+            .or_else(|| stripped.strip_prefix('V'))
+            .map(str::trim)
+            .unwrap_or(stripped);
+
+        // Two-part shorthand like "1.5" -> "1.5.0"
+        let normalized_cow;
+        let normalized = if stripped.matches('.').count() == 1
+            && stripped.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
+            normalized_cow = format!("{stripped}.0");
+            normalized_cow.as_str()
+        } else {
+            stripped
+        };
+
+        if let Ok(required) = semver::Version::parse(normalized) {
+            let satisfies = if !current.pre.is_empty() && required.pre.is_empty() {
+                (current.major, current.minor, current.patch)
+                    >= (required.major, required.minor, required.patch)
+            } else {
+                current >= required
+            };
+            if !satisfies {
+                return Err(PackageError::IncompatibleVersion {
+                    required: min_ver_raw.to_string(),
+                    got: current_version.to_string(),
+                });
+            }
+            return Ok(());
+        }
+
+        // Fall back to full semver VersionReq (e.g. "^1.5.0", ">=1.5.0, <2.0.0").
+        let req = semver::VersionReq::parse(trimmed).map_err(|e| {
+            PackageError::InvalidManifest(format!(
+                "Invalid neomind.min_version '{}': {}",
+                min_ver_raw, e
+            ))
+        })?;
+        let current_cmp = semver::Version::new(current.major, current.minor, current.patch);
+        if !req.matches(&current) && (current.pre.is_empty() || !req.matches(&current_cmp)) {
+            return Err(PackageError::IncompatibleVersion {
+                required: min_ver_raw.to_string(),
+                got: current_version.to_string(),
+            });
+        }
         Ok(())
     }
 
@@ -600,124 +1022,23 @@ impl ExtensionPackage {
         self.manifest.binaries.get("wasm").cloned()
     }
 
-    /// Install the package to a target directory
+    /// Install the package to a target directory (unified with the sync
+    /// atomic-staging implementation so sibling shared libraries, `data/`
+    /// preservation, rollback on error, and `resources/` extraction never drift).
     pub async fn install(&self, target_dir: &Path) -> Result<InstallResult, PackageError> {
-        let ext_id = &self.manifest.id;
-        let version = &self.manifest.version;
-
-        // Create extension directory
-        let ext_dir = target_dir.join(ext_id);
-        tokio::fs::create_dir_all(&ext_dir).await?;
-
-        // Load ZIP archive from file — do NOT tokio::fs::read (would buffer
-        // the whole package in memory). Open async, hand the std File to
-        // ZipArchive; entries are then streamed by extract_file/extract_directory.
         let path = self.path.clone().ok_or_else(|| {
             PackageError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "Package has no file path",
             ))
         })?;
-        // Open the file synchronously (brief, just the open — not a full read)
-        // and hand the std File to ZipArchive. Entries are then streamed by
-        // extract_file/extract_directory, so the package is never buffered
-        // whole. std File is used because ZipArchive needs std Read+Seek.
-        let file = std::fs::File::open(&path)?;
-        let mut archive = ZipArchive::new(file).map_err(|e| PackageError::Zip(e.to_string()))?;
-
-        // Share a single cumulative extraction budget across every phase.
-        let mut budget = InstallBudget::new();
-
-        // Extract manifest.json
-        let manifest_path = ext_dir.join("manifest.json");
-        self.extract_file(&mut archive, "manifest.json", &manifest_path, &mut budget)
-            .await?;
-
-        // Extract binary for current platform
-        let binary_path = if let Some(rel_path) = self.get_binary_path() {
-            let binary_file =
-                ext_dir.join(PathBuf::from(&rel_path).file_name().unwrap_or_default());
-            self.extract_file(&mut archive, &rel_path, &binary_file, &mut budget)
-                .await?;
-
-            // Create sidecar JSON file for all extension types (WASM and native)
-            // This allows safe discovery without loading native libraries
-            let sidecar_json = binary_file.with_extension("json");
-            self.create_sidecar_json(&sidecar_json).await?;
-
-            binary_file
-        } else {
-            let available_platforms: Vec<String> = self.manifest.binaries.keys().cloned().collect();
-            return Err(PackageError::UnsupportedPlatform(format!(
-                "{}. Available platforms: {}",
-                detect_platform(),
-                available_platforms.join(", ")
-            )));
-        };
-
-        // Extract frontend directory if exists
-        let frontend_dir = if self.manifest.frontend.is_some() {
-            let frontend_path = ext_dir.join("frontend");
-            let matched = self
-                .extract_directory(&mut archive, "frontend/", &frontend_path, &mut budget)
-                .await?;
-            if !matched {
-                tokio::fs::create_dir_all(&frontend_path).await?;
-            }
-            Some(frontend_path)
-        } else {
-            None
-        };
-
-        // ✨ Extract models directory if exists (AI model files) — propagate ZIP/IO errors!
-        let models_path = ext_dir.join("models");
-        let models_dir = if self
-            .extract_directory(&mut archive, "models/", &models_path, &mut budget)
-            .await?
-        {
-            Some(models_path)
-        } else {
-            None
-        };
-
-        // ✨ Extract resources directory if exists (configs, assets, etc.) — propagate ZIP/IO errors!
-        let resources_path = ext_dir.join("resources");
-        let resources_dir = if self
-            .extract_directory(&mut archive, "resources/", &resources_path, &mut budget)
-            .await?
-        {
-            Some(resources_path)
-        } else {
-            None
-        };
-
-        // 🔧 macOS: Re-sign all extracted dylibs after installation
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(binary_dir) = binary_path.parent() {
-                Self::resign_dylibs_macos(binary_dir);
-            }
-        }
-
-        // Get component definitions
-        let components = self
-            .manifest
-            .frontend
-            .as_ref()
-            .map(|f| f.components.clone())
-            .unwrap_or_default();
-
-        Ok(InstallResult {
-            extension_id: ext_id.clone(),
-            version: version.clone(),
-            binary_path,
-            manifest_path,
-            frontend_dir,
-            components,
-            checksum: self.checksum.clone(),
-            resources_dir,
-            models_dir,
+        let target_dir = target_dir.to_path_buf();
+        let checksum = self.checksum.clone();
+        tokio::task::spawn_blocking(move || {
+            Self::install_from_file_with_checksum(&path, &target_dir, Some(checksum))
         })
+        .await
+        .map_err(|e| PackageError::Io(std::io::Error::other(format!("Install task panicked: {e}"))))?
     }
 
     /// Install the package synchronously (for use in spawn_blocking)
@@ -749,26 +1070,37 @@ impl ExtensionPackage {
         data_path: &Path,
         target_dir: &Path,
     ) -> Result<InstallResult, PackageError> {
+        Self::install_from_file_with_checksum(data_path, target_dir, None)
+    }
+
+    pub fn install_from_file_with_checksum(
+        data_path: &Path,
+        target_dir: &Path,
+        known_checksum: Option<String>,
+    ) -> Result<InstallResult, PackageError> {
         tracing::info!(
             "install_from_file: {}, target={}",
             data_path.display(),
             target_dir.display()
         );
 
-        // Stream-hash the file for the checksum (do not buffer it all).
-        let checksum = {
-            use std::io::Read;
-            let mut hasher = Sha256::new();
-            let mut f = std::fs::File::open(data_path)?;
-            let mut buf = [0u8; 64 * 1024];
-            loop {
-                let n = f.read(&mut buf)?;
-                if n == 0 {
-                    break;
+        let checksum = match known_checksum {
+            Some(c) if !c.is_empty() => c,
+            _ => {
+                // Stream-hash the file for the checksum (do not buffer it all).
+                use std::io::Read;
+                let mut hasher = Sha256::new();
+                let mut f = std::fs::File::open(data_path)?;
+                let mut buf = [0u8; 64 * 1024];
+                loop {
+                    let n = f.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
                 }
-                hasher.update(&buf[..n]);
+                format!("{:x}", hasher.finalize())
             }
-            format!("{:x}", hasher.finalize())
         };
 
         let file = std::fs::File::open(data_path)?;
@@ -776,17 +1108,24 @@ impl ExtensionPackage {
         Self::install_from_archive(&mut archive, target_dir, checksum)
     }
 
-    /// Core install logic over an already-opened ZIP archive. Generic over
-    /// the reader so the in-memory path ([`install_sync`](Self::install_sync),
-    /// via `Cursor`) and the file-backed path
-    /// ([`install_from_file`](Self::install_from_file), via `File`) share one
-    /// implementation. `checksum` is computed by the caller — it requires the
-    /// raw package bytes/stream, which the archive abstraction does not expose.
+    /// Core install logic over an already-opened ZIP archive. Extracts into a
+    /// sibling staging directory on the same filesystem, preserves any existing
+    /// `data/` directory across upgrades, and atomically swaps into place with
+    /// automatic rollback on failure.
     fn install_from_archive<R: Read + std::io::Seek>(
         archive: &mut ZipArchive<R>,
         target_dir: &Path,
         checksum: String,
     ) -> Result<InstallResult, PackageError> {
+        struct StagingGuard(Option<PathBuf>);
+        impl Drop for StagingGuard {
+            fn drop(&mut self) {
+                if let Some(dir) = self.0.take() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+
         // Read manifest from archive
         let manifest_content = Self::read_file_from_zip(archive, "manifest.json")?;
         let manifest: ExtensionPackageManifest = serde_json::from_str(&manifest_content)?;
@@ -797,14 +1136,16 @@ impl ExtensionPackage {
         let version = &manifest.version;
         tracing::info!("install: manifest OK ({} v{})", ext_id, version);
 
-        // Create extension directory
+        std::fs::create_dir_all(target_dir)?;
         let ext_dir = target_dir.join(ext_id);
-        std::fs::create_dir_all(&ext_dir)?;
+        let staging_dir = target_dir.join(format!(".{}.staging.{}", ext_id, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&staging_dir)?;
+        let mut staging_guard = StagingGuard(Some(staging_dir.clone()));
 
         // Extract manifest.json
-        let manifest_path = ext_dir.join("manifest.json");
+        let staged_manifest_path = staging_dir.join("manifest.json");
         let mut budget = InstallBudget::new();
-        Self::extract_file_sync(archive, "manifest.json", &manifest_path, &mut budget)?;
+        Self::extract_file_sync(archive, "manifest.json", &staged_manifest_path, &mut budget)?;
 
         // Get binary path for current platform
         let platform = detect_platform();
@@ -830,36 +1171,38 @@ impl ExtensionPackage {
         tracing::info!("install: platform {} -> {}", platform, binary_rel_path);
 
         // Extract binary and preserve directory structure.
-        // Route through safe_join_within to reject `..` / absolute paths
-        // coming from the manifest — this is the central zip-slip defense
-        // (the async install path uses `file_name()` to flatten; this path
-        // preserves subdirs for shared libraries, so we must guard instead).
-        let binary_file = Self::safe_join_within(&ext_dir, &binary_rel_path)?;
-        Self::extract_file_sync(archive, &binary_rel_path, &binary_file, &mut budget)?;
+        let staged_binary_file = Self::safe_join_within(&staging_dir, &binary_rel_path)?;
+        Self::extract_file_sync(archive, &binary_rel_path, &staged_binary_file, &mut budget)?;
+        Self::apply_extracted_unix_permissions(&staged_binary_file, None, true);
         tracing::info!("install: binary extracted");
 
         // Extract all sibling files in the same directory as the binary
-        // These are bundled shared libraries (e.g. libonnxruntime.dylib)
+        // (bundled shared libraries such as libonnxruntime.dylib / ffmpeg dylibs)
         if let Some(binary_dir) = std::path::Path::new(&binary_rel_path).parent() {
             let dir_prefix = if binary_dir.as_os_str().is_empty() {
                 "".to_string()
             } else {
                 format!("{}/", binary_dir.to_string_lossy())
             };
-            let dest_dir = ext_dir.join(binary_dir);
+            let dest_dir = staging_dir.join(binary_dir);
 
             for i in 0..archive.len() {
                 if let Ok(mut file) = archive.by_index(i) {
-                    // zip 9: `name()` validates UTF-8 and returns Result — an invalid
-                    // name can never match an expected prefix, so it degrades to "".
                     let name = file.name().map(|n| n.to_string()).unwrap_or_default();
-                    // Same directory, not the binary itself, not a directory entry
+                    let is_reserved_non_lib = name == "manifest.json"
+                        || name == "SKILL.md"
+                        || name.starts_with("skills/");
+                    let allow_sibling = if dir_prefix.is_empty() {
+                        is_dynamic_library_filename(&name)
+                    } else {
+                        true
+                    };
                     if !name.is_empty()
+                        && !is_reserved_non_lib
+                        && allow_sibling
                         && name.starts_with(&dir_prefix)
                         && !name.ends_with('/')
                         && name != binary_rel_path
-                        // data/ is extension-private runtime state — packages
-                        // must never write there (upgrade-preservation contract)
                         && !name.starts_with("data/")
                         && name.matches('/').count() == binary_rel_path.matches('/').count()
                     {
@@ -889,61 +1232,184 @@ impl ExtensionPackage {
                         if let Some(parent) = dest.parent() {
                             let _ = std::fs::create_dir_all(parent);
                         }
-                        // macOS: if the destination already exists (re-install),
-                        // code-signed files carry `com.apple.provenance` /
-                        // embedded signatures that block File::create with
-                        // EACCES. Remove first to clear xattrs + inode.
                         if dest.exists() {
                             let _ = std::fs::remove_file(&dest);
                         }
-                        Self::copy_zip_entry_bounded_sync(&mut file, &dest, &name, &mut budget)?;
+                        let unix_mode = file.unix_mode();
+                        Self::copy_zip_entry_bounded_sync(
+                            &mut file,
+                            &dest,
+                            &name,
+                            Self::effective_max_file_size(),
+                            &mut budget,
+                        )?;
+                        Self::apply_extracted_unix_permissions(&dest, unix_mode, false);
                         tracing::info!("Extracted bundled library: {}", name);
                     }
                 }
             }
         }
 
-        // Create sidecar JSON file for all extension types (WASM and native)
-        // This allows safe discovery without loading native libraries
-        let sidecar_json = binary_file.with_extension("json");
+        // Create sidecar JSON file for all extension types
+        let sidecar_json = staged_binary_file.with_extension("json");
         Self::create_sidecar_json_sync(&manifest, &sidecar_json)?;
         tracing::info!("install: sidecar json + sibling libs done");
 
         // Extract frontend directory if exists
-        let frontend_dir = if manifest.frontend.is_some() {
-            let frontend_path = ext_dir.join("frontend");
+        let has_frontend = manifest.frontend.is_some();
+        if has_frontend {
+            let frontend_path = staging_dir.join("frontend");
             Self::extract_directory_sync(archive, "frontend/", &frontend_path, &mut budget)?;
-            Some(frontend_path)
-        } else {
-            None
-        };
+        }
 
-        // Extract models directory if exists (for AI/ML extensions)
-        let models_path = ext_dir.join("models");
-        Self::extract_directory_sync(archive, "models/", &models_path, &mut budget)?;
+        // Extract optional directories (propagate zip-slip / symlink / zip-bomb errors)
+        let staged_models_path = staging_dir.join("models");
+        Self::extract_directory_sync(archive, "models/", &staged_models_path, &mut budget)?;
 
-        // Extract assets directory if exists (for static assets)
-        let assets_path = ext_dir.join("assets");
-        Self::extract_directory_sync(archive, "assets/", &assets_path, &mut budget)?;
+        let staged_assets_path = staging_dir.join("assets");
+        Self::extract_directory_sync(archive, "assets/", &staged_assets_path, &mut budget)?;
 
-        // Extract config directory if exists (for configuration files)
-        let config_path = ext_dir.join("config");
-        Self::extract_directory_sync(archive, "config/", &config_path, &mut budget)?;
+        let staged_config_path = staging_dir.join("config");
+        Self::extract_directory_sync(archive, "config/", &staged_config_path, &mut budget)?;
+
+        let staged_resources_path = staging_dir.join("resources");
+        Self::extract_directory_sync(archive, "resources/", &staged_resources_path, &mut budget)?;
+
+        // Optional bundled agent skills (`skills/*.md` and/or root `SKILL.md`),
+        // strictly capped at 64 KiB decompressed per file and 16 files total, never executable.
+        const MAX_SKILL_ENTRY_BYTES: u64 = 64 * 1024;
+        const MAX_SKILL_FILES: usize = 16;
+        let staged_skills_path = staging_dir.join("skills");
+        Self::extract_skills_directory_sync(
+            archive,
+            "skills/",
+            &staged_skills_path,
+            MAX_SKILL_ENTRY_BYTES,
+            MAX_SKILL_FILES,
+            &mut budget,
+        )?;
+        if let Ok(mut skill_md) = archive.by_name("SKILL.md")
+            && !skill_md.name().unwrap_or_default().ends_with('/')
+        {
+            if skill_md.is_symlink() {
+                return Err(PackageError::Zip(
+                    "symlink entry rejected: 'SKILL.md'".to_string(),
+                ));
+            }
+            if skill_md.size() > MAX_SKILL_ENTRY_BYTES {
+                return Err(PackageError::Zip(
+                    "SKILL.md exceeds 64 KiB limit".to_string(),
+                ));
+            }
+            let skill_dst = staging_dir.join("SKILL.md");
+            if skill_dst.exists() {
+                let _ = std::fs::remove_file(&skill_dst);
+            }
+            Self::copy_zip_entry_bounded_sync(
+                &mut skill_md,
+                &skill_dst,
+                "SKILL.md",
+                MAX_SKILL_ENTRY_BYTES,
+                &mut budget,
+            )?;
+        }
         tracing::info!("install: resource dirs done");
 
-        // 🔧 macOS: Re-sign all extracted dylibs after installation.
-        // When a .nep replaces an existing extension, macOS may cache the old code signature
-        // for the file path/inode. Re-signing forces a fresh CDHash so the kernel accepts
-        // the new binary when the extension-runner loads it via dlopen.
-        // Without this, the runner gets SIGKILL (Code Signature Invalid) on launch.
+        let staged_frontend_path = staging_dir.join("frontend");
+        let has_frontend_files = has_frontend
+            && staged_frontend_path.exists()
+            && std::fs::read_dir(&staged_frontend_path)
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false);
+        let has_assets = staged_assets_path.exists()
+            && std::fs::read_dir(&staged_assets_path)
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false);
+        let has_config = staged_config_path.exists()
+            && std::fs::read_dir(&staged_config_path)
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false);
+        let has_resources = staged_resources_path.exists()
+            && std::fs::read_dir(&staged_resources_path)
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false);
+
+        // macOS: Re-sign all extracted dylibs in staging BEFORE atomic swap.
         #[cfg(target_os = "macos")]
         {
-            if let Some(binary_dir) = binary_file.parent() {
+            if let Some(binary_dir) = staged_binary_file.parent() {
                 tracing::info!("install: re-signing dylibs (macOS)");
                 Self::resign_dylibs_macos(binary_dir);
                 tracing::info!("install: resign done");
             }
         }
+
+        // Serialize concurrent installs of the same `ext_id` within this process
+        // so overlapping upgrades cannot race and orphan `data/`.
+        let _install_lock = {
+            static LOCKS: std::sync::OnceLock<
+                parking_lot::Mutex<
+                    std::collections::HashMap<String, std::sync::Arc<parking_lot::Mutex<()>>>,
+                >,
+            > = std::sync::OnceLock::new();
+            let map = LOCKS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+            map.lock()
+                .entry(ext_id.clone())
+                .or_insert_with(|| std::sync::Arc::new(parking_lot::Mutex::new(())))
+                .clone()
+        };
+        let _ext_guard = _install_lock.lock();
+
+        // Atomic swap with data/, legacy root state, and non-packaged models/
+        // preservation, EXDEV copy fallback, and lossless rollback.
+        if ext_dir.exists() {
+            let backup_dir = target_dir.join(format!(".{}.backup.{}", ext_id, uuid::Uuid::new_v4()));
+            std::fs::rename(&ext_dir, &backup_dir)?;
+
+            let mut moved_entries = Vec::new();
+            if let Err(e) = preserve_upgrade_state(&backup_dir, &staging_dir, &mut moved_entries) {
+                if !rollback_backup_dir(ext_id, &backup_dir, &ext_dir, &moved_entries) {
+                    staging_guard.0 = None;
+                }
+                return Err(PackageError::Io(e));
+            }
+
+            if let Err(e) = std::fs::rename(&staging_dir, &ext_dir) {
+                if !rollback_backup_dir(ext_id, &backup_dir, &ext_dir, &moved_entries) {
+                    staging_guard.0 = None;
+                }
+                return Err(PackageError::Io(e));
+            }
+
+            staging_guard.0 = None; // swap committed
+            let copied_backup_paths: Vec<PathBuf> = moved_entries
+                .iter()
+                .filter(|(_, _, outcome)| matches!(outcome, DataMoveOutcome::Copied))
+                .map(|(bp, _, _)| bp.clone())
+                .collect();
+            remove_backup_dir_safely(&backup_dir, &copied_backup_paths);
+        } else {
+            std::fs::rename(&staging_dir, &ext_dir)?;
+            staging_guard.0 = None; // swap committed
+        }
+
+        // Compute returned paths relative to final `ext_dir`.
+        let binary_file = Self::safe_join_within(&ext_dir, &binary_rel_path)?;
+        let manifest_path = ext_dir.join("manifest.json");
+        let frontend_dir = has_frontend_files.then(|| ext_dir.join("frontend"));
+        let final_models_path = ext_dir.join("models");
+        let has_models = final_models_path.exists()
+            && std::fs::read_dir(&final_models_path)
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false);
+        let models_dir = has_models.then_some(final_models_path);
+        let resources_dir = if has_resources {
+            Some(ext_dir.join("resources"))
+        } else if has_assets || has_config {
+            Some(ext_dir.join("assets"))
+        } else {
+            None
+        };
 
         // Get component definitions
         let components = manifest
@@ -951,20 +1417,6 @@ impl ExtensionPackage {
             .as_ref()
             .map(|f| f.components.clone())
             .unwrap_or_default();
-
-        // ✨ Determine which resource directories were extracted
-        let models_dir = if models_path.exists() {
-            Some(models_path)
-        } else {
-            None
-        };
-
-        let resources_dir = if assets_path.exists() || config_path.exists() {
-            // Return assets as resources if either exists
-            Some(assets_path)
-        } else {
-            None
-        };
 
         tracing::info!("install: success ({} v{})", ext_id, version);
         Ok(InstallResult {
@@ -1099,8 +1551,47 @@ impl ExtensionPackage {
         }
 
         // Stream the entry to disk bounded by actual decompressed bytes.
-        Self::copy_zip_entry_bounded_sync(&mut file, dst_path, src_path, budget)?;
+        let unix_mode = file.unix_mode();
+        Self::copy_zip_entry_bounded_sync(
+            &mut file,
+            dst_path,
+            src_path,
+            Self::effective_max_file_size(),
+            budget,
+        )?;
+        Self::apply_extracted_unix_permissions(dst_path, unix_mode, false);
         Ok(())
+    }
+
+    /// Restore Unix executable permissions on extracted ZIP entries while
+    /// stripping SUID/SGID/sticky and group/world write bits.
+    #[cfg(unix)]
+    fn apply_extracted_unix_permissions(
+        dst_path: &Path,
+        unix_mode: Option<u32>,
+        force_executable: bool,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let zip_exec = unix_mode.map(|m| (m & 0o111) != 0).unwrap_or(false);
+        if zip_exec || force_executable {
+            if let Err(e) =
+                std::fs::set_permissions(dst_path, std::fs::Permissions::from_mode(0o755))
+            {
+                tracing::warn!(
+                    "Failed to set executable permissions on '{}': {}",
+                    dst_path.display(),
+                    e
+                );
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn apply_extracted_unix_permissions(
+        _dst_path: &Path,
+        _unix_mode: Option<u32>,
+        _force_executable: bool,
+    ) {
     }
 
     /// Zip-bomb defense caps — shared by BOTH extraction paths. The async
@@ -1149,10 +1640,11 @@ impl ExtensionPackage {
         file: &mut R,
         dst_path: &Path,
         entry_name: &str,
+        max_entry_bytes: u64,
         budget: &mut InstallBudget,
     ) -> Result<(), PackageError> {
         budget.check_file_count_before_add()?;
-        let max_file = Self::effective_max_file_size();
+        let max_file = Self::effective_max_file_size().min(max_entry_bytes);
         let cap = max_file.min(budget.remaining_bytes());
 
         let mut out = std::fs::File::create(dst_path)?;
@@ -1179,64 +1671,6 @@ impl ExtensionPackage {
                 Self::effective_max_total_size()
             )));
         }
-        budget.charge(written)?;
-        Ok(())
-    }
-
-    /// Async counterpart to [`Self::copy_zip_entry_bounded_sync`]: pulls 64 KB
-    /// chunks through a `Read::take` cap and aborts + removes the partial file
-    /// immediately if the decompressed stream exceeds the per-file or install
-    /// budget.
-    async fn copy_zip_entry_bounded_async<R: Read>(
-        file: &mut R,
-        dst_path: &Path,
-        entry_name: &str,
-        budget: &mut InstallBudget,
-    ) -> Result<(), PackageError> {
-        use tokio::io::AsyncWriteExt;
-
-        budget.check_file_count_before_add()?;
-        let max_file = Self::effective_max_file_size();
-        let cap = max_file.min(budget.remaining_bytes());
-
-        let mut out = tokio::fs::File::create(dst_path).await?;
-        let mut limited = file.take(cap.saturating_add(1));
-        let mut buf = [0u8; 64 * 1024];
-        let mut written: u64 = 0;
-        loop {
-            let n = match limited.read(&mut buf) {
-                Ok(n) => n,
-                Err(e) => {
-                    drop(out);
-                    let _ = tokio::fs::remove_file(dst_path).await;
-                    return Err(e.into());
-                }
-            };
-            if n == 0 {
-                break;
-            }
-            written = written.saturating_add(n as u64);
-            if written > cap {
-                drop(out);
-                let _ = tokio::fs::remove_file(dst_path).await;
-                if written > max_file {
-                    return Err(PackageError::Zip(format!(
-                        "File '{}' decompressed past {} byte limit (zip-bomb suspected)",
-                        entry_name, max_file
-                    )));
-                }
-                return Err(PackageError::Zip(format!(
-                    "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
-                    Self::effective_max_total_size()
-                )));
-            }
-            if let Err(e) = out.write_all(&buf[..n]).await {
-                drop(out);
-                let _ = tokio::fs::remove_file(dst_path).await;
-                return Err(e.into());
-            }
-        }
-        out.flush().await?;
         budget.charge(written)?;
         Ok(())
     }
@@ -1274,6 +1708,66 @@ impl ExtensionPackage {
         Ok(resolved)
     }
 
+    /// Extract bundled `skills/` markdown entries with strict file count,
+    /// decompressed byte cap, symlink rejection, and non-executable permissions.
+    fn extract_skills_directory_sync<R: Read + std::io::Seek>(
+        archive: &mut ZipArchive<R>,
+        src_prefix: &str,
+        dst_dir: &Path,
+        max_entry_bytes: u64,
+        max_files: usize,
+        budget: &mut InstallBudget,
+    ) -> Result<(), PackageError> {
+        let mut created_root = false;
+        let mut extracted_count = 0usize;
+
+        for i in 0..archive.len() {
+            let mut file = archive
+                .by_index(i)
+                .map_err(|e| PackageError::Zip(format!("Failed to access file {}: {}", i, e)))?;
+            let name = file.name().map(|n| n.to_string()).unwrap_or_default();
+            if !name.starts_with(src_prefix) || name.ends_with('/') {
+                continue;
+            }
+            if file.is_symlink() {
+                return Err(PackageError::Zip(format!(
+                    "symlink entry rejected: '{}'",
+                    name
+                )));
+            }
+            let rel_path = &name[src_prefix.len()..];
+            // Only extract top-level `.md` files under `skills/` (matches skill loader).
+            if rel_path.contains('/') || !rel_path.to_ascii_lowercase().ends_with(".md") {
+                continue;
+            }
+            if extracted_count >= max_files {
+                tracing::warn!(
+                    entry = %name,
+                    max_files,
+                    "Ignoring extra bundled skill file beyond limit"
+                );
+                continue;
+            }
+            if file.size() > max_entry_bytes {
+                return Err(PackageError::Zip(format!(
+                    "Skill file '{}' exceeds {} byte limit",
+                    name, max_entry_bytes
+                )));
+            }
+            let dst_path = Self::safe_join_within(dst_dir, rel_path)?;
+            if !created_root {
+                std::fs::create_dir_all(dst_dir)?;
+                created_root = true;
+            }
+            if dst_path.exists() {
+                let _ = std::fs::remove_file(&dst_path);
+            }
+            Self::copy_zip_entry_bounded_sync(&mut file, &dst_path, &name, max_entry_bytes, budget)?;
+            extracted_count += 1;
+        }
+        Ok(())
+    }
+
     /// Extract a directory from the archive (synchronous)
     fn extract_directory_sync<R: Read + std::io::Seek>(
         archive: &mut ZipArchive<R>,
@@ -1281,9 +1775,7 @@ impl ExtensionPackage {
         dst_dir: &Path,
         budget: &mut InstallBudget,
     ) -> Result<(), PackageError> {
-        // Zip-bomb defense caps (shared with the async path).
-
-        std::fs::create_dir_all(dst_dir)?;
+        let mut created_root = false;
 
         for i in 0..archive.len() {
             let mut file = archive
@@ -1323,7 +1815,11 @@ impl ExtensionPackage {
                     )));
                 }
 
-                // Create parent directory
+                // Create root and parent directories lazily on the first matching entry.
+                if !created_root {
+                    std::fs::create_dir_all(dst_dir)?;
+                    created_root = true;
+                }
                 if let Some(parent) = dst_path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
@@ -1332,7 +1828,15 @@ impl ExtensionPackage {
                 if dst_path.exists() {
                     let _ = std::fs::remove_file(&dst_path);
                 }
-                Self::copy_zip_entry_bounded_sync(&mut file, &dst_path, &name, budget)?;
+                let unix_mode = file.unix_mode();
+                Self::copy_zip_entry_bounded_sync(
+                    &mut file,
+                    &dst_path,
+                    &name,
+                    Self::effective_max_file_size(),
+                    budget,
+                )?;
+                Self::apply_extracted_unix_permissions(&dst_path, unix_mode, false);
             }
         }
 
@@ -1420,213 +1924,6 @@ impl ExtensionPackage {
         })?;
 
         std::fs::write(json_path, content).map_err(|e| {
-            PackageError::Io(std::io::Error::other(format!(
-                "Failed to write sidecar JSON: {}",
-                e
-            )))
-        })?;
-
-        Ok(())
-    }
-
-    /// Extract a single file from the archive
-    async fn extract_file<R: Read + std::io::Seek>(
-        &self,
-        archive: &mut ZipArchive<R>,
-        src_path: &str,
-        dst_path: &Path,
-        budget: &mut InstallBudget,
-    ) -> Result<(), PackageError> {
-        let mut file = archive
-            .by_name(src_path)
-            .map_err(|e| PackageError::MissingFile(format!("{}: {}", src_path, e)))?;
-
-        if file.is_symlink() {
-            return Err(PackageError::Zip(format!(
-                "symlink entry rejected: '{}'",
-                src_path
-            )));
-        }
-        if file.size() > Self::effective_max_file_size() {
-            return Err(PackageError::Zip(format!(
-                "File '{}' is {} bytes (exceeds {} byte limit)",
-                src_path,
-                file.size(),
-                Self::effective_max_file_size()
-            )));
-        }
-        if file.size() > budget.remaining_bytes() {
-            return Err(PackageError::Zip(format!(
-                "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
-                Self::effective_max_total_size()
-            )));
-        }
-
-        // Create parent directory
-        if let Some(parent) = dst_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        // macOS: clear existing (code-signed xattr blocks create on re-install)
-        if dst_path.exists() {
-            let _ = tokio::fs::remove_file(dst_path).await;
-        }
-
-        // Stream the entry to disk bounded by actual decompressed bytes.
-        Self::copy_zip_entry_bounded_async(&mut file, dst_path, src_path, budget).await?;
-        Ok(())
-    }
-
-    /// Extract a directory from the archive. Returns `Ok(true)` if at least one
-    /// entry matched `src_prefix`, or `Ok(false)` if no entries matched.
-    /// Any ZIP security/format error (zip-slip, symlink, zip-bomb) is returned as `Err`.
-    async fn extract_directory<R: Read + std::io::Seek>(
-        &self,
-        archive: &mut ZipArchive<R>,
-        src_prefix: &str,
-        dst_dir: &Path,
-        budget: &mut InstallBudget,
-    ) -> Result<bool, PackageError> {
-        let mut matched_any = false;
-
-        for i in 0..archive.len() {
-            let mut file = archive
-                .by_index(i)
-                .map_err(|e| PackageError::Zip(format!("Failed to access file {}: {}", i, e)))?;
-
-            // zip 9: `name()` validates UTF-8 and returns Result — an invalid
-            // name can never match an expected prefix, so it degrades to "".
-            let name = file.name().map(|n| n.to_string()).unwrap_or_default();
-
-            // Check if file starts with prefix
-            if name.starts_with(src_prefix) && !name.ends_with('/') {
-                // Remove prefix to get relative path
-                let rel_path = name[src_prefix.len()..].to_string();
-                let dst_path = Self::safe_join_within(dst_dir, &rel_path)?;
-
-                if file.is_symlink() {
-                    return Err(PackageError::Zip(format!(
-                        "symlink entry rejected: '{}'",
-                        name
-                    )));
-                }
-                let entry_size = file.size();
-                if entry_size > Self::effective_max_file_size() {
-                    return Err(PackageError::Zip(format!(
-                        "File '{}' is {} bytes (exceeds {} byte limit)",
-                        name,
-                        entry_size,
-                        Self::effective_max_file_size()
-                    )));
-                }
-                if entry_size > budget.remaining_bytes() {
-                    return Err(PackageError::Zip(format!(
-                        "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
-                        Self::effective_max_total_size()
-                    )));
-                }
-
-                if !matched_any {
-                    tokio::fs::create_dir_all(dst_dir).await?;
-                    matched_any = true;
-                }
-
-                // Create parent directory
-                if let Some(parent) = dst_path.parent() {
-                    tokio::fs::create_dir_all(parent).await?;
-                }
-
-                // Stream-extract bounded by actual decompressed bytes.
-                if dst_path.exists() {
-                    let _ = tokio::fs::remove_file(&dst_path).await;
-                }
-                Self::copy_zip_entry_bounded_async(&mut file, &dst_path, &name, budget).await?;
-            }
-        }
-
-        Ok(matched_any)
-    }
-
-    /// Create a sidecar JSON file for WASM extensions
-    /// This allows the WASM loader to find the metadata
-    async fn create_sidecar_json(&self, json_path: &Path) -> Result<(), PackageError> {
-        use serde_json::json;
-
-        // Build metrics array if capabilities exist
-        let metrics = self
-            .manifest
-            .capabilities
-            .as_ref()
-            .map(|cap| {
-                cap.metrics
-                    .iter()
-                    .map(|m| {
-                        json!({
-                            "name": m.name,
-                            "display_name": m.display_name,
-                            "data_type": m.data_type,
-                            "unit": m.unit,
-                            "min": m.min,
-                            "max": m.max,
-                            "required": false
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-
-        // Build commands array if capabilities exist
-        let commands = self.manifest.capabilities.as_ref().map(|cap| {
-            cap.commands.iter().map(|c| {
-                json!({
-                    "name": c.name,
-                    "display_name": c.display_name,
-                    "payload_template": "",
-                    "parameters": c.parameters.as_ref().map(|params| {
-                        if let serde_json::Value::Object(props) = params {
-                            if let Some(serde_json::Value::Object(props_map)) = props.get("properties") {
-                                return props_map.iter().map(|(name, _)| {
-                                    json!({
-                                        "name": name,
-                                        "display_name": name,
-                                        "description": "",
-                                        "param_type": "String",
-                                        "required": false,
-                                        "default_value": null,
-                                        "min": null,
-                                        "max": null,
-                                        "options": []
-                                    })
-                                }).collect::<Vec<_>>();
-                            }
-                        }
-                        Vec::<serde_json::Value>::new()
-                    }).unwrap_or_default(),
-                    "fixed_values": {},
-                    "samples": [],
-                    "description": ""
-                })
-            }).collect::<Vec<_>>()
-        }).unwrap_or_default();
-
-        let sidecar_data = json!({
-            "id": self.manifest.id,
-            "name": self.manifest.name,
-            "version": self.manifest.version,
-            "description": self.manifest.description,
-            "author": self.manifest.author,
-            "homepage": self.manifest.homepage,
-            "license": self.manifest.license,
-            "file_path": self.path,
-            "metrics": metrics,
-            "commands": commands
-        });
-
-        let content = serde_json::to_string_pretty(&sidecar_data).map_err(|e| {
-            PackageError::InvalidManifest(format!("Failed to serialize sidecar JSON: {}", e))
-        })?;
-
-        tokio::fs::write(json_path, content).await.map_err(|e| {
             PackageError::Io(std::io::Error::other(format!(
                 "Failed to write sidecar JSON: {}",
                 e
@@ -2336,5 +2633,450 @@ mod tests {
             matches!(err, PackageError::Zip(_)),
             "expected PackageError::Zip, got: {err:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_install_sync_restores_executable_permissions_and_strips_suid() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        let platform = detect_platform();
+        let lib_ext = if platform.starts_with("darwin") {
+            "dylib"
+        } else {
+            "so"
+        };
+        let binary_entry = format!("binaries/{}/extension.{}", platform, lib_ext);
+        let sidecar_entry = format!("binaries/{}/helper-sidecar", platform);
+        let manifest = format!(
+            r#"{{"format":"neomind-extension-package","abi_version":3,"id":"test-unix-perms","name":"Perms","version":"1.0.0","binaries":{{"{}":"{}"}},"type":"native","frontend":{{"components":[],"pages":[]}}}}"#,
+            platform, binary_entry
+        );
+
+        let buf = std::io::Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(buf);
+        let opts_data = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
+        let opts_exec = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        let opts_suid = zip::write::SimpleFileOptions::default().unix_permissions(0o4755);
+
+        zw.start_file("manifest.json", opts_data).unwrap();
+        zw.write_all(manifest.as_bytes()).unwrap();
+        zw.start_file(&binary_entry, opts_exec).unwrap();
+        zw.write_all(b"fake binary").unwrap();
+        zw.start_file(&sidecar_entry, opts_suid).unwrap();
+        zw.write_all(b"#!/bin/sh\necho ok\n").unwrap();
+        zw.start_file("frontend/app.js", opts_data).unwrap();
+        zw.write_all(b"console.log('ok');").unwrap();
+        let zip_bytes = zw.finish().unwrap().into_inner();
+
+        let target =
+            std::env::temp_dir().join(format!("neomind-test-perms-{}", unique_nonce()));
+        std::fs::create_dir_all(&target).unwrap();
+
+        let res = ExtensionPackage::install_sync(&zip_bytes, &target)
+            .expect("install_sync should succeed");
+
+        let sidecar_mode = std::fs::metadata(target.join("test-unix-perms").join(&sidecar_entry))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        let binary_mode = std::fs::metadata(&res.binary_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        let frontend_mode =
+            std::fs::metadata(target.join("test-unix-perms/frontend/app.js"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777;
+
+        let _ = std::fs::remove_dir_all(&target);
+
+        assert_eq!(
+            sidecar_mode, 0o755,
+            "sidecar must be 0755 with SUID stripped, got {:o}",
+            sidecar_mode
+        );
+        assert_ne!(binary_mode & 0o111, 0, "main binary must be executable");
+        assert_eq!(
+            frontend_mode & 0o111,
+            0,
+            "frontend asset must stay non-executable, got {:o}",
+            frontend_mode
+        );
+    }
+
+    #[test]
+    fn test_validate_manifest_min_version() {
+        let base = |min_ver: Option<&str>| ExtensionPackageManifest {
+            format: PACKAGE_FORMAT.to_string(),
+            format_version: None,
+            abi_version: CURRENT_ABI_VERSION,
+            id: "ver-check".to_string(),
+            name: "Version Check".to_string(),
+            description: None,
+            version: "1.0.0".to_string(),
+            author: None,
+            license: None,
+            homepage: None,
+            repository: None,
+            neomind: min_ver.map(|v| NeomindRequirements {
+                min_version: Some(v.to_string()),
+            }),
+            binaries: HashMap::new(),
+            frontend: None,
+            capabilities: None,
+            permissions: Vec::new(),
+            extension_type: "native".to_string(),
+            env_hints: None,
+        };
+
+        assert!(ExtensionPackage::validate_manifest(&base(None)).is_ok());
+        assert!(ExtensionPackage::validate_manifest(&base(Some("0.1.0"))).is_ok());
+        assert!(
+            ExtensionPackage::validate_manifest(&base(Some(env!("CARGO_PKG_VERSION")))).is_ok()
+        );
+        let err = ExtensionPackage::validate_manifest(&base(Some("99.0.0")))
+            .expect_err("future min_version must be rejected");
+        assert!(matches!(err, PackageError::IncompatibleVersion { .. }));
+    }
+
+    #[test]
+    fn test_install_atomic_staging_preserves_data_dir_and_rolls_back_on_error() {
+        use std::io::Write;
+        let platform = detect_platform();
+        let lib_ext = if platform.starts_with("windows") {
+            "dll"
+        } else if platform.starts_with("darwin") {
+            "dylib"
+        } else {
+            "so"
+        };
+        let binary_entry = format!("binaries/{}/extension.{}", platform, lib_ext);
+        let build_pkg = |version: &str, payload: &[u8], extra_entry: Option<(&str, &[u8])>| {
+            let manifest = format!(
+                r#"{{"format":"neomind-extension-package","abi_version":3,"id":"atomic-ext","name":"Atomic","version":"{}","binaries":{{"{}":"{}"}},"type":"native"}}"#,
+                version, platform, binary_entry
+            );
+            let buf = std::io::Cursor::new(Vec::new());
+            let mut zw = zip::ZipWriter::new(buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("manifest.json", opts).unwrap();
+            zw.write_all(manifest.as_bytes()).unwrap();
+            zw.start_file(&binary_entry, opts).unwrap();
+            zw.write_all(payload).unwrap();
+            if let Some((name, bytes)) = extra_entry {
+                zw.start_file(name, opts).unwrap();
+                zw.write_all(bytes).unwrap();
+            }
+            zw.finish().unwrap().into_inner()
+        };
+
+        let target =
+            std::env::temp_dir().join(format!("neomind-test-atomic-{}", unique_nonce()));
+        std::fs::create_dir_all(&target).unwrap();
+
+        // Install v1 and seed private `data/state.db`
+        let v1 = build_pkg("1.0.0", b"bin-v1", Some(("resources/info.txt", b"res-v1")));
+        let res1 = ExtensionPackage::install_sync(&v1, &target).expect("v1 install should succeed");
+        assert_eq!(std::fs::read(&res1.binary_path).unwrap(), b"bin-v1");
+        assert_eq!(
+            std::fs::read(target.join("atomic-ext/resources/info.txt")).unwrap(),
+            b"res-v1"
+        );
+        let data_file = target.join("atomic-ext/data/state.db");
+        std::fs::create_dir_all(data_file.parent().unwrap()).unwrap();
+        std::fs::write(&data_file, b"keep-me").unwrap();
+
+        // Failed v2 upgrade (zip-slip in models/) must leave v1 and data/ untouched
+        let bad_v2 = build_pkg("2.0.0", b"bin-bad", Some(("models/../../escape.txt", b"pwn")));
+        assert!(ExtensionPackage::install_sync(&bad_v2, &target).is_err());
+        assert_eq!(std::fs::read(&res1.binary_path).unwrap(), b"bin-v1");
+        assert_eq!(std::fs::read(&data_file).unwrap(), b"keep-me");
+
+        // Valid v2 upgrade swaps atomically and preserves `data/`
+        let v2 = build_pkg("2.0.0", b"bin-v2", None);
+        let res2 = ExtensionPackage::install_sync(&v2, &target).expect("v2 install should succeed");
+        assert_eq!(std::fs::read(&res2.binary_path).unwrap(), b"bin-v2");
+        assert_eq!(std::fs::read(&data_file).unwrap(), b"keep-me");
+        assert!(!target.join("atomic-ext/resources").exists());
+
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn test_validate_manifest_id_and_min_version_fail_closed() {
+        let mut m = ExtensionPackageManifest {
+            format: PACKAGE_FORMAT.to_string(),
+            format_version: None,
+            abi_version: CURRENT_ABI_VERSION,
+            id: ".".to_string(),
+            name: "Bad".to_string(),
+            description: None,
+            version: "1.0.0".to_string(),
+            author: None,
+            license: None,
+            homepage: None,
+            repository: None,
+            neomind: None,
+            binaries: HashMap::new(),
+            frontend: None,
+            capabilities: None,
+            permissions: vec![],
+            extension_type: "native".to_string(),
+            env_hints: None,
+        };
+        assert!(ExtensionPackage::validate_manifest(&m).is_err());
+        m.id = ".hidden".to_string();
+        assert!(ExtensionPackage::validate_manifest(&m).is_err());
+        m.id = "bad id".to_string();
+        assert!(ExtensionPackage::validate_manifest(&m).is_err());
+        m.id = "valid_ext-1".to_string();
+        assert!(ExtensionPackage::validate_manifest(&m).is_ok());
+
+        assert!(ExtensionPackage::validate_min_version(">= v99.0.0", "1.5.4").is_err());
+        assert!(ExtensionPackage::validate_min_version("V99.0", "1.5.4").is_err());
+        assert!(ExtensionPackage::validate_min_version("^99.0.0", "1.5.4").is_err());
+        assert!(ExtensionPackage::validate_min_version("not-a-version", "1.5.4").is_err());
+        assert!(ExtensionPackage::validate_min_version(">= v1.5.4", "1.5.4-rc.1").is_ok());
+        assert!(ExtensionPackage::validate_min_version("1.5", "1.5.4").is_ok());
+    }
+
+    #[test]
+    fn test_install_upgrade_preserves_legacy_root_state_and_downloaded_models() {
+        use std::io::Write;
+        let platform = detect_platform();
+        let lib_ext = if platform.starts_with("windows") {
+            "dll"
+        } else if platform.starts_with("darwin") {
+            "dylib"
+        } else {
+            "so"
+        };
+        let binary_entry = format!("binaries/{}/extension.{}", platform, lib_ext);
+        let build_pkg = |version: &str, payload: &[u8], extras: &[(&str, &[u8])]| {
+            let manifest = format!(
+                r#"{{"format":"neomind-extension-package","abi_version":3,"id":"legacy-state-ext","name":"LegacyState","version":"{}","binaries":{{"{}":"{}"}},"type":"native"}}"#,
+                version, platform, binary_entry
+            );
+            let buf = std::io::Cursor::new(Vec::new());
+            let mut zw = zip::ZipWriter::new(buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("manifest.json", opts).unwrap();
+            zw.write_all(manifest.as_bytes()).unwrap();
+            zw.start_file(&binary_entry, opts).unwrap();
+            zw.write_all(payload).unwrap();
+            for (name, bytes) in extras {
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(bytes).unwrap();
+            }
+            zw.finish().unwrap().into_inner()
+        };
+
+        let target = std::env::temp_dir().join(format!("neomind-test-legacy-{}", unique_nonce()));
+        std::fs::create_dir_all(&target).unwrap();
+        let ext_dir = target.join("legacy-state-ext");
+
+        // Install v1 with bundled model, resources, and root SKILL.md
+        let v1 = build_pkg(
+            "1.0.0",
+            b"bin-v1",
+            &[
+                ("models/bundled.onnx", b"bundled-v1"),
+                ("resources/old.txt", b"old-res"),
+                ("SKILL.md", b"skill-v1"),
+            ],
+        );
+        ExtensionPackage::install_sync(&v1, &target).expect("v1 install should succeed");
+
+        // Seed private data/, legacy root runtime state files, stale lib+sidecar, and Model Zoo downloads
+        std::fs::create_dir_all(ext_dir.join("data")).unwrap();
+        std::fs::write(ext_dir.join("data/state.db"), b"data-keep").unwrap();
+        std::fs::write(ext_dir.join("devices.json"), br#"{"devices":[1]}"#).unwrap();
+        std::fs::write(ext_dir.join("config.json"), br#"{"host":"10.0.0.1"}"#).unwrap();
+        std::fs::write(ext_dir.join("state.json"), br#"{"ok":true}"#).unwrap();
+        std::fs::write(ext_dir.join("stale.dylib"), b"stale-lib").unwrap();
+        std::fs::write(ext_dir.join("stale.json"), b"stale-sidecar").unwrap();
+        std::fs::write(ext_dir.join("models/custom-zoo.onnx"), b"zoo-weights").unwrap();
+        std::fs::create_dir_all(ext_dir.join("models/zoo-subdir")).unwrap();
+        std::fs::write(ext_dir.join("models/zoo-subdir/model.bin"), b"zoo-sub").unwrap();
+
+        // Upgrade to v2 with updated bundled model, no resources/, no SKILL.md
+        let v2 = build_pkg(
+            "2.0.0",
+            b"bin-v2",
+            &[("models/bundled.onnx", b"bundled-v2")],
+        );
+        let res2 = ExtensionPackage::install_sync(&v2, &target).expect("v2 install should succeed");
+        assert_eq!(std::fs::read(ext_dir.join("data/state.db")).unwrap(), b"data-keep");
+        assert_eq!(std::fs::read(ext_dir.join("devices.json")).unwrap(), br#"{"devices":[1]}"#);
+        assert_eq!(std::fs::read(ext_dir.join("config.json")).unwrap(), br#"{"host":"10.0.0.1"}"#);
+        assert_eq!(std::fs::read(ext_dir.join("state.json")).unwrap(), br#"{"ok":true}"#);
+        assert_eq!(std::fs::read(ext_dir.join("models/custom-zoo.onnx")).unwrap(), b"zoo-weights");
+        assert_eq!(std::fs::read(ext_dir.join("models/zoo-subdir/model.bin")).unwrap(), b"zoo-sub");
+        assert_eq!(std::fs::read(ext_dir.join("models/bundled.onnx")).unwrap(), b"bundled-v2");
+        assert!(!ext_dir.join("stale.dylib").exists());
+        assert!(!ext_dir.join("stale.json").exists());
+        assert!(!ext_dir.join("SKILL.md").exists());
+        assert!(!ext_dir.join("resources").exists());
+        assert_eq!(res2.models_dir, Some(ext_dir.join("models")));
+
+        // Upgrade to v3 with NO models/ directory in the .nep at all
+        let v3 = build_pkg("3.0.0", b"bin-v3", &[]);
+        let res3 = ExtensionPackage::install_sync(&v3, &target).expect("v3 install should succeed");
+        assert_eq!(std::fs::read(ext_dir.join("models/custom-zoo.onnx")).unwrap(), b"zoo-weights");
+        assert_eq!(std::fs::read(ext_dir.join("models/zoo-subdir/model.bin")).unwrap(), b"zoo-sub");
+        assert_eq!(std::fs::read(ext_dir.join("devices.json")).unwrap(), br#"{"devices":[1]}"#);
+        assert_eq!(std::fs::read(ext_dir.join("data/state.db")).unwrap(), b"data-keep");
+        assert_eq!(res3.models_dir, Some(ext_dir.join("models")));
+
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn test_rollback_preserved_entries_restores_data_root_and_models() {
+        let root = std::env::temp_dir().join(format!("neomind-test-rollback-{}", unique_nonce()));
+        let backup_dir = root.join("backup");
+        let staging_dir = root.join("staging");
+        std::fs::create_dir_all(backup_dir.join("data")).unwrap();
+        std::fs::create_dir_all(backup_dir.join("models")).unwrap();
+        std::fs::create_dir_all(staging_dir.join("models")).unwrap();
+
+        std::fs::write(backup_dir.join("data/db.redb"), b"db-bytes").unwrap();
+        std::fs::write(backup_dir.join("devices.json"), b"dev-bytes").unwrap();
+        std::fs::write(backup_dir.join("models/zoo.onnx"), b"zoo-bytes").unwrap();
+        std::fs::write(staging_dir.join("manifest.json"), b"{}").unwrap();
+        std::fs::write(staging_dir.join("models/bundled.onnx"), b"bundled-new").unwrap();
+
+        let mut moved = Vec::new();
+        preserve_upgrade_state(&backup_dir, &staging_dir, &mut moved)
+            .expect("preserve_upgrade_state should succeed");
+
+        assert!(staging_dir.join("data/db.redb").exists());
+        assert!(staging_dir.join("devices.json").exists());
+        assert!(staging_dir.join("models/zoo.onnx").exists());
+        assert!(!backup_dir.join("data/db.redb").exists());
+        assert!(!backup_dir.join("devices.json").exists());
+        assert!(!backup_dir.join("models/zoo.onnx").exists());
+
+        assert!(rollback_preserved_entries("test-ext", &moved));
+        assert_eq!(std::fs::read(backup_dir.join("data/db.redb")).unwrap(), b"db-bytes");
+        assert_eq!(std::fs::read(backup_dir.join("devices.json")).unwrap(), b"dev-bytes");
+        assert_eq!(std::fs::read(backup_dir.join("models/zoo.onnx")).unwrap(), b"zoo-bytes");
+        assert_eq!(std::fs::read(staging_dir.join("models/bundled.onnx")).unwrap(), b"bundled-new");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_remove_backup_dir_safely_preserves_copied_models_and_data() {
+        let backup_dir =
+            std::env::temp_dir().join(format!("neomind-test-rm-backup-{}", unique_nonce()));
+        std::fs::create_dir_all(backup_dir.join("data")).unwrap();
+        std::fs::create_dir_all(backup_dir.join("models")).unwrap();
+        std::fs::create_dir_all(backup_dir.join("binaries")).unwrap();
+
+        std::fs::write(backup_dir.join("data/db.redb"), b"db-keep").unwrap();
+        std::fs::write(backup_dir.join("models/zoo.onnx"), b"zoo-keep").unwrap();
+        std::fs::write(backup_dir.join("models/bundled.onnx"), b"bundled-drop").unwrap();
+        std::fs::write(backup_dir.join("binaries/ext.dylib"), b"bin-drop").unwrap();
+        std::fs::write(backup_dir.join("manifest.json"), b"{}").unwrap();
+
+        let skip = vec![backup_dir.join("data"), backup_dir.join("models/zoo.onnx")];
+        remove_backup_dir_safely(&backup_dir, &skip);
+
+        assert_eq!(std::fs::read(backup_dir.join("data/db.redb")).unwrap(), b"db-keep");
+        assert_eq!(std::fs::read(backup_dir.join("models/zoo.onnx")).unwrap(), b"zoo-keep");
+        assert!(!backup_dir.join("models/bundled.onnx").exists());
+        assert!(!backup_dir.join("binaries").exists());
+        assert!(!backup_dir.join("manifest.json").exists());
+
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_install_upgrade_preserves_symlinked_data_and_models() {
+        use std::io::Write;
+        use std::os::unix::fs::symlink;
+
+        let platform = detect_platform();
+        let lib_ext = if platform.starts_with("darwin") {
+            "dylib"
+        } else {
+            "so"
+        };
+        let binary_entry = format!("binaries/{}/extension.{}", platform, lib_ext);
+        let build_pkg = |version: &str, payload: &[u8], extras: &[(&str, &[u8])]| {
+            let manifest = format!(
+                r#"{{"format":"neomind-extension-package","abi_version":3,"id":"symlink-ext","name":"SymlinkExt","version":"{}","binaries":{{"{}":"{}"}},"type":"native"}}"#,
+                version, platform, binary_entry
+            );
+            let buf = std::io::Cursor::new(Vec::new());
+            let mut zw = zip::ZipWriter::new(buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("manifest.json", opts).unwrap();
+            zw.write_all(manifest.as_bytes()).unwrap();
+            zw.start_file(&binary_entry, opts).unwrap();
+            zw.write_all(payload).unwrap();
+            for (name, bytes) in extras {
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(bytes).unwrap();
+            }
+            zw.finish().unwrap().into_inner()
+        };
+
+        let nonce = unique_nonce();
+        let target = std::env::temp_dir().join(format!("neomind-test-symlink-{}", nonce));
+        let ext_data_target =
+            std::env::temp_dir().join(format!("neomind-test-symlink-data-{}", nonce));
+        let ext_models_target =
+            std::env::temp_dir().join(format!("neomind-test-symlink-models-{}", nonce));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&ext_data_target).unwrap();
+        std::fs::create_dir_all(&ext_models_target).unwrap();
+        std::fs::write(ext_data_target.join("state.db"), b"ext-db").unwrap();
+        std::fs::write(ext_models_target.join("zoo.onnx"), b"ext-zoo").unwrap();
+
+        let ext_dir = target.join("symlink-ext");
+
+        // Install v1 (no models/) and symlink data/ + models/ to external targets
+        let v1 = build_pkg("1.0.0", b"bin-v1", &[]);
+        ExtensionPackage::install_sync(&v1, &target).expect("v1 install should succeed");
+        symlink(&ext_data_target, ext_dir.join("data")).unwrap();
+        symlink(&ext_models_target, ext_dir.join("models")).unwrap();
+
+        // Upgrade to v2 (no models/): both symlinks and their target files must survive
+        let v2 = build_pkg("2.0.0", b"bin-v2", &[]);
+        ExtensionPackage::install_sync(&v2, &target).expect("v2 install should succeed");
+        assert_eq!(std::fs::read_link(ext_dir.join("data")).unwrap(), ext_data_target);
+        assert_eq!(std::fs::read_link(ext_dir.join("models")).unwrap(), ext_models_target);
+        assert_eq!(std::fs::read(ext_data_target.join("state.db")).unwrap(), b"ext-db");
+        assert_eq!(std::fs::read(ext_models_target.join("zoo.onnx")).unwrap(), b"ext-zoo");
+
+        // Upgrade to v3 (ships models/bundled.onnx): bundled goes into real dir, external target untouched, data symlink intact
+        let v3 = build_pkg("3.0.0", b"bin-v3", &[("models/bundled.onnx", b"bundled-v3")]);
+        ExtensionPackage::install_sync(&v3, &target).expect("v3 install should succeed");
+        assert!(!std::fs::symlink_metadata(ext_dir.join("models")).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(ext_dir.join("models/bundled.onnx")).unwrap(), b"bundled-v3");
+        assert_eq!(std::fs::read(ext_models_target.join("zoo.onnx")).unwrap(), b"ext-zoo");
+        assert_eq!(std::fs::read_link(ext_dir.join("data")).unwrap(), ext_data_target);
+
+        // Replace data/ with a dangling symlink and upgrade to v4: dangling symlink must still survive
+        let dangling_target =
+            std::env::temp_dir().join(format!("neomind-test-dangling-missing-{}", nonce));
+        std::fs::remove_file(ext_dir.join("data")).unwrap();
+        symlink(&dangling_target, ext_dir.join("data")).unwrap();
+        let v4 = build_pkg("4.0.0", b"bin-v4", &[]);
+        ExtensionPackage::install_sync(&v4, &target).expect("v4 install should succeed");
+        assert_eq!(std::fs::read_link(ext_dir.join("data")).unwrap(), dangling_target);
+
+        let _ = std::fs::remove_dir_all(&target);
+        let _ = std::fs::remove_dir_all(&ext_data_target);
+        let _ = std::fs::remove_dir_all(&ext_models_target);
     }
 }

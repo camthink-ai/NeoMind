@@ -141,15 +141,15 @@ impl ExtensionRegistry {
         // Set file path if provided
         metadata.file_path = file_path;
 
-        // Check if already registered
-        if self.extensions.read().contains_key(&id) {
-            return Err(ExtensionError::AlreadyRegistered(id));
+        // Atomic check-and-insert under a single write lock so concurrent
+        // registrations cannot double-register or clobber generation tokens.
+        {
+            let mut extensions = self.extensions.write();
+            if extensions.contains_key(&id) {
+                return Err(ExtensionError::AlreadyRegistered(id));
+            }
+            extensions.insert(id.clone(), extension.clone());
         }
-
-        // Store extension
-        self.extensions
-            .write()
-            .insert(id.clone(), extension.clone());
 
         // Mint a new capability-cache generation for this load (sole mint site),
         // resolve effective caps into the load snapshot, and publish them so
@@ -197,14 +197,16 @@ impl ExtensionRegistry {
         );
 
         // Register with event dispatcher for event subscriptions
-        // This allows in-process extensions to receive events via handle_event()
-        if let Some(ref dispatcher) = *self.event_dispatcher.read() {
+        // This allows in-process extensions to receive events via handle_event().
+        // Isolated proxies return empty `event_subscriptions()` because
+        // `IsolatedExtensionManager` owns their event delivery directly — skipping
+        // registration here avoids fire-and-forget races in `in_process_extensions`.
+        if !extension.read().await.event_subscriptions().is_empty()
+            && let Some(ref dispatcher) = *self.event_dispatcher.read()
+        {
             let dispatcher = std::sync::Arc::clone(dispatcher);
             let extension_clone = extension.clone();
             let id_clone = id.clone();
-            // Use spawn instead of block_in_place — block_in_place panics on
-            // current-thread runtimes (Tauri main thread). The registration is
-            // fire-and-forget: the extension starts receiving events within ms.
             tokio::spawn(async move {
                 dispatcher
                     .register_in_process_extension(id_clone, extension_clone)
@@ -228,6 +230,120 @@ impl ExtensionRegistry {
 
         tracing::info!("Extension registered: {}", id);
         Ok(())
+    }
+
+    /// Replace an existing isolated-extension proxy handle (e.g. after crash
+    /// recovery) WITHOUT calling `event_dispatcher.unregister_extension(id)`,
+    /// which would wipe the newly restarted runner's event delivery registration.
+    pub async fn replace_proxy(
+        &self,
+        id: &str,
+        extension: DynExtension,
+        file_path: Option<std::path::PathBuf>,
+    ) -> Result<()> {
+        let ext = extension.read().await;
+        let mut metadata = ext.metadata().clone();
+        metadata.file_path = file_path;
+        let commands = ext.commands();
+        let metrics = ext.metrics();
+        drop(ext);
+
+        let capability_generation = crate::extension::begin_instance_generation(id);
+        let command_snapshot = crate::extension::ExtensionCommandSnapshot::build(
+            id.to_string(),
+            metadata.version.clone(),
+            None,
+            commands.clone(),
+            capability_generation.clone(),
+        );
+        if let Err(e) = command_snapshot.publish_capabilities() {
+            tracing::warn!(
+                extension_id = %id,
+                error = %e,
+                "failed to publish replaced-proxy command capabilities"
+            );
+        }
+
+        self.extensions
+            .write()
+            .insert(id.to_string(), extension.clone());
+
+        let mut cache = self.info_cache.write();
+        let stats = cache
+            .get(id)
+            .map(|prev| {
+                let mut s = prev.stats.clone();
+                s.start_count += 1;
+                s
+            })
+            .unwrap_or(ExtensionStats {
+                start_count: 1,
+                ..Default::default()
+            });
+        cache.insert(
+            id.to_string(),
+            ExtensionInfo {
+                metadata,
+                state: ExtensionState::Running,
+                stats,
+                loaded_at: Some(chrono::Utc::now()),
+                metrics,
+                commands,
+                capability_generation,
+                effective_capabilities: command_snapshot.effective_capabilities,
+                instance: extension,
+            },
+        );
+        tracing::info!("Extension proxy replaced: {}", id);
+        Ok(())
+    }
+
+    /// Update the cached descriptor (metadata, metrics, commands) for an
+    /// already-registered extension so runtime-discovered dynamic metrics or
+    /// config-driven descriptor changes become visible immediately through
+    /// `list()` / `get_info()` without reloading the extension.
+    ///
+    /// Preserves host-assigned `metadata.file_path` and rotates
+    /// `capability_generation` + republishes write-gate capabilities whenever
+    /// commands change.
+    pub async fn update_descriptor(
+        &self,
+        id: &str,
+        mut descriptor: crate::extension::system::ExtensionDescriptor,
+    ) -> bool {
+        let mut cache = self.info_cache.write();
+        let Some(info) = cache.get_mut(id) else {
+            return false;
+        };
+        let prev_file_path = info.metadata.file_path.clone();
+        descriptor.metadata.file_path = prev_file_path;
+        // Order-independent JSON Value comparison avoids spurious generation rotation
+        // from randomized HashMap key order inside `fixed_values`.
+        let commands_changed = serde_json::to_value(&info.commands).ok()
+            != serde_json::to_value(&descriptor.commands).ok();
+        info.metadata = descriptor.metadata;
+        info.metrics = descriptor.metrics;
+        info.commands = descriptor.commands;
+        if commands_changed {
+            let new_gen = crate::extension::begin_instance_generation(id);
+            let snapshot = crate::extension::ExtensionCommandSnapshot::build(
+                id.to_string(),
+                info.metadata.version.clone(),
+                None,
+                info.commands.clone(),
+                new_gen.clone(),
+            );
+            if let Err(e) = snapshot.publish_capabilities() {
+                tracing::warn!(
+                    extension_id = %id,
+                    error = %e,
+                    "failed to republish command capabilities after descriptor update"
+                );
+            }
+            info.capability_generation = new_gen;
+            info.effective_capabilities = snapshot.effective_capabilities;
+        }
+        true
     }
 
     /// Unregister an extension.

@@ -565,14 +565,18 @@ async fn test_all_capabilities() {
     let all_caps = ExtensionCapability::all_capabilities();
 
     // 15 standard + ChatStreamCancel + 4 ChatSession capabilities
-    // (Open/Send/Close/CancelTurn) + LlmComplete (1.2.10 headless VLM).
-    assert_eq!(all_caps.len(), 21);
+    // (Open/Send/Close/CancelTurn) + LlmComplete (1.2.10 headless VLM)
+    // + DeviceList + DeviceStatusUpdate + MessageSend (1.5.4).
+    assert_eq!(all_caps.len(), 24);
 
     let cap_names: Vec<String> = all_caps.iter().map(|c| c.name()).collect();
 
     assert!(cap_names.contains(&"device_metrics_read".to_string()));
     assert!(cap_names.contains(&"device_metrics_write".to_string()));
     assert!(cap_names.contains(&"device_control".to_string()));
+    assert!(cap_names.contains(&"device_list".to_string()));
+    assert!(cap_names.contains(&"device_status_update".to_string()));
+    assert!(cap_names.contains(&"message_send".to_string()));
     assert!(cap_names.contains(&"storage_query".to_string()));
     assert!(cap_names.contains(&"telemetry_history".to_string()));
     assert!(cap_names.contains(&"metrics_aggregate".to_string()));

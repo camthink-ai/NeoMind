@@ -866,6 +866,7 @@
     "matchPhrases": "命中短语",
     "matchAntiTriggered": "反触发命中",
     "originCustom": "自定义",
+    "originExtension": "扩展",
     "originBuiltin": "内置",
     "importBtn": "导入",
     "exportBtn": "全部导出",

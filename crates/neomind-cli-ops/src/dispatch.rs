@@ -1032,12 +1032,15 @@ mod tests {
         assert_eq!(reqs.len(), 3);
         assert!(reqs[0].0.starts_with("GET /api/extensions/weather-v2 "));
         assert!(reqs[1].0.starts_with("POST /api/extensions/upload/file "));
-        let upload_body: serde_json::Value = serde_json::from_str(&reqs[1].1).unwrap();
-        assert!(upload_body["data"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(
-            upload_body["filename"]
-                .as_str()
-                .is_some_and(|f| f.ends_with(".nep"))
+            reqs[1].1.contains("name=\"file\""),
+            "expected multipart form field 'file', got: {}",
+            reqs[1].1
+        );
+        assert!(
+            reqs[1].1.contains(".nep"),
+            "expected .nep filename in multipart body, got: {}",
+            reqs[1].1
         );
         assert!(
             reqs[2]

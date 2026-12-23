@@ -324,6 +324,7 @@
     "filterUser": "Custom",
     "filterBuiltin": "System",
     "originUser": "Custom",
+    "originExtension": "Extension",
     "originBuiltin": "System",
     "loading": "Loading skills…",
     "loadFailed": "Failed to load skills",

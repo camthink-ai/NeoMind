@@ -376,7 +376,7 @@ export const SkillsPanel = forwardRef<SkillsPanelHandle, SkillsPanelProps>(funct
                 {
                   label: t("agents:skills.actionDelete"),
                   icon: <Trash2 className="h-4 w-4" />,
-                  show: (row) => row.origin !== "builtin",
+                  show: (row) => row.origin === "user",
                   onClick: (row) => handleDelete(row.id, row.name),
                 },
               ]
@@ -402,7 +402,7 @@ export const SkillsPanel = forwardRef<SkillsPanelHandle, SkillsPanelProps>(funct
                 {
                   label: t("agents:skills.actionDelete"),
                   icon: <Trash2 className="h-4 w-4" />,
-                  show: (row) => row.origin !== "builtin",
+                  show: (row) => row.origin === "user",
                   onClick: (row) => handleDelete(row.id, row.name),
                 },
               ]

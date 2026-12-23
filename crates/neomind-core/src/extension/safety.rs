@@ -245,27 +245,59 @@ impl ExtensionSafetyManager {
         breaker
     }
 
-    /// Unregister an extension.
+    /// Unregister an extension (acquires and releases each lock independently
+    /// to avoid AB-BA deadlocks with `enable_extension` / `record_panic`).
     pub async fn unregister_extension(&self, extension_id: &str) {
-        let mut breakers = self.breakers.write().await;
-        let mut disabled = self.disabled.write().await;
-        let mut panic_counts = self.panic_counts.write().await;
-        breakers.remove(extension_id);
-        disabled.remove(extension_id);
-        panic_counts.remove(extension_id);
+        self.breakers.write().await.remove(extension_id);
+        self.disabled.write().await.remove(extension_id);
+        self.panic_counts.write().await.remove(extension_id);
+    }
+
+    /// Atomically auto-recover an extension if it is still auto-recoverable
+    /// and its cooldown elapsed (prevents TOCTOU overwriting a concurrent
+    /// `disable_extension(..., can_auto_recover=false)`).
+    async fn try_auto_recover(&self, extension_id: &str) -> bool {
+        let recovered = {
+            let mut disabled = self.disabled.write().await;
+            if let Some(info) = disabled.get(extension_id) {
+                if info.can_auto_recover && info.disabled_at.elapsed() > Duration::from_secs(300) {
+                    disabled.remove(extension_id).is_some()
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if recovered {
+            if let Some(breaker) = self.breakers.read().await.get(extension_id) {
+                breaker.reset();
+            }
+            self.panic_counts.write().await.remove(extension_id);
+            info!(extension_id = %extension_id, "Extension auto-recovered after cooldown");
+            return true;
+        }
+        // Only fall through to circuit breaker if another task already recovered the extension.
+        if self.disabled.read().await.contains_key(extension_id) {
+            return false;
+        }
+        if let Some(breaker) = self.breakers.read().await.get(extension_id) {
+            return breaker.allow_request();
+        }
+        true
     }
 
     /// Check if an extension is allowed to execute.
     pub async fn is_allowed(&self, extension_id: &str) -> bool {
-        // Check if extension is disabled
-        if let Some(info) = self.disabled.read().await.get(extension_id) {
-            if info.can_auto_recover {
-                // Check if recovery time has elapsed
-                if info.disabled_at.elapsed() > Duration::from_secs(300) {
-                    // Auto-recover after 5 minutes
-                    self.enable_extension(extension_id).await;
-                    return true;
-                }
+        let disabled_check = {
+            let guard = self.disabled.read().await;
+            guard
+                .get(extension_id)
+                .map(|info| (info.can_auto_recover, info.disabled_at.elapsed()))
+        };
+        if let Some((can_auto_recover, elapsed)) = disabled_check {
+            if can_auto_recover && elapsed > Duration::from_secs(300) {
+                return self.try_auto_recover(extension_id).await;
             }
             return false;
         }
@@ -335,17 +367,15 @@ impl ExtensionSafetyManager {
         warn!(extension_id = %extension_id, reason, can_auto_recover, "Extension DISABLED");
     }
 
-    /// Enable a disabled extension.
+    /// Enable a disabled extension (drops `disabled` lock before touching
+    /// `breakers` or `panic_counts` to prevent AB-BA deadlocks).
     pub async fn enable_extension(&self, extension_id: &str) {
-        let mut disabled = self.disabled.write().await;
-        if disabled.remove(extension_id).is_some() {
-            // Reset circuit breaker if exists
+        let removed = self.disabled.write().await.remove(extension_id).is_some();
+        if removed {
             if let Some(breaker) = self.breakers.read().await.get(extension_id) {
                 breaker.reset();
             }
-            // Reset panic count
-            let mut panic_counts = self.panic_counts.write().await;
-            panic_counts.remove(extension_id);
+            self.panic_counts.write().await.remove(extension_id);
             info!(extension_id = %extension_id, "Extension ENABLED");
         }
     }
@@ -646,5 +676,30 @@ mod tests {
 
         // Should not be allowed now
         assert!(!manager.is_allowed("test-ext").await);
+    }
+
+    #[tokio::test]
+    async fn test_is_allowed_auto_recovery_does_not_deadlock() {
+        let manager = ExtensionSafetyManager::new();
+        manager.register_extension("ext-recover".to_string()).await;
+        manager
+            .disable_extension("ext-recover", "transient error", true)
+            .await;
+
+        // Backdate disabled_at past the 300s auto-recovery threshold.
+        {
+            let mut disabled = manager.disabled.write().await;
+            let info = disabled.get_mut("ext-recover").unwrap();
+            info.disabled_at = Instant::now() - Duration::from_secs(301);
+        }
+
+        let allowed = tokio::time::timeout(
+            Duration::from_secs(2),
+            manager.is_allowed("ext-recover"),
+        )
+        .await
+        .expect("is_allowed must not deadlock on auto-recovery");
+        assert!(allowed);
+        assert!(manager.disabled.read().await.get("ext-recover").is_none());
     }
 }

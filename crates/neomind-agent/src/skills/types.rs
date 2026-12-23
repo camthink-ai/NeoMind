@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum SkillOrigin {
     User,
+    Extension,
     Builtin,
 }
 
@@ -15,6 +16,7 @@ impl SkillOrigin {
     pub fn as_str(&self) -> &'static str {
         match self {
             SkillOrigin::User => "user",
+            SkillOrigin::Extension => "extension",
             SkillOrigin::Builtin => "builtin",
         }
     }
@@ -109,6 +111,9 @@ pub struct SkillMetadata {
     pub triggers: SkillTriggers,
     #[serde(default)]
     pub anti_triggers: SkillAntiTriggers,
+    /// Owning extension ID when `origin == SkillOrigin::Extension`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_extension_id: Option<String>,
 }
 
 fn default_category() -> SkillCategory {

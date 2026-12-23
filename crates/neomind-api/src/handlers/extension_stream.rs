@@ -90,6 +90,8 @@ enum ClientMessage {
     Close,
     /// Flow control acknowledgment
     Ack { sequence: u64 },
+    /// Out-of-band JSON control frame forwarded to bidirectional extensions
+    Control { payload: serde_json::Value },
 }
 
 /// Message type to client
@@ -260,18 +262,55 @@ impl PushOutputRouter {
 
     /// Route a push output message to the appropriate session.
     ///
-    /// Uses `try_send()` instead of `send().await` so that the caller (receiver
-    /// thread) is never blocked when the WebSocket consumer is slow. Dropped
-    /// messages are logged as a warning.
+    /// Uses non-blocking `try_send()` for media frames so slow WebSocket
+    /// consumers never stall the shared IPC forwarder. For `application/json`
+    /// control/lifecycle frames (`ready`, `tts_start`, `tts_end`, `barge_in`,
+    /// `error`), waits briefly (up to 500ms) when the queue is momentarily full
+    /// instead of dropping critical state transitions.
     pub async fn route(&self, output: PushOutputMessage) -> bool {
-        let senders: tokio::sync::RwLockReadGuard<
-            '_,
-            HashMap<String, mpsc::Sender<PushOutputMessage>>,
-        > = self.senders.read().await;
-        if let Some(sender) = senders.get(&output.session_id) {
-            match sender.try_send(output) {
-                Ok(_) => true,
-                Err(mpsc::error::TrySendError::Full(output)) => {
+        let sender = {
+            let senders: tokio::sync::RwLockReadGuard<
+                '_,
+                HashMap<String, mpsc::Sender<PushOutputMessage>>,
+            > = self.senders.read().await;
+            senders.get(&output.session_id).cloned()
+        };
+        let Some(sender) = sender else {
+            tracing::debug!("No sender registered for session: {}", output.session_id);
+            return false;
+        };
+        let is_control_json = output.data_type == "application/json";
+        match sender.try_send(output) {
+            Ok(_) => true,
+            Err(mpsc::error::TrySendError::Full(output)) => {
+                if is_control_json {
+                    let sid = output.session_id.clone();
+                    let seq = output.sequence;
+                    match tokio::time::timeout(
+                        std::time::Duration::from_millis(500),
+                        sender.send(output),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => true,
+                        Ok(Err(_)) => {
+                            tracing::warn!(
+                                session_id = %sid,
+                                sequence = seq,
+                                "Failed to route JSON push control frame: channel closed"
+                            );
+                            false
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                session_id = %sid,
+                                sequence = seq,
+                                "JSON push control frame dropped after 500ms wait"
+                            );
+                            false
+                        }
+                    }
+                } else {
                     tracing::warn!(
                         session_id = %output.session_id,
                         sequence = output.sequence,
@@ -279,14 +318,11 @@ impl PushOutputRouter {
                     );
                     false
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    tracing::warn!("Failed to route push output: channel closed");
-                    false
-                }
             }
-        } else {
-            tracing::debug!("No sender registered for session: {}", output.session_id);
-            false
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                tracing::warn!("Failed to route push output: channel closed");
+                false
+            }
         }
     }
 
@@ -543,7 +579,7 @@ async fn handle_stream_socket(mut socket: WebSocket, extension_id: String, state
                                         if cap.mode == StreamMode::Push {
                                             // Create per-session channel for push outputs
                                             let (tx, mut rx) =
-                                                mpsc::channel::<PushOutputMessage>(32);
+                                                mpsc::channel::<PushOutputMessage>(256);
 
                                             // Register with router
                                             push_router.register(sid.clone(), tx).await;
@@ -557,6 +593,7 @@ async fn handle_stream_socket(mut socket: WebSocket, extension_id: String, state
                                                 )
                                                 .await;
                                                 push_router.unregister(&sid).await;
+                                                let _ = ext.close_session(&sid).await;
                                                 continue;
                                             };
 
@@ -598,6 +635,7 @@ async fn handle_stream_socket(mut socket: WebSocket, extension_id: String, state
                                                 )
                                                 .await;
                                                 push_router.unregister(&sid).await;
+                                                let _ = ext.close_session(&sid).await;
                                                 continue;
                                             }
 
@@ -629,7 +667,7 @@ async fn handle_stream_socket(mut socket: WebSocket, extension_id: String, state
                                             // binary frames to process_session_chunk (mic PCM).
                                             if cap.direction == StreamDirection::Bidirectional {
                                                 let (ws_out_tx, mut ws_out_rx) =
-                                                    mpsc::channel::<WsMessage>(64);
+                                                    mpsc::channel::<WsMessage>(256);
                                                 let (ws_in_tx, mut ws_in_rx) =
                                                     mpsc::channel::<String>(8);
                                                 let (binary_in_tx, mut binary_in_rx) =
@@ -736,10 +774,33 @@ async fn handle_stream_socket(mut socket: WebSocket, extension_id: String, state
                                                         text = ws_in_rx.recv() => {
                                                             match text {
                                                                 Some(text) => {
-                                                                    if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text)
-                                                                        && matches!(client_msg, ClientMessage::Close) {
-                                                                            break;
+                                                                    if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text) {
+                                                                        match client_msg {
+                                                                            ClientMessage::Close => break,
+                                                                            ClientMessage::Control { payload } => {
+                                                                                if let Ok(data) = serde_json::to_vec(&payload) {
+                                                                                    let ext = extension.read().await;
+                                                                                    let chunk = DataChunk {
+                                                                                        sequence: 0,
+                                                                                        data_type: StreamDataType::Json,
+                                                                                        data,
+                                                                                        timestamp: chrono::Utc::now().timestamp_millis(),
+                                                                                        metadata: None,
+                                                                                        is_last: false,
+                                                                                    };
+                                                                                    if let Err(e) = ext.process_session_chunk(&sid, chunk).await {
+                                                                                        tracing::debug!(
+                                                                                            extension_id = %extension_id,
+                                                                                            session_id = %sid,
+                                                                                            error = %e,
+                                                                                            "Failed to forward control chunk to extension"
+                                                                                        );
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                            _ => {}
                                                                         }
+                                                                    }
                                                                 }
                                                                 None => break,
                                                             }
@@ -1063,6 +1124,10 @@ async fn handle_stream_socket(mut socket: WebSocket, extension_id: String, state
                                 ClientMessage::Ack { sequence } => {
                                     // Handle acknowledgment for flow control
                                     tracing::debug!("Received ack for sequence: {}", sequence);
+                                }
+                                ClientMessage::Control { .. } => {
+                                    // Control frames are handled inside active bidirectional push sessions.
+                                    tracing::debug!("Ignoring pre-session control frame");
                                 }
                             }
                         }
@@ -1680,5 +1745,69 @@ mod tests {
         assert_eq!(msg["sequence"], 42);
         assert_eq!(msg["data_type"], "image/jpeg");
         assert_eq!(msg["data"], BASE64_STANDARD.encode(&output.data).as_str());
+    }
+
+    #[test]
+    fn test_client_message_control_deserialization() {
+        let raw = r#"{"type":"control","payload":{"type":"text_input","text":"hi"}}"#;
+        let msg: ClientMessage = serde_json::from_str(raw).expect("control message must parse");
+        match msg {
+            ClientMessage::Control { payload } => {
+                assert_eq!(payload["type"], "text_input");
+                assert_eq!(payload["text"], "hi");
+            }
+            other => panic!("expected ClientMessage::Control, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_push_output_router_reliable_json_control_and_media_drop() {
+        let router = PushOutputRouter::new();
+        let (tx, mut rx) = mpsc::channel::<PushOutputMessage>(1);
+        router.register("sess-q".to_string(), tx).await;
+
+        // Fill the single slot with a media frame.
+        let fill = PushOutputMessage {
+            session_id: "sess-q".to_string(),
+            sequence: 1,
+            data: vec![0u8; 4],
+            data_type: "audio/pcm".to_string(),
+            timestamp: 1,
+            metadata: None,
+        };
+        assert!(router.route(fill).await);
+
+        // Additional media frame must drop immediately without blocking.
+        let media_overflow = PushOutputMessage {
+            session_id: "sess-q".to_string(),
+            sequence: 2,
+            data: vec![1u8; 4],
+            data_type: "audio/pcm".to_string(),
+            timestamp: 2,
+            metadata: None,
+        };
+        assert!(!router.route(media_overflow).await);
+
+        // A JSON control frame should wait for the consumer to drain and succeed.
+        let ctrl = PushOutputMessage {
+            session_id: "sess-q".to_string(),
+            sequence: 3,
+            data: br#"{"type":"tts_end"}"#.to_vec(),
+            data_type: "application/json".to_string(),
+            timestamp: 3,
+            metadata: None,
+        };
+        let drain = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let first = rx.recv().await.expect("first media frame");
+            let second = rx.recv().await.expect("second JSON control frame");
+            (first, second)
+        });
+
+        assert!(router.route(ctrl).await);
+        let (first, second) = drain.await.expect("drain task");
+        assert_eq!(first.sequence, 1);
+        assert_eq!(second.sequence, 3);
+        assert_eq!(second.data_type, "application/json");
     }
 }

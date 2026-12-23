@@ -217,6 +217,15 @@ impl NativeExtensionMetadataLoader {
         let mut extension_paths: Vec<PathBuf> = Vec::new();
 
         for entry in entries.flatten() {
+            // Skip hidden dot-dirs (e.g. `.ext.staging.*`, `.ext.backup.*`) left
+            // behind by an interrupted atomic install/upgrade.
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with('.'))
+            {
+                continue;
+            }
             let path = entry.path();
 
             // 1. Legacy format: Top-level binary files

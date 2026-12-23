@@ -444,16 +444,46 @@ pub struct ExtensionPageDto {
     #[serde(rename = "type")]
     pub page_type: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_i18n: Option<std::collections::HashMap<String, String>>,
     pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_i18n: Option<std::collections::HashMap<String, String>>,
     /// Route path inside the main app
     pub route: String,
     /// Nav placement ("main" or a section id like "devices"); None = route only
     pub nav_section: Option<String>,
     pub nav_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nav_label_i18n: Option<std::collections::HashMap<String, String>>,
     pub icon: Option<String>,
     pub bundle_url: String,
     pub export_name: String,
     pub global_name: Option<String>,
+}
+
+/// Convert a manifest page definition into an API DTO.
+fn page_def_to_dto(
+    extension_id: &str,
+    def: neomind_core::extension::package::ExtensionPageDef,
+) -> ExtensionPageDto {
+    let base_url = format!("/api/extensions/{}/assets", extension_id);
+    ExtensionPageDto {
+        extension_id: extension_id.to_string(),
+        page_type: def.page_type,
+        title: def.title,
+        title_i18n: def.title_i18n,
+        description: def.description,
+        description_i18n: def.description_i18n,
+        route: def.route,
+        nav_section: def.nav_section,
+        nav_label: def.nav_label,
+        nav_label_i18n: def.nav_label_i18n,
+        icon: def.icon,
+        bundle_url: format!("{}/{}", base_url, def.bundle_path.trim_start_matches('/')),
+        export_name: def.export_name,
+        global_name: def.global_name,
+    }
 }
 
 /// Load contributed pages from an extension manifest.
@@ -466,22 +496,9 @@ pub(crate) fn load_extension_pages(
     if pages.is_empty() {
         return None;
     }
-    let base_url = format!("/api/extensions/{}/assets", extension_id);
     let dtos = pages
         .into_iter()
-        .map(|def| ExtensionPageDto {
-            extension_id: extension_id.to_string(),
-            page_type: def.page_type,
-            title: def.title,
-            description: def.description,
-            route: def.route,
-            nav_section: def.nav_section,
-            nav_label: def.nav_label,
-            icon: def.icon,
-            bundle_url: format!("{}/{}", base_url, def.bundle_path.trim_start_matches('/')),
-            export_name: def.export_name,
-            global_name: def.global_name,
-        })
+        .map(|def| page_def_to_dto(extension_id, def))
         .collect();
     Some(dtos)
 }
@@ -826,5 +843,74 @@ mod asset_security_tests {
                 .and_then(|v| v.to_str().ok()),
             Some("sandbox")
         );
+    }
+
+    #[test]
+    fn extension_page_i18n_fields_round_trip_and_stay_optional() {
+        let with_i18n = r#"{
+            "id": "voice-assistant",
+            "name": "Voice Assistant",
+            "version": "1.0.0",
+            "frontend": {
+                "components": [],
+                "pages": [
+                    {
+                        "type": "VoiceAssistantOverlay",
+                        "title": "Voice Chat",
+                        "title_i18n": { "en": "Voice Chat", "zh": "语音对话" },
+                        "description": "Global voice overlay",
+                        "description_i18n": { "en": "Global voice overlay", "zh": "全局语音弹窗" },
+                        "route": "/voice-overlay",
+                        "nav_section": "overlay",
+                        "nav_label": "Voice Chat",
+                        "nav_label_i18n": { "en": "Voice Chat", "zh": "语音对话" },
+                        "icon": "audio-lines",
+                        "bundle_path": "frontend/voice.umd.cjs",
+                        "export_name": "VoiceAssistantOverlay",
+                        "global_name": "VoiceAssistant"
+                    }
+                ]
+            }
+        }"#;
+        let manifest: ExtensionManifest = serde_json::from_str(with_i18n).unwrap();
+        let def = manifest.frontend.unwrap().pages.into_iter().next().unwrap();
+        let dto = page_def_to_dto("voice-assistant", def);
+        let json = serde_json::to_value(&dto).unwrap();
+        assert_eq!(json["title"], "Voice Chat");
+        assert_eq!(json["title_i18n"]["zh"], "语音对话");
+        assert_eq!(json["nav_label_i18n"]["en"], "Voice Chat");
+        assert_eq!(json["description_i18n"]["zh"], "全局语音弹窗");
+
+        let legacy = r#"{
+            "id": "legacy-ext",
+            "name": "Legacy",
+            "version": "1.0.0",
+            "frontend": {
+                "components": [],
+                "pages": [
+                    {
+                        "type": "LegacyPage",
+                        "title": "Legacy Page",
+                        "description": "Old manifest",
+                        "route": "/legacy",
+                        "bundle_path": "frontend/legacy.umd.cjs",
+                        "export_name": "LegacyPage"
+                    }
+                ]
+            }
+        }"#;
+        let legacy_manifest: ExtensionManifest = serde_json::from_str(legacy).unwrap();
+        let legacy_def = legacy_manifest
+            .frontend
+            .unwrap()
+            .pages
+            .into_iter()
+            .next()
+            .unwrap();
+        let legacy_dto = page_def_to_dto("legacy-ext", legacy_def);
+        let legacy_json = serde_json::to_value(&legacy_dto).unwrap();
+        assert!(legacy_json.get("title_i18n").is_none());
+        assert!(legacy_json.get("nav_label_i18n").is_none());
+        assert!(legacy_json.get("description_i18n").is_none());
     }
 }

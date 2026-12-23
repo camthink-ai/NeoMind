@@ -47,20 +47,73 @@ pub async fn set_extension_enabled_handler(
     let mut record = store
         .load(&id)
         .map_err(|e| ErrorResponse::internal(format!("Load extension: {e}")))?
+        .filter(|r| !r.uninstalled)
         .ok_or_else(|| ErrorResponse::not_found(format!("Extension {id}")))?;
+
+    let runtime = &state.extensions.runtime;
+    let existing_info = runtime.get_info(&id).await;
+    let mut runtime_active = existing_info.as_ref().is_some_and(|i| i.is_running);
+
+    if !req.enabled && existing_info.is_some() {
+        runtime
+            .unload(&id)
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Failed to unload extension: {e}")))?;
+        runtime_active = false;
+    } else if req.enabled && !runtime_active {
+        if existing_info.is_some() {
+            // Unload stale/crashed handle before spawning fresh process.
+            let _ = runtime.unload(&id).await;
+        }
+        let path = std::path::Path::new(&record.file_path);
+        if !path.exists() {
+            let msg = format!("Extension binary not found: {}", record.file_path);
+            let _ = store.update_error_status(&id, &msg);
+            state.refresh_extension_tools().await;
+            return Err(ErrorResponse::bad_request(msg));
+        }
+        if path.exists() {
+            match runtime.load(path).await {
+                Ok(_) => {
+                    runtime_active = true;
+                    record.health_status = "ok".to_string();
+                    record.last_error = None;
+                    record.last_error_at = None;
+                    if let Some(cfg) = record.user_config()
+                        && let Err(e) = runtime.send_config_update(&id, &cfg).await
+                    {
+                        tracing::warn!(
+                            extension = %id,
+                            error = %e,
+                            "Failed to apply saved config after enabling extension"
+                        );
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    tracing::warn!(extension = %id, error = %msg, "Failed to start enabled extension");
+                    record.health_status = "error".to_string();
+                    record.last_error = Some(msg);
+                    record.last_error_at = Some(chrono::Utc::now().timestamp());
+                }
+            }
+        }
+    }
 
     record.enabled = req.enabled;
     record.touch();
     store
         .save(&record)
         .map_err(|e| ErrorResponse::internal(format!("Save extension: {e}")))?;
+    state.refresh_extension_tools().await;
 
     tracing::info!(
         extension = %id,
         enabled = req.enabled,
+        runtime_active,
         "extension run/load toggle updated"
     );
-    ok(json!({ "id": id, "enabled": req.enabled }))
+    ok(json!({ "id": id, "enabled": req.enabled, "runtime_active": runtime_active }))
 }
 
 /// PATCH /api/extensions/:id/ai-enabled
@@ -102,6 +155,7 @@ pub async fn set_extension_ai_enabled_handler(
         .map_err(|e| ErrorResponse::internal(format!("Save extension: {e}")))?;
 
     refresh_tool_registry_disabled(&state).await;
+    state.sync_extension_skills(&id).await;
 
     tracing::info!(
         extension = %id,
@@ -232,14 +286,14 @@ pub async fn get_extension_config_handler(
         .await
         .ok_or_else(|| ErrorResponse::not_found(format!("Extension {}", id)))?;
 
-    // Get current config from storage
+    // Get current user config from storage (strips legacy checksum/frontend_path keys)
     let current_config: Option<serde_json::Value> = state
         .extensions
         .store
         .load(&id)
         .ok()
         .flatten()
-        .and_then(|r| r.config);
+        .and_then(|r| r.user_config());
 
     // Build config schema from extension metadata
     let config_params = ext_info.metadata.config_parameters.as_deref();
@@ -298,8 +352,8 @@ pub async fn update_extension_config_handler(
     // preserve their stored values instead of overwriting them with the mask.
     let store = state.extensions.store.clone();
     let existing_record = store.load(&id).ok().flatten();
-    let existing_config = existing_record.as_ref().and_then(|r| r.config.as_ref());
-    let resolved_config = restore_masked_secrets(&config, existing_config);
+    let existing_config = existing_record.as_ref().and_then(|r| r.user_config());
+    let resolved_config = restore_masked_secrets(&config, existing_config.as_ref());
 
     // Validate resolved config against schema if present
     let config_params = ext_info.metadata.config_parameters.as_deref();
@@ -311,7 +365,11 @@ pub async fn update_extension_config_handler(
     // Save resolved config to storage
     {
         if let Some(mut record) = existing_record {
+            // Migrate legacy checksum/frontend_path out of `config` before replacing it.
+            record.checksum = record.checksum().map(str::to_string);
+            record.frontend_path = record.frontend_path().map(str::to_string);
             record.config = Some(resolved_config.clone());
+            record.touch();
             store.save(&record)?;
         } else {
             // Create new record with config
@@ -350,6 +408,9 @@ pub async fn update_extension_config_handler(
             "Configuration saved. Hot-reload failed — reload the extension for changes to take effect.".to_string()
         }
     };
+
+    // Refresh extension skills in case config hot-reload updated the descriptor.
+    state.sync_extension_skills(&id).await;
 
     ok(json!({
         "extension_id": id,
@@ -391,14 +452,14 @@ pub async fn reload_extension_handler(
 
     let file_path = ext_info.path.clone();
 
-    // Get current config
+    // Get current user config (strips legacy metadata keys)
     let config: Option<serde_json::Value> = state
         .extensions
         .store
         .load(&id)
         .ok()
         .flatten()
-        .and_then(|r| r.config);
+        .and_then(|r| r.user_config());
 
     // Unload the extension
     runtime
@@ -461,6 +522,7 @@ pub async fn reload_extension_handler(
                 {
                     let _ = store.update_error_status(&id, &format!("Reload failed: {}", e));
                 }
+                state.refresh_extension_tools().await;
                 return Err(ErrorResponse::internal(format!(
                     "Failed to reload extension: {}",
                     e
