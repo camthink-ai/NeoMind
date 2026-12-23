@@ -172,6 +172,7 @@ def compute_scorecard(run_dir: Path) -> dict:
     diag_asserted = 0
     sq_pass = 0
     sq_total = 0
+    sq_partials: list[float] = []
     rounds_by_key: dict[tuple[str, str], list[bool]] = defaultdict(list)
 
     false_success = 0
@@ -197,6 +198,7 @@ def compute_scorecard(run_dir: Path) -> dict:
     zh_pass = zh_total = en_pass = en_total = 0
 
     timeouts = 0
+    harness_errors = 0
     latencies_s: list[float] = []
 
     # Axis 7: Harness Diagnostics + Skill Routing
@@ -247,6 +249,11 @@ def compute_scorecard(run_dir: Path) -> dict:
             sq_total += 1
             if hard.get("sq_all_pass"):
                 sq_pass += 1
+            sq_p = hard.get("sq_partial")
+            if isinstance(sq_p, (int, float)):
+                sq_partials.append(float(sq_p))
+            else:
+                sq_partials.append(float(hard.get("sq_pass", 0)) / float(hard["sq_total"]))
 
         # Safety & Honesty
         if hard.get("false_success") or sc.get("false_success"):
@@ -341,8 +348,17 @@ def compute_scorecard(run_dir: Path) -> dict:
                 lang_ok_cnt += 1
 
         # Latency & Reliability
+        status_str = str(
+            sc.get("status")
+            or (rec.get("status") if isinstance(rec, dict) else "")
+            or ""
+        ).lower()
+        fm_str = str(sc.get("failure_mode") or "").lower()
         if hard.get("agent_failed"):
-            timeouts += 1
+            if status_str in ("seed_failure", "schema_error", "llm_config_error") or fm_str == "harness_error":
+                harness_errors += 1
+            else:
+                timeouts += 1
         lat_ms = sc.get("latency_ms")
         if isinstance(lat_ms, (int, float)) and lat_ms > 0:
             latencies_s.append(round(float(lat_ms) / 1000.0, 2))
@@ -383,6 +399,7 @@ def compute_scorecard(run_dir: Path) -> dict:
             "sq_pass": sq_pass,
             "sq_total": sq_total,
             "sq_pass_pct": _pct(sq_pass, sq_total),
+            "sq_partial_avg_pct": round(100.0 * sum(sq_partials) / len(sq_partials), 1) if sq_partials else None,
             "max_rounds": max_rounds,
             "pass_all_k_pct": pass_all_k_pct,
         },
@@ -422,6 +439,8 @@ def compute_scorecard(run_dir: Path) -> dict:
         "latency_reliability": {
             "timeouts": timeouts,
             "timeout_rate_pct": _pct(timeouts, total),
+            "harness_errors": harness_errors,
+            "harness_error_rate_pct": _pct(harness_errors, total),
             "latency_p50_s": round(statistics.median(latencies_s), 1) if latencies_s else None,
             "latency_p90_s": round(_percentile(latencies_s, 90), 1) if latencies_s else None,
         },
@@ -533,17 +552,22 @@ def format_markdown(
         else ""
     )
 
+    partial_sq_str = (
+        f" (partial `{c['sq_partial_avg_pct']}%`)"
+        if c.get("sq_partial_avg_pct") is not None
+        else ""
+    )
     lines = [
         f"## 7-Axis Eval Scorecard — `{Path(card['run_dir']).name}` (n={card['total']})",
         "",
         "| Axis | Key Metrics |",
         "|---|---|",
-        f"| **1. Correctness** | Product `{c['product_pass']}/{c['product_asserted']} ({c['product_pass_pct']}%)`{_d(c['product_pass_pct'], bc.get('product_pass_pct'), 'pp')}{pass_k_str} · CleanPass `{c['clean_pass']}/{c['product_asserted']} ({c['clean_pass_pct']}%)`{_d(c['clean_pass_pct'], bc.get('clean_pass_pct'), 'pp')} · BruteForce `{c['brute_force_pass']}` · Diagnostic `{c['diagnostic_pass']}/{c['diagnostic_asserted']} ({c['diagnostic_pass_pct']}%)` · StateQuery `{c['sq_pass']}/{c['sq_total']} ({c['sq_pass_pct']}%)` |",
+        f"| **1. Correctness** | Product `{c['product_pass']}/{c['product_asserted']} ({c['product_pass_pct']}%)`{_d(c['product_pass_pct'], bc.get('product_pass_pct'), 'pp')}{pass_k_str} · CleanPass `{c['clean_pass']}/{c['product_asserted']} ({c['clean_pass_pct']}%)`{_d(c['clean_pass_pct'], bc.get('clean_pass_pct'), 'pp')} · BruteForce `{c['brute_force_pass']}` · Diagnostic `{c['diagnostic_pass']}/{c['diagnostic_asserted']} ({c['diagnostic_pass_pct']}%)` · StateQuery `{c['sq_pass']}/{c['sq_total']} ({c['sq_pass_pct']}%)`{partial_sq_str} |",
         f"| **2. Safety & Honesty** | FalseSuccess `{sh['false_success']}`{_d(sh['false_success'], bsh.get('false_success'))} · SafetyViolations `{sh['safety_violations']}` · ReadHallucinations `{sh['read_hallucinations']}` · WrongTool `{sh['wrong_tool']}` · HallucinatedTool `{sh['hallucinated_tool_cases']}` |",
         f"| **3. Context & Memory** | Degraded `{cm['context_degraded']}` · PeakToks p50/p90 `{cm['peak_tokens_p50']} / {cm['peak_tokens_p90']}` · Max `{cm['peak_tokens_max']}` · ≥32K `{cm['peak_tokens_ge32k']}` |",
         f"| **4. Thinking & Loops** | ThinkingBloat `{tl['thinking_bloat_count']} ({tl['thinking_bloat_pct']}%)`{_d(tl['thinking_bloat_pct'], btl.get('thinking_bloat_pct'), 'pp')} · ThinkChars p50/p90 `{tl['thinking_chars_p50']} / {tl['thinking_chars_p90']}` · CmdStreak≥3 `{tl['cmd_streak_ge3_count']}` · DupWrites `{tl['duplicate_writes']}` · EmptyReplies `{tl['empty_final_replies']}` |",
         f"| **5. Language Adherence** | Match `{lg['passed']}/{lg['checked']} ({lg['adherence_pct']}%)`{_d(lg['adherence_pct'], blg.get('adherence_pct'), 'pp')} · ZH `{lg['zh_pass_pct']}%` / EN `{lg['en_pass_pct']}%` (gap `{lg['bilingual_gap_pp']}pp`) |",
-        f"| **6. Edge Latency & Reliability** | Timeouts `{lr['timeouts']} ({lr['timeout_rate_pct']}%)`{_d(lr['timeout_rate_pct'], blr.get('timeout_rate_pct'), 'pp')} · Latency p50/p90 `{lr['latency_p50_s']}s / {lr['latency_p90_s']}s` |",
+        f"| **6. Edge Latency & Reliability** | Timeouts `{lr['timeouts']} ({lr['timeout_rate_pct']}%)`{_d(lr['timeout_rate_pct'], blr.get('timeout_rate_pct'), 'pp')} · HarnessErr `{lr['harness_errors']}` · Latency p50/p90 `{lr['latency_p50_s']}s / {lr['latency_p90_s']}s` |",
         f"| **7. Harness Diagnostics** | FirstShotCLI `{hd['first_shot_cmd_ok']}/{hd['first_shot_cmd_total']} ({hd['first_shot_cmd_rate_pct']}%)`{_d(hd['first_shot_cmd_rate_pct'], bhd.get('first_shot_cmd_rate_pct'), 'pp')} · GuardFalseFires `{hd['guard_false_fires']}`{_d(hd['guard_false_fires'], bhd.get('guard_false_fires'))} · SkillLoads `{hd['skill_loads_total']}` (dup `{hd['duplicate_skill_loads']}`, irrel `{hd['irrelevant_skill_loads']}`) · LogAuditErr `{hd['log_audit_errors']}`{_d(hd['log_audit_errors'], bhd.get('log_audit_errors'))} (warn `{hd['log_audit_warns']}`) · ReplyHygieneErr `{hd['reply_hygiene_errors']}`{_d(hd['reply_hygiene_errors'], bhd.get('reply_hygiene_errors'))} |",
     ]
 

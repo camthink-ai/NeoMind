@@ -632,6 +632,42 @@ def cmd_smoke(args):
     return 0
 
 
+def _probe_backend_multimodal() -> bool | None:
+    """Return True if multimodal, False if confirmed text-only, None if unknown."""
+    if os.environ.get("AGENT_VLM_ENDPOINT", "").strip() and os.environ.get("AGENT_VLM_MODEL", "").strip():
+        return True
+    if os.environ.get("AGENT_LLM_MULTIMODAL", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    backend_type = os.environ.get("AGENT_LLM_BACKEND_TYPE", "").strip().lower()
+    endpoint = os.environ.get("AGENT_LLM_ENDPOINT", "").strip()
+    if backend_type == "llamacpp" and endpoint:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(f"{endpoint.rstrip('/')}/props", timeout=2) as r:
+                props = json.loads(r.read().decode("utf-8"))
+            modalities = props.get("modalities")
+            if isinstance(modalities, dict) and "vision" in modalities:
+                return bool(modalities["vision"])
+        except Exception:
+            return None
+    return None
+
+
+def _resolve_skip_multimodal(args) -> bool:
+    if args.skip_multimodal:
+        return True
+    if getattr(args, "include_multimodal", False):
+        return False
+    if _probe_backend_multimodal() is False:
+        print(
+            "  (auto-skipping requires_multimodal cases on text-only backend; "
+            "pass --include-multimodal to force)",
+            file=sys.stderr,
+        )
+        return True
+    return False
+
+
 def _filter_multimodal(cases: list[Path], skip: bool) -> list[Path]:
     """Exclude `requires_multimodal` cases when the config is non-multimodal.
 
@@ -882,7 +918,8 @@ def cmd_run(args):
         return 1
     root = Path(args.root)
     cases = _select_cases(root, args.lang, args.workflow, args.case_id)
-    cases = _filter_multimodal(cases, args.skip_multimodal)
+    skip_mm = _resolve_skip_multimodal(args)
+    cases = _filter_multimodal(cases, skip_mm)
     if not cases:
         print("no matching cases", file=sys.stderr)
         return 1
@@ -1455,12 +1492,13 @@ def cmd_regression(args):
     # lets the background pre-warmer know the exact next case_id, and makes
     # `--lang mixed` deterministic across the full set.
     plan: list[tuple[str, Path]] = []
+    skip_mm = _resolve_skip_multimodal(args)
     for idx, cid in enumerate(case_ids):
         want_lang = ("zh" if idx % 2 == 0 else "en") if args.lang == "mixed" else args.lang
         paths = _select_cases(root, want_lang, None, cid)
         if not paths and args.lang == "mixed":
             paths = _select_cases(root, "both", None, cid)[:1]
-        paths = _filter_multimodal(paths, args.skip_multimodal)
+        paths = _filter_multimodal(paths, skip_mm)
         if not paths:
             print(f"  {cid}: NOT FOUND in {root}", file=sys.stderr)
             continue
@@ -1834,6 +1872,8 @@ def main():
                    help="skip LLM-endpoint pre-flight (for confirmed cloud/versioned endpoints)")
     p.add_argument("--skip-multimodal", action="store_true",
                    help="exclude requires_multimodal cases (non-multimodal backend config)")
+    p.add_argument("--include-multimodal", action="store_true",
+                   help="force-include requires_multimodal cases even on text-only backend")
     p.add_argument("--allow-model-mismatch", action="store_true",
                    help="proceed even when the served model differs from AGENT_LLM_MODEL")
     p.set_defaults(func=cmd_run)
@@ -1894,6 +1934,8 @@ def main():
                    help="skip LLM-endpoint pre-flight (for confirmed cloud/versioned endpoints)")
     p.add_argument("--skip-multimodal", action="store_true",
                    help="exclude requires_multimodal cases (non-multimodal backend config)")
+    p.add_argument("--include-multimodal", action="store_true",
+                   help="force-include requires_multimodal cases even on text-only backend")
     p.add_argument("--allow-model-mismatch", action="store_true",
                    help="proceed even when the served model differs from AGENT_LLM_MODEL")
     p.set_defaults(func=cmd_regression)

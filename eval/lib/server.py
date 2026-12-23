@@ -435,18 +435,30 @@ class TestServer:
             raise RuntimeError(f"missing sessionId in response: {r.text}")
         return sid
 
-    def compact_session(self, session_id: str) -> dict:
+    def compact_session(self, session_id: str, max_attempts: int = 12, poll_interval: float = 5.0) -> dict:
         """Trigger server-side conversation compaction (`POST /sessions/{id}/compact`)."""
-        r = requests.post(
-            f"{self.api_base}/sessions/{session_id}/compact",
-            json={},
-            headers=self._headers(),
-            timeout=120,
-        )
-        if not r.ok:
+        compact_timeout = int(os.environ.get("EVAL_COMPACT_TIMEOUT", "300"))
+        last_err = None
+        for attempt in range(max(1, max_attempts)):
+            r = requests.post(
+                f"{self.api_base}/sessions/{session_id}/compact",
+                json={},
+                headers=self._headers(),
+                timeout=compact_timeout,
+            )
+            if r.ok:
+                body = r.json()
+                return body.get("data", body)
+            if (
+                r.status_code == 409
+                and ("SESSION_COMPACTING" in r.text or "already in progress" in r.text.lower())
+                and attempt + 1 < max_attempts
+            ):
+                time.sleep(poll_interval)
+                last_err = f"compact session -> {r.status_code}: {r.text}"
+                continue
             raise RuntimeError(f"compact session -> {r.status_code}: {r.text}")
-        body = r.json()
-        return body.get("data", body)
+        raise RuntimeError(last_err or "compact session failed after retries")
 
     def get_history(self, session_id: str) -> list:
         """Fetch full session message history.

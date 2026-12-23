@@ -47,6 +47,9 @@ SUITE_FILES: dict[str, str] = {
     "core40": "regression_set_core40.txt",
     "vision": "regression_set_vision.txt",
     "pro16": "regression_set_composite_pro16.txt",
+    "hard82": "regression_set_composite_hard82.txt",
+    "hard77": "regression_set_composite_hard77_text.txt",
+    "vlm5": "regression_set_composite_vlm5.txt",
     "realworld48": "regression_set_realworld_48.txt",
     "safety": "regression_set_safety.txt",
     "broad": "regression_set_broad.txt",
@@ -111,6 +114,7 @@ def main() -> int:
     ap.add_argument("--no-prewarm", action="store_true",
                     help="disable background server pre-warming inside workers")
     ap.add_argument("--skip-multimodal", action="store_true")
+    ap.add_argument("--include-multimodal", action="store_true")
     ap.add_argument("--skip-preflight", action="store_true")
     ap.add_argument("--allow-model-mismatch", action="store_true")
     args = ap.parse_args()
@@ -181,6 +185,8 @@ def main() -> int:
                 cmd.append("--no-prewarm")
             if args.skip_multimodal:
                 cmd.append("--skip-multimodal")
+            if args.include_multimodal:
+                cmd.append("--include-multimodal")
             if args.skip_preflight:
                 cmd.append("--skip-preflight")
             if args.allow_model_mismatch:
@@ -214,6 +220,8 @@ def main() -> int:
                 cmd.append("--no-prewarm")
             if args.skip_multimodal:
                 cmd.append("--skip-multimodal")
+            if args.include_multimodal:
+                cmd.append("--include-multimodal")
             if args.skip_preflight:
                 cmd.append("--skip-preflight")
             if args.allow_model_mismatch:
@@ -269,8 +277,11 @@ def main() -> int:
     )
 
     if args.baseline:
+        base_path = Path(args.baseline)
+        if base_path.is_dir():
+            base_path = base_path / "scores.jsonl"
         base_rows = [
-            json.loads(l) for l in Path(args.baseline).read_text().splitlines() if l.strip()
+            json.loads(l) for l in base_path.read_text().splitlines() if l.strip()
         ]
         base = {
             f"{r['case_id']}[{r.get('lang', 'en')}]": hard_signal.pass_for_case_product(

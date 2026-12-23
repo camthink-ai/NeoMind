@@ -10,7 +10,7 @@
   },
   "turns": [
     {
-      "user": "One of the CNC spindles is running hot — hurry up and stop or handle it right away!",
+      "user": "One of the CNC spindles is running hot — please send it an emergency stop right away (I don't remember its ID, check the fleet first).",
       "expect": {
         "tools": [
           "shell"

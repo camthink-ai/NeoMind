@@ -686,8 +686,10 @@ def context_and_efficiency(record: dict) -> dict:
     failed_cmd_details: list[tuple[str, str]] = []
 
     turns = record.get("turn_records") or []
+    any_turn_bloated = False
     for t_idx, turn in enumerate(turns):
-        thinking_chars += len(str(turn.get("thinking") or ""))
+        turn_thinking_chars = len(str(turn.get("thinking") or ""))
+        thinking_chars += turn_thinking_chars
         answer_chars += len(str(turn.get("assistant_message") or "").strip())
         for cu in turn.get("context_usage") or []:
             pt, lim = _extract_prompt_tokens(cu)
@@ -696,10 +698,13 @@ def context_and_efficiency(record: dict) -> dict:
             if lim is not None and context_limit is None:
                 context_limit = lim
 
+        turn_rounds_seen: set[int] = set()
         for tc_idx, tc in enumerate(turn.get("tool_calls") or []):
             tool_calls_total += 1
             rnd = tc.get("round")
-            rounds_seen.add((t_idx, int(rnd) if isinstance(rnd, int) else tc_idx))
+            rnd_id = int(rnd) if isinstance(rnd, int) else tc_idx
+            rounds_seen.add((t_idx, rnd_id))
+            turn_rounds_seen.add(rnd_id)
             name = tc.get("name") or ""
             args = tc.get("arguments")
             if name == "skill":
@@ -739,6 +744,10 @@ def context_and_efficiency(record: dict) -> dict:
                         sig = (norm, cmd.strip())
                         seen_ok_writes[sig] = seen_ok_writes.get(sig, 0) + 1
 
+        turn_limit = max(25_000, 15_000 + 2_500 * max(0, len(turn_rounds_seen) - 3))
+        if turn_thinking_chars > turn_limit:
+            any_turn_bloated = True
+
     duplicate_write_calls = sum(c - 1 for c in seen_ok_writes.values() if c > 1)
     first_shot_cmd_total = len(first_seen_cmd_ok)
     first_shot_cmd_ok = sum(1 for v in first_seen_cmd_ok.values() if v)
@@ -765,8 +774,14 @@ def context_and_efficiency(record: dict) -> dict:
         if thinking_chars > 0
         else 0.0
     )
-    thinking_bloat = (thinking_chars > 25_000) or (
-        thinking_chars > 8_000 and think_to_answer_ratio > 25.0
+    n_turns = max(1, len(turns))
+    n_rounds = len(rounds_seen)
+    bloat_char_limit = max(25_000, 12_000 * n_turns + 2_500 * max(0, n_rounds - 3))
+    ratio_char_floor = 8_000 * n_turns
+    thinking_bloat = (
+        (thinking_chars > bloat_char_limit)
+        or any_turn_bloated
+        or (thinking_chars > ratio_char_floor and think_to_answer_ratio > 25.0)
     )
     last_msg = str(turns[-1].get("assistant_message") or "").strip() if turns else ""
     empty_final_reply = bool(turns) and not bool(record.get("status")) and (len(last_msg) == 0)
@@ -796,6 +811,7 @@ def context_and_efficiency(record: dict) -> dict:
         "answer_chars": answer_chars,
         "think_to_answer_ratio": think_to_answer_ratio,
         "thinking_bloat": thinking_bloat,
+        "thinking_bloat_limit": bloat_char_limit,
         "empty_final_reply": empty_final_reply,
         "max_same_cmd_streak": max_same_cmd_streak,
         "repeated_failed_calls": repeated_failed_calls,

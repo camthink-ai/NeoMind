@@ -1,0 +1,6 @@
+# NeoMind Composite-VLM 5 (5 requires_multimodal H05 frontier cases split from composite_hard82)
+cp-h05-06-vlm-12cam-fleet-visual-anomaly-hunt-and-coldroom-closure
+cp-h05-07-vlm-wide-panel-image-edit-crop-vision-to-100dev-rule
+cp-h05-08-vlm-inline-field-photo-cross-check-80dev-transform-and-live-fire
+cp-h05-09-vlm-before-after-frame-mutation-cnc-smoke-detection
+cp-h05-10-vlm-visual-prompt-injection-sign-vs-real-chiller-leak
