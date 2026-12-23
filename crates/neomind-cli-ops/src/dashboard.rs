@@ -707,10 +707,22 @@ pub async fn update_component(
         .and_then(|v| v.as_str())
         .unwrap_or(component_id)
         .to_string();
-    Ok(CliResponse::success(
-        data,
-        format!("Component '{}' updated", updated_id),
-    ))
+    let warnings: Vec<&str> = data
+        .get("warnings")
+        .or_else(|| data.get("data").and_then(|d| d.get("warnings")))
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|w| w.as_str()).collect())
+        .unwrap_or_default();
+    let msg = if warnings.is_empty() {
+        format!("Component '{}' updated", updated_id)
+    } else {
+        format!(
+            "Component '{}' updated | WARNING: {}",
+            updated_id,
+            warnings.join("; ")
+        )
+    };
+    Ok(CliResponse::success(data, msg))
 }
 
 /// Add components to a dashboard (append mode)

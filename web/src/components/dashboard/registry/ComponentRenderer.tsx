@@ -76,6 +76,11 @@ type RuntimeComponent = DashboardComponent & {
 // Component Map
 // ============================================================================
 
+const BUILTIN_TYPE_ALIASES: Record<string, GenericComponentType> = {
+  counter: 'value-card',
+  'metric-card': 'value-card',
+}
+
 const componentMap: Record<GenericComponentType, React.ComponentType<Record<string, unknown>>> = {
   // Indicators
   'value-card': ValueCard,
@@ -321,9 +326,10 @@ const ComponentRenderer = memo(function ComponentRenderer({
 }: RenderComponentProps) {
   const { t } = useTranslation('dashboardComponents')
   const componentType = component.type
+  const resolvedGenericType = (BUILTIN_TYPE_ALIASES[componentType] ?? componentType) as GenericComponentType
   // Built-in types take priority — community components may share the same ID
   // (e.g., a community "toggle-switch" should NOT override the built-in one)
-  const isBuiltIn = !!(componentMap[componentType as GenericComponentType] || businessComponentMap[componentType])
+  const isBuiltIn = !!(componentMap[resolvedGenericType] || businessComponentMap[componentType])
   const isDynamic = !isBuiltIn && dynamicRegistry.isDynamic(componentType)
   const isCommunity = !isBuiltIn && communityRegistry.isCommunity(componentType)
 
@@ -491,7 +497,7 @@ const ComponentRenderer = memo(function ComponentRenderer({
   }
 
   // Try to get component from generic or business component map (static components)
-  const StaticComponent = componentMap[component.type as GenericComponentType] || businessComponentMap[component.type]
+  const StaticComponent = componentMap[resolvedGenericType] || businessComponentMap[component.type]
 
   // Determine which component to render
   const Component = (isDynamic || isCommunity) ? DynamicComponent : StaticComponent
@@ -638,8 +644,8 @@ const ComponentRenderer = memo(function ComponentRenderer({
       dataSource: componentDataSource,
       editMode, // Pass editMode as a separate prop for components that need it
       config: componentConfig, // Pass full config object for community/extension components that read props.config
-      ...restConfig,
       ...componentDisplay,
+      ...restConfig,
       title: componentTitle || componentConfig.title,
       className: cn(
         'w-full h-full',

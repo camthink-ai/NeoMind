@@ -1000,7 +1000,7 @@ pub async fn get_component_handler(
 
 /// Return metadata for all built-in (static) dashboard components.
 /// These are hardcoded in the frontend and never stored in the database.
-fn builtin_component_list() -> Vec<ComponentManifest> {
+pub(crate) fn builtin_component_list() -> Vec<ComponentManifest> {
     use neomind_storage::frontend_components::SizeConstraints;
 
     let sc = |min_w, min_h, def_w, def_h, max_w, max_h| SizeConstraints {
@@ -1029,27 +1029,29 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "unit": {"type": "string", "description": "Display unit (e.g. °C, %, V)"},
-                    "format": {"type": "string", "description": "Number format (e.g. .1f, .0f)"},
-                    "color": {"type": "string", "description": "Primary color"},
-                    "showTrend": {"type": "boolean", "description": "Show trend indicator"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
-                    "variant": {"type": "string", "enum": ["default", "minimal", "accent", "sparkline-bg", "compact"], "default": "default", "description": "Card variant style"},
+                    "variant": {"type": "string", "enum": ["default", "icon", "vertical", "compact", "minimal", "hero", "sparkline-bg"], "default": "default", "description": "Card variant style"},
                     "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
-                    "valueFormat": {"type": "string", "description": "Value formatter (e.g. number, duration)"},
+                    "unit": {"type": "string", "description": "Display unit (e.g. °C, %, V)"},
+                    "prefix": {"type": "string", "description": "Optional value prefix"},
+                    "decimals": {"type": "integer", "description": "Number of decimal places"},
+                    "valueFormat": {"type": "string", "enum": ["auto", "number", "percent", "bytes", "duration", "compact"], "default": "auto", "description": "Value formatter"},
+                    "valueColor": {"type": "string", "description": "Value text color (hex/CSS, e.g. #22c55e)"},
+                    "iconColor": {"type": "string", "description": "Icon tint color (hex/CSS)"},
+                    "color": {"type": "string", "description": "Primary color alias for valueColor (hex/CSS)"},
+                    "showTrend": {"type": "boolean", "description": "Show trend indicator"},
+                    "warningThreshold": {"type": "number", "description": "Warning threshold value"},
+                    "dangerThreshold": {"type": "number", "description": "Danger threshold value"},
                     "icon": {"type": "string", "description": "Lucide icon name"},
-                    "label": {"type": "string", "description": "Optional subtitle/label override"}
+                    "iconType": {"type": "string", "enum": ["auto", "entity", "emoji", "class"], "description": "Icon rendering mode"},
+                    "description": {"type": "string", "description": "Optional subtitle/description"}
                 }
             }
         })),
-        default_config: Some(json!({"display": {"showTrend": true}})),
+        default_config: Some(json!({"config": {"showTrend": true}})),
         variants: None,
         global_name: "value_card".into(),
         export_name: None,
@@ -1089,18 +1091,13 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "color": {"type": "string", "description": "Optional override color"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
                     "rules": {
                         "type": "array",
-                        "description": "Ordered state-mapping rules (first match wins)",
+                        "description": "Ordered state-mapping rules (first match wins); set custom LED colors per rule via rules[].color",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -1121,9 +1118,8 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                             "required": ["state"]
                         }
                     },
-                    "variant": {"type": "string", "enum": ["default", "badge-card", "pill", "dot"], "default": "default", "description": "Visual presentation style"},
+                    "variant": {"type": "string", "enum": ["default", "pill", "badge-card"], "default": "default", "description": "Visual presentation style"},
                     "defaultState": {"type": "string", "enum": ["on", "off", "error", "warning", "unknown"], "default": "unknown"},
-                    "icon": {"type": "string", "description": "Optional Lucide icon name"},
                     "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
                     "showCard": {"type": "boolean", "default": true},
                     "showGlow": {"type": "boolean", "default": true},
@@ -1163,23 +1159,28 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "color": {"type": "string", "description": "Line color"},
-                    "fill": {"type": "boolean", "description": "Fill area under the line"},
-                    "showThreshold": {"type": "boolean", "description": "Show threshold line"},
-                    "threshold": {"type": "number", "description": "Threshold value"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
-                    "curved": {"type": "boolean", "description": "Use curved line"}
+                    "color": {"type": "string", "description": "Line color (hex/CSS, e.g. #22c55e)"},
+                    "colorMode": {"type": "string", "enum": ["auto", "primary", "fixed", "value"], "default": "fixed", "description": "Line coloring mode"},
+                    "fill": {"type": "boolean", "description": "Fill area under the line"},
+                    "curved": {"type": "boolean", "description": "Use curved line"},
+                    "strokeWidth": {"type": "number", "description": "Line stroke width in px"},
+                    "showThreshold": {"type": "boolean", "description": "Show threshold line"},
+                    "threshold": {"type": "number", "description": "Threshold value"},
+                    "thresholdColor": {"type": "string", "description": "Threshold line color (hex/CSS)"},
+                    "maxValue": {"type": "number", "description": "Reference maximum value for colorMode='value'"},
+                    "showValue": {"type": "boolean", "description": "Show latest numeric value"},
+                    "showCard": {"type": "boolean", "description": "Render card wrapper"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "timeWindow": {"type": "string", "description": "Default time window for data"},
+                    "aggregate": {"type": "string", "description": "Aggregation method"}
                 }
             }
         })),
-        default_config: Some(json!({"display": {"fill": true}, "config": {"curved": true}})),
+        default_config: Some(json!({"config": {"fill": true, "curved": true}})),
         variants: None,
         global_name: "sparkline".into(),
         export_name: None,
@@ -1203,30 +1204,25 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "color": {"type": "string", "description": "Bar color"},
-                    "max": {"type": "number", "description": "Maximum value (default 100)"},
-                    "warningThreshold": {"type": "number", "description": "Warning threshold percentage"},
-                    "dangerThreshold": {"type": "number", "description": "Danger threshold percentage"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
-                    "variant": {"type": "string", "enum": ["bar", "segmented", "slim", "striped", "gradient"], "default": "bar", "description": "Bar variant style"},
-                    "segments": {"type": "integer", "default": 20, "description": "Number of discrete blocks when variant='segmented'"},
-                    "size": {"type": "string", "enum": ["sm", "md"], "default": "md"},
-                    "max": {"type": "number", "default": 100},
+                    "variant": {"type": "string", "enum": ["default", "segmented", "icon", "circular"], "default": "default", "description": "Bar variant style"},
+                    "color": {"type": "string", "description": "Bar color (hex/CSS, e.g. #22c55e)"},
+                    "icon": {"type": "string", "description": "Lucide icon name for variant='icon'"},
+                    "iconColor": {"type": "string", "description": "Icon fill color for variant='icon'"},
+                    "backgroundColor": {"type": "string", "description": "Track/background color"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "max": {"type": "number", "default": 100, "description": "Maximum value (default 100)"},
                     "target": {"type": "number", "description": "Optional target threshold marker"},
-                    "warningThreshold": {"type": "number"},
-                    "dangerThreshold": {"type": "number"},
-                    "showPercentage": {"type": "boolean", "default": true}
+                    "warningThreshold": {"type": "number", "description": "Warning threshold percentage"},
+                    "dangerThreshold": {"type": "number", "description": "Danger threshold percentage"},
+                    "showCard": {"type": "boolean", "default": true}
                 }
             }
         })),
-        default_config: Some(json!({"display": {"max": 100}})),
+        default_config: Some(json!({"config": {"max": 100, "variant": "default"}})),
         variants: None,
         global_name: "progress_bar".into(),
         export_name: None,
@@ -1251,27 +1247,34 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "unit": {"type": "string", "description": "Axis unit label"},
-                    "showLegend": {"type": "boolean", "description": "Show legend"},
-                    "showGrid": {"type": "boolean", "description": "Show grid lines"},
-                    "showTooltip": {"type": "boolean", "description": "Show tooltip on hover"},
-                    "fillArea": {"type": "boolean", "description": "Fill area under lines"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
-                    "smooth": {"type": "boolean", "description": "Use smooth (curved) lines"},
+                    "color": {"type": "string", "description": "Primary line/series color (hex/CSS, e.g. #22c55e)"},
+                    "smooth": {"type": "boolean", "default": true, "description": "Use smooth (curved) lines"},
+                    "fillArea": {"type": "boolean", "default": false, "description": "Fill area under lines"},
+                    "showLegend": {"type": "boolean", "description": "Show legend"},
+                    "showGrid": {"type": "boolean", "description": "Show grid lines"},
+                    "showTooltip": {"type": "boolean", "description": "Show tooltip on hover"},
+                    "showPoints": {"type": "boolean", "description": "Show data point markers"},
+                    "showSummary": {"type": "boolean", "description": "Show latest/max/min/avg summary strip"},
+                    "unit": {"type": "string", "description": "Axis unit label"},
+                    "yMin": {"type": "number", "description": "Fixed Y-axis minimum"},
+                    "yMax": {"type": "number", "description": "Fixed Y-axis maximum"},
+                    "warningThreshold": {"type": "number", "description": "Warning reference line value"},
+                    "dangerThreshold": {"type": "number", "description": "Danger reference line value"},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "limit": {"type": "integer", "description": "Max telemetry points"},
+                    "timeRange": {"type": "number", "description": "Time range in hours"},
                     "timeWindow": {"type": "string", "description": "Default time window for data"},
-                    "aggregate": {"type": "string", "description": "Aggregation method (raw, avg, min, max)"}
+                    "aggregate": {"type": "string", "enum": ["raw", "avg", "min", "max", "sum", "count"], "description": "Aggregation method"}
                 }
             }
         })),
         default_config: Some(
-            json!({"display": {"showLegend": true, "showGrid": true}, "config": {"smooth": true}}),
+            json!({"config": {"showLegend": true, "showGrid": true, "smooth": true}}),
         ),
         variants: None,
         global_name: "line_chart".into(),
@@ -1296,27 +1299,33 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "unit": {"type": "string", "description": "Axis unit label"},
-                    "showLegend": {"type": "boolean", "description": "Show legend"},
-                    "showGrid": {"type": "boolean", "description": "Show grid lines"},
-                    "showTooltip": {"type": "boolean", "description": "Show tooltip on hover"},
-                    "fillArea": {"type": "boolean", "description": "Fill area under lines"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
-                    "smooth": {"type": "boolean", "description": "Use smooth (curved) lines"},
+                    "color": {"type": "string", "description": "Primary area/series color (hex/CSS, e.g. #22c55e)"},
+                    "smooth": {"type": "boolean", "default": true, "description": "Use smooth (curved) lines"},
+                    "showLegend": {"type": "boolean", "description": "Show legend"},
+                    "showGrid": {"type": "boolean", "description": "Show grid lines"},
+                    "showTooltip": {"type": "boolean", "description": "Show tooltip on hover"},
+                    "showPoints": {"type": "boolean", "description": "Show data point markers"},
+                    "showSummary": {"type": "boolean", "description": "Show latest/max/min/avg summary strip"},
+                    "unit": {"type": "string", "description": "Axis unit label"},
+                    "yMin": {"type": "number", "description": "Fixed Y-axis minimum"},
+                    "yMax": {"type": "number", "description": "Fixed Y-axis maximum"},
+                    "warningThreshold": {"type": "number", "description": "Warning reference line value"},
+                    "dangerThreshold": {"type": "number", "description": "Danger reference line value"},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "limit": {"type": "integer", "description": "Max telemetry points"},
+                    "timeRange": {"type": "number", "description": "Time range in hours"},
                     "timeWindow": {"type": "string", "description": "Default time window for data"},
-                    "aggregate": {"type": "string", "description": "Aggregation method"}
+                    "aggregate": {"type": "string", "enum": ["raw", "avg", "min", "max", "sum", "count"], "description": "Aggregation method"}
                 }
             }
         })),
         default_config: Some(
-            json!({"display": {"showLegend": true, "fillArea": true}, "config": {"smooth": true}}),
+            json!({"config": {"showLegend": true, "showGrid": true, "smooth": true}}),
         ),
         variants: None,
         global_name: "area_chart".into(),
@@ -1341,27 +1350,27 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "unit": {"type": "string", "description": "Axis unit label"},
-                    "showLegend": {"type": "boolean", "description": "Show legend"},
-                    "showGrid": {"type": "boolean", "description": "Show grid lines"},
-                    "showTooltip": {"type": "boolean", "description": "Show tooltip on hover"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
+                    "color": {"type": "string", "description": "Primary series color (hex/CSS, e.g. #22c55e)"},
                     "layout": {"type": "string", "enum": ["vertical", "horizontal"], "default": "vertical", "description": "Bar orientation"},
                     "stacked": {"type": "boolean", "default": false, "description": "Stack multiple series"},
-                    "color": {"type": "string", "description": "Primary series color"}
+                    "unit": {"type": "string", "description": "Axis unit label"},
+                    "showLegend": {"type": "boolean", "description": "Show legend"},
+                    "showGrid": {"type": "boolean", "description": "Show grid lines"},
+                    "showTooltip": {"type": "boolean", "description": "Show tooltip on hover"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "limit": {"type": "integer", "description": "Max telemetry points"},
+                    "timeRange": {"type": "number", "description": "Time range in hours"},
+                    "timeWindow": {"type": "string", "description": "Default time window for data"},
+                    "aggregate": {"type": "string", "description": "Aggregation method"}
                 }
             }
         })),
         default_config: Some(json!({
-            "display": {"showLegend": true, "showGrid": true},
-            "config": {"layout": "vertical", "stacked": false}
+            "config": {"showLegend": true, "showGrid": true, "layout": "vertical", "stacked": false}
         })),
         variants: None,
         global_name: "bar_chart".into(),
@@ -1386,26 +1395,27 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "showLabels": {"type": "boolean", "description": "Show labels on slices"},
-                    "showLegend": {"type": "boolean", "description": "Show legend"},
-                    "showTooltip": {"type": "boolean", "description": "Show tooltip on hover"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
+                    "colors": {"type": "array", "items": {"type": "string"}, "description": "Slice color palette (hex/CSS strings, e.g. [\"#22c55e\", \"#3b82f6\"])"},
+                    "variant": {"type": "string", "enum": ["pie", "donut"], "default": "donut"},
                     "innerRadius": {"type": "number", "description": "Inner radius in px (0 = pie, >0 = donut)"},
                     "outerRadius": {"type": "number", "description": "Outer radius in px"},
-                    "variant": {"type": "string", "enum": ["pie", "donut"], "default": "pie"}
+                    "showLabels": {"type": "boolean", "description": "Show labels on slices"},
+                    "showLegend": {"type": "boolean", "description": "Show legend"},
+                    "showTooltip": {"type": "boolean", "description": "Show tooltip on hover"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "limit": {"type": "integer", "description": "Max telemetry points"},
+                    "timeRange": {"type": "number", "description": "Time range in hours"},
+                    "timeWindow": {"type": "string", "description": "Default time window for data"},
+                    "aggregate": {"type": "string", "description": "Aggregation method"}
                 }
             }
         })),
         default_config: Some(json!({
-            "display": {"showLabels": true, "showLegend": true},
-            "config": {"variant": "pie"}
+            "config": {"showLabels": true, "showLegend": true, "variant": "donut"}
         })),
         variants: None,
         global_name: "pie_chart".into(),
@@ -1444,15 +1454,11 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                 },
                 "required": ["type", "id", "field"]
             },
-            "display": {
-                "type": "object",
-                "properties": {
-                    "label": {"type": "string", "description": "Button/switch label text"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
+                    "label": {"type": "string", "description": "Button/switch label text"},
                     "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
                     "controlMode": {"type": "string", "enum": ["dialog", "switch", "slider", "segmented"], "default": "dialog", "description": "Interaction mode (dialog form or direct inline control)"},
                     "paramName": {"type": "string", "description": "Parameter name for direct switch/slider/segmented control"},
@@ -1462,7 +1468,9 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                     "max": {"type": "number", "description": "Slider maximum"},
                     "step": {"type": "number", "description": "Slider step"},
                     "unit": {"type": "string", "description": "Slider value unit"},
-                    "presets": {"type": "array", "description": "Preset choices [{label, value}] for segmented mode"}
+                    "presets": {"type": "array", "description": "Preset choices [{label, value}] for segmented mode"},
+                    "disabled": {"type": "boolean", "default": false},
+                    "stateDataSource": {"type": "object", "description": "Optional live state readback DataSource for switch/slider/segmented"}
                 }
             }
         })),
@@ -1496,8 +1504,11 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                 "type": "object",
                 "properties": {
                     "content": {"type": "string", "description": "Static markdown content (used when data_source is omitted)"},
-                    "variant": {"type": "string", "enum": ["default", "callout", "minimal"], "default": "default"},
-                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
+                    "variant": {"type": "string", "enum": ["default", "compact", "callout", "minimal"], "default": "default"},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "allowHtml": {"type": "boolean", "default": false, "description": "Allow sanitized raw HTML inside markdown"},
+                    "maxLines": {"type": "integer", "description": "Optional max lines clamp"}
                 }
             }
         })),
@@ -1525,22 +1536,22 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "fit": {"type": "string", "enum": ["cover", "contain", "fill"], "default": "cover"},
-                    "caption": {"type": "string", "description": "Image caption text"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
                     "src": {"type": "string", "description": "Static image URL (optional if data_source provides image telemetry)"},
-                    "fit": {"type": "string", "enum": ["cover", "contain", "fill"], "default": "cover"},
+                    "fit": {"type": "string", "enum": ["contain", "cover", "fill", "none", "scale-down"], "default": "cover"},
                     "alt": {"type": "string", "description": "Image alt text"},
                     "caption": {"type": "string", "description": "Optional caption text"},
+                    "objectPosition": {"type": "string", "description": "CSS object-position"},
                     "zoomable": {"type": "boolean", "default": true},
-                    "rounded": {"type": "boolean", "default": true}
+                    "rounded": {"type": "boolean", "default": true},
+                    "showShadow": {"type": "boolean", "default": false},
+                    "showTitle": {"type": "boolean", "default": true},
+                    "downloadable": {"type": "boolean", "default": false},
+                    "openInNewTab": {"type": "boolean", "default": false},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 }
             }
         })),
@@ -1570,23 +1581,21 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "fit": {"type": "string", "enum": ["cover", "contain", "fill"], "default": "contain"},
-                    "showTimestamp": {"type": "boolean", "description": "Show timestamp on images", "default": true}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
-                    "limit": {"type": "number", "description": "Max images to display", "default": 50},
-                    "timeRange": {"type": "string", "description": "Time range for history"}
+                    "fit": {"type": "string", "enum": ["contain", "cover", "fill", "none", "scale-down"], "default": "contain"},
+                    "rounded": {"type": "boolean", "default": false},
+                    "showTitle": {"type": "boolean", "default": true},
+                    "limit": {"type": "integer", "description": "Max images to display", "default": 50},
+                    "timeRange": {"type": "number", "description": "Time range in hours"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 }
             }
         })),
         default_config: Some(
-            json!({"display": {"fit": "contain", "showTimestamp": true}, "config": {"limit": 50}}),
+            json!({"config": {"fit": "contain", "limit": 50}}),
         ),
         variants: None,
         global_name: "image_history".into(),
@@ -1611,20 +1620,22 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "sandbox": {"type": "string", "description": "Sandbox attributes for iframe"},
-                    "allowFullscreen": {"type": "boolean", "description": "Allow fullscreen mode", "default": true}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
                     "src": {"type": "string", "description": "URL of web page to embed"},
+                    "sandbox": {"type": "boolean", "default": true, "description": "Enable iframe sandbox isolation"},
                     "allowFullscreen": {"type": "boolean", "default": true},
-                    "sandbox": {"type": "string", "description": "Optional iframe sandbox policy"},
-                    "showHeader": {"type": "boolean", "default": true}
+                    "allowScripts": {"type": "boolean", "default": true},
+                    "allowSameOrigin": {"type": "boolean", "default": false},
+                    "allowForms": {"type": "boolean", "default": true},
+                    "allowPopups": {"type": "boolean", "default": false},
+                    "showHeader": {"type": "boolean", "default": true},
+                    "showUrlBar": {"type": "boolean", "default": false},
+                    "transparent": {"type": "boolean", "default": false},
+                    "borderless": {"type": "boolean", "default": false},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 },
                 "required": ["src"]
             }
@@ -1654,12 +1665,7 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "markerColor": {"type": "string", "description": "Default marker color"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
@@ -1677,11 +1683,13 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                     "minZoom": {"type": "number", "default": 2},
                     "maxZoom": {"type": "number", "default": 18},
                     "tileLayer": {"type": "string", "enum": ["osm", "satellite", "dark"], "default": "osm"},
-                    "markerColor": {"type": "string", "description": "Default marker color"},
+                    "markerColor": {"type": "string", "description": "Default marker color (hex/CSS)"},
                     "showControls": {"type": "boolean", "default": true},
-                    "showLayers": {"type": "boolean", "default": true},
                     "showFullscreen": {"type": "boolean", "default": true},
                     "interactive": {"type": "boolean", "default": true},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "deviceBinding": {"type": "object", "description": "Optional field mapping for geo device data"},
+                    "markers": {"type": "array", "description": "Optional static/legacy map markers"},
                     "bindings": {
                         "type": "array",
                         "description": "Markers pinned to the map",
@@ -1742,24 +1750,21 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "fit": {"type": "string", "enum": ["contain", "cover"], "default": "contain"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
-                    "src": {"type": "string", "description": "Video stream URL (rtsp://, https://.../index.m3u8, mp4, etc.)"},
-                    "type": {"type": "string", "enum": ["rtsp", "hls", "webrtc", "mp4"], "default": "hls"},
+                    "src": {"type": "string", "description": "Video stream URL (https://.../index.m3u8, mp4, etc.)"},
+                    "type": {"type": "string", "enum": ["file", "hls", "device-camera"], "default": "hls"},
                     "autoplay": {"type": "boolean", "default": true},
                     "muted": {"type": "boolean", "default": true},
                     "controls": {"type": "boolean", "default": true},
                     "loop": {"type": "boolean", "default": false},
                     "poster": {"type": "string", "description": "Poster thumbnail URL"},
-                    "fit": {"type": "string", "enum": ["contain", "cover"], "default": "contain"},
-                    "showFullscreen": {"type": "boolean", "default": true}
+                    "fit": {"type": "string", "enum": ["contain", "cover", "fill"], "default": "contain"},
+                    "rounded": {"type": "boolean", "default": true},
+                    "showFullscreen": {"type": "boolean", "default": true},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 },
                 "required": ["src"]
             }
@@ -1803,12 +1808,16 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
             "config": {
                 "type": "object",
                 "properties": {
-                    "backgroundType": {"type": "string", "enum": ["color", "image", "transparent"], "default": "color"},
+                    "backgroundType": {"type": "string", "enum": ["grid", "color", "image", "transparent"], "default": "grid"},
                     "backgroundColor": {"type": "string", "default": "#1e293b", "description": "Canvas background color"},
                     "backgroundImage": {"type": "string", "description": "Floorplan / background image URL (when backgroundType='image')"},
                     "gridSize": {"type": "number", "default": 20, "description": "Snap grid size in pixels"},
+                    "interactive": {"type": "boolean", "default": true},
+                    "editable": {"type": "boolean", "default": false},
                     "showControls": {"type": "boolean", "default": true},
                     "showFullscreen": {"type": "boolean", "default": true},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "items": {"type": "array", "description": "Optional static/legacy canvas items"},
                     "bindings": {
                         "type": "array",
                         "description": "Positioned items rendered on the canvas (x/y are 0-100 percentage coordinates)",
@@ -1917,7 +1926,9 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
             "config": {
                 "type": "object",
                 "properties": {
+                    "agentId": {"type": "string", "description": "Bound analyst agent ID"},
                     "modelId": {"type": "string", "description": "Optional LLM backend/model ID (defaults to active backend)"},
+                    "modelName": {"type": "string", "description": "Optional display name for the selected model"},
                     "systemPrompt": {"type": "string", "description": "Custom analysis instructions for this analyst widget"},
                     "contextWindowSize": {"type": "integer", "minimum": 1, "maximum": 100, "default": 10, "description": "Number of recent chat turns kept in context"}
                 }
@@ -1951,24 +1962,21 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "unit": {"type": "string", "description": "Display unit"},
-                    "decimals": {"type": "integer", "description": "Decimal places"},
-                    "color": {"type": "string", "description": "Accent color"}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
                     "variant": {"type": "string", "enum": ["arc", "semi", "ring"], "default": "arc"},
+                    "unit": {"type": "string", "description": "Display unit"},
+                    "decimals": {"type": "integer", "description": "Decimal places"},
+                    "color": {"type": "string", "description": "Accent color (hex/CSS, e.g. #22c55e)"},
                     "min": {"type": "number", "default": 0},
                     "max": {"type": "number", "default": 100},
                     "warningThreshold": {"type": "number", "default": 70},
                     "dangerThreshold": {"type": "number", "default": 90},
                     "showNeedle": {"type": "boolean", "default": false},
-                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 }
             }
         })),
@@ -2000,25 +2008,21 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         has_device_binding: false,
         device_type_filter: vec![],
         config_schema: Some(json!({
-            "display": {
-                "type": "object",
-                "properties": {
-                    "showTrend": {"type": "boolean", "default": true}
-                }
-            },
+            "display": {"type": "object", "properties": {}},
             "config": {
                 "type": "object",
                 "properties": {
-                    "variant": {"type": "string", "enum": ["grid", "strip", "icon", "bordered"], "default": "grid"},
-                    "size": {"type": "string", "enum": ["sm", "md"], "default": "md"},
-                    "columns": {"type": "string", "enum": ["auto", "2", "3", "4"], "default": "auto"},
-                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                    "variant": {"type": "string", "enum": ["default", "divided", "list", "icon", "featured"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "columns": {"type": "string", "enum": ["auto", "1", "2", "3", "4"], "default": "auto"},
+                    "showTrend": {"type": "boolean", "default": true},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"},
+                    "items": {"type": "array", "description": "Optional per-item label/unit/icon/threshold overrides"}
                 }
             }
         })),
         default_config: Some(json!({
-            "display": { "showTrend": true },
-            "config": { "columns": "auto", "cardStyle": "default" }
+            "config": { "showTrend": true, "columns": "auto", "variant": "default", "cardStyle": "default" }
         })),
         variants: None,
         global_name: "kpi_group".into(),
@@ -2051,7 +2055,8 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                     "subtitle": {"type": "string"},
                     "icon": {"type": "string"},
                     "accentColor": {"type": "string"},
-                    "badgeText": {"type": "string"}
+                    "badgeText": {"type": "string"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 }
             }
         })),
@@ -2091,7 +2096,8 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                     "showSparkline": {"type": "boolean", "default": true},
                     "warningThreshold": {"type": "number"},
                     "dangerThreshold": {"type": "number"},
-                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 }
             }
         })),
@@ -2127,13 +2133,14 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
             "config": {
                 "type": "object",
                 "properties": {
-                    "variant": {"type": "string", "enum": ["default", "split", "minimal", "hero"], "default": "default"},
+                    "variant": {"type": "string", "enum": ["default", "centered", "split", "minimal"], "default": "default"},
                     "hourFormat": {"type": "string", "enum": ["24h", "12h"], "default": "24h"},
                     "showSeconds": {"type": "boolean", "default": true},
                     "showDate": {"type": "boolean", "default": true},
                     "showSystemSummary": {"type": "boolean", "default": true},
                     "subtitle": {"type": "string"},
-                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 }
             }
         })),
@@ -2182,7 +2189,9 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                     "selectedMetrics": {"type": "array", "items": {"type": "string"}, "description": "Subset of metric names to display"},
                     "quickCommands": {"type": "array", "items": {"type": "string"}, "description": "Quick command button names"},
                     "showLastSeen": {"type": "boolean", "default": true},
-                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                    "showMedia": {"type": "boolean", "default": true},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 }
             }
         })),
@@ -2222,7 +2231,8 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                     "severityFilter": {"type": "string", "enum": ["all", "info", "warning", "critical", "emergency"], "default": "all"},
                     "deviceId": {"type": "string"},
                     "activeOnly": {"type": "boolean", "default": true},
-                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
                 }
             }
         })),
@@ -2561,5 +2571,112 @@ mod bundle_validation_tests {
                 ["bindings"]
                 .is_object()
         );
+    }
+
+    #[test]
+    fn builtin_widget_schemas_match_frontend_contracts() {
+        let list = builtin_component_list();
+        let by_id = |id: &str| list.iter().find(|c| c.id == id).unwrap();
+        let cfg_props = |id: &str| {
+            by_id(id).config_schema.as_ref().unwrap()["config"]["properties"]
+                .as_object()
+                .unwrap()
+        };
+        fn enum_strs(schema: &serde_json::Value) -> Vec<&str> {
+            schema["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect()
+        }
+
+        // No built-in default_config may seed keys into `display` (which historically shadowed `config`).
+        for comp in &list {
+            if let Some(def) = comp.default_config.as_ref() {
+                assert!(
+                    def.get("display").is_none(),
+                    "built-in '{}' default_config must not populate display: {}",
+                    comp.id,
+                    def
+                );
+            }
+            let disp_props = by_id(&comp.id).config_schema.as_ref().unwrap()["display"]["properties"]
+                .as_object()
+                .unwrap();
+            assert!(
+                disp_props.is_empty(),
+                "built-in '{}' schema should declare properties under config, not display: {:?}",
+                comp.id,
+                disp_props.keys().collect::<Vec<_>>()
+            );
+        }
+
+        // Charts: color / colors / TimeSeriesChartCore fields
+        assert!(cfg_props("line-chart").contains_key("color"));
+        assert!(cfg_props("line-chart").contains_key("yMin"));
+        assert!(cfg_props("line-chart").contains_key("showPoints"));
+        assert!(cfg_props("line-chart").contains_key("showSummary"));
+        assert!(cfg_props("area-chart").contains_key("color"));
+        assert!(!cfg_props("area-chart").contains_key("fillArea"));
+        assert!(cfg_props("pie-chart").contains_key("colors"));
+        assert_eq!(cfg_props("pie-chart")["colors"]["type"], "array");
+        assert!(cfg_props("bar-chart").contains_key("unit"));
+
+        // value-card (and aliases)
+        let vc = cfg_props("value-card");
+        assert!(vc.contains_key("valueColor"));
+        assert!(vc.contains_key("iconColor"));
+        assert!(vc.contains_key("color"));
+        assert!(!vc.contains_key("format"));
+        assert!(!vc.contains_key("label"));
+        assert!(!enum_strs(&vc["variant"]).contains(&"accent"));
+        assert!(enum_strs(&vc["variant"]).contains(&"icon"));
+        assert!(enum_strs(&vc["variant"]).contains(&"hero"));
+
+        // led-indicator
+        let led = cfg_props("led-indicator");
+        assert!(!led.contains_key("color"));
+        assert!(!led.contains_key("icon"));
+        assert!(!enum_strs(&led["variant"]).contains(&"dot"));
+
+        // progress-bar
+        let pb = cfg_props("progress-bar");
+        assert_eq!(
+            enum_strs(&pb["variant"]),
+            vec!["default", "segmented", "icon", "circular"]
+        );
+        assert!(!pb.contains_key("segments"));
+        assert!(!pb.contains_key("showPercentage"));
+
+        // kpi-group
+        assert_eq!(
+            enum_strs(&cfg_props("kpi-group")["variant"]),
+            vec!["default", "divided", "list", "icon", "featured"]
+        );
+        assert_eq!(
+            enum_strs(&cfg_props("kpi-group")["columns"]),
+            vec!["auto", "1", "2", "3", "4"]
+        );
+
+        // clock-banner
+        assert_eq!(
+            enum_strs(&cfg_props("clock-banner")["variant"]),
+            vec!["default", "centered", "split", "minimal"]
+        );
+
+        // web-display, image-history, video-display, map-display, custom-layer, markdown-display
+        assert_eq!(cfg_props("web-display")["sandbox"]["type"], "boolean");
+        assert_eq!(cfg_props("image-history")["timeRange"]["type"], "number");
+        assert!(!cfg_props("image-history").contains_key("showTimestamp"));
+        assert_eq!(
+            enum_strs(&cfg_props("video-display")["type"]),
+            vec!["file", "hls", "device-camera"]
+        );
+        assert!(!cfg_props("map-display").contains_key("showLayers"));
+        assert!(cfg_props("map-display").contains_key("markers"));
+        assert!(cfg_props("custom-layer").contains_key("items"));
+        assert!(enum_strs(&cfg_props("custom-layer")["backgroundType"]).contains(&"grid"));
+        assert!(enum_strs(&cfg_props("markdown-display")["variant"]).contains(&"compact"));
     }
 }

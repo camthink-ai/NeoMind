@@ -592,8 +592,10 @@ import { communityRegistry } from './CommunityRegistry'
  * Checks static (built-in), dynamic (extension-provided), and community registries
  */
 export function getComponentMeta(type: ComponentType): ComponentMeta | undefined {
-  // First try static registry
-  const staticMeta = componentRegistry[type]
+  // First try static registry (resolving built-in value-card aliases)
+  const rawType = type as string
+  const aliasKey = rawType === 'counter' || rawType === 'metric-card' ? 'value-card' : type
+  const staticMeta = componentRegistry[aliasKey as keyof typeof componentRegistry]
   if (staticMeta) return staticMeta
 
   // Then try dynamic registry (extensions)

@@ -32,6 +32,7 @@ import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { chartColors as designChartColors, chartColorsHex } from '@/design-system/tokens/color'
 import type { DataSourceOrList, TelemetryAggregate } from '@/types/dashboard'
 import { ChartContainer, ChartTooltip, EmptyState, ErrorState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
+import { formatYAxisTick } from '../shared/chartHooks'
 import { useShareMode } from '../shareMode'
 import { isNameValueData, isNumberArray, isMultiSourceData, isMultiSourceScalarData } from '../shared'
 import {
@@ -179,6 +180,8 @@ export interface BarChartProps {
   layout?: 'vertical' | 'horizontal'
   /** Stack multiple series into one bar per category (recharts stackId). */
   stacked?: boolean
+  /** Optional value axis unit label. */
+  unit?: string
 
   // === Telemetry options ===
   // Legacy options (kept for backward compatibility)
@@ -208,8 +211,9 @@ export const BarChart = memo(function BarChart({
   showGrid = false,
   showLegend = false,
   showTooltip = true,
-  layout: _layout = 'vertical',
+  layout = 'vertical',
   stacked = false,
+  unit,
   color,
   size = 'md',
   limit = 24,
@@ -370,13 +374,13 @@ export const BarChart = memo(function BarChart({
         <div className={cn('mb-3 truncate', indicatorFontWeight.title, config.titleText)} title={title}>{title}</div>
       )}
       <ChartContainer>
-        <BarChartWithDimensions data={chartData} seriesInfo={seriesInfo} showGrid={showGrid} showTooltip={showTooltip} showLegend={showLegend} color={color} chartData={chartData} stacked={stacked} />
+        <BarChartWithDimensions data={chartData} seriesInfo={seriesInfo} showGrid={showGrid} showTooltip={showTooltip} showLegend={showLegend} color={color} chartData={chartData} stacked={stacked} layout={layout} unit={unit} />
       </ChartContainer>
     </div>
   )
 })
 
-const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showTooltip, showLegend, color, chartData, stacked, animate, width, height, uid }: {
+const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showTooltip, showLegend, color, chartData, stacked, layout, unit, animate, width, height, uid }: {
   data: BarData[]
   seriesInfo: { dataKey: string; name: string; color: string }[] | null
   showGrid: boolean
@@ -385,26 +389,62 @@ const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showT
   color?: string
   chartData: BarData[]
   stacked: boolean
+  layout: 'vertical' | 'horizontal'
+  unit?: string
   animate: boolean
   width: number
   height: number
   uid: string
 }) => {
   const fallbackColors = chartColorsHex
+  const isHorizontal = layout === 'horizontal'
+  const gradCoords = isHorizontal
+    ? { x1: '0', y1: '0', x2: '1', y2: '0' }
+    : { x1: '0', y1: '0', x2: '0', y2: '1' }
   return (
-    <RechartsBarChart width={width} height={height} data={data} margin={{ top: 5, right: 5, bottom: 0, left: 0 }}>
+    <RechartsBarChart
+      width={width}
+      height={height}
+      data={data}
+      layout={isHorizontal ? 'vertical' : 'horizontal'}
+      margin={{ top: 5, right: 5, bottom: 0, left: 0 }}
+    >
       <defs>
         {(seriesInfo ? seriesInfo.map(s => s.color) : [color || fallbackColors[0]]).map((c, i) => (
-          <linearGradient key={i} id={`bar-grad-${uid}-${i}`} x1="0" y1="0" x2="0" y2="1">
+          <linearGradient key={i} id={`bar-grad-${uid}-${i}`} {...gradCoords}>
             <stop offset="0%" stopColor={c} stopOpacity={1} />
             <stop offset="100%" stopColor={c} stopOpacity={0.65} />
           </linearGradient>
         ))}
       </defs>
-      {showGrid && <CartesianGrid vertical={false} strokeDasharray="4 4" className="stroke-muted" />}
-      <XAxis dataKey="name" axisLine={false} tickLine={false} tickMargin={10} tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }} interval="preserveStartEnd" />
-      <YAxis axisLine={false} tickLine={false} tickMargin={10} width={40} tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }} />
-      {showTooltip && <Tooltip content={<ChartTooltip />} />}
+      {showGrid && <CartesianGrid vertical={isHorizontal} horizontal={!isHorizontal} strokeDasharray="4 4" className="stroke-muted" />}
+      {isHorizontal ? (
+        <>
+          <XAxis
+            type="number"
+            axisLine={false}
+            tickLine={false}
+            tickMargin={8}
+            tickFormatter={(v) => formatYAxisTick(v, unit)}
+            tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
+          />
+          <YAxis
+            type="category"
+            dataKey="name"
+            axisLine={false}
+            tickLine={false}
+            tickMargin={8}
+            width={64}
+            tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
+          />
+        </>
+      ) : (
+        <>
+          <XAxis dataKey="name" axisLine={false} tickLine={false} tickMargin={10} tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }} interval="preserveStartEnd" />
+          <YAxis axisLine={false} tickLine={false} tickMargin={10} width={40} tickFormatter={(v) => formatYAxisTick(v, unit)} tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }} />
+        </>
+      )}
+      {showTooltip && <Tooltip content={<ChartTooltip unit={unit} />} />}
       {showLegend && <Legend iconSize={8} iconType="circle" wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />}
       {seriesInfo ? (
         seriesInfo.map((info, i) => (
@@ -423,7 +463,7 @@ const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showT
   )
 })
 
-function BarChartWithDimensions({ data, seriesInfo, showGrid, showTooltip, showLegend, color, chartData, stacked }: {
+function BarChartWithDimensions({ data, seriesInfo, showGrid, showTooltip, showLegend, color, chartData, stacked, layout, unit }: {
   data: BarData[]
   seriesInfo: { dataKey: string; name: string; color: string }[] | null
   showGrid: boolean
@@ -432,6 +472,8 @@ function BarChartWithDimensions({ data, seriesInfo, showGrid, showTooltip, showL
   color?: string
   chartData: BarData[]
   stacked: boolean
+  layout: 'vertical' | 'horizontal'
+  unit?: string
 }) {
   const { isSnapshot = false } = useShareMode()
   const animate = !isSnapshot
@@ -443,7 +485,7 @@ function BarChartWithDimensions({ data, seriesInfo, showGrid, showTooltip, showL
   return (
     <div ref={ref} style={{ width: '100%', height: '100%' }}>
       {width > 0 && height > 0 && (
-        <BarChartRenderer uid={uid} data={staggeredData} seriesInfo={staggeredSeriesInfo} showGrid={showGrid} showTooltip={showTooltip} showLegend={showLegend} color={color} chartData={staggeredChartData} stacked={stacked} animate={animate} width={width} height={height} />
+        <BarChartRenderer uid={uid} data={staggeredData} seriesInfo={staggeredSeriesInfo} showGrid={showGrid} showTooltip={showTooltip} showLegend={showLegend} color={color} chartData={staggeredChartData} stacked={stacked} layout={layout} unit={unit} animate={animate} width={width} height={height} />
       )}
     </div>
   )

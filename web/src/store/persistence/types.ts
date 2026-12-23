@@ -207,7 +207,7 @@ function componentToDTO(c: DashboardComponent): ComponentDTO {
     position: positionToDTO(c.position),
     title: c.title,
     data_source: dataSource === undefined ? undefined : (stripRuntimeFields(dataSource) as (Record<string, unknown> | Record<string, unknown>[])),
-    display: isGeneric ? ((c as GenericComponent).display as Record<string, unknown> | undefined) : undefined,
+    display: 'display' in c ? ((c as GenericComponent).display as Record<string, unknown> | undefined) : undefined,
     config: 'config' in c ? ((c as GenericComponent).config as Record<string, unknown> | undefined) : undefined,
     actions: isGeneric && (c as GenericComponent).actions
       ? ((c as GenericComponent).actions as unknown as Array<Record<string, unknown>>)
@@ -324,11 +324,12 @@ export function fromDashboardDTO(dto: DashboardDTO): Dashboard {
       return comp
     }
 
-    // BusinessComponent: config + dataSource (for agent binding, etc.)
+    // BusinessComponent: config + display + dataSource (for agent binding, etc.)
     const comp: BusinessComponent = {
       ...base,
       type: c.type as BusinessComponent['type'],
       ...(dsValue ? { dataSource: dsValue } : {}),
+      ...(c.display ? { display: c.display as unknown as DisplayConfig } : {}),
       ...(c.config && typeof c.config === 'object' && !Array.isArray(c.config) ? { config: c.config } : {}),
     }
     return comp

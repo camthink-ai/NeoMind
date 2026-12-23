@@ -1888,6 +1888,128 @@ fn fold_flat_component_config_keys(sanitized: &mut serde_json::Map<String, serde
     }
 }
 
+/// Validate `config` / `display` keys and enum values in an `update-component` patch
+/// against the built-in widget's `config_schema` (from `builtin_component_list()`).
+/// Returns human-readable warnings for unknown keys or invalid enum strings so callers
+/// (and AI agents) catch silent no-ops immediately instead of assuming a typo worked.
+fn validate_builtin_component_patch(
+    component_type: &str,
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    let Some(manifest) = super::frontend_components::builtin_component_list()
+        .into_iter()
+        .find(|m| m.id == component_type)
+    else {
+        return Vec::new();
+    };
+    let Some(schema) = manifest.config_schema.as_ref() else {
+        return Vec::new();
+    };
+
+    let mut allowed_props: std::collections::BTreeMap<String, &serde_json::Value> =
+        std::collections::BTreeMap::new();
+    for section in ["config", "display"] {
+        if let Some(props) = schema
+            .get(section)
+            .and_then(|s| s.get("properties"))
+            .and_then(|p| p.as_object())
+        {
+            for (k, v) in props {
+                allowed_props.entry(k.clone()).or_insert(v);
+            }
+        }
+    }
+
+    const PASSTHROUGH_KEYS: &[&str] = &[
+        "title",
+        "dataSource",
+        "data_source",
+        "sourceId",
+        "metricId",
+        "property",
+        "systemMetric",
+        "extensionId",
+        "extensionMetric",
+        "dataMapping",
+        "deviceBinding",
+    ];
+    let valid_keys_csv = allowed_props
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let mut warnings = Vec::new();
+    for container in ["config", "display"] {
+        let Some(obj) = patch.get(container).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        for (k, v) in obj {
+            if PASSTHROUGH_KEYS.contains(&k.as_str()) {
+                continue;
+            }
+            if let Some(prop_schema) = allowed_props.get(k) {
+                if let Some(enum_vals) = prop_schema.get("enum").and_then(|e| e.as_array())
+                    && let Some(s) = v.as_str()
+                {
+                    let matches = enum_vals.iter().any(|ev| ev.as_str() == Some(s));
+                    if !matches {
+                        let allowed_csv = enum_vals
+                            .iter()
+                            .filter_map(|ev| ev.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        warnings.push(format!(
+                            "Invalid value {:?} for '{}' {}.{}; allowed values: [{}]",
+                            v, component_type, container, k, allowed_csv
+                        ));
+                    }
+                }
+            } else {
+                let is_color_attempt = (k == "fill" && v.get("color").is_some())
+                    || matches!(
+                        k.as_str(),
+                        "lineColor"
+                            | "seriesColor"
+                            | "strokeColor"
+                            | "chartColor"
+                            | "barColor"
+                            | "line_color"
+                            | "fillColor"
+                            | "fill_color"
+                    );
+                let color_hint = if is_color_attempt {
+                    if allowed_props.contains_key("color") {
+                        " Use 'config.color' (e.g. \"#22c55e\")."
+                    } else if allowed_props.contains_key("colors") {
+                        " Use 'config.colors' (array of hex/CSS colors)."
+                    } else if allowed_props.contains_key("valueColor") {
+                        " Use 'config.valueColor' or 'config.iconColor'."
+                    } else if component_type == "led-indicator" {
+                        " Set color per rule inside 'config.rules[].color'."
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                };
+                if valid_keys_csv.is_empty() {
+                    warnings.push(format!(
+                        "Unknown key '{}.{}' for '{}' (no configurable properties).{}",
+                        container, k, component_type, color_hint
+                    ));
+                } else {
+                    warnings.push(format!(
+                        "Unknown key '{}.{}' for '{}'.{} Valid keys: [{}]",
+                        container, k, component_type, color_hint, valid_keys_csv
+                    ));
+                }
+            }
+        }
+    }
+    warnings
+}
+
 /// Patch ONE component of a dashboard (deep merge) — the cheap way to tweak a
 /// single field (e.g. a data_source timeWindow) without round-tripping the
 /// whole component array through `dashboard update --components`.
@@ -1926,7 +2048,7 @@ pub async fn update_component_handler(
     let dash_id = resolved.id.clone();
     let component_id_owned = component_id.clone();
 
-    let (patched_id, ignored_keys, component_json) = state
+    let (patched_id, ignored_keys, warnings, component_json) = state
         .dashboard_store
         .mutate_dashboard(&dash_id, |dashboard| {
             let component = dashboard
@@ -1946,6 +2068,7 @@ pub async fn update_component_handler(
                 ))
             })?;
             let mut ignored_keys: Vec<String> = Vec::new();
+            let mut warnings: Vec<String> = Vec::new();
             if let serde_json::Value::Object(patch) = &set {
                 let mut sanitized = patch.clone();
                 for key in ["id", "type", "component_type"] {
@@ -1966,6 +2089,22 @@ pub async fn update_component_handler(
                     normalize_data_source_value(ds, &component.component_type);
                 }
                 fold_flat_component_config_keys(&mut sanitized);
+                warnings = validate_builtin_component_patch(&component.component_type, &sanitized);
+                // Clear shadowed legacy `display.<key>` entries when `config.<key>` is patched
+                // (unless the patch also explicitly targets `display.<key>`).
+                if let Some(cfg_patch) = sanitized.get("config").and_then(|v| v.as_object())
+                    && let Some(existing_display) =
+                        value.get_mut("display").and_then(|v| v.as_object_mut())
+                {
+                    let explicit_display = sanitized.get("display").and_then(|v| v.as_object());
+                    for key in cfg_patch.keys() {
+                        let explicitly_patched_in_display =
+                            explicit_display.is_some_and(|d| d.contains_key(key));
+                        if !explicitly_patched_in_display {
+                            existing_display.remove(key);
+                        }
+                    }
+                }
                 deep_merge_json(&mut value, &serde_json::Value::Object(sanitized));
             }
             let patched: StoredComponent = serde_json::from_value(value).map_err(|e| {
@@ -1981,7 +2120,7 @@ pub async fn update_component_handler(
                     .find(|c| c.id == patched_id),
             )
             .unwrap_or(serde_json::Value::Null);
-            Ok((patched_id, ignored_keys, component_json))
+            Ok((patched_id, ignored_keys, warnings, component_json))
         })
         .map_err(|e| match e {
             neomind_storage::Error::NotFound(msg) => ErrorResponse::not_found(msg),
@@ -1999,6 +2138,7 @@ pub async fn update_component_handler(
         // were IGNORED (id/type are immutable). To REPLACE a component use
         // remove-components + add-components with a NEW type.
         "ignored_keys": ignored_keys,
+        "warnings": warnings,
         "component": component_json,
     }))
 }
@@ -4786,5 +4926,144 @@ mod dto_contract_tests {
             super::normalize_dashboard_name("  factory_100__overview "),
             "factory 100 overview"
         );
+    }
+
+    #[test]
+    fn validate_builtin_component_patch_warns_on_unknown_and_bad_enum() {
+        // 1. Nested fill.color on line-chart should warn and point at config.color.
+        let bad_color = serde_json::json!({
+            "config": { "fill": { "color": "green" } }
+        });
+        let warnings = super::validate_builtin_component_patch(
+            "line-chart",
+            bad_color.as_object().unwrap(),
+        );
+        assert_eq!(warnings.len(), 1, "expected 1 warning: {warnings:?}");
+        assert!(warnings[0].contains("config.fill"), "{}", warnings[0]);
+        assert!(warnings[0].contains("config.color"), "{}", warnings[0]);
+
+        // 2. Valid line-chart color patch produces zero warnings.
+        let ok_color = serde_json::json!({
+            "config": { "color": "#22c55e", "smooth": true }
+        });
+        assert!(
+            super::validate_builtin_component_patch("line-chart", ok_color.as_object().unwrap())
+                .is_empty()
+        );
+
+        // 3. Invalid enum value on clock-banner.variant warns with allowed values.
+        let bad_enum = serde_json::json!({
+            "config": { "variant": "hero" }
+        });
+        let enum_warnings = super::validate_builtin_component_patch(
+            "clock-banner",
+            bad_enum.as_object().unwrap(),
+        );
+        assert_eq!(enum_warnings.len(), 1, "{enum_warnings:?}");
+        assert!(enum_warnings[0].contains("centered"), "{}", enum_warnings[0]);
+
+        // 4. Unknown third-party widget types are skipped (no false positives).
+        let custom_patch = serde_json::json!({
+            "config": { "arbitraryCustomField": 42 }
+        });
+        assert!(
+            super::validate_builtin_component_patch(
+                "my-community-widget",
+                custom_patch.as_object().unwrap()
+            )
+            .is_empty()
+        );
+
+        // 5. Legacy/static props supported by frontend produce zero warnings.
+        assert!(
+            super::validate_builtin_component_patch(
+                "map-display",
+                serde_json::json!({ "config": { "markers": [] } })
+                    .as_object()
+                    .unwrap()
+            )
+            .is_empty()
+        );
+        assert!(
+            super::validate_builtin_component_patch(
+                "custom-layer",
+                serde_json::json!({ "config": { "items": [] } })
+                    .as_object()
+                    .unwrap()
+            )
+            .is_empty()
+        );
+        assert!(
+            super::validate_builtin_component_patch(
+                "kpi-group",
+                serde_json::json!({ "config": { "columns": "1" } })
+                    .as_object()
+                    .unwrap()
+            )
+            .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn update_component_handler_clears_shadowed_display_and_returns_warnings() {
+        use axum::extract::{Path, State};
+        use axum::Json;
+
+        let state = ServerState::new_for_testing().await;
+        let dash = neomind_storage::dashboards::Dashboard {
+            id: "dash-shadow-test".into(),
+            name: "Shadow Test".into(),
+            description: None,
+            layout: neomind_storage::dashboards::DashboardLayout::default_layout(),
+            components: vec![neomind_storage::dashboards::DashboardComponent {
+                id: "trend-1".into(),
+                component_type: "line-chart".into(),
+                position: neomind_storage::dashboards::ComponentPosition {
+                    x: 0,
+                    y: 0,
+                    w: 6,
+                    h: 4,
+                    min_w: None,
+                    min_h: None,
+                    max_w: None,
+                    max_h: None,
+                },
+                title: Some("Trend".into()),
+                data_source: None,
+                display: Some(serde_json::json!({ "color": "#a170eb", "showGrid": true })),
+                config: Some(serde_json::json!({ "smooth": true })),
+                actions: None,
+            }],
+            created_at: 1,
+            updated_at: 1,
+            is_default: Some(false),
+            sort_order: Some(0),
+            settings: None,
+        };
+        state.dashboard_store.save(&dash).unwrap();
+
+        let Json(resp) = super::update_component_handler(
+            State(state),
+            Path(("dash-shadow-test".into(), "trend-1".into())),
+            Json(super::UpdateComponentRequest {
+                set: Some(serde_json::json!({
+                    "config": { "color": "#22c55e", "fill": { "color": "green" } }
+                })),
+            }),
+        )
+        .await
+        .expect("update_component_handler should succeed");
+
+        let data = &resp.data.unwrap();
+        let comp = &data["component"];
+        assert_eq!(comp["config"]["color"], "#22c55e");
+        // Legacy display.color was shadowed by config.color and must be cleared,
+        // while untouched display.showGrid stays intact.
+        assert!(comp["display"].get("color").is_none(), "{}", comp["display"]);
+        assert_eq!(comp["display"]["showGrid"], true);
+
+        let warnings = data["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].as_str().unwrap().contains("config.fill"));
     }
 }

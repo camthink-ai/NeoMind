@@ -723,7 +723,7 @@ fn build_usage_example(id: &str, component: &serde_json::Value, source: &str) ->
         }
         "progress-bar" => {
             notes.push(
-                "Supports `config.variant`: `bar` (default), `segmented` (with `segments`, e.g. 20), `slim`, `striped`, or `gradient`.".to_string(),
+                "Supports `config.variant`: `default`, `segmented`, `icon` (with `icon` / `iconColor`), or `circular`.".to_string(),
             );
         }
         "markdown-display" => {
@@ -731,7 +731,7 @@ fn build_usage_example(id: &str, component: &serde_json::Value, source: &str) ->
                 .entry("variant".to_string())
                 .or_insert_with(|| json!("callout"));
             notes.push(
-                "Supports static `config.content` OR optional live `data_source` (`source: \"system\"`, `id: \"neomind\"`, `metricId: \"services_summary_md\"` or `\"host_summary_md\"`). Variants: `default`, `callout`, `minimal`.".to_string(),
+                "Supports static `config.content` OR optional live `data_source` (`source: \"system\"`, `id: \"neomind\"`, `metricId: \"services_summary_md\"` or `\"host_summary_md\"`). Variants: `default`, `compact`, `callout`, `minimal`.".to_string(),
             );
         }
         "map-display" => {
@@ -1671,6 +1671,17 @@ mod tests {
             "builtin",
         );
         assert!(clock_ex["params"][0].get("data_source").is_none());
+
+        let progress_ex = build_usage_example(
+            "progress-bar",
+            &json!({ "id": "progress-bar", "name": "Progress Bar", "has_data_source": true }),
+            "builtin",
+        );
+        let progress_note = progress_ex["notes"].to_string();
+        assert!(progress_note.contains("circular"), "{progress_note}");
+        assert!(!progress_note.contains("slim"), "{progress_note}");
+        assert!(!progress_note.contains("striped"), "{progress_note}");
+        assert!(!progress_note.contains("gradient"), "{progress_note}");
     }
 
     #[test]

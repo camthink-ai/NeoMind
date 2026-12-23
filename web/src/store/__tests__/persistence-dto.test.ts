@@ -89,4 +89,32 @@ describe('toDashboardDTO', () => {
     const back = fromDashboardDTO(dto)
     expect(back.settings).toEqual(dash.settings)
   })
+
+  it('preserves display on BusinessComponent when loading from DTO', () => {
+    const dto = {
+      id: 'dashboard_biz',
+      name: 'Biz',
+      layout: { columns: 12, rows: 'auto', breakpoints: { lg: 1200, md: 996, sm: 768, xs: 480 } },
+      components: [
+        {
+          id: 'dev-1',
+          type: 'device-card',
+          position: { x: 0, y: 0, w: 4, h: 3 },
+          title: 'Sensor',
+          display: { showGrid: false, color: '#22c55e' },
+          config: { showLastSeen: true },
+        },
+      ],
+      created_at: 1700000000,
+      updated_at: 1700000001,
+    }
+    const back = fromDashboardDTO(dto as unknown as Parameters<typeof fromDashboardDTO>[0])
+    const comp = back.components[0] as unknown as Record<string, unknown>
+    expect(comp.display).toEqual({ showGrid: false, color: '#22c55e' })
+    expect(comp.config).toEqual({ showLastSeen: true })
+
+    const roundTrip = toDashboardDTO(back)
+    expect(roundTrip.components[0].display).toEqual({ showGrid: false, color: '#22c55e' })
+    expect(roundTrip.components[0].config).toEqual({ showLastSeen: true })
+  })
 })

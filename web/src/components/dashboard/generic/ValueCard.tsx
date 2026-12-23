@@ -137,6 +137,7 @@ export interface ValueCardProps {
   variant?: 'default' | 'icon' | 'vertical' | 'compact' | 'minimal' | 'hero' | 'sparkline-bg'
   iconColor?: string
   valueColor?: string
+  color?: string
 
   className?: string
 }
@@ -494,8 +495,10 @@ export const ValueCard = memo(function ValueCard({
   variant = 'default',
   iconColor,
   valueColor,
+  color,
   className,
 }: ValueCardProps) {
+  const effectiveValueColor = valueColor || color
   const { t } = useTranslation('dashboardComponents')
   const sparkBgId = useId().replace(/:/g, '')
   const trendCache = useTrendCache()
@@ -726,7 +729,7 @@ export const ValueCard = memo(function ValueCard({
     : undefined
 
   const finalValueColor =
-    valueColor ||
+    effectiveValueColor ||
     (thresholdState === 'error'
       ? indicatorColors.error.base
       : thresholdState === 'warning'
@@ -738,7 +741,7 @@ export const ValueCard = memo(function ValueCard({
             : undefined)
 
   const accentStrokeColor =
-    thresholdAccentColor || valueColor || iconColor || indicatorColors.primary.base
+    thresholdAccentColor || effectiveValueColor || iconColor || indicatorColors.primary.base
 
   // Height-adaptive value typography + symmetric leading-[1.15] so bottom numeral spacing mirrors top header spacing
   const blockValueTextClass = isLongText
@@ -811,7 +814,7 @@ export const ValueCard = memo(function ValueCard({
   // ============================================================================
 
   if (variant === 'icon') {
-    const iconAccent = iconColor || thresholdAccentColor || valueColor || indicatorColors.primary.base
+    const iconAccent = iconColor || thresholdAccentColor || effectiveValueColor || indicatorColors.primary.base
     const iconCardStyle: React.CSSProperties = {
       ...(thresholdRingStyle ?? {}),
       backgroundImage: `radial-gradient(circle at 50% 0%, color-mix(in oklch, ${iconAccent} 9%, transparent), transparent 65%)`,
@@ -1265,7 +1268,7 @@ export const ValueCard = memo(function ValueCard({
   // ============================================================================
 
   const hasDefaultIcon = Boolean(icon || iconColor)
-  const radialAccent = thresholdAccentColor || iconColor || valueColor
+  const radialAccent = thresholdAccentColor || iconColor || effectiveValueColor
   const defaultCardStyle: React.CSSProperties | undefined =
     thresholdRingStyle || radialAccent
       ? {

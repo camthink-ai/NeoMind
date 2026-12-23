@@ -695,6 +695,7 @@ export interface GenericComponent extends BaseComponent {
 export interface BusinessComponent extends BaseComponent {
   type: BusinessComponentType
   dataSource?: DataSourceOrList
+  display?: DisplayConfig
   config?: Record<string, unknown>
 }
 
