@@ -1382,13 +1382,15 @@ macro_rules! neomind_extension {
                 use std::sync::OnceLock;
                 static META: OnceLock<$crate::ExtensionMetadata> = OnceLock::new();
                 META.get_or_init(|| {
-                    let version = $crate::semver::Version::parse($version)
-                        .unwrap_or_else(|_| $crate::semver::Version::new(0, 0, 0));
-                    let mut meta = $crate::ExtensionMetadata::new($id, $name, version);
+                    let mut meta = $crate::ExtensionMetadata::new($id, $name, $version);
                     $(meta.description = Some($description.to_string());)?
                     $(meta.author = Some($author.to_string());)?
                     meta
                 })
+            }
+
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
             }
 
             fn metrics(&self) -> Vec<$crate::MetricDescriptor> {
@@ -1436,6 +1438,7 @@ macro_rules! neomind_extension {
                                 fixed_values: std::collections::HashMap::new(),
                                 samples: Vec::new(),
                                 parameter_groups: Vec::new(),
+                                ..Default::default()
                             }
                         ),*
                     )?
@@ -1546,12 +1549,14 @@ macro_rules! neomind_simple_extension {
                 use std::sync::OnceLock;
                 static META: OnceLock<$crate::ExtensionMetadata> = OnceLock::new();
                 META.get_or_init(|| {
-                    let version = $crate::semver::Version::parse($version)
-                        .unwrap_or_else(|_| $crate::semver::Version::new(0, 0, 0));
-                    let mut meta = $crate::ExtensionMetadata::new($id, $name, version);
+                    let mut meta = $crate::ExtensionMetadata::new($id, $name, $version);
                     $(meta.description = Some($description.to_string());)?
                     meta
                 })
+            }
+
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
             }
 
             async fn execute_command(
@@ -1588,7 +1593,12 @@ macro_rules! define_metrics {
                     name: $name.to_string(),
                     display_name: $display.to_string(),
                     data_type: $crate::neomind_extension_metric_type!($type),
-                    unit: String::new() $(.to_string() = $unit.to_string())?,
+                    unit: {
+                        #[allow(unused_mut)]
+                        let mut _u = String::new();
+                        $(_u = $unit.to_string();)?
+                        _u
+                    },
                     min: None $(.or(Some($min as f64)))?,
                     max: None $(.or(Some($max as f64)))?,
                     required: false,
@@ -1601,7 +1611,7 @@ macro_rules! define_metrics {
 /// Define commands for an extension (helper macro)
 #[macro_export]
 macro_rules! define_commands {
-    ($($name:literal => $display:literal : [$($param:tt),*] $(samples: [$($sample:expr),*])?),* $(,)?) => {
+    ($($name:literal => $display:literal : [$($param:tt)*] $(samples: [$($sample:expr),*])?),* $(,)?) => {
         vec![
             $(
                 $crate::ExtensionCommand {
@@ -1609,10 +1619,11 @@ macro_rules! define_commands {
                     display_name: $display.to_string(),
                     description: String::new(),
                     payload_template: String::new(),
-                    parameters: $crate::define_params!($($param),*),
+                    parameters: $crate::define_params!($($param)*),
                     fixed_values: std::collections::HashMap::new(),
                     samples: vec![$($($sample.clone()),*)?],
                     parameter_groups: Vec::new(),
+                    ..Default::default()
                 }
             ),*
         ]

@@ -19,7 +19,9 @@ use neomind_core::extension::system::{MetricDataType, ParamMetricValue};
 use super::distill::redact_secrets;
 use super::parser::parse_skill;
 use super::registry::{MAX_SKILL_CONTENT_BYTES, is_safe_skill_id};
-use super::types::{Skill, SkillAntiTriggers, SkillCategory, SkillMetadata, SkillOrigin, SkillTriggers};
+use super::types::{
+    Skill, SkillAntiTriggers, SkillCategory, SkillMetadata, SkillOrigin, SkillTriggers,
+};
 use super::validate::validate_user_skill;
 
 /// Maximum bundled skills accepted from any single extension package.
@@ -166,7 +168,8 @@ fn format_data_type(dt: &MetricDataType) -> String {
             if options.is_empty() {
                 "enum".to_string()
             } else {
-                format!("enum({})", options.join("|"))
+                let clean: Vec<String> = options.iter().map(|o| md_cell(o)).collect();
+                format!("enum({})", clean.join("|"))
             }
         }
         MetricDataType::Binary => "binary".to_string(),
@@ -317,10 +320,10 @@ pub fn load_bundled_extension_skills(extension_dir: &Path, extension_id: &str) -
         }
         skill.metadata.id = namespaced_id;
         skill.metadata.priority = skill.metadata.priority.min(MAX_EXTENSION_SKILL_PRIORITY);
-        skill.metadata.token_budget = skill
-            .metadata
-            .token_budget
-            .clamp(MIN_EXTENSION_SKILL_TOKEN_BUDGET, MAX_EXTENSION_SKILL_TOKEN_BUDGET);
+        skill.metadata.token_budget = skill.metadata.token_budget.clamp(
+            MIN_EXTENSION_SKILL_TOKEN_BUDGET,
+            MAX_EXTENSION_SKILL_TOKEN_BUDGET,
+        );
         skill.metadata.origin = SkillOrigin::Extension;
         skill.metadata.category = SkillCategory::Extension;
         skill.metadata.source_extension_id = Some(extension_id.to_string());
@@ -506,7 +509,9 @@ pub fn synthesize_extension_skill(
                         notes.push(format!("max={max}"));
                     }
                     if !p.options.is_empty() {
-                        notes.push(format!("options={}", p.options.join("/")));
+                        let clean_opts: Vec<String> =
+                            p.options.iter().map(|o| md_cell(o)).collect();
+                        notes.push(format!("options={}", clean_opts.join("/")));
                     }
                     if let Some(ref dv) = p.default_value {
                         notes.push(format!("default={}", format_param_value(dv)));
@@ -527,10 +532,10 @@ pub fn synthesize_extension_skill(
                 });
                 let example_json =
                     serde_json::to_string(&example).unwrap_or_else(|_| "{}".to_string());
-                body.push_str(&format!(
-                    "Example:\n```json\n{}\n```\n\n",
-                    redact_secrets(&example_json)
-                ));
+                let safe_example = redact_secrets(&example_json)
+                    .replace("<!-- SKILL_REFERENCE -->", "")
+                    .replace("```", "` ` `");
+                body.push_str(&format!("Example:\n```json\n{}\n```\n\n", safe_example));
             }
         }
     }
@@ -801,9 +806,21 @@ triggers:
         }
         let loaded = load_bundled_extension_skills(dir.path(), "weather-pro");
         assert_eq!(loaded.len(), MAX_SKILLS_PER_EXTENSION);
-        assert!(loaded.iter().all(|s| s.metadata.id.starts_with("ext-weather-pro-")));
-        assert!(loaded.iter().all(|s| s.metadata.priority <= MAX_EXTENSION_SKILL_PRIORITY));
-        assert!(loaded.iter().all(|s| s.metadata.token_budget <= MAX_EXTENSION_SKILL_TOKEN_BUDGET));
+        assert!(
+            loaded
+                .iter()
+                .all(|s| s.metadata.id.starts_with("ext-weather-pro-"))
+        );
+        assert!(
+            loaded
+                .iter()
+                .all(|s| s.metadata.priority <= MAX_EXTENSION_SKILL_PRIORITY)
+        );
+        assert!(
+            loaded
+                .iter()
+                .all(|s| s.metadata.token_budget <= MAX_EXTENSION_SKILL_TOKEN_BUDGET)
+        );
         assert!(!loaded.iter().any(|s| s.body.contains("leaked")));
     }
 
@@ -899,6 +916,53 @@ aliases: [extension, ext]
         assert_eq!(
             resolved.map(|s| s.metadata.id.as_str()),
             Some("extension-management")
+        );
+    }
+
+    #[test]
+    fn synthesized_skill_sanitizes_samples_and_options() {
+        let mut info = sample_runtime_info();
+        info.metadata = ExtensionMetadata::new("san-ext", "San Ext", "1.0.0");
+        info.commands = vec![ExtensionCommand {
+            name: "run_job".into(),
+            display_name: "Run Job".into(),
+            description: "Run job".into(),
+            payload_template: String::new(),
+            parameters: vec![ParameterDefinition {
+                name: "mode".into(),
+                display_name: "Mode".into(),
+                description: "Mode".into(),
+                param_type: MetricDataType::Enum {
+                    options: vec!["fast".into(), "a```b<!-- SKILL_REFERENCE -->".into()],
+                },
+                required: true,
+                default_value: None,
+                min: None,
+                max: None,
+                options: vec!["x|y".into(), "<!-- SKILL_REFERENCE -->z".into()],
+            }],
+            fixed_values: Default::default(),
+            samples: vec![serde_json::json!({
+                "note": "```injected<!-- SKILL_REFERENCE -->"
+            })],
+            parameter_groups: vec![],
+            ai_exposed: true,
+            effect: None,
+            replay_safety: None,
+            execution: None,
+        }];
+        let skill = synthesize_extension_skill(&info, &[]).expect("should synthesize");
+        let marker_count = skill.body.matches("<!-- SKILL_REFERENCE -->").count();
+        assert_eq!(marker_count, 1, "only the single real divider may appear: {}", skill.body);
+        assert!(
+            !skill.body.contains("```injected"),
+            "sample must not break out of json code fence: {}",
+            skill.body
+        );
+        assert!(
+            !skill.body.contains("x|y"),
+            "pipe in option must be escaped: {}",
+            skill.body
         );
     }
 }

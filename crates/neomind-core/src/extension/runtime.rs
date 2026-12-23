@@ -132,6 +132,18 @@ impl ExtensionRuntime {
             .map_err(|e| ExtensionError::LoadFailed(e.to_string()))?;
 
         if let Some(isolated) = self.isolated_manager.get(&metadata.id).await {
+            if let Some(existing_dyn) = self.proxy_registry.get(&metadata.id).await {
+                let same_instance = {
+                    let guard = existing_dyn.read().await;
+                    guard
+                        .as_any()
+                        .downcast_ref::<super::proxy::IsolatedExtensionProxy>()
+                        .is_some_and(|p| Arc::ptr_eq(p.isolated(), &isolated))
+                };
+                if same_instance {
+                    return Ok(metadata);
+                }
+            }
             let descriptor = isolated.descriptor().await;
             let proxy = if let Some(desc) = descriptor {
                 super::proxy::create_proxy_with_descriptor(isolated, desc)
@@ -210,7 +222,9 @@ impl ExtensionRuntime {
             super::proxy::create_proxy(isolated)
         };
 
-        self.proxy_registry.replace_proxy(id, proxy, file_path).await
+        self.proxy_registry
+            .replace_proxy(id, proxy, file_path)
+            .await
     }
 
     /// Alias for unload used by API handlers.
@@ -354,9 +368,10 @@ impl ExtensionRuntime {
             .unwrap_or_default()
     }
 
-    /// Check if an extension is loaded.
+    /// Check if an extension is loaded (including crashed entries still present
+    /// in `proxy_registry` / `info_cache` so uninstall and upgrade paths handle them).
     pub async fn contains(&self, id: &str) -> bool {
-        self.isolated_manager.contains(id).await
+        self.isolated_manager.contains(id).await || self.proxy_registry.contains(id).await
     }
 
     /// Get extension info.

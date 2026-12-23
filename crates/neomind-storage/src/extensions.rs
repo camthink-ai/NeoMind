@@ -420,7 +420,13 @@ impl ExtensionStore {
             };
             let mut record: ExtensionRecord =
                 serde_json::from_slice(&bytes).map_err(|e| Error::Serialization(e.to_string()))?;
-            if record.last_error.is_none() && record.health_status == "ok" && !record.file_path.is_empty() {
+            if record.uninstalled {
+                return Ok(()); // never mutate or delete an uninstalled tombstone
+            }
+            if record.last_error.is_none()
+                && record.health_status == "ok"
+                && !record.file_path.is_empty()
+            {
                 return Ok(()); // already clean — no insert needed
             }
             if record.file_path.is_empty() {
@@ -494,7 +500,9 @@ impl ExtensionStore {
                     drop(guard);
                     let mut record: ExtensionRecord = serde_json::from_slice(&bytes)
                         .map_err(|e| Error::Serialization(e.to_string()))?;
-                    if record.file_path.is_empty() && status != "error" {
+                    if record.uninstalled {
+                        Action::None
+                    } else if record.file_path.is_empty() && status != "error" {
                         Action::Remove
                     } else {
                         record.health_status = status.to_string();
@@ -527,15 +535,26 @@ impl ExtensionStore {
 
     /// Mark an extension as uninstalled (prevents auto-discovery from re-registering)
     pub fn mark_uninstalled(&self, id: &str) -> Result<bool, Error> {
-        if let Some(mut record) = self.load(id)? {
-            record.uninstalled = true;
-            record.auto_start = false;
-            record.touch();
-            self.save(&record)?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        let write_txn = self.db.begin_write()?;
+        let updated = {
+            let mut table = write_txn.open_table(EXTENSIONS_TABLE)?;
+            let existing = table.get(id)?.map(|guard| guard.value().to_vec());
+            if let Some(bytes) = existing {
+                let mut record: ExtensionRecord = serde_json::from_slice(&bytes)
+                    .map_err(|e| Error::Serialization(e.to_string()))?;
+                record.uninstalled = true;
+                record.auto_start = false;
+                record.touch();
+                let encoded =
+                    serde_json::to_vec(&record).map_err(|e| Error::Serialization(e.to_string()))?;
+                table.insert(id, encoded.as_slice())?;
+                true
+            } else {
+                false
+            }
+        };
+        write_txn.commit()?;
+        Ok(updated)
     }
 
     /// Check if an extension is marked as uninstalled
@@ -745,7 +764,10 @@ mod tests {
         assert_eq!(legacy.checksum(), Some("old-sum"));
         assert_eq!(legacy.frontend_path(), Some("/old/fe"));
         let clean = legacy.user_config().unwrap();
-        assert_eq!(clean, serde_json::json!({ "api_url": "https://example.com" }));
+        assert_eq!(
+            clean,
+            serde_json::json!({ "api_url": "https://example.com" })
+        );
     }
 
     #[test]
@@ -774,5 +796,26 @@ mod tests {
         );
         tombstoned.uninstalled = true;
         assert!(tombstoned.validate().is_ok());
+
+        store.save(&tombstoned).unwrap();
+        store.clear_error_status("tomb").unwrap();
+        store.update_health_status("tomb", "ok").unwrap();
+        let kept = store.load("tomb").unwrap().expect("tombstone must survive");
+        assert!(kept.uninstalled);
+
+        // Transactional mark_uninstalled preserves existing record fields
+        let live = ExtensionRecord::new(
+            "live-ext".into(),
+            "Live".into(),
+            "/tmp/live.dylib".into(),
+            "native".into(),
+            "1.0.0".into(),
+        );
+        store.save(&live).unwrap();
+        assert!(store.mark_uninstalled("live-ext").unwrap());
+        let marked = store.load("live-ext").unwrap().unwrap();
+        assert!(marked.uninstalled);
+        assert!(!marked.auto_start);
+        assert!(!store.mark_uninstalled("does-not-exist").unwrap());
     }
 }

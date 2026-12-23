@@ -287,7 +287,7 @@ impl PushOutputRouter {
                     let sid = output.session_id.clone();
                     let seq = output.sequence;
                     match tokio::time::timeout(
-                        std::time::Duration::from_millis(500),
+                        std::time::Duration::from_millis(50),
                         sender.send(output),
                     )
                     .await
@@ -305,7 +305,7 @@ impl PushOutputRouter {
                             tracing::warn!(
                                 session_id = %sid,
                                 sequence = seq,
-                                "JSON push control frame dropped after 500ms wait"
+                                "JSON push control frame dropped after 50ms wait"
                             );
                             false
                         }
@@ -756,8 +756,31 @@ async fn handle_stream_socket(mut socket: WebSocket, extension_id: String, state
                                                             match output {
                                                                 Some(output) => {
                                                                     frames_received += 1;
+                                                                    let is_control_json = output.data_type == "application/json";
                                                                     let msg = encode_push_output(&output, binary_push_session);
-                                                                    if let Err(e) = ws_out_tx.try_send(msg) {
+                                                                    if is_control_json {
+                                                                        match tokio::time::timeout(
+                                                                            std::time::Duration::from_millis(500),
+                                                                            ws_out_tx.send(msg),
+                                                                        )
+                                                                        .await
+                                                                        {
+                                                                            Ok(Ok(())) => {}
+                                                                            Ok(Err(_)) => {
+                                                                                tracing::warn!(
+                                                                                    frames_received,
+                                                                                    "ws_out_tx closed — stopping bidirectional push stream"
+                                                                                );
+                                                                                break;
+                                                                            }
+                                                                            Err(_) => {
+                                                                                tracing::warn!(
+                                                                                    frames_received,
+                                                                                    "ws_out_tx full — JSON push control frame dropped after 500ms wait"
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                    } else if let Err(e) = ws_out_tx.try_send(msg) {
                                                                         tracing::warn!(
                                                                             frames_received,
                                                                             error = %e,

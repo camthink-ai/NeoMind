@@ -304,6 +304,124 @@ fn remove_backup_dir_safely(backup_dir: &Path, copied_backup_paths: &[std::path:
     let _ = remove_dir_preserving_mounts(backup_dir, None, copied_backup_paths);
 }
 
+fn is_valid_extension_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn has_child_mountpoint(ext_dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(parent_meta) = std::fs::symlink_metadata(ext_dir) else {
+            return false;
+        };
+        let parent_dev = parent_meta.dev();
+        for name in ["data", "models"] {
+            let child = ext_dir.join(name);
+            if let Ok(meta) = std::fs::symlink_metadata(&child)
+                && meta.is_dir()
+                && meta.dev() != parent_dev
+            {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = ext_dir;
+        false
+    }
+}
+
+fn merge_staged_dir_over(src_dir: &Path, dst_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst_dir)?;
+    for entry in std::fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let src_child = entry.path();
+        let dst_child = dst_dir.join(entry.file_name());
+        let dst_meta = std::fs::symlink_metadata(&dst_child);
+        if file_type.is_dir()
+            && dst_meta.as_ref().map(|m| m.is_dir()).unwrap_or(false)
+        {
+            merge_staged_dir_over(&src_child, &dst_child)?;
+        } else {
+            if dst_meta.is_ok() {
+                let _ = remove_dir_preserving_mounts(&dst_child, None, &[]);
+            }
+            preserve_entry(&src_child, &dst_child)?;
+        }
+    }
+    Ok(())
+}
+
+/// Swap `staging_dir` into `ext_dir` in-place when `ext_dir` hosts a mounted
+/// child volume (`data/` or `models/`), keeping the active mountpoints intact
+/// instead of renaming `ext_dir` away from them.
+fn swap_in_place_preserving_mounts(ext_dir: &Path, staging_dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let ext_dev = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(ext_dir).ok().map(|m| m.dev())
+    };
+    #[cfg(not(unix))]
+    let ext_dev: Option<u64> = None;
+
+    for entry in std::fs::read_dir(ext_dir)? {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        if file_name == "data" || file_name == "models" {
+            continue;
+        }
+        let entry_path = entry.path();
+        #[cfg(unix)]
+        if let Some(pdev) = ext_dev {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::symlink_metadata(&entry_path)
+                && meta.is_dir()
+                && meta.dev() != pdev
+            {
+                continue;
+            }
+        }
+        let file_type = entry.file_type()?;
+        if file_type.is_file()
+            && let Some(name) = file_name.to_str()
+            && is_legacy_root_state_file(ext_dir, name)
+            && std::fs::symlink_metadata(staging_dir.join(&file_name)).is_err()
+        {
+            continue;
+        }
+        let _ = remove_dir_preserving_mounts(&entry_path, ext_dev, &[]);
+    }
+
+    for entry in std::fs::read_dir(staging_dir)? {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let staged_child = entry.path();
+        let ext_child = ext_dir.join(&file_name);
+        if file_name == "models"
+            && std::fs::symlink_metadata(&ext_child)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+        {
+            merge_staged_dir_over(&staged_child, &ext_child)?;
+        } else {
+            if std::fs::symlink_metadata(&ext_child).is_ok() {
+                let _ = remove_dir_preserving_mounts(&ext_child, ext_dev, &[]);
+            }
+            preserve_entry(&staged_child, &ext_child)?;
+        }
+    }
+
+    Ok(())
+}
+
 fn is_dynamic_library_filename(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".dylib")
@@ -355,9 +473,7 @@ fn preserve_unpacked_models_dir(
                     let outcome = preserve_entry(&src_child, &dst_child)?;
                     moved.push((src_child, dst_child, outcome));
                 }
-            } else if file_type.is_dir()
-                && dst_child_meta.map(|m| m.is_dir()).unwrap_or(false)
-            {
+            } else if file_type.is_dir() && dst_child_meta.map(|m| m.is_dir()).unwrap_or(false) {
                 preserve_unpacked_models_dir(&src_child, &dst_child, moved)?;
             }
         }
@@ -856,13 +972,7 @@ impl ExtensionPackage {
 
         // Validate extension ID — unified with API `validate_extension_id`:
         // 1..=128 ASCII alphanumeric, '-', or '_' (rejects ".", "..", ".hidden", spaces, paths).
-        if manifest.id.is_empty()
-            || manifest.id.len() > 128
-            || !manifest
-                .id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
+        if !is_valid_extension_id(&manifest.id) {
             return Err(PackageError::InvalidManifest(format!(
                 "Invalid extension ID {:?}: must be 1-128 ASCII alphanumeric, '-', or '_' characters",
                 manifest.id
@@ -910,10 +1020,7 @@ impl ExtensionPackage {
         })?;
 
         // Strip leading ">=" and optional whitespace + leading 'v'/'V'
-        let stripped = trimmed
-            .strip_prefix(">=")
-            .map(str::trim)
-            .unwrap_or(trimmed);
+        let stripped = trimmed.strip_prefix(">=").map(str::trim).unwrap_or(trimmed);
         let stripped = stripped
             .strip_prefix('v')
             .or_else(|| stripped.strip_prefix('V'))
@@ -1038,7 +1145,9 @@ impl ExtensionPackage {
             Self::install_from_file_with_checksum(&path, &target_dir, Some(checksum))
         })
         .await
-        .map_err(|e| PackageError::Io(std::io::Error::other(format!("Install task panicked: {e}"))))?
+        .map_err(|e| {
+            PackageError::Io(std::io::Error::other(format!("Install task panicked: {e}")))
+        })?
     }
 
     /// Install the package synchronously (for use in spawn_blocking)
@@ -1352,7 +1461,8 @@ impl ExtensionPackage {
                     std::collections::HashMap<String, std::sync::Arc<parking_lot::Mutex<()>>>,
                 >,
             > = std::sync::OnceLock::new();
-            let map = LOCKS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+            let map =
+                LOCKS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
             map.lock()
                 .entry(ext_id.clone())
                 .or_insert_with(|| std::sync::Arc::new(parking_lot::Mutex::new(())))
@@ -1361,9 +1471,15 @@ impl ExtensionPackage {
         let _ext_guard = _install_lock.lock();
 
         // Atomic swap with data/, legacy root state, and non-packaged models/
-        // preservation, EXDEV copy fallback, and lossless rollback.
-        if ext_dir.exists() {
-            let backup_dir = target_dir.join(format!(".{}.backup.{}", ext_id, uuid::Uuid::new_v4()));
+        // preservation, EXDEV copy fallback, and lossless rollback. When a child
+        // directory (`data/` or `models/`) is a mountpoint, swap in-place so the
+        // active mountpoint is never orphaned inside `.backup.<uuid>/`.
+        if ext_dir.exists() && has_child_mountpoint(&ext_dir) {
+            swap_in_place_preserving_mounts(&ext_dir, &staging_dir)?;
+            // `staging_guard` drops and removes the drained `staging_dir`.
+        } else if ext_dir.exists() {
+            let backup_dir =
+                target_dir.join(format!(".{}.backup.{}", ext_id, uuid::Uuid::new_v4()));
             std::fs::rename(&ext_dir, &backup_dir)?;
 
             let mut moved_entries = Vec::new();
@@ -1762,7 +1878,13 @@ impl ExtensionPackage {
             if dst_path.exists() {
                 let _ = std::fs::remove_file(&dst_path);
             }
-            Self::copy_zip_entry_bounded_sync(&mut file, &dst_path, &name, max_entry_bytes, budget)?;
+            Self::copy_zip_entry_bounded_sync(
+                &mut file,
+                &dst_path,
+                &name,
+                max_entry_bytes,
+                budget,
+            )?;
             extracted_count += 1;
         }
         Ok(())
@@ -1939,26 +2061,24 @@ impl ExtensionPackage {
     /// libraries, licenses, capture history live there). Operators wipe
     /// it explicitly if they truly want a clean removal.
     pub async fn uninstall(install_dir: &Path, extension_id: &str) -> Result<(), PackageError> {
+        if !is_valid_extension_id(extension_id) {
+            return Err(PackageError::InvalidManifest(format!(
+                "Invalid extension id '{}'",
+                extension_id
+            )));
+        }
         let ext_dir = install_dir.join(extension_id);
-
-        if ext_dir.exists() {
+        if std::fs::symlink_metadata(&ext_dir).is_ok() {
             let data_dir = ext_dir.join("data");
-            let mut entries = tokio::fs::read_dir(&ext_dir).await?;
-            while let Some(entry) = entries.next_entry().await? {
-                let path = entry.path();
-                if path == data_dir {
-                    tracing::info!(
-                        "uninstall: preserving extension data dir: {}",
-                        data_dir.display()
-                    );
-                    continue;
-                }
-                if path.is_dir() {
-                    tokio::fs::remove_dir_all(&path).await?;
-                } else {
-                    tokio::fs::remove_file(&path).await?;
-                }
-            }
+            tracing::info!(
+                "uninstall: removing extension directory while preserving data/ and mounts: {}",
+                ext_dir.display()
+            );
+            tokio::task::spawn_blocking(move || {
+                remove_dir_preserving_mounts(&ext_dir, None, &[data_dir]);
+            })
+            .await
+            .map_err(|e| PackageError::Io(std::io::Error::other(e.to_string())))?;
         }
 
         Ok(())
@@ -2670,8 +2790,7 @@ mod tests {
         zw.write_all(b"console.log('ok');").unwrap();
         let zip_bytes = zw.finish().unwrap().into_inner();
 
-        let target =
-            std::env::temp_dir().join(format!("neomind-test-perms-{}", unique_nonce()));
+        let target = std::env::temp_dir().join(format!("neomind-test-perms-{}", unique_nonce()));
         std::fs::create_dir_all(&target).unwrap();
 
         let res = ExtensionPackage::install_sync(&zip_bytes, &target)
@@ -2687,12 +2806,11 @@ mod tests {
             .permissions()
             .mode()
             & 0o7777;
-        let frontend_mode =
-            std::fs::metadata(target.join("test-unix-perms/frontend/app.js"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o7777;
+        let frontend_mode = std::fs::metadata(target.join("test-unix-perms/frontend/app.js"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
 
         let _ = std::fs::remove_dir_all(&target);
 
@@ -2776,8 +2894,7 @@ mod tests {
             zw.finish().unwrap().into_inner()
         };
 
-        let target =
-            std::env::temp_dir().join(format!("neomind-test-atomic-{}", unique_nonce()));
+        let target = std::env::temp_dir().join(format!("neomind-test-atomic-{}", unique_nonce()));
         std::fs::create_dir_all(&target).unwrap();
 
         // Install v1 and seed private `data/state.db`
@@ -2793,7 +2910,11 @@ mod tests {
         std::fs::write(&data_file, b"keep-me").unwrap();
 
         // Failed v2 upgrade (zip-slip in models/) must leave v1 and data/ untouched
-        let bad_v2 = build_pkg("2.0.0", b"bin-bad", Some(("models/../../escape.txt", b"pwn")));
+        let bad_v2 = build_pkg(
+            "2.0.0",
+            b"bin-bad",
+            Some(("models/../../escape.txt", b"pwn")),
+        );
         assert!(ExtensionPackage::install_sync(&bad_v2, &target).is_err());
         assert_eq!(std::fs::read(&res1.binary_path).unwrap(), b"bin-v1");
         assert_eq!(std::fs::read(&data_file).unwrap(), b"keep-me");
@@ -2912,13 +3033,34 @@ mod tests {
             &[("models/bundled.onnx", b"bundled-v2")],
         );
         let res2 = ExtensionPackage::install_sync(&v2, &target).expect("v2 install should succeed");
-        assert_eq!(std::fs::read(ext_dir.join("data/state.db")).unwrap(), b"data-keep");
-        assert_eq!(std::fs::read(ext_dir.join("devices.json")).unwrap(), br#"{"devices":[1]}"#);
-        assert_eq!(std::fs::read(ext_dir.join("config.json")).unwrap(), br#"{"host":"10.0.0.1"}"#);
-        assert_eq!(std::fs::read(ext_dir.join("state.json")).unwrap(), br#"{"ok":true}"#);
-        assert_eq!(std::fs::read(ext_dir.join("models/custom-zoo.onnx")).unwrap(), b"zoo-weights");
-        assert_eq!(std::fs::read(ext_dir.join("models/zoo-subdir/model.bin")).unwrap(), b"zoo-sub");
-        assert_eq!(std::fs::read(ext_dir.join("models/bundled.onnx")).unwrap(), b"bundled-v2");
+        assert_eq!(
+            std::fs::read(ext_dir.join("data/state.db")).unwrap(),
+            b"data-keep"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("devices.json")).unwrap(),
+            br#"{"devices":[1]}"#
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("config.json")).unwrap(),
+            br#"{"host":"10.0.0.1"}"#
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("state.json")).unwrap(),
+            br#"{"ok":true}"#
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("models/custom-zoo.onnx")).unwrap(),
+            b"zoo-weights"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("models/zoo-subdir/model.bin")).unwrap(),
+            b"zoo-sub"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("models/bundled.onnx")).unwrap(),
+            b"bundled-v2"
+        );
         assert!(!ext_dir.join("stale.dylib").exists());
         assert!(!ext_dir.join("stale.json").exists());
         assert!(!ext_dir.join("SKILL.md").exists());
@@ -2928,10 +3070,22 @@ mod tests {
         // Upgrade to v3 with NO models/ directory in the .nep at all
         let v3 = build_pkg("3.0.0", b"bin-v3", &[]);
         let res3 = ExtensionPackage::install_sync(&v3, &target).expect("v3 install should succeed");
-        assert_eq!(std::fs::read(ext_dir.join("models/custom-zoo.onnx")).unwrap(), b"zoo-weights");
-        assert_eq!(std::fs::read(ext_dir.join("models/zoo-subdir/model.bin")).unwrap(), b"zoo-sub");
-        assert_eq!(std::fs::read(ext_dir.join("devices.json")).unwrap(), br#"{"devices":[1]}"#);
-        assert_eq!(std::fs::read(ext_dir.join("data/state.db")).unwrap(), b"data-keep");
+        assert_eq!(
+            std::fs::read(ext_dir.join("models/custom-zoo.onnx")).unwrap(),
+            b"zoo-weights"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("models/zoo-subdir/model.bin")).unwrap(),
+            b"zoo-sub"
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("devices.json")).unwrap(),
+            br#"{"devices":[1]}"#
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("data/state.db")).unwrap(),
+            b"data-keep"
+        );
         assert_eq!(res3.models_dir, Some(ext_dir.join("models")));
 
         let _ = std::fs::remove_dir_all(&target);
@@ -2964,10 +3118,22 @@ mod tests {
         assert!(!backup_dir.join("models/zoo.onnx").exists());
 
         assert!(rollback_preserved_entries("test-ext", &moved));
-        assert_eq!(std::fs::read(backup_dir.join("data/db.redb")).unwrap(), b"db-bytes");
-        assert_eq!(std::fs::read(backup_dir.join("devices.json")).unwrap(), b"dev-bytes");
-        assert_eq!(std::fs::read(backup_dir.join("models/zoo.onnx")).unwrap(), b"zoo-bytes");
-        assert_eq!(std::fs::read(staging_dir.join("models/bundled.onnx")).unwrap(), b"bundled-new");
+        assert_eq!(
+            std::fs::read(backup_dir.join("data/db.redb")).unwrap(),
+            b"db-bytes"
+        );
+        assert_eq!(
+            std::fs::read(backup_dir.join("devices.json")).unwrap(),
+            b"dev-bytes"
+        );
+        assert_eq!(
+            std::fs::read(backup_dir.join("models/zoo.onnx")).unwrap(),
+            b"zoo-bytes"
+        );
+        assert_eq!(
+            std::fs::read(staging_dir.join("models/bundled.onnx")).unwrap(),
+            b"bundled-new"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2989,8 +3155,14 @@ mod tests {
         let skip = vec![backup_dir.join("data"), backup_dir.join("models/zoo.onnx")];
         remove_backup_dir_safely(&backup_dir, &skip);
 
-        assert_eq!(std::fs::read(backup_dir.join("data/db.redb")).unwrap(), b"db-keep");
-        assert_eq!(std::fs::read(backup_dir.join("models/zoo.onnx")).unwrap(), b"zoo-keep");
+        assert_eq!(
+            std::fs::read(backup_dir.join("data/db.redb")).unwrap(),
+            b"db-keep"
+        );
+        assert_eq!(
+            std::fs::read(backup_dir.join("models/zoo.onnx")).unwrap(),
+            b"zoo-keep"
+        );
         assert!(!backup_dir.join("models/bundled.onnx").exists());
         assert!(!backup_dir.join("binaries").exists());
         assert!(!backup_dir.join("manifest.json").exists());
@@ -3053,18 +3225,48 @@ mod tests {
         // Upgrade to v2 (no models/): both symlinks and their target files must survive
         let v2 = build_pkg("2.0.0", b"bin-v2", &[]);
         ExtensionPackage::install_sync(&v2, &target).expect("v2 install should succeed");
-        assert_eq!(std::fs::read_link(ext_dir.join("data")).unwrap(), ext_data_target);
-        assert_eq!(std::fs::read_link(ext_dir.join("models")).unwrap(), ext_models_target);
-        assert_eq!(std::fs::read(ext_data_target.join("state.db")).unwrap(), b"ext-db");
-        assert_eq!(std::fs::read(ext_models_target.join("zoo.onnx")).unwrap(), b"ext-zoo");
+        assert_eq!(
+            std::fs::read_link(ext_dir.join("data")).unwrap(),
+            ext_data_target
+        );
+        assert_eq!(
+            std::fs::read_link(ext_dir.join("models")).unwrap(),
+            ext_models_target
+        );
+        assert_eq!(
+            std::fs::read(ext_data_target.join("state.db")).unwrap(),
+            b"ext-db"
+        );
+        assert_eq!(
+            std::fs::read(ext_models_target.join("zoo.onnx")).unwrap(),
+            b"ext-zoo"
+        );
 
         // Upgrade to v3 (ships models/bundled.onnx): bundled goes into real dir, external target untouched, data symlink intact
-        let v3 = build_pkg("3.0.0", b"bin-v3", &[("models/bundled.onnx", b"bundled-v3")]);
+        let v3 = build_pkg(
+            "3.0.0",
+            b"bin-v3",
+            &[("models/bundled.onnx", b"bundled-v3")],
+        );
         ExtensionPackage::install_sync(&v3, &target).expect("v3 install should succeed");
-        assert!(!std::fs::symlink_metadata(ext_dir.join("models")).unwrap().file_type().is_symlink());
-        assert_eq!(std::fs::read(ext_dir.join("models/bundled.onnx")).unwrap(), b"bundled-v3");
-        assert_eq!(std::fs::read(ext_models_target.join("zoo.onnx")).unwrap(), b"ext-zoo");
-        assert_eq!(std::fs::read_link(ext_dir.join("data")).unwrap(), ext_data_target);
+        assert!(
+            !std::fs::symlink_metadata(ext_dir.join("models"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read(ext_dir.join("models/bundled.onnx")).unwrap(),
+            b"bundled-v3"
+        );
+        assert_eq!(
+            std::fs::read(ext_models_target.join("zoo.onnx")).unwrap(),
+            b"ext-zoo"
+        );
+        assert_eq!(
+            std::fs::read_link(ext_dir.join("data")).unwrap(),
+            ext_data_target
+        );
 
         // Replace data/ with a dangling symlink and upgrade to v4: dangling symlink must still survive
         let dangling_target =
@@ -3073,10 +3275,79 @@ mod tests {
         symlink(&dangling_target, ext_dir.join("data")).unwrap();
         let v4 = build_pkg("4.0.0", b"bin-v4", &[]);
         ExtensionPackage::install_sync(&v4, &target).expect("v4 install should succeed");
-        assert_eq!(std::fs::read_link(ext_dir.join("data")).unwrap(), dangling_target);
+        assert_eq!(
+            std::fs::read_link(ext_dir.join("data")).unwrap(),
+            dangling_target
+        );
 
         let _ = std::fs::remove_dir_all(&target);
         let _ = std::fs::remove_dir_all(&ext_data_target);
         let _ = std::fs::remove_dir_all(&ext_models_target);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn uninstall_handles_symlinked_models_without_enotdir() {
+        let nonce = unique_nonce();
+        let install_dir =
+            std::env::temp_dir().join(format!("neomind-test-uninstall-sym-{}", nonce));
+        let ext_models_target =
+            std::env::temp_dir().join(format!("neomind-test-uninstall-models-{}", nonce));
+        let ext_dir = install_dir.join("sym-ext");
+        std::fs::create_dir_all(ext_dir.join("data")).unwrap();
+        std::fs::create_dir_all(&ext_models_target).unwrap();
+        std::fs::write(ext_dir.join("data/state.db"), b"keep-data").unwrap();
+        std::fs::write(ext_models_target.join("zoo.onnx"), b"keep-zoo").unwrap();
+        std::os::unix::fs::symlink(&ext_models_target, ext_dir.join("models")).unwrap();
+        std::fs::write(ext_dir.join("manifest.json"), b"{}").unwrap();
+
+        ExtensionPackage::uninstall(&install_dir, "sym-ext")
+            .await
+            .expect("uninstall must unlink directory symlinks without ENOTDIR");
+
+        assert!(ext_dir.join("data/state.db").exists());
+        assert!(!ext_dir.join("manifest.json").exists());
+        assert!(std::fs::symlink_metadata(ext_dir.join("models")).is_err());
+        assert_eq!(std::fs::read(ext_models_target.join("zoo.onnx")).unwrap(), b"keep-zoo");
+
+        assert!(ExtensionPackage::uninstall(&install_dir, "../escape").await.is_err());
+
+        let _ = std::fs::remove_dir_all(&install_dir);
+        let _ = std::fs::remove_dir_all(&ext_models_target);
+    }
+
+    #[test]
+    fn test_swap_in_place_preserving_mounts_preserves_data_root_and_models() {
+        let nonce = unique_nonce();
+        let root = std::env::temp_dir().join(format!("neomind-test-inplace-{}", nonce));
+        let ext_dir = root.join("ext");
+        let staging_dir = root.join("staging");
+        std::fs::create_dir_all(ext_dir.join("data")).unwrap();
+        std::fs::create_dir_all(ext_dir.join("models/sub")).unwrap();
+        std::fs::create_dir_all(ext_dir.join("resources")).unwrap();
+        std::fs::create_dir_all(staging_dir.join("models")).unwrap();
+
+        std::fs::write(ext_dir.join("data/db.redb"), b"data-keep").unwrap();
+        std::fs::write(ext_dir.join("devices.json"), b"dev-keep").unwrap();
+        std::fs::write(ext_dir.join("manifest.json"), b"old-manifest").unwrap();
+        std::fs::write(ext_dir.join("resources/old.txt"), b"old-res").unwrap();
+        std::fs::write(ext_dir.join("models/bundled.onnx"), b"bundled-v1").unwrap();
+        std::fs::write(ext_dir.join("models/zoo.onnx"), b"zoo-keep").unwrap();
+        std::fs::write(ext_dir.join("models/sub/item.bin"), b"sub-keep").unwrap();
+
+        std::fs::write(staging_dir.join("manifest.json"), b"new-manifest").unwrap();
+        std::fs::write(staging_dir.join("models/bundled.onnx"), b"bundled-v2").unwrap();
+
+        swap_in_place_preserving_mounts(&ext_dir, &staging_dir).unwrap();
+
+        assert_eq!(std::fs::read(ext_dir.join("data/db.redb")).unwrap(), b"data-keep");
+        assert_eq!(std::fs::read(ext_dir.join("devices.json")).unwrap(), b"dev-keep");
+        assert_eq!(std::fs::read(ext_dir.join("manifest.json")).unwrap(), b"new-manifest");
+        assert_eq!(std::fs::read(ext_dir.join("models/bundled.onnx")).unwrap(), b"bundled-v2");
+        assert_eq!(std::fs::read(ext_dir.join("models/zoo.onnx")).unwrap(), b"zoo-keep");
+        assert_eq!(std::fs::read(ext_dir.join("models/sub/item.bin")).unwrap(), b"sub-keep");
+        assert!(!ext_dir.join("resources").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

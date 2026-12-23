@@ -66,5 +66,4 @@ pub use chrono;
 pub use tokio::sync::mpsc;
 
 // Persistent data directory & legacy root-file migration helpers
-#[cfg(not(target_arch = "wasm32"))]
 pub use crate::utils::{extension_data_dir, migrate_legacy_root_file};

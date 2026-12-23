@@ -1,20 +1,14 @@
-//! Message Capabilities (Unified for Native and WASM)
+//! Message Capabilities (Native)
 //!
 //! Allows extensions to create and dispatch system or alert messages via the
 //! host `MessageManager`.
 
 use serde_json::{json, Value};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::host::*;
 
 pub type CapabilityError = String;
-
-#[cfg(not(target_arch = "wasm32"))]
 pub type Context = ExtensionContext;
-
-#[cfg(target_arch = "wasm32")]
-pub type Context = crate::wasm::ExtensionContext;
 
 fn build_send_message_params(
     title: &str,
@@ -48,7 +42,6 @@ fn build_send_message_params(
 }
 
 /// Send a system or alert message via the host `MessageManager`.
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub async fn send_message(
     context: &Context,
@@ -60,25 +53,10 @@ pub async fn send_message(
     tags: Option<&[&str]>,
     metadata: Option<&Value>,
 ) -> Result<Value, CapabilityError> {
-    let params = build_send_message_params(title, message, severity, category, source, tags, metadata);
+    let params =
+        build_send_message_params(title, message, severity, category, source, tags, metadata);
     context
         .invoke_capability(ExtensionCapability::MessageSend, &params)
         .await
         .map_err(|e| e.to_string())
-}
-
-#[cfg(target_arch = "wasm32")]
-#[allow(clippy::too_many_arguments)]
-pub fn send_message(
-    context: &Context,
-    title: &str,
-    message: &str,
-    severity: Option<&str>,
-    category: Option<&str>,
-    source: Option<&str>,
-    tags: Option<&[&str]>,
-    metadata: Option<&Value>,
-) -> Result<Value, CapabilityError> {
-    let params = build_send_message_params(title, message, severity, category, source, tags, metadata);
-    context.invoke_capability("message_send", &params)
 }

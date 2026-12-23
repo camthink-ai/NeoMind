@@ -519,8 +519,7 @@ pub async fn run_with_shutdown(
             }
         });
     } else if is_env_truthy("NEOMIND_TLS_AUTO") {
-        let data_dir = std::env::var("NEOMIND_DATA_DIR").unwrap_or_else(|_| "data".to_string());
-        let tls_dir = std::path::PathBuf::from(data_dir).join("tls");
+        let tls_dir = state.data_dir.join("tls");
         match ensure_auto_tls_certs(&tls_dir) {
             Ok((cert, key)) => {
                 let tls_bind = tls_proxy_bind_addr(bound_addr, tls_port);
@@ -2040,7 +2039,9 @@ mod server_tests {
         let certs: Vec<_> = {
             let f = std::fs::File::open(&cert1).unwrap();
             let mut r = std::io::BufReader::new(f);
-            rustls_pemfile::certs(&mut r).collect::<Result<_, _>>().unwrap()
+            rustls_pemfile::certs(&mut r)
+                .collect::<Result<_, _>>()
+                .unwrap()
         };
         assert_eq!(certs.len(), 1);
         let key = {

@@ -35,6 +35,12 @@ pub struct IsolatedExtensionProxy {
 }
 
 impl IsolatedExtensionProxy {
+    /// Access the underlying isolated extension handle (used to skip redundant
+    /// proxy replacements on idempotent `ExtensionRuntime::load`).
+    pub(crate) fn isolated(&self) -> &Arc<IsolatedExtension> {
+        &self.isolated
+    }
+
     /// Create a new proxy for an isolated extension
     pub fn new(isolated: Arc<IsolatedExtension>) -> Self {
         // Use tokio::task::block_in_place to get descriptor and stream capability

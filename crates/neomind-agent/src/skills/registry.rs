@@ -283,8 +283,12 @@ impl SkillRegistry {
         skills: Vec<Skill>,
     ) -> Vec<String> {
         let mut changed = Vec::new();
+        let capped: Vec<Skill> = skills
+            .into_iter()
+            .take(super::extension_skill::MAX_SKILLS_PER_EXTENSION)
+            .collect();
         let incoming_ids: std::collections::HashSet<String> =
-            skills.iter().map(|s| s.metadata.id.clone()).collect();
+            capped.iter().map(|s| s.metadata.id.clone()).collect();
 
         // Remove stale extension-origin skills previously owned by this extension.
         let stale: Vec<String> = self
@@ -315,11 +319,27 @@ impl SkillRegistry {
             .skills
             .values()
             .filter(|s| s.metadata.origin != SkillOrigin::Extension)
-            .flat_map(|s| s.metadata.aliases.iter().map(|a| a.trim().to_ascii_lowercase()))
+            .flat_map(|s| {
+                s.metadata
+                    .aliases
+                    .iter()
+                    .map(|a| a.trim().to_ascii_lowercase())
+            })
             .collect();
 
-        for mut skill in skills.into_iter().take(super::extension_skill::MAX_SKILLS_PER_EXTENSION) {
+        for mut skill in capped {
             let id = skill.metadata.id.clone();
+            // Normalize aliases, origin, and owner BEFORE equality check so
+            // re-syncing identical skills never causes spurious mutation_epoch churn.
+            skill.metadata.aliases.retain(|a| {
+                let norm = a.trim().to_ascii_lowercase();
+                !norm.is_empty()
+                    && !protected_ids_lower.contains(&norm)
+                    && !protected_aliases_lower.contains(&norm)
+            });
+            skill.metadata.origin = SkillOrigin::Extension;
+            skill.metadata.source_extension_id = Some(extension_id.to_string());
+
             // Case-insensitive collision check against existing Builtin, User, or other-extension skills.
             if let Some((existing_key, existing)) = self
                 .skills
@@ -353,15 +373,6 @@ impl SkillRegistry {
                     continue;
                 }
             }
-            // Strip any alias colliding with a Builtin/User skill ID or alias.
-            skill.metadata.aliases.retain(|a| {
-                let norm = a.trim().to_ascii_lowercase();
-                !norm.is_empty()
-                    && !protected_ids_lower.contains(&norm)
-                    && !protected_aliases_lower.contains(&norm)
-            });
-            skill.metadata.origin = SkillOrigin::Extension;
-            skill.metadata.source_extension_id = Some(extension_id.to_string());
             self.insert(skill);
             self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
             changed.push(id);
@@ -597,7 +608,9 @@ impl SkillRegistry {
         {
             let kind = match existing.metadata.origin {
                 SkillOrigin::Builtin => "a builtin skill (read-only)",
-                SkillOrigin::Extension => "an extension-provided skill (use update to fork/override it)",
+                SkillOrigin::Extension => {
+                    "an extension-provided skill (use update to fork/override it)"
+                }
                 SkillOrigin::User => "an existing user skill",
             };
             return Err(format!(
@@ -1074,5 +1087,25 @@ mod cross_domain_search_coverage {
 
         reg.reinsert(removed);
         assert!(reg.mutation_epoch() > e3);
+    }
+
+    #[test]
+    fn resync_extension_skill_with_colliding_alias_does_not_churn_epoch() {
+        let mut reg = SkillRegistry::load_all(None);
+        let mk_skill = || {
+            crate::skills::parser::parse_skill(
+                "---\nid: ext-alias-test\nname: Alias Test\ndescription: d\naliases: [extension, custom-ext-alias]\n---\n# Body\nDo work.\n",
+            )
+            .unwrap()
+        };
+
+        let first = reg.register_extension_skills("alias-ext", vec![mk_skill()]);
+        assert_eq!(first, vec!["ext-alias-test"]);
+        let epoch_after_first = reg.mutation_epoch();
+
+        // Re-syncing identical skill whose raw alias collides with a builtin must be a no-op
+        let second = reg.register_extension_skills("alias-ext", vec![mk_skill()]);
+        assert!(second.is_empty(), "expected no change on idempotent resync, got {second:?}");
+        assert_eq!(reg.mutation_epoch(), epoch_after_first);
     }
 }

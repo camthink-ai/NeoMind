@@ -57,10 +57,7 @@ pub async fn upload_extension_package_handler(
 
     // Check if extension is already registered
     let runtime = &state.extensions.runtime;
-    let prev_path = runtime
-        .get_info(&ext_id)
-        .await
-        .and_then(|i| i.path);
+    let prev_path = runtime.get_info(&ext_id).await.and_then(|i| i.path);
     let is_registered = runtime.contains(&ext_id).await;
 
     if is_registered {
@@ -88,7 +85,10 @@ pub async fn upload_extension_package_handler(
                 let _ = runtime.send_config_update(&ext_id, &cfg).await;
             }
             state.refresh_extension_tools().await;
-            return Err(ErrorResponse::internal(format!("Installation failed: {}", e)));
+            return Err(ErrorResponse::internal(format!(
+                "Installation failed: {}",
+                e
+            )));
         }
     };
 
@@ -102,7 +102,7 @@ pub async fn upload_extension_package_handler(
     );
 
     // Load and register the extension binary (handles both isolated and in-process)
-    let _metadata = match runtime.load(&install_result.binary_path).await {
+    let loaded_meta = match runtime.load(&install_result.binary_path).await {
         Ok(meta) => meta,
         Err(e) => {
             let msg = format!("Failed to load extension binary: {}", e);
@@ -111,6 +111,16 @@ pub async fn upload_extension_package_handler(
             return Err(ErrorResponse::internal(msg));
         }
     };
+    if loaded_meta.id != ext_id {
+        let _ = runtime.unload(&loaded_meta.id).await;
+        let msg = format!(
+            "Loaded extension binary id '{}' does not match manifest id '{}'",
+            loaded_meta.id, ext_id
+        );
+        let _ = state.extensions.store.update_error_status(&ext_id, &msg);
+        state.refresh_extension_tools().await;
+        return Err(ErrorResponse::bad_request(msg));
+    }
 
     // Save to storage preserving user config, enabled, ai_enabled, and disabled_commands.
     {
@@ -269,35 +279,16 @@ pub async fn uninstall_extension_handler(
     let ext_dir = extensions_dir.join(&id);
 
     let mut removed_files = Vec::new();
-    if ext_dir.exists() {
+    if std::fs::symlink_metadata(&ext_dir).is_ok() {
         tracing::info!(
             "Removing extension directory (data/ preserved): {}",
             ext_dir.display()
         );
-        // Preserve the platform-guaranteed private `data/` subdir — it holds
-        // user state (pipelines, face libraries, licenses) that must survive
-        // uninstall; everything else (package files) goes.
-        let preserved_data_dir = ext_dir.join("data");
-        let mut entries = tokio::fs::read_dir(&ext_dir).await.map_err(|e| {
-            ErrorResponse::internal(format!("Failed to read extension directory: {}", e))
-        })?;
-        while let Some(entry) = entries.next_entry().await.map_err(|e| {
-            ErrorResponse::internal(format!("Failed to read extension directory: {}", e))
-        })? {
-            let path = entry.path();
-            if path == preserved_data_dir {
-                continue;
-            }
-            if path.is_dir() {
-                tokio::fs::remove_dir_all(&path).await.map_err(|e| {
-                    ErrorResponse::internal(format!("Failed to remove extension directory: {}", e))
-                })?;
-            } else {
-                tokio::fs::remove_file(&path).await.map_err(|e| {
-                    ErrorResponse::internal(format!("Failed to remove extension file: {}", e))
-                })?;
-            }
-        }
+        neomind_core::extension::package::ExtensionPackage::uninstall(&extensions_dir, &id)
+            .await
+            .map_err(|e| {
+                ErrorResponse::internal(format!("Failed to remove extension directory: {}", e))
+            })?;
         removed_files.push(ext_dir.to_string_lossy().to_string());
     }
 
@@ -404,7 +395,8 @@ pub async fn upload_extension_file_handler(
             .map_err(|e| ErrorResponse::bad_request(format!("Multipart read error: {e}")))?
         {
             let name = field.name().unwrap_or("");
-            if !found_field && (name == "file" || name == "package" || field.file_name().is_some()) {
+            if !found_field && (name == "file" || name == "package" || field.file_name().is_some())
+            {
                 found_field = true;
                 while let Some(chunk) = field
                     .chunk()
@@ -552,7 +544,10 @@ pub async fn upload_extension_file_handler(
                 let _ = runtime.send_config_update(&ext_id, &cfg).await;
             }
             state.refresh_extension_tools().await;
-            return Err(ErrorResponse::internal(format!("Installation failed: {}", e)));
+            return Err(ErrorResponse::internal(format!(
+                "Installation failed: {}",
+                e
+            )));
         }
         Err(e) => {
             tracing::error!("install_from_file task join error for {}: {}", ext_id, e);
@@ -579,6 +574,16 @@ pub async fn upload_extension_file_handler(
             return Err(ErrorResponse::internal(msg));
         }
     };
+    if metadata.id != ext_id {
+        let _ = runtime.unload(&metadata.id).await;
+        let msg = format!(
+            "Loaded extension binary id '{}' does not match manifest id '{}'",
+            metadata.id, ext_id
+        );
+        let _ = state.extensions.store.update_error_status(&ext_id, &msg);
+        state.refresh_extension_tools().await;
+        return Err(ErrorResponse::bad_request(msg));
+    }
 
     let record = ExtensionRecord::new(
         ext_id.clone(),
@@ -710,6 +715,13 @@ pub(crate) async fn register_installed_package(
         .load(&pkg.binary_path)
         .await
         .map_err(|e| format!("failed to load extension: {e}"))?;
+    if metadata.id != pkg.extension_id {
+        let _ = runtime.unload(&metadata.id).await;
+        return Err(format!(
+            "loaded extension binary id '{}' does not match manifest id '{}'",
+            metadata.id, pkg.extension_id
+        ));
+    }
 
     let extension_type = "native".to_string();
 

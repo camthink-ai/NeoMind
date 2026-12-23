@@ -61,7 +61,6 @@ pub fn format_duration_ms(ms: u64) -> String {
 /// 2. `NEOMIND_EXTENSION_DIR/data` (if set and non-empty)
 /// 3. `NEOMIND_DATA_DIR/extensions/<safe_id>/data` (if set and non-empty)
 /// 4. Relative fallback `"data"`
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve_extension_data_dir_with<F>(extension_id: &str, get_env: F) -> std::path::PathBuf
 where
     F: Fn(&str) -> Option<String>,
@@ -106,14 +105,12 @@ where
 /// 2. `NEOMIND_EXTENSION_DIR/data`
 /// 3. `NEOMIND_DATA_DIR/extensions/<extension_id>/data`
 /// 4. `"data"`
-#[cfg(not(target_arch = "wasm32"))]
 pub fn extension_data_dir(extension_id: &str) -> std::path::PathBuf {
     let dir = resolve_extension_data_dir_with(extension_id, |k| std::env::var(k).ok());
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn migrate_legacy_root_file_in(
     data_dir: &std::path::Path,
     legacy_root: Option<&std::path::Path>,
@@ -123,12 +120,15 @@ fn migrate_legacy_root_file_in(
 
     let target = data_dir.join(filename);
     let mut comps = Path::new(filename).components();
-    let is_single_normal = matches!((comps.next(), comps.next()), (Some(Component::Normal(_)), None));
+    let is_single_normal = matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    );
     if !is_single_normal {
         return target;
     }
 
-    if !target.exists() {
+    if std::fs::symlink_metadata(&target).is_err() {
         if let Some(root) = legacy_root {
             let legacy = root.join(filename);
             if legacy != target
@@ -136,9 +136,15 @@ fn migrate_legacy_root_file_in(
                     .map(|m| m.is_file())
                     .unwrap_or(false)
                 && std::fs::rename(&legacy, &target).is_err()
-                && std::fs::copy(&legacy, &target).is_ok()
             {
-                let _ = std::fs::remove_file(&legacy);
+                let tmp = data_dir.join(format!(".{}.migrate.{}", filename, std::process::id()));
+                let copied = std::fs::copy(&legacy, &tmp).is_ok();
+                let renamed = copied && std::fs::rename(&tmp, &target).is_ok();
+                if renamed {
+                    let _ = std::fs::remove_file(&legacy);
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
             }
         }
     }
@@ -148,19 +154,16 @@ fn migrate_legacy_root_file_in(
 /// Return `<data_dir>/<filename>`, performing a one-time migration from
 /// `<NEOMIND_EXTENSION_DIR>/<filename>` if the file does not yet exist in
 /// `<data_dir>` and the legacy path is a regular file.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn migrate_legacy_root_file(extension_id: &str, filename: &str) -> std::path::PathBuf {
     let data_dir = extension_data_dir(extension_id);
-    let legacy_root = std::env::var("NEOMIND_EXTENSION_DIR")
-        .ok()
-        .and_then(|s| {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(std::path::PathBuf::from(trimmed))
-            }
-        });
+    let legacy_root = std::env::var("NEOMIND_EXTENSION_DIR").ok().and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(std::path::PathBuf::from(trimmed))
+        }
+    });
     migrate_legacy_root_file_in(&data_dir, legacy_root.as_deref(), filename)
 }
 
@@ -182,7 +185,6 @@ mod tests {
         assert_eq!(format_duration_ms(60000), "1.0m");
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn test_resolve_extension_data_dir_priority_and_safety() {
         use std::path::PathBuf;
@@ -213,17 +215,11 @@ mod tests {
             PathBuf::from("/p/ext/data")
         );
         assert_eq!(
-            resolve_extension_data_dir_with(
-                "modbus",
-                make_env(None, Some(""), Some("/p/global"))
-            ),
+            resolve_extension_data_dir_with("modbus", make_env(None, Some(""), Some("/p/global"))),
             PathBuf::from("/p/global/extensions/modbus/data")
         );
         assert_eq!(
-            resolve_extension_data_dir_with(
-                "../evil",
-                make_env(None, None, Some("/p/global"))
-            ),
+            resolve_extension_data_dir_with("../evil", make_env(None, None, Some("/p/global"))),
             PathBuf::from("/p/global/extensions/extension/data")
         );
         assert_eq!(
@@ -232,7 +228,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn test_migrate_legacy_root_file_in() {
         let base = std::env::temp_dir().join(format!(
@@ -284,6 +279,14 @@ mod tests {
             let _ = migrate_legacy_root_file_in(&data, Some(&root), "sym.json");
             assert!(!data.join("sym.json").exists());
             assert!(std::fs::symlink_metadata(root.join("sym.json")).is_ok());
+
+            // Never follow or overwrite a dangling symlink at the target path
+            let dangling_dst = base.join("outside-missing.json");
+            std::fs::write(root.join("dangling.json"), b"legacy-data").unwrap();
+            std::os::unix::fs::symlink(&dangling_dst, data.join("dangling.json")).unwrap();
+            let _ = migrate_legacy_root_file_in(&data, Some(&root), "dangling.json");
+            assert!(!dangling_dst.exists());
+            assert_eq!(std::fs::read(root.join("dangling.json")).unwrap(), b"legacy-data");
         }
 
         let _ = std::fs::remove_dir_all(&base);

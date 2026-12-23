@@ -611,7 +611,7 @@ impl IsolatedExtensionManager {
                                                     self.notify_extension_unloaded(&ext_id).await;
                                                 }
                                                 // Call load_internal directly while holding loading_lock.
-                                                match self.load_internal(&path).await {
+                                                match self.load_internal(&path, Some(ext_id.as_str())).await {
                                                     Ok(_) => {
                                                         let ext_opt = self
                                                             .extensions
@@ -839,7 +839,7 @@ impl IsolatedExtensionManager {
             }
 
             // Now safe to spawn - we hold the lock and extension is not loaded
-            let result = self.load_internal(path).await;
+            let result = self.load_internal(path, Some(id.as_str())).await;
             if result.is_err() {
                 // Clean up loading lock on failure only while still holding the guard
                 // and only if no concurrent waiter holds a reference to this mutex.
@@ -854,11 +854,15 @@ impl IsolatedExtensionManager {
             path = %path.display(),
             "Could not read extension ID from manifest.json, loading without pre-lock (may have race condition)"
         );
-        self.load_internal(path).await
+        self.load_internal(path, None).await
     }
 
     /// Internal load implementation - called after lock is acquired
-    async fn load_internal(&self, path: &Path) -> IsolatedResult<ExtensionMetadata> {
+    async fn load_internal(
+        &self,
+        path: &Path,
+        expected_id: Option<&str>,
+    ) -> IsolatedResult<ExtensionMetadata> {
         if self
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire)
@@ -887,6 +891,23 @@ impl IsolatedExtensionManager {
         })?;
 
         let id = descriptor.id().to_string();
+
+        if let Some(expected) = expected_id
+            && id != expected
+        {
+            tracing::error!(
+                expected_id = %expected,
+                binary_id = %id,
+                path = %path.display(),
+                "Extension binary metadata ID does not match manifest ID — refusing load"
+            );
+            loaded.mark_stopping();
+            let _ = loaded.stop().await;
+            return Err(IsolatedExtensionError::SpawnFailed(format!(
+                "Extension binary metadata id '{}' does not match manifest id '{}'",
+                id, expected
+            )));
+        }
 
         // Get event subscriptions from extension
         tracing::debug!(
@@ -1253,7 +1274,7 @@ impl IsolatedExtensionManager {
                                 "Lazy restarting extension..."
                             );
 
-                            match self.load_internal(&path).await {
+                            match self.load_internal(&path, Some(id)).await {
                                 Ok(_) => {
                                     // Update restart tracking (applying 1h budget decay)
                                     {
@@ -1653,7 +1674,11 @@ mod tests {
                 "/nonexistent/ext.dylib",
                 IsolatedExtensionConfig::default(),
             ));
-            manager.extensions.write().await.insert("drop-test".into(), ext);
+            manager
+                .extensions
+                .write()
+                .await
+                .insert("drop-test".into(), ext);
             drop(manager);
         });
     }

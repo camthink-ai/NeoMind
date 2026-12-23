@@ -425,7 +425,11 @@ fn get_process_group_memory_linux_kb(pgid: u32) -> Result<u64, std::io::Error> {
                 if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
                     for line in status.lines() {
                         if let Some(val) = line.strip_prefix("VmRSS:") {
-                            if let Some(kb) = val.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                            if let Some(kb) = val
+                                .split_whitespace()
+                                .next()
+                                .and_then(|s| s.parse::<u64>().ok())
+                            {
                                 total_kb = total_kb.saturating_add(kb);
                             }
                             break;
@@ -443,7 +447,11 @@ fn get_process_group_memory_linux_kb(pgid: u32) -> Result<u64, std::io::Error> {
     let content = std::fs::read_to_string(status_path)?;
     for line in content.lines() {
         if let Some(val) = line.strip_prefix("VmRSS:") {
-            if let Some(kb) = val.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+            if let Some(kb) = val
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+            {
                 return Ok(kb);
             }
         }
@@ -2520,10 +2528,7 @@ impl IsolatedExtension {
             .await
     }
 
-    async fn close_all_stream_sessions_internal(
-        &self,
-        notify_process: bool,
-    ) -> IsolatedResult<()> {
+    async fn close_all_stream_sessions_internal(&self, notify_process: bool) -> IsolatedResult<()> {
         // Get all active sessions
         let sessions: Vec<String> = {
             let sessions = self.active_sessions.read().await;
@@ -3123,9 +3128,7 @@ impl IsolatedExtension {
         in_flight_guard.disarm();
 
         match response {
-            IpcResponse::ConfigUpdated {
-                success: true, ..
-            } => Ok(()),
+            IpcResponse::ConfigUpdated { success: true, .. } => Ok(()),
             IpcResponse::ConfigUpdated {
                 success: false,
                 error,
@@ -3326,11 +3329,9 @@ impl IsolatedExtension {
                         threshold_mb = limit_mb * 80 / 100,
                         "Extension memory at 80%, triggering non-fatal GC"
                     );
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(5),
-                        self.trigger_memory_cleanup(),
-                    )
-                    .await;
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(5), self.trigger_memory_cleanup())
+                            .await;
                 }
             }
         }
@@ -3804,11 +3805,13 @@ fn capture_stderr_loop<R: std::io::BufRead>(
     // bytes and lossy-convert, and never abort on a single bad line.
     let mut reader = reader;
     let mut buf: Vec<u8> = Vec::with_capacity(512);
+    let mut consecutive_transient_errors = 0u32;
     loop {
         buf.clear();
         match reader.read_until(b'\n', &mut buf) {
             Ok(0) => break, // EOF — child closed stderr
             Ok(_) => {
+                consecutive_transient_errors = 0;
                 // Strip trailing CR/LF produced by the splitter.
                 while matches!(buf.last(), Some(b'\n') | Some(b'\r')) {
                     buf.pop();
@@ -3837,14 +3840,27 @@ fn capture_stderr_loop<R: std::io::BufRead>(
                 });
             }
             Err(e) => {
-                // Transient read error — keep draining. A single blip must not
-                // freeze the whole log buffer (the old failure mode).
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                ) && consecutive_transient_errors < 5
+                {
+                    consecutive_transient_errors += 1;
+                    tracing::warn!(
+                        extension_id = %extension_id,
+                        error = %e,
+                        attempt = consecutive_transient_errors,
+                        "transient stderr read error, retrying"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                }
                 tracing::warn!(
                     extension_id = %extension_id,
                     error = %e,
-                    "stderr read error, continuing capture"
+                    "persistent stderr read error, stopping capture"
                 );
-                continue;
+                break;
             }
         }
     }
@@ -4382,7 +4398,10 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(gone, "grandchild pid {grandchild_pid} should be terminated with its process group");
+        assert!(
+            gone,
+            "grandchild pid {grandchild_pid} should be terminated with its process group"
+        );
     }
 
     #[cfg(unix)]

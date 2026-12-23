@@ -708,7 +708,6 @@ pub fn unregister_device(context: &Context, device_id: &str) -> Result<Value, Ca
 // ============================================================================
 
 /// List registered devices with optional `device_type` and `status` filters.
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn list_devices(
     context: &Context,
     device_type: Option<&str>,
@@ -727,25 +726,8 @@ pub async fn list_devices(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn list_devices(
-    context: &Context,
-    device_type: Option<&str>,
-    status: Option<&str>,
-) -> Result<Value, CapabilityError> {
-    let mut params = serde_json::Map::new();
-    if let Some(dt) = device_type {
-        params.insert("device_type".to_string(), json!(dt));
-    }
-    if let Some(st) = status {
-        params.insert("status".to_string(), json!(st));
-    }
-    context.invoke_capability("device_list", &Value::Object(params))
-}
-
 /// Update a device's connection status (`"connected"`/`"online"`,
 /// `"disconnected"`/`"offline"`, `"connecting"`, or `"error"`).
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn update_device_status(
     context: &Context,
     device_id: &str,
@@ -763,23 +745,6 @@ pub async fn update_device_status(
         .invoke_capability(ExtensionCapability::DeviceStatusUpdate, &params)
         .await
         .map_err(|e| e.to_string())
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn update_device_status(
-    context: &Context,
-    device_id: &str,
-    status: &str,
-    reason: Option<&str>,
-) -> Result<Value, CapabilityError> {
-    let mut params = json!({
-        "device_id": device_id,
-        "status": status,
-    });
-    if let Some(r) = reason {
-        params["reason"] = json!(r);
-    }
-    context.invoke_capability("device_status_update", &params)
 }
 
 // ============================================================================

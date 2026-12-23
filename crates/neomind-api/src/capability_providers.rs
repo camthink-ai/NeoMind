@@ -64,11 +64,8 @@ impl DeviceCapabilityProvider {
 
         let mut metrics = serde_json::Map::new();
         if let Some(template) = device_service.get_template(&device.device_type) {
-            let metric_names: Vec<&str> = template
-                .metrics
-                .iter()
-                .map(|m| m.name.as_str())
-                .collect();
+            let metric_names: Vec<&str> =
+                template.metrics.iter().map(|m| m.name.as_str()).collect();
             if !metric_names.is_empty()
                 && let Ok(latest_map) = telemetry_storage
                     .latest_batch(&format!("device:{}", device_id), &metric_names)
@@ -123,60 +120,58 @@ impl DeviceCapabilityProvider {
 
         // Accept both single `{"device_id", "metric", "value"}` and batch
         // `{"device_id", "metrics": [{"metric"|"name", "value", "timestamp"}, ...]}`.
-        let items: Vec<(String, Value, i64)> = if let Some(arr) =
-            params.get("metrics").and_then(|v| v.as_array())
-        {
-            if arr.is_empty() {
-                return Err(CapabilityError::InvalidParameters(
-                    "Empty 'metrics' array".to_string(),
-                ));
-            }
-            const MAX_BATCH_METRICS: usize = 256;
-            if arr.len() > MAX_BATCH_METRICS {
-                return Err(CapabilityError::InvalidParameters(format!(
-                    "Batch 'metrics' array exceeds max size ({MAX_BATCH_METRICS})"
-                )));
-            }
-            let mut out = Vec::with_capacity(arr.len());
-            for item in arr {
-                let name = item
+        let items: Vec<(String, Value, i64)> =
+            if let Some(arr) = params.get("metrics").and_then(|v| v.as_array()) {
+                if arr.is_empty() {
+                    return Err(CapabilityError::InvalidParameters(
+                        "Empty 'metrics' array".to_string(),
+                    ));
+                }
+                const MAX_BATCH_METRICS: usize = 256;
+                if arr.len() > MAX_BATCH_METRICS {
+                    return Err(CapabilityError::InvalidParameters(format!(
+                        "Batch 'metrics' array exceeds max size ({MAX_BATCH_METRICS})"
+                    )));
+                }
+                let mut out = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let name = item
+                        .get("metric")
+                        .or_else(|| item.get("name"))
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| {
+                            CapabilityError::InvalidParameters(
+                                "Each item in 'metrics' must have 'metric' or 'name'".to_string(),
+                            )
+                        })?
+                        .to_string();
+                    let val = item.get("value").cloned().ok_or_else(|| {
+                        CapabilityError::InvalidParameters(format!(
+                            "Missing 'value' for metric '{name}'"
+                        ))
+                    })?;
+                    let ts = item
+                        .get("timestamp")
+                        .and_then(|v| v.as_i64())
+                        .map(normalize_ts)
+                        .unwrap_or_else(|| normalize_ts(default_ts_raw));
+                    out.push((name, val, ts));
+                }
+                out
+            } else {
+                let metric = params
                     .get("metric")
-                    .or_else(|| item.get("name"))
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
                         CapabilityError::InvalidParameters(
-                            "Each item in 'metrics' must have 'metric' or 'name'".to_string(),
+                            "Missing 'metric' (or 'metrics' array)".to_string(),
                         )
-                    })?
-                    .to_string();
-                let val = item.get("value").cloned().ok_or_else(|| {
-                    CapabilityError::InvalidParameters(format!(
-                        "Missing 'value' for metric '{name}'"
-                    ))
+                    })?;
+                let value = params.get("value").cloned().ok_or_else(|| {
+                    CapabilityError::InvalidParameters("Missing value".to_string())
                 })?;
-                let ts = item
-                    .get("timestamp")
-                    .and_then(|v| v.as_i64())
-                    .map(normalize_ts)
-                    .unwrap_or_else(|| normalize_ts(default_ts_raw));
-                out.push((name, val, ts));
-            }
-            out
-        } else {
-            let metric = params
-                .get("metric")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    CapabilityError::InvalidParameters(
-                        "Missing 'metric' (or 'metrics' array)".to_string(),
-                    )
-                })?;
-            let value = params
-                .get("value")
-                .cloned()
-                .ok_or_else(|| CapabilityError::InvalidParameters("Missing value".to_string()))?;
-            vec![(metric.to_string(), value, normalize_ts(default_ts_raw))]
-        };
+                vec![(metric.to_string(), value, normalize_ts(default_ts_raw))]
+            };
 
         let telemetry_storage: Arc<TimeSeriesStorage> = self
             .services
@@ -342,7 +337,9 @@ impl DeviceCapabilityProvider {
 
         let mut list = Vec::with_capacity(devices.len());
         for d in devices {
-            let conn = device_service.get_device_connection_status(&d.device_id).await;
+            let conn = device_service
+                .get_device_connection_status(&d.device_id)
+                .await;
             let status_str = match conn {
                 neomind_devices::adapter::ConnectionStatus::Connected => "connected",
                 neomind_devices::adapter::ConnectionStatus::Disconnected => "disconnected",
@@ -731,7 +728,6 @@ impl ExtensionCapabilityProvider for DeviceCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 // ============================================================================
@@ -750,9 +746,8 @@ struct DynamicEventSub {
 /// Provider for event-related capabilities
 pub struct EventCapabilityProvider {
     event_bus: Arc<EventBus>,
-    subscriptions: std::sync::Arc<
-        parking_lot::RwLock<std::collections::HashMap<String, DynamicEventSub>>,
-    >,
+    subscriptions:
+        std::sync::Arc<parking_lot::RwLock<std::collections::HashMap<String, DynamicEventSub>>>,
     /// Retained for backwards-compatible constructors.
     #[allow(dead_code)]
     event_dispatcher: Option<std::sync::Arc<neomind_core::extension::EventDispatcher>>,
@@ -895,16 +890,16 @@ impl EventCapabilityProvider {
             created_at: chrono::Utc::now().timestamp_millis(),
         };
 
-        let buffer = Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::with_capacity(
-            DYNAMIC_EVENT_SUB_BUFFER_CAP.min(64),
-        )));
+        let buffer = Arc::new(parking_lot::Mutex::new(
+            std::collections::VecDeque::with_capacity(DYNAMIC_EVENT_SUB_BUFFER_CAP.min(64)),
+        ));
         let buffer_clone = buffer.clone();
         let mut rx = self.event_bus.subscribe();
         let patterns = event_types.clone();
         let owner_ext_id = extension_id.to_string();
 
         let task = tokio::spawn(async move {
-            while let Some((event, _meta)) = rx.recv().await {
+            while let Some((event, meta)) = rx.recv().await {
                 // Prevent feedback loops and avoid leaking chat stream tokens to extensions.
                 if event.is_virtual_metric()
                     || matches!(event, neomind_core::NeoMindEvent::AgentStreamChunk { .. })
@@ -930,11 +925,42 @@ impl EventCapabilityProvider {
                     continue;
                 }
                 let payload = serde_json::to_value(&event).unwrap_or(Value::Null);
-                if let Some(ref f) = filter
-                    && let Some(dev_filter) = f.get("device_id").and_then(|v| v.as_str())
-                    && payload.get("device_id").and_then(|v| v.as_str()) != Some(dev_filter)
-                {
-                    continue;
+                if let Some(ref f) = filter {
+                    if let Some(dev_filter) = f.get("device_id").and_then(|v| v.as_str())
+                        && payload.get("device_id").and_then(|v| v.as_str()) != Some(dev_filter)
+                    {
+                        continue;
+                    }
+                    if let Some(src_filter) = f.get("source").and_then(|v| v.as_str()) {
+                        let matches_payload =
+                            payload.get("source").and_then(|v| v.as_str()) == Some(src_filter);
+                        let matches_meta = meta.source == src_filter;
+                        if !matches_payload && !matches_meta {
+                            continue;
+                        }
+                    }
+                    if let Some(ext_filter) = f.get("extension_id").and_then(|v| v.as_str()) {
+                        let matches_top = payload.get("extension_id").and_then(|v| v.as_str())
+                            == Some(ext_filter);
+                        let matches_data = payload
+                            .get("data")
+                            .and_then(|d| d.get("_source_extension_id"))
+                            .and_then(|v| v.as_str())
+                            == Some(ext_filter);
+                        if !matches_top && !matches_data {
+                            continue;
+                        }
+                    }
+                    if let Some(agent_filter) = f.get("agent_id").and_then(|v| v.as_str())
+                        && payload.get("agent_id").and_then(|v| v.as_str()) != Some(agent_filter)
+                    {
+                        continue;
+                    }
+                    if let Some(rule_filter) = f.get("rule_id").and_then(|v| v.as_str())
+                        && payload.get("rule_id").and_then(|v| v.as_str()) != Some(rule_filter)
+                    {
+                        continue;
+                    }
                 }
                 let entry = json!({
                     "event_type": et,
@@ -1036,9 +1062,7 @@ impl EventCapabilityProvider {
             .subscriptions
             .read()
             .values()
-            .filter(|s| {
-                caller_ext_id.is_none() || s.info.extension_id.as_deref() == caller_ext_id
-            })
+            .filter(|s| caller_ext_id.is_none() || s.info.extension_id.as_deref() == caller_ext_id)
             .map(|s| {
                 json!({
                     "subscription_id": s.info.subscription_id,
@@ -1186,7 +1210,13 @@ impl TelemetryCapabilityProvider {
             .and_then(|v| v.as_str())
             .ok_or_else(|| CapabilityError::InvalidParameters("Missing metric".to_string()))?;
 
-        let normalize_ts = |raw: i64| if raw > 10_000_000_000 { raw / 1000 } else { raw };
+        let normalize_ts = |raw: i64| {
+            if raw > 10_000_000_000 {
+                raw / 1000
+            } else {
+                raw
+            }
+        };
         let now = chrono::Utc::now().timestamp();
         let start = params
             .get("start")
@@ -1254,7 +1284,13 @@ impl TelemetryCapabilityProvider {
             .and_then(|v| v.as_str())
             .unwrap_or("avg");
 
-        let normalize_ts = |raw: i64| if raw > 10_000_000_000 { raw / 1000 } else { raw };
+        let normalize_ts = |raw: i64| {
+            if raw > 10_000_000_000 {
+                raw / 1000
+            } else {
+                raw
+            }
+        };
         let now = chrono::Utc::now().timestamp();
         let start = params
             .get("start")
@@ -1325,7 +1361,6 @@ impl ExtensionCapabilityProvider for TelemetryCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 // ============================================================================
@@ -1460,7 +1495,6 @@ impl ExtensionCapabilityProvider for RuleCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 // ============================================================================
@@ -1471,7 +1505,11 @@ const MAX_EXTENSION_CALL_DEPTH: usize = 4;
 
 /// RAII guard that decrements an active `caller -> target` edge refcount on drop.
 struct ActiveCallGuard {
-    graph: Arc<parking_lot::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, usize>>>>,
+    graph: Arc<
+        parking_lot::Mutex<
+            std::collections::HashMap<String, std::collections::HashMap<String, usize>>,
+        >,
+    >,
     caller: String,
     target: String,
 }
@@ -1576,7 +1614,9 @@ fn check_extension_call_cycle(
 pub struct ExtensionCallCapabilityProvider {
     services: CapabilityServices,
     active_calls: Arc<
-        parking_lot::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, usize>>>,
+        parking_lot::Mutex<
+            std::collections::HashMap<String, std::collections::HashMap<String, usize>>,
+        >,
     >,
 }
 
@@ -1660,7 +1700,6 @@ impl ExtensionCapabilityProvider for ExtensionCallCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 // ============================================================================
@@ -1745,11 +1784,8 @@ impl StorageCapabilityProvider {
 
                     let mut metrics = serde_json::Map::new();
                     if let Some(template) = device_service.get_template(&device.device_type) {
-                        let metric_names: Vec<&str> = template
-                            .metrics
-                            .iter()
-                            .map(|m| m.name.as_str())
-                            .collect();
+                        let metric_names: Vec<&str> =
+                            template.metrics.iter().map(|m| m.name.as_str()).collect();
                         if !metric_names.is_empty()
                             && let Ok(latest_map) = telemetry_storage
                                 .latest_batch(&format!("device:{}", device_id), &metric_names)
@@ -1848,7 +1884,6 @@ impl ExtensionCapabilityProvider for StorageCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 // ============================================================================
@@ -2013,7 +2048,6 @@ impl ExtensionCapabilityProvider for AgentCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 // ============================================================================
@@ -2079,7 +2113,6 @@ impl ExtensionCapabilityProvider for ChatStreamCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 impl ChatStreamCapabilityProvider {
@@ -2394,7 +2427,6 @@ impl ExtensionCapabilityProvider for ChatSessionCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 impl ChatSessionCapabilityProvider {
@@ -2546,11 +2578,13 @@ impl ChatSessionCapabilityProvider {
                     .or_else(|| obj.get("write_fingerprint"))
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.trim().is_empty())?;
-                Some(neomind_agent::agent::task_continuity::AuthorizeNewOpSubmit {
-                    request_id: req_id.to_string(),
-                    prior_operation_id: prior_op.to_string(),
-                    write_fingerprint: fp.to_string(),
-                })
+                Some(
+                    neomind_agent::agent::task_continuity::AuthorizeNewOpSubmit {
+                        request_id: req_id.to_string(),
+                        prior_operation_id: prior_op.to_string(),
+                        write_fingerprint: fp.to_string(),
+                    },
+                )
             });
         let sid = session_id.clone();
         let tid = turn_id.clone();
@@ -2999,26 +3033,21 @@ async fn image_parts(
             } else {
                 format!("/{src}")
             };
-            let materialized = tokio::task::spawn_blocking(move || {
+            let (b64, mime) = tokio::task::spawn_blocking(move || {
+                use base64::Engine;
                 let data_dir = neomind_core::paths::data_dir();
-                let mut v = json!({ "image": src_owned });
-                v = neomind_devices::image_storage::materialize_internal_image_refs_in_value(
-                    &v, &data_dir,
-                )?;
-                Ok::<_, String>(v.get("image").and_then(|x| x.as_str()).unwrap_or_default().to_string())
+                let (bytes, mime) = neomind_devices::image_storage::read_internal_image_url(
+                    &src_owned, &data_dir,
+                )
+                .map_err(|e| e.to_string())?;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                Ok::<_, String>((b64, mime))
             })
             .await
             .map_err(|e| CapabilityError::ProviderError(format!("image read join error: {e}")))?
             .map_err(CapabilityError::InvalidParameters)?;
 
-            if let Some(rest) = materialized.strip_prefix("data:")
-                && let Some((meta, data)) = rest.split_once(',')
-            {
-                let mime = meta.strip_suffix(";base64").unwrap_or(meta);
-                parts.push(ContentPart::image_base64(data, mime));
-            } else {
-                parts.push(ContentPart::image_base64(&materialized, "image/jpeg"));
-            }
+            parts.push(ContentPart::image_base64(&b64, mime));
         } else {
             parts.push(ContentPart::image_url(src));
         }
@@ -3117,7 +3146,6 @@ impl ExtensionCapabilityProvider for LlmCompleteCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 // ============================================================================
@@ -3144,7 +3172,9 @@ impl MessageCapabilityProvider {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| CapabilityError::InvalidParameters("Missing non-empty 'title'".into()))?;
+            .ok_or_else(|| {
+                CapabilityError::InvalidParameters("Missing non-empty 'title'".into())
+            })?;
         if title.chars().count() > MAX_TITLE_CHARS {
             return Err(CapabilityError::InvalidParameters(format!(
                 "'title' exceeds max length ({MAX_TITLE_CHARS} chars)"
@@ -3199,8 +3229,7 @@ impl MessageCapabilityProvider {
                 && matches!(
                     raw_category.to_ascii_lowercase().as_str(),
                     "system" | "security"
-                ))
-        {
+                )) {
             "extension"
         } else {
             raw_category
@@ -3221,10 +3250,7 @@ impl MessageCapabilityProvider {
             message_body.to_string(),
             source,
         );
-        let mut meta = params
-            .get("metadata")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let mut meta = params.get("metadata").cloned().unwrap_or_else(|| json!({}));
         if let Some(sub) = caller_source
             && caller_ext_id.is_some()
             && let Value::Object(ref mut m) = meta
@@ -3283,7 +3309,6 @@ impl ExtensionCapabilityProvider for MessageCapabilityProvider {
             _ => Err(CapabilityError::NotAvailable(capability)),
         }
     }
-
 }
 
 // ============================================================================
@@ -3523,10 +3548,8 @@ impl CompositeCapabilityProvider {
         // ChatSession provider (Phase 2: persistent session-stream + direct
         // routing). Shares the same session_manager holder + event_bus as
         // ChatStream — they're alternative APIs over the same SessionManager.
-        let mut chat_session_provider = ChatSessionCapabilityProvider::new(
-            session_manager_holder,
-            event_bus_for_chat,
-        );
+        let mut chat_session_provider =
+            ChatSessionCapabilityProvider::new(session_manager_holder, event_bus_for_chat);
         if let Some(holder) = session_push_tx_holder {
             chat_session_provider = chat_session_provider.with_session_push_tx(holder);
         }
@@ -4370,7 +4393,10 @@ mod tests {
             .unwrap()
             .expect("count point must exist");
         assert!(
-            matches!(count_pt.value, neomind_devices::mdl::MetricValue::Integer(42)),
+            matches!(
+                count_pt.value,
+                neomind_devices::mdl::MetricValue::Integer(42)
+            ),
             "integer must stay Integer, got {:?}",
             count_pt.value
         );

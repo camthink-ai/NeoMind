@@ -2,13 +2,12 @@
 
 **Version**: 0.9.0 | **ABI version**: 3 | **MSRV**: 1.75 | **License**: MIT OR Apache-2.0
 
-Unified SDK for developing NeoMind Edge AI Platform extensions — a single codebase
-that compiles to both **Native** (dynamic library, loaded by the extension runner)
-and **WASM** (executed via wasmtime) targets.
+Unified SDK for developing NeoMind Edge AI Platform **Native** extensions
+(dynamic library loaded in an isolated runner process).
 
 ## Highlights
 
-- **Unified SDK** — Native and WASM from one codebase; target-specific details are `#[cfg]`-gated
+- **Unified Native SDK** — single trait/ABI surface for isolated dynamic-library extensions
 - **One-line FFI export** — `neomind_export!(MyExtension)` generates the whole FFI surface
 - **Process isolation** — every extension runs in its own runner process; crashes never take down the NeoMind core
 - **Capability system** — 23 built-in capabilities (devices, events, telemetry, agents, chat, rules, messages) plus custom capabilities
@@ -33,7 +32,6 @@ All extensions run in isolated processes:
 │                  Extension Runner Process                    │
 │  - Your extension runs here in isolation                    │
 │  - Native: loaded via FFI                                   │
-│  - WASM: executed via wasmtime                              │
 │  - Crashes don't affect the main process                    │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -278,36 +276,6 @@ Runners use `encode_segmented_payload` / `parse_response_payload`
 responses to the core without base64; the format discriminator makes it
 impossible to confuse with legacy whole-JSON payloads.
 
-## WASM target
-
-The SDK compiles to `wasm32-unknown-unknown` with the same API surface:
-
-```toml
-[dependencies]
-neomind-extension-sdk = "0.9"
-
-[lib]
-crate-type = ["cdylib"]
-```
-
-```sh
-rustup target add wasm32-unknown-unknown
-cargo build --target wasm32-unknown-unknown --release
-```
-
-Differences on WASM:
-
-- Capability calls are **synchronous** — same functions, selected automatically via `#[cfg]`:
-  ```rust
-  #[cfg(not(target_arch = "wasm32"))]
-  let metrics = device::get_metrics(&context, "device-1").await?;  // async (Native)
-
-  #[cfg(target_arch = "wasm32")]
-  let metrics = device::get_metrics(&context, "device-1")?;        // sync (WASM)
-  ```
-- Platform access goes through host functions (`host_invoke_capability`, `host_event_subscribe`, `host_event_poll`, `host_log`, `host_timestamp_ms`, `host_free`)
-- Events use a polling model; memory is managed by the host
-
 ## Test kit
 
 Enable the `testkit` feature in `[dev-dependencies]` to test your extension at
@@ -362,7 +330,7 @@ lto = "thin"
 ## Naming conventions
 
 - Extension IDs are plain kebab-case, e.g. `weather-forecast`, `image-analyzer`, `yolo-video`
-- The built library file is `libneomind_extension_{name}.{dylib|so|wasm}`
+- The built library file is `libneomind_extension_{name}.{dylib|so|dll}`
 
 ## License
 

@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use tracing::{debug, error, warn};
 
-
 use ipc_routing::write_ipc_frame;
 
 /// Maximum queued frames before dropping the oldest.
@@ -109,7 +108,7 @@ pub(crate) unsafe extern "C" fn push_output_raw_writer(
     data_len: usize,
 ) -> i32 {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if session_id.is_null() || session_id_len == 0 || data.is_null() || data_len == 0 {
+        if session_id.is_null() || session_id_len == 0 || (data_len > 0 && data.is_null()) {
             warn!("PushOutputRawWriter: null/empty fields");
             return -1;
         }
@@ -145,7 +144,11 @@ pub(crate) unsafe extern "C" fn push_output_raw_writer(
         } else {
             None
         };
-        let bytes = unsafe { std::slice::from_raw_parts(data, data_len) };
+        let bytes: &[u8] = if data_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(data, data_len) }
+        };
         let header = serde_json::json!({
             "PushOutput": {
                 "session_id": sid,
@@ -163,6 +166,19 @@ pub(crate) unsafe extern "C" fn push_output_raw_writer(
                 return -3;
             }
         };
+        if 4usize
+            .saturating_add(header_bytes.len())
+            .saturating_add(bytes.len())
+            > max_ipc
+        {
+            warn!(
+                header_len = header_bytes.len(),
+                data_len = bytes.len(),
+                max_ipc,
+                "PushOutputRawWriter: total segmented frame exceeds max IPC message size"
+            );
+            return -4;
+        }
         let encoded = neomind_extension_sdk::encode_segmented_frame(&header_bytes, bytes);
 
         let (lock, cvar) = push_buffer();
@@ -425,5 +441,45 @@ mod tests {
             )
         };
         assert_eq!(rc_meta, -4);
+
+        // 0-byte metadata-only push frame must succeed
+        let rc_empty = unsafe {
+            push_output_raw_writer(
+                sid.as_ptr(),
+                sid.len(),
+                2,
+                b"application/json".as_ptr(),
+                b"application/json".len(),
+                0,
+                br#"{"event":"eos"}"#.as_ptr(),
+                br#"{"event":"eos"}"#.len(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        assert_eq!(rc_empty, 0);
+
+        // Total frame (4 + header + data) exceeding max_ipc must return -4
+        let max_ipc = crate::ipc_routing::max_ipc_message_size();
+        let big_meta = format!(r#"{{"pad":"{}"}}"#, "x".repeat(4096));
+        let max_data = MAX_PUSH_DATA_LEN.min(max_ipc.saturating_sub(4096));
+        if max_data > 0 && big_meta.len() + max_data > max_ipc {
+            let big_payload = vec![0u8; max_data];
+            let rc_over = unsafe {
+                push_output_raw_writer(
+                    sid.as_ptr(),
+                    sid.len(),
+                    3,
+                    b"application/octet-stream".as_ptr(),
+                    b"application/octet-stream".len(),
+                    0,
+                    big_meta.as_ptr(),
+                    big_meta.len(),
+                    big_payload.as_ptr(),
+                    big_payload.len(),
+                )
+            };
+            assert_eq!(rc_over, -4);
+        }
     }
 }

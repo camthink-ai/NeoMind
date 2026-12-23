@@ -6,7 +6,7 @@
 
 use std::io::{Read, Write};
 use std::panic::UnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -319,22 +319,26 @@ fn ffi_call_timeout() -> std::time::Duration {
 /// safely cancelled) and an error is returned. The runner remains alive but
 /// the hung thread will eventually finish or be cleaned up when the process
 /// exits.
+const FFI_STATE_RUNNING: u8 = 0;
+const FFI_STATE_TIMED_OUT: u8 = 1;
+const FFI_STATE_DONE: u8 = 2;
+
 pub(crate) fn safe_ffi_call_with_timeout<F, T>(label: &str, f: F) -> Result<T, String>
 where
     F: FnOnce() -> T + UnwindSafe + Send + 'static,
     T: Send + 'static,
 {
     let (tx, rx) = std::sync::mpsc::channel();
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let timed_out_worker = Arc::clone(&timed_out);
+    let state = Arc::new(AtomicU8::new(FFI_STATE_RUNNING));
+    let state_worker = Arc::clone(&state);
     let label_owned = label.to_string();
     let builder = std::thread::Builder::new().name(format!("ffi-{label}"));
     builder
         .spawn(move || {
             let result = safe_ffi_call(&label_owned, f);
-            if timed_out_worker.load(Ordering::Acquire) {
+            if state_worker.swap(FFI_STATE_DONE, Ordering::AcqRel) == FFI_STATE_TIMED_OUT {
                 let remaining = ACTIVE_HUNG_FFI_THREADS
-                    .fetch_sub(1, Ordering::Relaxed)
+                    .fetch_sub(1, Ordering::AcqRel)
                     .saturating_sub(1);
                 warn!(
                     label = %label_owned,
@@ -353,9 +357,25 @@ where
             inner_result
         }
         Err(_) => {
-            timed_out.store(true, Ordering::Release);
+            // Increment BEFORE marking TIMED_OUT so a concurrently completing worker
+            // can never underflow 0 -> usize::MAX. If CAS fails, worker already finished.
+            let active_now = ACTIVE_HUNG_FFI_THREADS.fetch_add(1, Ordering::AcqRel) + 1;
+            let active = if state
+                .compare_exchange(
+                    FFI_STATE_RUNNING,
+                    FFI_STATE_TIMED_OUT,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                ACTIVE_HUNG_FFI_THREADS
+                    .fetch_sub(1, Ordering::AcqRel)
+                    .saturating_sub(1)
+            } else {
+                active_now
+            };
             let consecutive = CONSECUTIVE_HUNG_FFI_THREADS.fetch_add(1, Ordering::Relaxed) + 1;
-            let active = ACTIVE_HUNG_FFI_THREADS.fetch_add(1, Ordering::Relaxed) + 1;
             error!(
                 label = label,
                 timeout_secs = timeout.as_secs(),
@@ -396,13 +416,13 @@ where
     let timeout = ffi_call_timeout();
     let label_owned = label.to_string();
     let label_done = label_owned.clone();
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let timed_out_worker = Arc::clone(&timed_out);
+    let state = Arc::new(AtomicU8::new(FFI_STATE_RUNNING));
+    let state_worker = Arc::clone(&state);
     let join_handle = tokio::task::spawn_blocking(move || {
         let res = safe_ffi_call(&label_done, f);
-        if timed_out_worker.load(Ordering::Acquire) {
+        if state_worker.swap(FFI_STATE_DONE, Ordering::AcqRel) == FFI_STATE_TIMED_OUT {
             let remaining = ACTIVE_HUNG_FFI_THREADS
-                .fetch_sub(1, Ordering::Relaxed)
+                .fetch_sub(1, Ordering::AcqRel)
                 .saturating_sub(1);
             warn!(
                 label = %label_done,
@@ -419,9 +439,25 @@ where
         }
         Ok(Err(join_err)) => Err(format!("FFI blocking task panicked in {label}: {join_err}")),
         Err(_) => {
-            timed_out.store(true, Ordering::Release);
+            // Increment BEFORE marking TIMED_OUT so a concurrently completing worker
+            // can never underflow 0 -> usize::MAX. If CAS fails, worker already finished.
+            let active_now = ACTIVE_HUNG_FFI_THREADS.fetch_add(1, Ordering::AcqRel) + 1;
+            let active = if state
+                .compare_exchange(
+                    FFI_STATE_RUNNING,
+                    FFI_STATE_TIMED_OUT,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                ACTIVE_HUNG_FFI_THREADS
+                    .fetch_sub(1, Ordering::AcqRel)
+                    .saturating_sub(1)
+            } else {
+                active_now
+            };
             let consecutive = CONSECUTIVE_HUNG_FFI_THREADS.fetch_add(1, Ordering::Relaxed) + 1;
-            let active = ACTIVE_HUNG_FFI_THREADS.fetch_add(1, Ordering::Relaxed) + 1;
             error!(
                 label = label,
                 timeout_secs = timeout.as_secs(),

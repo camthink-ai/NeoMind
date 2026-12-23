@@ -583,9 +583,8 @@ impl ParamBuilder {
 #[macro_export]
 macro_rules! static_metadata {
     ($id:literal, $name:literal, $version:literal) => {{
-        static META: $crate::ExtensionMetadata =
-            $crate::ExtensionMetadata::new($id, $name, $version);
-        &META
+        static META: std::sync::OnceLock<$crate::ExtensionMetadata> = std::sync::OnceLock::new();
+        META.get_or_init(|| $crate::ExtensionMetadata::new($id, $name, $version))
     }};
 }
 
@@ -593,8 +592,9 @@ macro_rules! static_metadata {
 #[macro_export]
 macro_rules! static_metrics {
     ($($metric:expr),* $(,)?) => {{
-        static METRICS: &[$crate::MetricDescriptor] = &[$($metric),*];
-        METRICS
+        static METRICS: std::sync::OnceLock<Vec<$crate::MetricDescriptor>> =
+            std::sync::OnceLock::new();
+        METRICS.get_or_init(|| vec![$($metric),*]).as_slice()
     }};
 }
 
@@ -602,8 +602,9 @@ macro_rules! static_metrics {
 #[macro_export]
 macro_rules! static_commands {
     ($($cmd:expr),* $(,)?) => {{
-        static COMMANDS: &[$crate::ExtensionCommand] = &[$($cmd),*];
-        COMMANDS
+        static COMMANDS: std::sync::OnceLock<Vec<$crate::ExtensionCommand>> =
+            std::sync::OnceLock::new();
+        COMMANDS.get_or_init(|| vec![$($cmd),*]).as_slice()
     }};
 }
 
@@ -688,5 +689,33 @@ mod tests {
     fn test_abi_version() {
         assert_eq!(ABI_VERSION, 3);
         assert_eq!(SDK_ABI_VERSION, 3);
+    }
+
+    #[test]
+    fn test_static_and_define_macros_compile() {
+        let meta = static_metadata!("macro-ext", "Macro Ext", "1.0.0");
+        assert_eq!(meta.id, "macro-ext");
+        assert_eq!(meta.version, "1.0.0");
+
+        let metrics =
+            static_metrics![MetricBuilder::new("temp", "Temp").build()];
+        assert_eq!(metrics.len(), 1);
+
+        let commands = static_commands![CommandBuilder::new("ping").build()];
+        assert_eq!(commands.len(), 1);
+
+        let d_metrics = define_metrics![
+            "temp" => "Temperature": Float ["C", -40.0, 100.0],
+            "flag" => "Flag": Boolean
+        ];
+        assert_eq!(d_metrics.len(), 2);
+        assert_eq!(d_metrics[0].unit, "C");
+        assert_eq!(d_metrics[1].unit, "");
+
+        let d_cmds = define_commands![
+            "set" => "Set": ["value": "Value": Integer]
+        ];
+        assert_eq!(d_cmds.len(), 1);
+        assert!(d_cmds[0].ai_exposed);
     }
 }

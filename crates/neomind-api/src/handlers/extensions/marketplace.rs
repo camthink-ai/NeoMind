@@ -1195,6 +1195,21 @@ pub async fn install_marketplace_extension_handler(
 
                 // Load and register the extension binary (unified handles isolated/in-process)
                 match runtime.load(&result.binary_path).await {
+                    Ok(ext_metadata) if ext_metadata.id != ext_id => {
+                        let _ = runtime.unload(&ext_metadata.id).await;
+                        let msg = format!(
+                            "Loaded extension binary id '{}' does not match manifest id '{}'",
+                            ext_metadata.id, ext_id
+                        );
+                        tracing::error!(
+                            extension_id = %ext_id,
+                            binary_id = %ext_metadata.id,
+                            "{}",
+                            msg
+                        );
+                        let _ = state.extensions.store.update_error_status(&ext_id, &msg);
+                        Err(ErrorResponse::bad_request(msg))
+                    }
                     Ok(ext_metadata) => {
                         // Determine extension type from binary path
                         let extension_type = "native".to_string();
@@ -1231,7 +1246,8 @@ pub async fn install_marketplace_extension_handler(
                         })
                     }
                     Err(e) => {
-                        let msg = format!("Failed to load extension binary for '{}': {}", req.id, e);
+                        let msg =
+                            format!("Failed to load extension binary for '{}': {}", req.id, e);
                         let _ = state.extensions.store.update_error_status(&req.id, &msg);
                         state.refresh_extension_tools().await;
                         Err(ErrorResponse::internal(msg))
@@ -1419,14 +1435,20 @@ pub async fn install_marketplace_extension_handler(
         // Write the extension binary with backup so load/ID failure never destroys v1 on disk.
         let filename = format!("libneomind_extension_{}{}", req.id, ext);
         let file_path = extensions_dir.join(&filename);
-        let backup_path = file_path.exists().then(|| {
-            let bak = extensions_dir.join(format!(".{}.bak.{}", filename, uuid::Uuid::new_v4()));
-            std::fs::rename(&file_path, &bak).ok().map(|()| bak)
-        }).flatten();
+        let backup_path = file_path
+            .exists()
+            .then(|| {
+                let bak =
+                    extensions_dir.join(format!(".{}.bak.{}", filename, uuid::Uuid::new_v4()));
+                std::fs::rename(&file_path, &bak).ok().map(|()| bak)
+            })
+            .flatten();
 
         if let Err(e) = std::fs::copy(&tmp_path, &file_path) {
             let restore_path = if let Some(bak) = backup_path {
-                std::fs::rename(&bak, &file_path).ok().map(|()| file_path.clone())
+                std::fs::rename(&bak, &file_path)
+                    .ok()
+                    .map(|()| file_path.clone())
             } else {
                 prev_path.clone().filter(|p| p.exists())
             };
@@ -1451,7 +1473,9 @@ pub async fn install_marketplace_extension_handler(
                 let _ = runtime.unload(&loaded_meta.id).await;
                 let _ = std::fs::remove_file(&file_path);
                 let restore_path = if let Some(bak) = backup_path {
-                    std::fs::rename(&bak, &file_path).ok().map(|()| file_path.clone())
+                    std::fs::rename(&bak, &file_path)
+                        .ok()
+                        .map(|()| file_path.clone())
                 } else {
                     prev_path.clone().filter(|p| p.exists())
                 };
@@ -1499,7 +1523,9 @@ pub async fn install_marketplace_extension_handler(
             Err(e) => {
                 let _ = std::fs::remove_file(&file_path);
                 let restore_path = if let Some(bak) = backup_path {
-                    std::fs::rename(&bak, &file_path).ok().map(|()| file_path.clone())
+                    std::fs::rename(&bak, &file_path)
+                        .ok()
+                        .map(|()| file_path.clone())
                 } else {
                     prev_path.clone().filter(|p| p.exists())
                 };
