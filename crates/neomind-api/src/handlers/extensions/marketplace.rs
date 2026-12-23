@@ -834,7 +834,7 @@ pub(crate) fn detect_platform() -> &'static str {
 fn select_build_key(
     available_keys: &std::collections::HashSet<&str>,
     base_platform: &str,
-    variant: neomind_core::extension::accel::Variant,
+    variant: &neomind_core::extension::accel::Variant,
 ) -> Option<String> {
     let candidates = neomind_core::extension::accel::fallback_keys(base_platform, variant);
     candidates
@@ -1027,7 +1027,7 @@ pub async fn install_marketplace_extension_handler(
     {
         let available_keys: std::collections::HashSet<&str> =
             metadata.builds.keys().map(|s| s.as_str()).collect();
-        select_build_key(&available_keys, platform, variant)
+        select_build_key(&available_keys, platform, &variant)
             .and_then(|key| {
                 metadata.builds.get(key.as_str()).map(|b| {
                     (
@@ -1352,7 +1352,7 @@ pub async fn install_marketplace_extension_handler(
 
         let available_keys: std::collections::HashSet<&str> =
             metadata.builds.keys().map(|s| s.as_str()).collect();
-        let build_key = select_build_key(&available_keys, platform, variant).ok_or_else(|| {
+        let build_key = select_build_key(&available_keys, platform, &variant).ok_or_else(|| {
             ErrorResponse::bad_request(format!(
                 "No compatible build for {} (variant={:?}); available builds: {:?}",
                 platform,
@@ -1692,7 +1692,7 @@ mod select_build_key_tests {
     fn jetson_picks_jetson_build_when_present() {
         let avail = keys(&["linux-aarch64-jetson", "linux-aarch64"]);
         assert_eq!(
-            select_build_key(&avail, "linux-aarch64", Variant::Jetson),
+            select_build_key(&avail, "linux-aarch64", &Variant::Jetson),
             Some("linux-aarch64-jetson".to_string())
         );
     }
@@ -1701,7 +1701,7 @@ mod select_build_key_tests {
     fn jetson_falls_back_to_plain_when_no_jetson_build() {
         let avail = keys(&["linux-aarch64"]);
         assert_eq!(
-            select_build_key(&avail, "linux-aarch64", Variant::Jetson),
+            select_build_key(&avail, "linux-aarch64", &Variant::Jetson),
             Some("linux-aarch64".to_string())
         );
     }
@@ -1710,7 +1710,7 @@ mod select_build_key_tests {
     fn cpu_picks_plain_build() {
         let avail = keys(&["linux-aarch64"]);
         assert_eq!(
-            select_build_key(&avail, "linux-aarch64", Variant::Cpu),
+            select_build_key(&avail, "linux-aarch64", &Variant::Cpu),
             Some("linux-aarch64".to_string())
         );
     }
@@ -1719,7 +1719,7 @@ mod select_build_key_tests {
     fn native_preferred_over_wasm_when_both_present() {
         let avail = keys(&["linux-aarch64", "wasm"]);
         assert_eq!(
-            select_build_key(&avail, "linux-aarch64", Variant::Jetson),
+            select_build_key(&avail, "linux-aarch64", &Variant::Jetson),
             Some("linux-aarch64".to_string())
         );
     }
@@ -1730,7 +1730,7 @@ mod select_build_key_tests {
         // ships wasm builds must refuse to install rather than fall through.
         let avail = keys(&["wasm"]);
         assert_eq!(
-            select_build_key(&avail, "linux-aarch64", Variant::Cpu),
+            select_build_key(&avail, "linux-aarch64", &Variant::Cpu),
             None
         );
     }
@@ -1739,8 +1739,46 @@ mod select_build_key_tests {
     fn no_match_returns_none() {
         let avail = keys(&["windows-x86_64"]);
         assert_eq!(
-            select_build_key(&avail, "linux-aarch64", Variant::Jetson),
+            select_build_key(&avail, "linux-aarch64", &Variant::Jetson),
             None
+        );
+    }
+
+    #[test]
+    fn rknn3_picks_rknn3_build_and_falls_back_to_cpu_not_rknn() {
+        let both = keys(&["linux-aarch64-rknn3", "linux-aarch64-rknn", "linux-aarch64"]);
+        assert_eq!(
+            select_build_key(&both, "linux-aarch64", &Variant::Rknn3),
+            Some("linux-aarch64-rknn3".to_string())
+        );
+        let no_rknn3 = keys(&["linux-aarch64-rknn", "linux-aarch64"]);
+        assert_eq!(
+            select_build_key(&no_rknn3, "linux-aarch64", &Variant::Rknn3),
+            Some("linux-aarch64".to_string())
+        );
+    }
+
+    #[test]
+    fn rknn_picks_rknn_build_when_present() {
+        let avail = keys(&["linux-aarch64-rknn", "linux-aarch64"]);
+        assert_eq!(
+            select_build_key(&avail, "linux-aarch64", &Variant::Rknn),
+            Some("linux-aarch64-rknn".to_string())
+        );
+    }
+
+    #[test]
+    fn custom_variant_picks_custom_build_and_falls_back_to_cpu() {
+        let variant = Variant::Custom("ascend".to_string());
+        let both = keys(&["linux-aarch64-ascend", "linux-aarch64"]);
+        assert_eq!(
+            select_build_key(&both, "linux-aarch64", &variant),
+            Some("linux-aarch64-ascend".to_string())
+        );
+        let cpu_only = keys(&["linux-aarch64"]);
+        assert_eq!(
+            select_build_key(&cpu_only, "linux-aarch64", &variant),
+            Some("linux-aarch64".to_string())
         );
     }
 
