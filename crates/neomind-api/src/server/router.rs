@@ -1416,6 +1416,10 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             "/api/settings/market",
             put(settings::update_market_source_handler),
         )
+        .route(
+            "/api/settings/market/test",
+            post(settings::test_market_source_handler),
+        )
         // Builtin LLM download sources (admin): HF/catalog/runtime-channel
         // mirror configuration for restricted networks.
         .route(

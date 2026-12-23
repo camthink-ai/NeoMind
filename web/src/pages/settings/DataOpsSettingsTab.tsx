@@ -1,6 +1,15 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Copy, Database, Download, Loader2 } from "lucide-react"
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Database,
+  Download,
+  Loader2,
+  PlugZap,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -15,6 +24,7 @@ import { useErrorHandler } from "@/hooks/useErrorHandler"
 import { useToast } from "@/hooks/use-toast"
 import { copyToClipboard } from "@/lib/clipboard"
 import { api } from "@/lib/api"
+import { ApiError } from "@/lib/api/client"
 import { useStore } from "@/store"
 import { cn } from "@/lib/utils"
 import {
@@ -146,8 +156,44 @@ type MarketConfig = {
   presets?: MarketPreset[]
 }
 
+type MarketProbeResult = {
+  ok: boolean
+  market_url: string
+  index_url: string
+  latency_ms: number
+  status_code?: number
+  extension_count?: number
+  market_version?: string
+  error_code?: string
+  message: string
+}
+
 function normalizeClientMarketUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, "").replace(/\/main$/, "")
+  return raw
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/main\/extensions\/index\.json$/, "")
+    .replace(/\/+$/, "")
+    .replace(/\/main$/, "")
+    .replace(/\/+$/, "")
+}
+
+function isValidHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash
+    )
+  } catch {
+    return false
+  }
 }
 
 function DataManagementSection() {
@@ -603,13 +649,16 @@ function BackupSettingsSection() {
 function MarketSourceSection() {
   const { t } = useTranslation(["common", "settings"])
   const { toast } = useToast()
-  const { handleError } = useErrorHandler()
   const isAdmin = useStore((s) => s.user?.role === "admin")
   const [config, setConfig] = useState<MarketConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [selectedPreset, setSelectedPreset] = useState<string>("default")
   const [draft, setDraft] = useState("")
   const [saving, setSaving] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [probeResult, setProbeResult] = useState<MarketProbeResult | null>(null)
+  const [canForceSave, setCanForceSave] = useState(false)
+  const probeSeqRef = useRef(0)
 
   const resolvePresetId = (cfg: MarketConfig): string => {
     const presets = cfg.presets ?? []
@@ -678,7 +727,11 @@ function MarketSourceSection() {
       : t("settings:marketSourceCustom")
 
   const handlePresetChange = (value: string) => {
+    probeSeqRef.current += 1
+    setTesting(false)
     setSelectedPreset(value)
+    setProbeResult(null)
+    setCanForceSave(false)
     if (
       value === "custom" &&
       presets.some(
@@ -698,17 +751,72 @@ function MarketSourceSection() {
 
   const currentUrl = config.saved_url ? normalizeClientMarketUrl(config.saved_url) : ""
   const isDirty = pendingUrl !== currentUrl
-  const canSave = !saving && isDirty && (!isCustom || pendingUrl.length > 0)
+  const customUrlInvalid = isCustom && draft.trim().length > 0 && !isValidHttpUrl(draft)
+  const testTargetUrl = isCustom ? pendingUrl : previewUrl
+  const canTest =
+    !testing &&
+    !saving &&
+    Boolean(testTargetUrl) &&
+    (!isCustom || isValidHttpUrl(draft))
+  const canSave =
+    !saving &&
+    !testing &&
+    isDirty &&
+    (!isCustom || isValidHttpUrl(draft))
 
-  const save = async (url: string) => {
-    const normalized = url ? normalizeClientMarketUrl(url) : ""
-    setSaving(true)
+  const handleTest = async () => {
+    if (!testTargetUrl) return
+    const seq = ++probeSeqRef.current
+    setTesting(true)
+    setCanForceSave(false)
     try {
-      const data = await api.put<{ market_url: string; saved_url: string | null }>(
-        "/settings/market",
-        { market_url: normalized },
+      const res = await api.post<MarketProbeResult>(
+        "/settings/market/test",
+        { market_url: testTargetUrl },
         { skipErrorToast: true },
       )
+      if (seq !== probeSeqRef.current) return
+      setProbeResult(res)
+      setCanForceSave(
+        !res.ok &&
+          isDirty &&
+          res.error_code !== "invalid_url" &&
+          res.error_code !== "ssrf_blocked",
+      )
+    } catch (error) {
+      if (seq !== probeSeqRef.current) return
+      const message = error instanceof Error ? error.message : t("common:failed")
+      setProbeResult({
+        ok: false,
+        market_url: testTargetUrl,
+        index_url: "",
+        latency_ms: 0,
+        message,
+      })
+      setCanForceSave(isDirty)
+    } finally {
+      if (seq === probeSeqRef.current) {
+        setTesting(false)
+      }
+    }
+  }
+
+  const save = async (url: string, skipVerify = false) => {
+    const normalized = url ? normalizeClientMarketUrl(url) : ""
+    probeSeqRef.current += 1
+    setTesting(false)
+    setSaving(true)
+    try {
+      const payload = skipVerify
+        ? { market_url: normalized, skip_verify: true }
+        : { market_url: normalized }
+      const data = await api.put<{
+        market_url: string
+        saved_url: string | null
+        verified?: boolean
+        extension_count?: number
+        latency_ms?: number
+      }>("/settings/market", payload, { skipErrorToast: true })
       const nextCfg: MarketConfig = {
         ...config,
         market_url: data.market_url,
@@ -717,9 +825,37 @@ function MarketSourceSection() {
       setConfig(nextCfg)
       setSelectedPreset(resolvePresetId(nextCfg))
       setDraft(data.saved_url ?? "")
-      toast({ title: t("settings:marketSourceSaved") })
+      setCanForceSave(false)
+      if (!normalized) {
+        setProbeResult(null)
+        toast({ title: t("settings:marketSourceSaved") })
+      } else if (data.verified) {
+        const count = data.extension_count ?? 0
+        setProbeResult({
+          ok: true,
+          market_url: normalized,
+          index_url: "",
+          latency_ms: data.latency_ms ?? 0,
+          extension_count: count,
+          message: "",
+        })
+        toast({ title: t("settings:marketSourceSavedVerified", { count }) })
+      } else {
+        setProbeResult(null)
+        toast({ title: t("settings:marketSourceSavedUnverified") })
+      }
     } catch (error) {
-      handleError(error, { operation: "Save marketplace source" })
+      const msg = error instanceof Error ? error.message : t("common:failed")
+      const code = error instanceof ApiError ? error.code : undefined
+      setProbeResult({
+        ok: false,
+        market_url: normalized,
+        index_url: "",
+        latency_ms: 0,
+        message: msg,
+      })
+      setCanForceSave(normalized.length > 0 && code === "MARKET_PROBE_FAILED")
+      toast({ title: msg, variant: "destructive" })
     } finally {
       setSaving(false)
     }
@@ -755,14 +891,82 @@ function MarketSourceSection() {
             description={t("settings:marketSourceCustomHint")}
             controlClassName="sm:w-72 md:w-80"
           >
-            <Input
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="https://extensions.example.com/public"
-              className="w-full font-mono text-xs"
-              spellCheck={false}
-            />
+            <div className="w-full">
+              <Input
+                value={draft}
+                onChange={(e) => {
+                  probeSeqRef.current += 1
+                  setTesting(false)
+                  setDraft(e.target.value)
+                  setProbeResult(null)
+                  setCanForceSave(false)
+                }}
+                placeholder="https://extensions.example.com/public"
+                aria-invalid={customUrlInvalid}
+                className={cn(
+                  "w-full font-mono text-xs",
+                  customUrlInvalid &&
+                    "border-destructive focus-visible:ring-destructive",
+                )}
+                spellCheck={false}
+              />
+              {customUrlInvalid && (
+                <p className="mt-1 text-xs text-destructive">
+                  {t("settings:marketSourceInvalidUrl")}
+                </p>
+              )}
+            </div>
           </SettingsRow>
+        )}
+        {probeResult && (
+          <div className="pb-3.5">
+            <div
+              className={cn(
+                "flex flex-col gap-2 rounded-lg border px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between",
+                !probeResult.ok
+                  ? "border-error bg-error-light text-error"
+                  : (probeResult.extension_count ?? 0) === 0
+                    ? "border-warning bg-warning-light text-warning"
+                    : "border-success bg-success-light text-success",
+              )}
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                {!probeResult.ok ? (
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                ) : (probeResult.extension_count ?? 0) === 0 ? (
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="min-w-0 break-words">
+                  {!probeResult.ok
+                    ? t("settings:marketSourceTestFail", {
+                        error: probeResult.message,
+                      })
+                    : (probeResult.extension_count ?? 0) === 0
+                      ? t("settings:marketSourceTestEmpty", {
+                          ms: probeResult.latency_ms,
+                        })
+                      : t("settings:marketSourceTestPass", {
+                          count: probeResult.extension_count ?? 0,
+                          ms: probeResult.latency_ms,
+                        })}
+                </span>
+              </div>
+              {!probeResult.ok && canForceSave && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => save(pendingUrl, true)}
+                  disabled={saving}
+                >
+                  {t("settings:marketSourceForceSave")}
+                </Button>
+              )}
+            </div>
+          </div>
         )}
         <div
           className={cn(
@@ -804,11 +1008,29 @@ function MarketSourceSection() {
                 variant="outline"
                 size="sm"
                 onClick={() => save("")}
-                disabled={saving}
+                disabled={saving || testing}
               >
                 {t("settings:marketSourceReset")}
               </Button>
             )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleTest}
+              disabled={!canTest}
+            >
+              {testing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <PlugZap className="h-4 w-4" />
+              )}
+              {t(
+                testing
+                  ? "settings:marketSourceTesting"
+                  : "settings:marketSourceTestConnection",
+              )}
+            </Button>
             <Button
               size="sm"
               onClick={() => save(pendingUrl)}

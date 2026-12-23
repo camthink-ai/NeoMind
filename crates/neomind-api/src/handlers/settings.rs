@@ -1050,10 +1050,52 @@ pub async fn get_market_source_handler(
 /// `https://ghfast.top/https://raw.githubusercontent.com/camthink-ai/...`.
 /// NOTE the trust boundary: after switching, sha256 verification checks the
 /// MIRROR's artifacts, not the upstream ones.
-#[derive(utoipa::ToSchema, Debug, serde::Deserialize)]
+#[derive(utoipa::ToSchema, Debug, Default, serde::Deserialize)]
 pub struct MarketSourceRequest {
     /// Empty string = reset to default.
     pub market_url: String,
+    /// Optional escape hatch to save without live reachability verification
+    /// (e.g., offline / pre-staging setup). Syntax and SSRF checks still apply.
+    #[serde(default)]
+    pub skip_verify: bool,
+}
+
+#[derive(utoipa::ToSchema, Debug, Default, serde::Deserialize)]
+pub struct MarketSourceTestRequest {
+    /// Optional URL to test; omitted/empty probes the currently effective market source.
+    #[serde(default)]
+    pub market_url: Option<String>,
+}
+
+/// POST /api/settings/market/test (admin): probe a marketplace root URL.
+#[utoipa::path(
+    post,
+    path = "/api/settings/market/test",
+    tag = "settings",
+    request_body = MarketSourceTestRequest,
+    responses(
+        (status = 200, description = "Marketplace source probe result"),
+    )
+)]
+pub async fn test_market_source_handler(
+    State(_state): State<ServerState>,
+    axum::extract::Extension(admin): axum::extract::Extension<crate::auth_users::SessionInfo>,
+    req: Option<Json<MarketSourceTestRequest>>,
+) -> HandlerResult<serde_json::Value> {
+    if admin.role != crate::auth_users::UserRole::Admin {
+        return Err(ErrorResponse::forbidden("Admin access required"));
+    }
+
+    let target = req
+        .and_then(|Json(r)| r.market_url)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(crate::handlers::extensions::extension_market_base_url);
+
+    let report = crate::handlers::extensions::probe_market_source(&target).await;
+    let payload = serde_json::to_value(report)
+        .map_err(|e| ErrorResponse::internal(format!("Failed to serialize probe report: {}", e)))?;
+    ok(payload)
 }
 
 #[utoipa::path(
@@ -1089,21 +1131,69 @@ pub async fn update_market_source_handler(
         }));
     }
     let trimmed = crate::handlers::extensions::normalize_market_url(raw_trimmed).ok_or_else(|| {
-        ErrorResponse::bad_request("market_url must be an http(s) URL")
+        ErrorResponse::bad_request("market_url must be a valid http:// or https:// URL")
     })?;
 
     // Validate against SSRF rules (blocks loopback/private/link-local/CGNAT
-    // targets unless NEOMIND_ALLOW_PRIVATE_MARKET=true).
+    // targets unless NEOMIND_ALLOW_PRIVATE_MARKET=true). When !skip_verify,
+    // probe_market_source performs full DNS/SSRF validation across all hops.
+    if !req.skip_verify {
+        let probe = crate::handlers::extensions::probe_market_source(&trimmed).await;
+        if !probe.ok {
+            return match probe.error_code.as_deref() {
+                Some("ssrf_blocked") => Err(ErrorResponse::new(
+                    "MARKET_SSRF_BLOCKED",
+                    probe.message,
+                    axum::http::StatusCode::BAD_REQUEST,
+                )),
+                Some("invalid_url") => Err(ErrorResponse::bad_request(probe.message)),
+                _ => Err(ErrorResponse::new(
+                    "MARKET_PROBE_FAILED",
+                    probe.message,
+                    axum::http::StatusCode::BAD_REQUEST,
+                )
+                .with_hint(
+                    "Verify the URL points to a valid NeoMind extension registry root (e.g. https://host/public), or pass skip_verify: true to save anyway.",
+                )),
+            };
+        }
+
+        store
+            .save("extension_market_url", &trimmed)
+            .map_err(|e| ErrorResponse::internal(format!("Failed to save market source: {}", e)))?;
+        let redacted_url = crate::handlers::extensions::redact_market_url(&trimmed);
+        tracing::info!(
+            admin = %admin.username,
+            url = %redacted_url,
+            extension_count = ?probe.extension_count,
+            "Extension marketplace source verified and updated"
+        );
+
+        return ok(json!({
+            "market_url": trimmed,
+            "saved_url": trimmed,
+            "verified": true,
+            "extension_count": probe.extension_count,
+            "latency_ms": probe.latency_ms,
+        }));
+    }
+
     crate::handlers::extensions::validate_market_url(&trimmed).await?;
 
     store
         .save("extension_market_url", &trimmed)
         .map_err(|e| ErrorResponse::internal(format!("Failed to save market source: {}", e)))?;
-    tracing::info!(admin = %admin.username, url = %trimmed, "Extension marketplace source updated");
+    let redacted_url = crate::handlers::extensions::redact_market_url(&trimmed);
+    tracing::info!(
+        admin = %admin.username,
+        url = %redacted_url,
+        "Extension marketplace source updated without verification"
+    );
 
     ok(json!({
         "market_url": trimmed,
         "saved_url": trimmed,
+        "verified": false,
     }))
 }
 
@@ -1765,11 +1855,23 @@ mod s2_4_tests {
             axum::extract::Extension(user.clone()),
             Json(MarketSourceRequest {
                 market_url: "https://example.com".to_string(),
+                skip_verify: false,
             }),
         )
         .await
         .expect_err("update_market_source must reject non-admin");
         assert_eq!(e4.status, StatusCode::FORBIDDEN);
+
+        let e4b = test_market_source_handler(
+            State(state.clone()),
+            axum::extract::Extension(user.clone()),
+            Some(Json(MarketSourceTestRequest {
+                market_url: Some("https://example.com".to_string()),
+            })),
+        )
+        .await
+        .expect_err("test_market_source must reject non-admin");
+        assert_eq!(e4b.status, StatusCode::FORBIDDEN);
 
         let e5 =
             get_llm_sources_handler(State(state.clone()), axum::extract::Extension(user.clone()))
@@ -1871,17 +1973,64 @@ mod s2_4_tests {
             "http://10.0.0.1/market",
             "http://localhost:8080",
         ] {
-            let err = update_market_source_handler(
-                State(state.clone()),
-                axum::extract::Extension(admin.clone()),
-                Json(MarketSourceRequest {
-                    market_url: bad_url.to_string(),
-                }),
-            )
-            .await
-            .expect_err(&format!("must reject private URL: {bad_url}"));
-            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+            for skip_verify in [false, true] {
+                let err = update_market_source_handler(
+                    State(state.clone()),
+                    axum::extract::Extension(admin.clone()),
+                    Json(MarketSourceRequest {
+                        market_url: bad_url.to_string(),
+                        skip_verify,
+                    }),
+                )
+                .await
+                .expect_err(&format!(
+                    "must reject private URL: {bad_url} (skip_verify={skip_verify})"
+                ));
+                assert_eq!(err.status, StatusCode::BAD_REQUEST);
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn test_market_source_reports_invalid_and_ssrf_urls() {
+        let state = ServerState::new_for_testing().await;
+        let admin = crate::auth_users::SessionInfo {
+            user_id: "u-admin".to_string(),
+            username: "admin".to_string(),
+            role: crate::auth_users::UserRole::Admin,
+            created_at: 0,
+            expires_at: i64::MAX,
+        };
+
+        let invalid = test_market_source_handler(
+            State(state.clone()),
+            axum::extract::Extension(admin.clone()),
+            Some(Json(MarketSourceTestRequest {
+                market_url: Some("ftp://example.com".to_string()),
+            })),
+        )
+        .await
+        .expect("handler returns probe report")
+        .0
+        .data
+        .expect("data present");
+        assert_eq!(invalid["ok"], json!(false));
+        assert_eq!(invalid["error_code"], json!("invalid_url"));
+
+        let ssrf = test_market_source_handler(
+            State(state),
+            axum::extract::Extension(admin),
+            Some(Json(MarketSourceTestRequest {
+                market_url: Some("http://127.0.0.1:9375".to_string()),
+            })),
+        )
+        .await
+        .expect("handler returns probe report")
+        .0
+        .data
+        .expect("data present");
+        assert_eq!(ssrf["ok"], json!(false));
+        assert_eq!(ssrf["error_code"], json!("ssrf_blocked"));
     }
 
     #[tokio::test]

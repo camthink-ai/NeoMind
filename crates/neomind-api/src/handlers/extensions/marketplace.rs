@@ -89,6 +89,13 @@ pub(crate) fn allow_private_market() -> bool {
 pub(crate) async fn validate_market_url(
     raw_url: &str,
 ) -> Result<(reqwest::Url, Option<Vec<std::net::SocketAddr>>), ErrorResponse> {
+    validate_market_url_inner(raw_url, allow_private_market()).await
+}
+
+async fn validate_market_url_inner(
+    raw_url: &str,
+    allow_private: bool,
+) -> Result<(reqwest::Url, Option<Vec<std::net::SocketAddr>>), ErrorResponse> {
     let parsed = reqwest::Url::parse(raw_url)
         .map_err(|e| ErrorResponse::bad_request(format!("Invalid marketplace URL: {}", e)))?;
     match parsed.scheme() {
@@ -103,16 +110,20 @@ pub(crate) async fn validate_market_url(
     if parsed.host_str().is_none() {
         return Err(ErrorResponse::bad_request("Marketplace URL has no host"));
     }
-    if allow_private_market() {
+    if allow_private {
         return Ok((parsed, None));
     }
     let addrs = neomind_core::net::resolve_and_validate_public_url(raw_url)
         .await
         .map_err(|e| {
-            ErrorResponse::bad_request(format!(
-                "Marketplace URL blocked by SSRF policy: {} (set NEOMIND_ALLOW_PRIVATE_MARKET=true to allow private hosts)",
-                e
-            ))
+            ErrorResponse::new(
+                "MARKET_SSRF_BLOCKED",
+                format!(
+                    "Marketplace URL blocked by SSRF policy: {} (set NEOMIND_ALLOW_PRIVATE_MARKET=true to allow private hosts)",
+                    e
+                ),
+                axum::http::StatusCode::BAD_REQUEST,
+            )
         })?;
     Ok((parsed, Some(addrs)))
 }
@@ -140,11 +151,20 @@ async fn validated_get(
     timeout: std::time::Duration,
     extra_headers: &[(&str, &str)],
 ) -> Result<reqwest::Response, ValidatedGetError> {
+    validated_get_inner(url, timeout, extra_headers, allow_private_market()).await
+}
+
+async fn validated_get_inner(
+    url: &str,
+    timeout: std::time::Duration,
+    extra_headers: &[(&str, &str)],
+    allow_private: bool,
+) -> Result<reqwest::Response, ValidatedGetError> {
     const MAX_REDIRECTS: usize = 5;
     let mut current_url = url.to_string();
 
     for _hop in 0..=MAX_REDIRECTS {
-        let (parsed, pinned_addrs) = validate_market_url(&current_url)
+        let (parsed, pinned_addrs) = validate_market_url_inner(&current_url, allow_private)
             .await
             .map_err(ValidatedGetError::Blocked)?;
 
@@ -256,19 +276,326 @@ pub(crate) fn resolve_confined_package_path(raw: &str) -> Result<PathBuf, ErrorR
 }
 
 /// Accept an http(s) URL, trimmed of trailing slashes and any accidental
-/// trailing `/main` branch segment (the client appends `/main/extensions/...`).
-/// Empty or non-URL values fall back to `None` (→ the built-in default).
+/// trailing `/main/extensions/index.json` or `/main` suffix (the client
+/// appends `/main/extensions/...`). Rejects URLs with userinfo, query, or
+/// fragment components. Empty or invalid URL values return `None`.
 pub(crate) fn normalize_market_url(raw: &str) -> Option<String> {
     let mut trimmed = raw.trim().trim_end_matches('/');
+    if let Some(without_index) = trimmed.strip_suffix("/main/extensions/index.json") {
+        trimmed = without_index.trim_end_matches('/');
+    }
     if let Some(without_branch) = trimmed.strip_suffix("/main") {
         trimmed = without_branch.trim_end_matches('/');
     }
-    if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
-        && trimmed.len() > "https://".len()
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    let after_scheme = trimmed.split_once("://")?.1;
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return None;
+    }
+    if matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
     {
         Some(trimmed.to_string())
     } else {
         None
+    }
+}
+
+/// Redact credentials and path-keyed `/r/<key>` segments from a marketplace URL
+/// before emitting it to logs or API error messages.
+pub(crate) fn redact_market_url(raw: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(raw.trim()) else {
+        return raw.trim().to_string();
+    };
+    if !parsed.username().is_empty() {
+        let _ = parsed.set_username("");
+    }
+    if parsed.password().is_some() {
+        let _ = parsed.set_password(None);
+    }
+    let segments: Option<Vec<String>> = parsed
+        .path_segments()
+        .map(|iter| iter.map(str::to_string).collect());
+    if let Some(mut segs) = segments {
+        let mut changed = false;
+        let mut redact_next = false;
+        for seg in &mut segs {
+            if redact_next && !seg.is_empty() {
+                *seg = "***".to_string();
+                changed = true;
+                redact_next = false;
+            } else if seg.eq_ignore_ascii_case("r") {
+                redact_next = true;
+            }
+        }
+        if changed {
+            parsed.set_path(&format!("/{}", segs.join("/")));
+        }
+    }
+    parsed.to_string()
+}
+
+#[derive(Deserialize)]
+struct MarketIndex {
+    #[serde(default)]
+    version: String,
+    extensions: Vec<CloudExtension>,
+}
+
+/// Structured result of probing an extension marketplace root URL.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct MarketProbeReport {
+    pub ok: bool,
+    pub market_url: String,
+    pub index_url: String,
+    pub latency_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub market_version: Option<String>,
+    /// "invalid_url" | "ssrf_blocked" | "network_error" | "unauthorized" | "forbidden" | "not_found" | "http_error" | "invalid_index"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    pub message: String,
+}
+
+async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(format!(
+            "Marketplace response exceeded {} byte limit ({} bytes)",
+            max_bytes, len
+        ));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed to read marketplace response body: {}", e))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "Marketplace response exceeded {} byte limit",
+                max_bytes
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+fn extract_upstream_error_message(body: &[u8]) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let obj = val.as_object()?;
+    for key in ["message", "error"] {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Probe a marketplace root URL by fetching `<url>/main/extensions/index.json`
+/// and verifying HTTP 200 + valid NeoMind `MarketIndex` JSON contract.
+pub(crate) async fn probe_market_source(raw_url: &str) -> MarketProbeReport {
+    probe_market_source_inner(raw_url, allow_private_market()).await
+}
+
+async fn probe_market_source_inner(raw_url: &str, allow_private: bool) -> MarketProbeReport {
+    let started = std::time::Instant::now();
+    let Some(normalized) = normalize_market_url(raw_url) else {
+        return MarketProbeReport {
+            ok: false,
+            market_url: raw_url.trim().to_string(),
+            index_url: String::new(),
+            latency_ms: started.elapsed().as_millis() as u64,
+            status_code: None,
+            extension_count: None,
+            market_version: None,
+            error_code: Some("invalid_url".to_string()),
+            message: "market_url must be a valid http:// or https:// URL".to_string(),
+        };
+    };
+
+    let index_url = format!("{}/{}/extensions/index.json", normalized, MARKET_BRANCH);
+    let cache_buster = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let fetch_url = format!("{}?t={}", index_url, cache_buster);
+
+    let resp = match validated_get_inner(
+        &fetch_url,
+        std::time::Duration::from_secs(8),
+        &[("Cache-Control", "no-cache"), ("Accept", "application/json")],
+        allow_private,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(ValidatedGetError::Blocked(err)) => {
+            let code = if err.code == "MARKET_SSRF_BLOCKED" {
+                "ssrf_blocked"
+            } else {
+                "invalid_url"
+            };
+            return MarketProbeReport {
+                ok: false,
+                market_url: normalized,
+                index_url,
+                latency_ms: started.elapsed().as_millis() as u64,
+                status_code: None,
+                extension_count: None,
+                market_version: None,
+                error_code: Some(code.to_string()),
+                message: err.message,
+            };
+        }
+        Err(ValidatedGetError::Transport(e)) => {
+            let safe_index_url = redact_market_url(&index_url);
+            let message = if e.is_timeout() {
+                format!(
+                    "Connection timed out after 8s while fetching {}",
+                    safe_index_url
+                )
+            } else {
+                format!("Unable to reach {}: {}", safe_index_url, e.without_url())
+            };
+            return MarketProbeReport {
+                ok: false,
+                market_url: normalized,
+                index_url,
+                latency_ms: started.elapsed().as_millis() as u64,
+                status_code: None,
+                extension_count: None,
+                market_version: None,
+                error_code: Some("network_error".to_string()),
+                message,
+            };
+        }
+    };
+
+    let status = resp.status();
+    let code = status.as_u16();
+    if !status.is_success() {
+        let upstream_msg = read_bounded_body(resp, 4096)
+            .await
+            .ok()
+            .and_then(|bytes| extract_upstream_error_message(&bytes));
+        let (error_code, message) = match code {
+            401 => (
+                "unauthorized",
+                upstream_msg
+                    .map(|m| format!("Unauthorized (HTTP 401): {}", m))
+                    .unwrap_or_else(|| {
+                        "Unauthorized (HTTP 401): invalid marketplace access key".to_string()
+                    }),
+            ),
+            403 => (
+                "forbidden",
+                upstream_msg
+                    .map(|m| format!("Forbidden (HTTP 403): {}", m))
+                    .unwrap_or_else(|| {
+                        "Forbidden (HTTP 403): access key expired or denied".to_string()
+                    }),
+            ),
+            404 => (
+                "not_found",
+                "Marketplace index not found (HTTP 404): verify the root URL (e.g. include /public or /r/<key>)"
+                    .to_string(),
+            ),
+            _ => (
+                "http_error",
+                upstream_msg
+                    .map(|m| format!("Marketplace returned HTTP {}: {}", code, m))
+                    .unwrap_or_else(|| format!("Marketplace returned HTTP {}", code)),
+            ),
+        };
+        return MarketProbeReport {
+            ok: false,
+            market_url: normalized,
+            index_url,
+            latency_ms: started.elapsed().as_millis() as u64,
+            status_code: Some(code),
+            extension_count: None,
+            market_version: None,
+            error_code: Some(error_code.to_string()),
+            message,
+        };
+    }
+
+    let bytes = match read_bounded_body(resp, 4 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(message) => {
+            return MarketProbeReport {
+                ok: false,
+                market_url: normalized,
+                index_url,
+                latency_ms: started.elapsed().as_millis() as u64,
+                status_code: Some(code),
+                extension_count: None,
+                market_version: None,
+                error_code: Some("invalid_index".to_string()),
+                message,
+            };
+        }
+    };
+
+    match serde_json::from_slice::<MarketIndex>(&bytes) {
+        Ok(index) => {
+            let count = index.extensions.len();
+            let message = if count == 0 {
+                "Connected, but marketplace returned 0 extensions".to_string()
+            } else {
+                format!("Connected ({} extensions available)", count)
+            };
+            MarketProbeReport {
+                ok: true,
+                market_url: normalized,
+                index_url,
+                latency_ms: started.elapsed().as_millis() as u64,
+                status_code: Some(code),
+                extension_count: Some(count),
+                market_version: Some(index.version),
+                error_code: None,
+                message,
+            }
+        }
+        Err(_) => {
+            let prefix = std::str::from_utf8(&bytes)
+                .ok()
+                .map(|s| s.trim_start().to_ascii_lowercase())
+                .unwrap_or_default();
+            let message = if prefix.starts_with("<!doctype")
+                || prefix.starts_with("<html")
+                || prefix.starts_with("<head")
+            {
+                "URL returned HTML instead of marketplace index JSON — check the path (e.g. append /public or /r/<key>)"
+            } else {
+                "Response from /main/extensions/index.json is not a valid NeoMind marketplace index JSON"
+            };
+            MarketProbeReport {
+                ok: false,
+                market_url: normalized,
+                index_url,
+                latency_ms: started.elapsed().as_millis() as u64,
+                status_code: Some(code),
+                extension_count: None,
+                market_version: None,
+                error_code: Some("invalid_index".to_string()),
+                message: message.to_string(),
+            }
+        }
     }
 }
 
@@ -622,21 +949,50 @@ pub async fn list_marketplace_extensions_handler(
 
     if !response.status().is_success() {
         let status = response.status();
+        let code = status.as_u16();
+        let upstream_msg = read_bounded_body(response, 4096)
+            .await
+            .ok()
+            .and_then(|bytes| extract_upstream_error_message(&bytes));
         tracing::error!("Marketplace returned status {}", status);
+        let message = match code {
+            401 => upstream_msg
+                .map(|m| format!("Unauthorized (HTTP 401): {}", m))
+                .unwrap_or_else(|| {
+                    "Unauthorized (HTTP 401): invalid marketplace access key".to_string()
+                }),
+            403 => upstream_msg
+                .map(|m| format!("Forbidden (HTTP 403): {}", m))
+                .unwrap_or_else(|| {
+                    "Forbidden (HTTP 403): access key expired or denied".to_string()
+                }),
+            404 => "Marketplace index not found (HTTP 404)".to_string(),
+            _ => upstream_msg
+                .map(|m| format!("Marketplace returned HTTP {}: {}", code, m))
+                .unwrap_or_else(|| format!("Marketplace returned HTTP {}", code)),
+        };
         return ok(json!({
             "extensions": [],
             "total": 0,
-            "error": format!("http_error_{}", status.as_u16()),
+            "error": format!("http_error_{}", code),
+            "message": message,
         }));
     }
 
-    #[derive(Deserialize)]
-    struct MarketIndex {
-        version: String,
-        extensions: Vec<CloudExtension>,
-    }
+    let bytes = match read_bounded_body(response, 4 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::error!("Failed to read marketplace index: {}", e);
+            return ok(json!({
+                "extensions": [],
+                "total": 0,
+                "error": "parse_error",
+                "message": e,
+            }));
+        }
+    };
 
-    let index: MarketIndex = match response.json().await {
+    let index: MarketIndex = match serde_json::from_slice(&bytes) {
         Ok(i) => i,
         Err(e) => {
             tracing::error!("Failed to parse marketplace index: {}", e);
@@ -776,9 +1132,6 @@ pub async fn get_marketplace_extension_readme_handler(
     ok(ExtensionReadmeResponse { content, base_url })
 }
 
-/// Detect current platform for extension download
-/// Returns platform string in hyphen format (e.g., "darwin-aarch64")
-/// This matches the format used in marketplace metadata `builds` keys
 /// Detect current platform for extension download in canonical hyphen form
 /// (`<os>-<arch>`), delegating to `neomind_core::extension::package` so new
 /// architectures (e.g. `linux-riscv64`) match automatically without hardcoded
@@ -1784,7 +2137,59 @@ mod select_build_key_tests {
             normalize_market_url("https://registry.example.com/public/main").as_deref(),
             Some("https://registry.example.com/public")
         );
+        assert_eq!(
+            normalize_market_url("https://registry.example.com/public/main/extensions/index.json")
+                .as_deref(),
+            Some("https://registry.example.com/public")
+        );
+        assert_eq!(
+            normalize_market_url(
+                "https://ghfast.top/https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions"
+            )
+            .as_deref(),
+            Some(
+                "https://ghfast.top/https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions"
+            )
+        );
         assert_eq!(normalize_market_url("ftp://example.com/public"), None);
+        assert_eq!(normalize_market_url("https://not a url"), None);
+        assert_eq!(normalize_market_url("https:///only-path"), None);
+        assert_eq!(
+            normalize_market_url("https://registry.example.com/public?foo=bar"),
+            None
+        );
+        assert_eq!(
+            normalize_market_url("https://registry.example.com/public#section"),
+            None
+        );
+        assert_eq!(
+            normalize_market_url("https://user:pass@registry.example.com/public"),
+            None
+        );
+    }
+
+    #[test]
+    fn redact_market_url_masks_keyed_routes_and_userinfo() {
+        assert_eq!(
+            super::redact_market_url(
+                "https://registry.example.com/r/secret-key/main/extensions/index.json"
+            ),
+            "https://registry.example.com/r/***/main/extensions/index.json"
+        );
+        assert_eq!(
+            super::redact_market_url("https://user:pass@registry.example.com/public"),
+            "https://registry.example.com/public"
+        );
+        assert_eq!(
+            super::redact_market_url("https://registry.example.com/public"),
+            "https://registry.example.com/public"
+        );
+        assert_eq!(
+            super::redact_market_url(
+                "https://ghfast.top/https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions"
+            ),
+            "https://ghfast.top/https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions"
+        );
     }
 
     #[test]
@@ -1793,5 +2198,148 @@ mod select_build_key_tests {
         assert!(!plat.is_empty());
         assert_ne!(plat, "unknown");
         assert!(plat.contains('-'), "expected <os>-<arch>, got {plat}");
+    }
+}
+
+#[cfg(test)]
+mod market_probe_tests {
+    use super::probe_market_source_inner;
+    use axum::{Router, http::StatusCode, response::IntoResponse, routing::get};
+    use serde_json::json;
+
+    async fn start_mock_registry() -> String {
+        let app = Router::new()
+            .route(
+                "/valid/main/extensions/index.json",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "version": "1",
+                            "extensions": [{
+                                "id": "demo-ext",
+                                "name": "Demo Extension",
+                                "description": "Demo",
+                                "version": "1.0.0"
+                            }]
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/empty/main/extensions/index.json",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "version": "1",
+                            "extensions": []
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/html/main/extensions/index.json",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        [("content-type", "text/html")],
+                        "<!DOCTYPE html><html><body>Admin Console</body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/badjson/main/extensions/index.json",
+                get(|| async { (StatusCode::OK, axum::Json(json!({ "hello": "world" }))) }),
+            )
+            .route(
+                "/unauth/main/extensions/index.json",
+                get(|| async {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(json!({
+                            "error": "invalid_key",
+                            "message": "Invalid access key"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/expired/main/extensions/index.json",
+                get(|| async {
+                    (
+                        StatusCode::FORBIDDEN,
+                        axum::Json(json!({
+                            "error": "key_expired",
+                            "message": "Access key has expired"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/missing/main/extensions/index.json",
+                get(|| async { (StatusCode::NOT_FOUND, "not found").into_response() }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock registry");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{}", addr)
+    }
+
+    #[tokio::test]
+    async fn probe_validates_index_contract_and_error_states() {
+        let base = start_mock_registry().await;
+
+        let ok_res = probe_market_source_inner(&format!("{base}/valid"), true).await;
+        assert!(ok_res.ok, "expected valid ok: {ok_res:?}");
+        assert_eq!(ok_res.extension_count, Some(1));
+        assert_eq!(ok_res.status_code, Some(200));
+
+        let empty_res = probe_market_source_inner(&format!("{base}/empty"), true).await;
+        assert!(empty_res.ok, "expected empty ok: {empty_res:?}");
+        assert_eq!(empty_res.extension_count, Some(0));
+
+        let html_res = probe_market_source_inner(&format!("{base}/html"), true).await;
+        assert!(!html_res.ok);
+        assert_eq!(html_res.error_code.as_deref(), Some("invalid_index"));
+        assert!(
+            html_res.message.to_ascii_lowercase().contains("html"),
+            "expected HTML hint, got: {}",
+            html_res.message
+        );
+
+        let bad_json_res = probe_market_source_inner(&format!("{base}/badjson"), true).await;
+        assert!(!bad_json_res.ok);
+        assert_eq!(bad_json_res.error_code.as_deref(), Some("invalid_index"));
+
+        let unauth_res = probe_market_source_inner(&format!("{base}/unauth"), true).await;
+        assert!(!unauth_res.ok);
+        assert_eq!(unauth_res.error_code.as_deref(), Some("unauthorized"));
+        assert!(unauth_res.message.contains("Invalid access key"));
+
+        let expired_res = probe_market_source_inner(&format!("{base}/expired"), true).await;
+        assert!(!expired_res.ok);
+        assert_eq!(expired_res.error_code.as_deref(), Some("forbidden"));
+        assert!(expired_res.message.contains("Access key has expired"));
+
+        let missing_res = probe_market_source_inner(&format!("{base}/missing"), true).await;
+        assert!(!missing_res.ok);
+        assert_eq!(missing_res.error_code.as_deref(), Some("not_found"));
+    }
+
+    #[tokio::test]
+    async fn probe_blocks_ssrf_and_invalid_schemes() {
+        let ssrf_res = probe_market_source_inner("http://127.0.0.1:1/public", false).await;
+        assert!(!ssrf_res.ok);
+        assert_eq!(ssrf_res.error_code.as_deref(), Some("ssrf_blocked"));
+
+        let bad_scheme_res = probe_market_source_inner("ftp://example.com", false).await;
+        assert!(!bad_scheme_res.ok);
+        assert_eq!(bad_scheme_res.error_code.as_deref(), Some("invalid_url"));
     }
 }

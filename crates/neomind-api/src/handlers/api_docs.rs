@@ -1950,6 +1950,11 @@ pub static ROUTES: &[RouteDoc] = &[
         auth: "jwt-only",
     },
     RouteDoc {
+        method: "POST",
+        path: "/api/settings/market/test",
+        auth: "jwt-only",
+    },
+    RouteDoc {
         method: "GET",
         path: "/api/settings/llm-sources",
         auth: "jwt-only",
