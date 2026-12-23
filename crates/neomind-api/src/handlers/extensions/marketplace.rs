@@ -23,7 +23,7 @@ use super::*;
 
 /// Configuration for cloud extension marketplace
 const MARKET_BRANCH: &str = "main";
-const DEFAULT_EXTENSION_MARKET_BASE_URL: &str =
+pub(crate) const DEFAULT_EXTENSION_MARKET_BASE_URL: &str =
     "https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions";
 
 /// Effective extension-marketplace base URL.
@@ -682,6 +682,35 @@ pub async fn get_marketplace_extension_handler(
 #[derive(Debug, serde::Serialize)]
 pub struct ExtensionReadmeResponse {
     pub content: Option<String>,
+    /// Public base URL for resolving relative links/images inside the README.
+    /// Omitted for path-keyed customer registries (`/r/<key>/...`) or URLs with userinfo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+/// Derive a safe public base URL for resolving relative README links/images.
+/// Returns `None` if `market_base` contains URL userinfo or a `/r/` segment
+/// so customer access keys are never exposed on the unauthenticated README endpoint.
+fn public_readme_base_url(market_base: &str, extension_id: &str) -> Option<String> {
+    let mut parsed = reqwest::Url::parse(market_base.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if let Some(segments) = parsed.path_segments()
+        && segments.clone().any(|seg| seg.eq_ignore_ascii_case("r"))
+    {
+        return None;
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let clean = parsed.as_str().trim_end_matches('/');
+    Some(format!(
+        "{}/{}/extensions/{}/",
+        clean, MARKET_BRANCH, extension_id
+    ))
 }
 
 /// GET /api/extensions/market/:id/readme
@@ -707,12 +736,8 @@ pub async fn get_marketplace_extension_readme_handler(
     Path(id): Path<String>,
 ) -> HandlerResult<ExtensionReadmeResponse> {
     validate_extension_id(&id)?;
-    let readme_url = format!(
-        "{}/{}/extensions/{}/README.md",
-        extension_market_base_url().as_str(),
-        MARKET_BRANCH,
-        id
-    );
+    let market_base = extension_market_base_url();
+    let readme_url = format!("{}/{}/extensions/{}/README.md", market_base, MARKET_BRANCH, id);
 
     let response = validated_get(&readme_url, std::time::Duration::from_secs(10), &[]).await;
 
@@ -723,7 +748,8 @@ pub async fn get_marketplace_extension_readme_handler(
         _ => None,
     };
 
-    ok(ExtensionReadmeResponse { content })
+    let base_url = public_readme_base_url(&market_base, &id);
+    ok(ExtensionReadmeResponse { content, base_url })
 }
 
 /// Detect current platform for extension download
@@ -1630,7 +1656,7 @@ pub async fn check_marketplace_updates_handler(
 
 #[cfg(test)]
 mod select_build_key_tests {
-    use super::select_build_key;
+    use super::{public_readme_base_url, select_build_key};
     use neomind_core::extension::accel::Variant;
     use std::collections::HashSet;
 
@@ -1690,6 +1716,23 @@ mod select_build_key_tests {
         let avail = keys(&["windows-x86_64"]);
         assert_eq!(
             select_build_key(&avail, "linux-aarch64", Variant::Jetson),
+            None
+        );
+    }
+
+    #[test]
+    fn public_readme_base_url_allows_public_and_redacts_keyed_routes() {
+        assert_eq!(
+            public_readme_base_url("https://extensions.example.com/public/", "vision-hub")
+                .as_deref(),
+            Some("https://extensions.example.com/public/main/extensions/vision-hub/")
+        );
+        assert_eq!(
+            public_readme_base_url("https://registry.example.com/r/secret-key", "vision-hub"),
+            None
+        );
+        assert_eq!(
+            public_readme_base_url("https://user:pass@registry.example.com/public", "vision-hub"),
             None
         );
     }

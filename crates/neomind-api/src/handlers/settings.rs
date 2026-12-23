@@ -1038,7 +1038,7 @@ pub async fn get_market_source_handler(
     ok(json!({
         "market_url": crate::handlers::extensions::extension_market_base_url(),
         "saved_url": saved,
-        "default_url": "https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions",
+        "default_url": crate::handlers::extensions::DEFAULT_EXTENSION_MARKET_BASE_URL,
     }))
 }
 

@@ -627,8 +627,10 @@ fn is_dynamic_library_filename(name: &str) -> bool {
 }
 
 fn is_legacy_root_state_file(backup_dir: &Path, name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
     if name.eq_ignore_ascii_case("manifest.json")
         || name.eq_ignore_ascii_case("SKILL.md")
+        || lower.ends_with(".wasm")
         || is_dynamic_library_filename(name)
     {
         return false;
@@ -636,7 +638,7 @@ fn is_legacy_root_state_file(backup_dir: &Path, name: &str) -> bool {
     let bytes = name.as_bytes();
     if bytes.len() > 5 && bytes[bytes.len() - 5..].eq_ignore_ascii_case(b".json") {
         let stem = &name[..name.len() - 5];
-        for ext in [".dylib", ".so", ".dll"] {
+        for ext in [".dylib", ".so", ".dll", ".wasm"] {
             if std::fs::symlink_metadata(backup_dir.join(format!("{stem}{ext}"))).is_ok() {
                 return false;
             }
@@ -3724,5 +3726,22 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&target_dir);
+    }
+
+    #[test]
+    fn test_legacy_root_state_file_excludes_wasm_artifacts_and_sidecar() {
+        let nonce = unique_nonce();
+        let backup_dir = std::env::temp_dir().join(format!("neomind-test-wasm-state-{}", nonce));
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        std::fs::write(backup_dir.join("legacy.wasm"), b"\0asm").unwrap();
+        std::fs::write(backup_dir.join("legacy.json"), b"{}").unwrap();
+        std::fs::write(backup_dir.join("devices.json"), b"[]").unwrap();
+
+        assert!(!is_legacy_root_state_file(&backup_dir, "legacy.wasm"));
+        assert!(!is_legacy_root_state_file(&backup_dir, "LEGACY.WASM"));
+        assert!(!is_legacy_root_state_file(&backup_dir, "legacy.json"));
+        assert!(is_legacy_root_state_file(&backup_dir, "devices.json"));
+
+        let _ = std::fs::remove_dir_all(&backup_dir);
     }
 }

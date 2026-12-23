@@ -28,8 +28,10 @@ pub struct SkillListQuery {
     pub page: u32,
     #[serde(default = "default_page_size")]
     pub page_size: u32,
-    /// Filter by origin: "builtin", "user", or empty/absent for all.
+    /// Filter by origin: "builtin", "user", "extension", or empty/absent for all.
     pub origin: Option<String>,
+    /// Filter by source extension ID (exact match against `source_extension_id`).
+    pub extension_id: Option<String>,
 }
 
 fn default_page() -> u32 {
@@ -284,7 +286,8 @@ pub struct ValidateSkillResponse {
     params(
         ("page" = Option<u32>, Query, description = "1-indexed page"),
         ("page_size" = Option<u32>, Query, description = "Items per page"),
-        ("origin" = Option<String>, Query, description = "Filter by origin (builtin | user)"),
+        ("origin" = Option<String>, Query, description = "Filter by origin (builtin | user | extension)"),
+        ("extension_id" = Option<String>, Query, description = "Filter by source extension ID"),
     ),
     responses(
         (status = 200, description = "Installed skills"),
@@ -311,6 +314,13 @@ pub async fn list_skills_handler(
         && !origin.is_empty()
     {
         all.retain(|s| s.origin == *origin);
+    }
+
+    // Filter by source extension ID if specified
+    if let Some(ref ext_id) = params.extension_id
+        && !ext_id.is_empty()
+    {
+        all.retain(|s| s.source_extension_id.as_deref() == Some(ext_id.as_str()));
     }
 
     let total = all.len();

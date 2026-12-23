@@ -106,10 +106,7 @@ fn load_manifest_allowed_capabilities(extension_dir: &std::path::Path) -> Option
     let raw = std::fs::read_to_string(&manifest_path).ok()?;
     let manifest: Value = serde_json::from_str(&raw).ok()?;
 
-    let list = manifest
-        .get("required_capabilities")
-        .and_then(|v| v.as_array())
-        .filter(|arr| !arr.is_empty())?;
+    let list = manifest.get("required_capabilities")?.as_array()?;
 
     let set: HashSet<String> = list
         .iter()
@@ -117,7 +114,7 @@ fn load_manifest_allowed_capabilities(extension_dir: &std::path::Path) -> Option
         .filter(|s| !s.is_empty())
         .collect();
 
-    if set.is_empty() { None } else { Some(set) }
+    Some(set)
 }
 
 /// Check whether `capability_name` is permitted by an optional manifest allowlist.
@@ -4223,6 +4220,19 @@ mod tests {
         )
         .unwrap();
         assert!(load_manifest_allowed_capabilities(&tmp).is_none());
+
+        // Explicit empty required_capabilities -> deny all host capabilities (least privilege)
+        std::fs::write(
+            tmp.join("manifest.json"),
+            r#"{"id":"e","required_capabilities":[]}"#,
+        )
+        .unwrap();
+        let empty_allowed = load_manifest_allowed_capabilities(&tmp);
+        assert_eq!(empty_allowed.as_ref().map(HashSet::len), Some(0));
+        assert!(!is_capability_allowed(
+            empty_allowed.as_ref(),
+            "device_metrics_read"
+        ));
 
         // Manifest with explicit required_capabilities -> enforced
         std::fs::write(

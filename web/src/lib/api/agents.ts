@@ -317,13 +317,14 @@ export const agentsApi = {
     page = 1,
     pageSize = 10,
     origin?: string,
-    options?: { skipErrorToast?: boolean },
+    options?: { skipErrorToast?: boolean; extensionId?: string },
   ) => {
     const params = new URLSearchParams({
       page: String(page),
       page_size: String(pageSize),
     })
     if (origin) params.set('origin', origin)
+    if (options?.extensionId) params.set('extension_id', options.extensionId)
     return fetchAPI<{
       skills: SkillSummary[]
       total: number

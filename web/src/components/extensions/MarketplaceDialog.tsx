@@ -572,6 +572,7 @@ function ExtensionDetailView({
 }: ExtensionDetailViewProps) {
   const { t } = useTranslation(["extensions", "common"])
   const [readme, setReadme] = useState<string | null>(null)
+  const [readmeBaseUrl, setReadmeBaseUrl] = useState<string | null>(null)
 
   // Fetch README asynchronously. The section renders only once content arrives,
   // so a missing README (content: null) never flashes a title/skeleton that
@@ -580,10 +581,16 @@ function ExtensionDetailView({
     if (!extension.id) return
     let cancelled = false
     setReadme(null)
+    setReadmeBaseUrl(null)
     api
-      .get<{ content: string | null }>(`/extensions/market/${extension.id}/readme`)
+      .get<{ content: string | null; base_url?: string | null }>(
+        `/extensions/market/${extension.id}/readme`,
+      )
       .then((res) => {
-        if (!cancelled) setReadme(res?.content ?? null)
+        if (!cancelled) {
+          setReadme(res?.content ?? null)
+          setReadmeBaseUrl(res?.base_url ?? null)
+        }
       })
       .catch((e) => {
         if (!cancelled) console.warn("Failed to load README:", e)
@@ -654,9 +661,21 @@ function ExtensionDetailView({
       }
     }
     try {
-      const base = `https://raw.githubusercontent.com/camthink-ai/NeoMind-Extensions/main/extensions/${encodeURIComponent(extension.id)}/`
+      let base: string | undefined
+      const metaReadme = normalizeRawUrl(extension.readme_url)
+      if (metaReadme && /^https?:\/\//i.test(metaReadme)) {
+        const parsedReadme = new URL(metaReadme)
+        if (parsedReadme.protocol === "https:" || parsedReadme.protocol === "http:") {
+          base = new URL(".", parsedReadme).href
+        }
+      } else if (readmeBaseUrl && /^https?:\/\//i.test(readmeBaseUrl)) {
+        base = readmeBaseUrl.endsWith("/") ? readmeBaseUrl : `${readmeBaseUrl}/`
+      }
+      if (!base) return undefined
       const resolved = new URL(cleaned.replace(/^\.?\//, ""), base)
-      return resolved.protocol === "https:" ? resolved.href : undefined
+      return resolved.protocol === "https:" || resolved.protocol === "http:"
+        ? resolved.href
+        : undefined
     } catch {
       return undefined
     }

@@ -138,6 +138,7 @@ fn is_false(v: &bool) -> bool {
 }
 
 /// Load and sanitize `required_capabilities` from an extension's `manifest.json`.
+/// Preserves explicit empty arrays (`Some([])`) distinct from omitted (`None`).
 pub(crate) fn load_manifest_required_capabilities(
     extension_id: &str,
     file_path: Option<&std::path::PathBuf>,
@@ -149,11 +150,7 @@ pub(crate) fn load_manifest_required_capabilities(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
+    Some(cleaned)
 }
 
 fn default_enabled() -> bool {

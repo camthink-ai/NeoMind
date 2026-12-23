@@ -395,13 +395,10 @@ export function ExtensionDetailsDialog({
     let cancelled = false
     setSkillsLoading(true)
     api
-      .listSkills(1, 50, "extension", { skipErrorToast: true })
+      .listSkills(1, 50, "extension", { skipErrorToast: true, extensionId })
       .then((res) => {
         if (cancelled) return
-        const matched = (res?.skills || []).filter(
-          (skill) => skill.source_extension_id === extensionId,
-        )
-        setLinkedSkills(matched)
+        setLinkedSkills(res?.skills || [])
       })
       .catch(() => {
         if (!cancelled) setLinkedSkills([])
@@ -856,7 +853,7 @@ export function ExtensionDetailsDialog({
         {/* Capabilities & Permissions Card */}
         <section className="rounded-xl border border-border bg-card p-4 space-y-3">
           <div className="flex items-center gap-2">
-            {extension?.required_capabilities && extension.required_capabilities.length > 0 ? (
+            {Array.isArray(extension?.required_capabilities) ? (
               <ShieldCheck className="h-4 w-4 shrink-0 text-success" />
             ) : (
               <ShieldAlert className="h-4 w-4 shrink-0 text-warning" />
@@ -865,14 +862,23 @@ export function ExtensionDetailsDialog({
               {t("extensions:overview.permissions", { defaultValue: "Declared Capabilities" })}
             </h4>
           </div>
-          {extension?.required_capabilities && extension.required_capabilities.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {extension.required_capabilities.map((cap) => (
-                <Badge key={cap} variant="outline" className="bg-muted-20 font-mono text-xs font-normal">
-                  {cap}
-                </Badge>
-              ))}
-            </div>
+          {Array.isArray(extension?.required_capabilities) ? (
+            extension.required_capabilities.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {extension.required_capabilities.map((cap) => (
+                  <Badge key={cap} variant="outline" className="bg-muted-20 font-mono text-xs font-normal">
+                    {cap}
+                  </Badge>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs leading-relaxed text-foreground">
+                {t("extensions:overview.noCapabilitiesRequired", {
+                  defaultValue:
+                    "Explicitly requires no host platform capabilities (least privilege).",
+                })}
+              </div>
+            )
           ) : (
             <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-foreground">
               {t("extensions:overview.unrestrictedCapabilities", {
