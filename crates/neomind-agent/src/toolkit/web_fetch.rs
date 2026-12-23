@@ -986,10 +986,32 @@ impl Tool for WebFetchTool {
                 }
                 return Ok(ToolOutput::success(out));
             }
-            return Ok(ToolOutput::error(format!(
-                "HTTP {}: {}",
-                status.as_u16(),
-                status.canonical_reason().unwrap_or("Unknown")
+            let err_content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let err_budget = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(std::time::Duration::from_secs(3));
+            let err_bytes = if err_budget.is_zero() {
+                Vec::new()
+            } else {
+                match tokio::time::timeout(
+                    err_budget,
+                    read_body_capped(response, ERROR_BODY_MAX_BYTES),
+                )
+                .await
+                {
+                    Ok(Ok((bytes, _))) => bytes,
+                    _ => Vec::new(),
+                }
+            };
+            return Ok(ToolOutput::error(format_http_error_message(
+                status,
+                &err_content_type,
+                &err_bytes,
             )));
         }
 
@@ -1175,6 +1197,72 @@ impl Tool for WebFetchTool {
 
         Ok(ToolOutput::success(out))
     }
+}
+
+const ERROR_BODY_MAX_BYTES: usize = 4096;
+const ERROR_BODY_EXCERPT_CHARS: usize = 500;
+
+/// Format a non-2xx HTTP response into a concise tool error message,
+/// appending a bounded excerpt of text-like response bodies (JSON/HTML/plain)
+/// so callers can diagnose 4xx/5xx validation errors without blind retries.
+fn format_http_error_message(
+    status: reqwest::StatusCode,
+    content_type: &str,
+    body_bytes: &[u8],
+) -> String {
+    let base = format!(
+        "HTTP {}: {}",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or("Unknown")
+    );
+    if body_bytes.is_empty() {
+        return base;
+    }
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let is_text_like = media_type.is_empty()
+        || media_type.starts_with("text/")
+        || media_type.contains("json")
+        || media_type.contains("xml")
+        || media_type.contains("html")
+        || media_type.contains("yaml")
+        || media_type.contains("csv")
+        || media_type.contains("javascript")
+        || media_type.contains("x-www-form-urlencoded");
+    if !is_text_like {
+        return base;
+    }
+    let decoded = String::from_utf8_lossy(body_bytes);
+    let prefix_lower: String = decoded
+        .trim_start()
+        .chars()
+        .take(15)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let is_html = media_type.contains("html")
+        || prefix_lower.starts_with("<!doctype")
+        || prefix_lower.starts_with("<html");
+    let text = if is_html {
+        WebFetchTool::html_to_text(&decoded)
+    } else {
+        decoded.into_owned()
+    };
+    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return base;
+    }
+    let excerpt = if compact.chars().count() > ERROR_BODY_EXCERPT_CHARS {
+        let mut s: String = compact.chars().take(ERROR_BODY_EXCERPT_CHARS).collect();
+        s.push_str("...");
+        s
+    } else {
+        compact
+    };
+    format!("{base} — {excerpt}")
 }
 
 /// Read at most `max_bytes` from the response body. Returns `(bytes, truncated)`.
@@ -1586,5 +1674,66 @@ mod tests {
             extracted.contains("Real Content"),
             "form guard stripped real page: {extracted}"
         );
+    }
+
+    #[test]
+    fn format_http_error_message_includes_json_validation_reason() {
+        let body = br#"{"error":true,"reason":"Cannot initialize ForecastVariable from invalid String value weatherCode for key current"}"#;
+        let msg = format_http_error_message(
+            reqwest::StatusCode::BAD_REQUEST,
+            "application/json; charset=utf-8",
+            body,
+        );
+        assert!(
+            msg.starts_with("HTTP 400: Bad Request — "),
+            "unexpected prefix: {msg}"
+        );
+        assert!(
+            msg.contains("weatherCode"),
+            "missing validation reason: {msg}"
+        );
+    }
+
+    #[test]
+    fn format_http_error_message_strips_html_and_skips_binary_or_empty() {
+        let html = b"<!DOCTYPE html><html><head><style>body{color:red}</style><script>alert(1)</script></head><body><h1>404 Not Found</h1><p>API route does not exist</p></body></html>";
+        let html_msg = format_http_error_message(
+            reqwest::StatusCode::NOT_FOUND,
+            "text/html; charset=utf-8",
+            html,
+        );
+        assert!(html_msg.starts_with("HTTP 404: Not Found — "));
+        assert!(html_msg.contains("API route does not exist"));
+        assert!(!html_msg.contains("color:red"));
+        assert!(!html_msg.contains("alert(1)"));
+
+        let bin_msg = format_http_error_message(
+            reqwest::StatusCode::NOT_FOUND,
+            "image/png",
+            b"\x89PNG\r\n\x1a\n\x00\x00",
+        );
+        assert_eq!(bin_msg, "HTTP 404: Not Found");
+
+        let empty_msg = format_http_error_message(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "application/json",
+            b"",
+        );
+        assert_eq!(empty_msg, "HTTP 500: Internal Server Error");
+    }
+
+    #[test]
+    fn format_http_error_message_truncates_long_and_cjk_bodies() {
+        let long_cjk = "参数错误：".repeat(150); // 750 chars
+        let msg = format_http_error_message(
+            reqwest::StatusCode::BAD_REQUEST,
+            "application/json",
+            long_cjk.as_bytes(),
+        );
+        let base = "HTTP 400: Bad Request — ";
+        assert!(msg.starts_with(base));
+        assert!(msg.ends_with("..."));
+        let excerpt = &msg[base.len()..];
+        assert_eq!(excerpt.chars().count(), ERROR_BODY_EXCERPT_CHARS + 3);
     }
 }

@@ -1143,10 +1143,20 @@ pub(super) fn run_tool_batch<'a>(
                                     && out.error.is_none()
                                     && crate::toolkit::tool::effective_success("web_fetch", out)
                             });
+                            let wf_final_url = result
+                                .as_ref()
+                                .ok()
+                                .and_then(|out| out.data.get("url"))
+                                .and_then(|v| v.as_str());
                             wf_tracker
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .record_outcome(key, wf_truncated, usable_ok);
+                                .record_outcome_with_final_url(
+                                    key,
+                                    wf_final_url,
+                                    wf_truncated,
+                                    usable_ok,
+                                );
                         }
                         {
                             let failed_now: Option<String> = match &result {

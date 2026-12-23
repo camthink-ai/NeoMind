@@ -221,8 +221,10 @@ pub(crate) const MAX_WEB_FETCH_PER_REQUEST_KEY: usize = 2;
 /// Normalize a URL for per-turn duplicate `web_fetch` detection.
 ///
 /// Trims whitespace, strips `#fragment`, lowercases scheme and host (before the
-/// first `/` or `?` after `://`), keeps path + query intact, and drops a
-/// trailing `/` only when there is no query string and the path is longer than `"/"`.
+/// first `/` or `?` after `://`), canonicalizes an empty path (bare origin or
+/// origin followed directly by `?query`) to `"/"`, keeps path + query intact,
+/// and drops a trailing `/` only when there is no query string and the path is
+/// longer than `"/"`.
 pub(crate) fn normalize_fetch_url(raw: &str) -> String {
     let trimmed = raw.trim();
     let without_frag = match trimmed.split_once('#') {
@@ -232,12 +234,15 @@ pub(crate) fn normalize_fetch_url(raw: &str) -> String {
     let normalized = if let Some((scheme, rest)) = without_frag.split_once("://") {
         let host_end = rest.find(['/', '?']).unwrap_or(rest.len());
         let (host, tail) = rest.split_at(host_end);
-        format!(
-            "{}://{}{}",
-            scheme.to_ascii_lowercase(),
-            host.to_ascii_lowercase(),
-            tail
-        )
+        let scheme_lc = scheme.to_ascii_lowercase();
+        let host_lc = host.to_ascii_lowercase();
+        if tail.is_empty() {
+            format!("{scheme_lc}://{host_lc}/")
+        } else if tail.starts_with('?') {
+            format!("{scheme_lc}://{host_lc}/{tail}")
+        } else {
+            format!("{scheme_lc}://{host_lc}{tail}")
+        }
     } else {
         without_frag.to_string()
     };
@@ -362,9 +367,20 @@ impl WebFetchTurnTracker {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn record_outcome(
         &mut self,
         key: &FetchRequestKey,
+        truncated: bool,
+        usable_success: bool,
+    ) {
+        self.record_outcome_with_final_url(key, None, truncated, usable_success);
+    }
+
+    pub fn record_outcome_with_final_url(
+        &mut self,
+        key: &FetchRequestKey,
+        final_url: Option<&str>,
         truncated: bool,
         usable_success: bool,
     ) {
@@ -373,6 +389,23 @@ impl WebFetchTurnTracker {
             if key.offset == 0 && key.query.is_empty() && !truncated {
                 self.full_page_succeeded
                     .insert((key.url.clone(), key.format.clone()));
+            }
+            if let Some(raw_final) = final_url {
+                let norm_final = normalize_fetch_url(raw_final);
+                if !norm_final.is_empty() && norm_final != key.url {
+                    let alias = FetchRequestKey {
+                        url: norm_final.clone(),
+                        format: key.format.clone(),
+                        offset: key.offset,
+                        query: key.query.clone(),
+                        max_length: key.max_length,
+                    };
+                    self.succeeded_requests.insert(alias);
+                    if key.offset == 0 && key.query.is_empty() && !truncated {
+                        self.full_page_succeeded
+                            .insert((norm_final, key.format.clone()));
+                    }
+                }
             }
         }
     }
@@ -436,6 +469,49 @@ mod tests {
             normalize_fetch_url("https://Example.COM/search/?q=FooBar#sec"),
             "https://example.com/search/?q=FooBar"
         );
+        assert_eq!(
+            normalize_fetch_url("https://wttr.in?format=json"),
+            "https://wttr.in/?format=json"
+        );
+        assert_eq!(
+            normalize_fetch_url("https://wttr.in/?format=json"),
+            "https://wttr.in/?format=json"
+        );
+        assert_eq!(
+            normalize_fetch_url("HTTPS://Example.COM"),
+            "https://example.com/"
+        );
+        assert_eq!(
+            normalize_fetch_url("https://wttr.in?format=json#top"),
+            "https://wttr.in/?format=json"
+        );
+    }
+
+    #[test]
+    fn web_fetch_tracker_blocks_root_slash_and_redirect_aliases() {
+        let mut tracker = WebFetchTurnTracker::new();
+        let no_slash = FetchRequestKey::new("https://wttr.in?format=json", "text", 0, "", None);
+        let with_slash = FetchRequestKey::new("https://wttr.in/?format=json", "text", 0, "", None);
+
+        assert!(tracker.check_and_reserve(&no_slash).is_ok());
+        tracker.record_outcome(&no_slash, false, true);
+        assert!(tracker.check_and_reserve(&with_slash).is_err());
+
+        let short_url = FetchRequestKey::new("http://short.example/wx", "text", 0, "", None);
+        let final_text =
+            FetchRequestKey::new("https://api.example.com/weather?city=hk", "text", 0, "", None);
+        let final_raw =
+            FetchRequestKey::new("https://api.example.com/weather?city=hk", "raw", 0, "", None);
+
+        assert!(tracker.check_and_reserve(&short_url).is_ok());
+        tracker.record_outcome_with_final_url(
+            &short_url,
+            Some("https://api.example.com/weather?city=hk"),
+            false,
+            true,
+        );
+        assert!(tracker.check_and_reserve(&final_text).is_err());
+        assert!(tracker.check_and_reserve(&final_raw).is_ok());
     }
 
     #[test]
