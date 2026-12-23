@@ -184,13 +184,13 @@ export interface ExtensionMetricDto {
 export interface ExtensionConfigParam {
   name: string
   display_name: string
-  data_type: string
-  unit: string
-  description?: string
+  description: string
+  type: string
+  required: boolean
+  default?: unknown
   min?: number
   max?: number
-  required: boolean
-  default_value?: unknown
+  options?: string[]
   secret?: boolean
 }
 

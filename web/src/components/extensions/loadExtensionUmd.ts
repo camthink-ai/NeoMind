@@ -99,7 +99,7 @@ function resolveVersionedUrl(bundleUrl: string): string {
   const base = bundleUrl.startsWith('/') ? `${getServerOrigin()}${bundleUrl}` : bundleUrl
   if (bundleEpoch === 0) return base
   const sep = base.includes('?') ? '&' : '?'
-  return `${base}${sep}v=${bundleEpoch}`
+  return `${base}${sep}e=${bundleEpoch}`
 }
 
 function isRemoteCrossOrigin(resolvedUrl: string): boolean {

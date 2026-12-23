@@ -32,11 +32,30 @@ const CACHE_KEYS: Record<string, string[]> = {
   sessions: ['sessions'],
 }
 
+const NON_EXTENSION_ID_SEGMENTS = new Set([
+  'types',
+  'dashboard-components',
+  'pages',
+  'capabilities',
+  'commands',
+  'market',
+  'marketplace',
+  'sync',
+  'sync-status',
+  'upload',
+  'install',
+  'discover',
+  'register',
+])
+
 export function useDataChangeEvents() {
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const pendingExtensionIds = useRef(new Set<string>())
+  const extensionBroadcastAll = useRef(false)
 
   useEffect(() => {
     const timerMap = timers.current
+    const extIdSet = pendingExtensionIds.current
     // Unfiltered connection (no category) so DataChanged reaches us.
     const conn = getEventsConnection('data-changes')
 
@@ -50,12 +69,28 @@ export function useDataChangeEvents() {
       }
       const domain = raw.domain ?? raw.data?.domain
       if (!domain) return
-      const eventPath = raw.path ?? raw.data?.path
-      const extMatch =
-        domain === 'extensions' && typeof eventPath === 'string'
-          ? eventPath.match(/\/extensions\/([^/?#]+)/)
-          : null
-      const changedExtensionId = extMatch ? decodeURIComponent(extMatch[1]) : undefined
+      if (domain === 'extensions') {
+        const eventPath = raw.path ?? raw.data?.path
+        const extMatch =
+          typeof eventPath === 'string'
+            ? eventPath.match(/\/extensions\/([^/?#]+)/)
+            : null
+        if (!extMatch) {
+          extensionBroadcastAll.current = true
+        } else {
+          let decoded = extMatch[1]
+          try {
+            decoded = decodeURIComponent(extMatch[1])
+          } catch {
+            // Keep raw segment if malformed percent-encoding.
+          }
+          if (!decoded || NON_EXTENSION_ID_SEGMENTS.has(decoded)) {
+            extensionBroadcastAll.current = true
+          } else {
+            extIdSet.add(decoded)
+          }
+        }
+      }
 
       // Skip echoes of our own dashboard saves — refetching mid-edit would
       // clobber in-progress layout changes (same suppression as SSE echo).
@@ -78,19 +113,21 @@ export function useDataChangeEvents() {
             case 'device-types':
               void s.fetchDeviceTypes()
               break
-            case 'extensions':
+            case 'extensions': {
+              const broadcastAll = extensionBroadcastAll.current
+              const ids = Array.from(extIdSet)
+              extIdSet.clear()
+              extensionBroadcastAll.current = false
               void s.fetchExtensions()
               if (typeof window !== 'undefined') {
                 const detail =
-                  changedExtensionId &&
-                  !['pages', 'types', 'dashboard-components', 'install', 'marketplace'].includes(
-                    changedExtensionId,
-                  )
-                    ? { extensionId: changedExtensionId }
+                  !broadcastAll && ids.length === 1
+                    ? { extensionId: ids[0] }
                     : undefined
                 window.dispatchEvent(new CustomEvent('extensions-changed', { detail }))
               }
               break
+            }
             case 'instances':
               void s.fetchInstances()
               break
@@ -128,6 +165,8 @@ export function useDataChangeEvents() {
       offBuiltin()
       timerMap.forEach((t) => clearTimeout(t))
       timerMap.clear()
+      extIdSet.clear()
+      extensionBroadcastAll.current = false
     }
   }, [])
 }
