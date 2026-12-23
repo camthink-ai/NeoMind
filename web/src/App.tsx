@@ -280,6 +280,8 @@ function App() {
   const { pages: extensionPages } = useExtensionPages()
   const routeExtensionPages = extensionPages.filter(
     (p) =>
+      Boolean(p.route) &&
+      p.nav_section !== "add-device" &&
       p.nav_section !== "overlay" &&
       p.nav_section !== "settings" &&
       !p.nav_section?.startsWith("settings:"),
@@ -298,7 +300,7 @@ function App() {
   // (same exposure surface as any fetch with ?token=).
   useEffect(() => {
     const buildStreamUrl = (extensionId: string): string | null => {
-      const token = tokenManager.getToken()
+      const token = getApiKey() || tokenManager.getToken()
       if (!token) return null
       try {
         const apiBase = getApiBase()

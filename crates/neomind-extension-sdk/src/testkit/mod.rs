@@ -25,7 +25,7 @@
 //!     let mut kit = TestKit::new(MyExtension::new());
 //!     kit.start().await;
 //!
-//!     let result = kit.execute_command("analyze", json!({"image": "..."})).await
+//!     let result = kit.execute_command("analyze", &serde_json::json!({"image": "..."})).await
 //!         .expect("command should complete within 5s");
 //!     assert!(result["success"].as_bool().unwrap());
 //!

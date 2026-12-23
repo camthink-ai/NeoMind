@@ -543,6 +543,9 @@ pub struct CancelSenderGuard {
     /// Optional ephemeral turn-override restore guard owned here so early-drop
     /// cleanup strictly restores overrides BEFORE releasing the session lock.
     overrides_guard: Option<TurnOverridesRestoreGuard>,
+    /// Captured runtime handle so `Drop` can spawn cleanup even outside an active
+    /// runtime-context guard.
+    runtime_handle: Option<tokio::runtime::Handle>,
     /// Set to true once the natural-end cleanup has run, so `Drop` doesn't
     /// double-spawn a redundant removal.
     cleaned_up: bool,
@@ -561,6 +564,7 @@ impl CancelSenderGuard {
             session_id,
             token,
             overrides_guard: None,
+            runtime_handle: tokio::runtime::Handle::try_current().ok(),
             cleaned_up: false,
         }
     }
@@ -569,9 +573,23 @@ impl CancelSenderGuard {
         self.overrides_guard = Some(overrides_guard);
     }
 
+    fn overrides_guard_mut(&mut self) -> Option<&mut TurnOverridesRestoreGuard> {
+        self.overrides_guard.as_mut()
+    }
+
     async fn restore_overrides(&mut self) {
         if let Some(mut og) = self.overrides_guard.take() {
-            og.restore().await;
+            let owns = self
+                .senders
+                .read()
+                .await
+                .get(&self.session_id)
+                .is_some_and(|e| e.token == self.token);
+            if owns {
+                og.restore().await;
+            } else {
+                og.restored = true;
+            }
         }
     }
 
@@ -597,10 +615,23 @@ impl Drop for CancelSenderGuard {
         let session_id = std::mem::take(&mut self.session_id);
         let token = self.token;
         let overrides_guard = self.overrides_guard.take();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if let Some(handle) = self
+            .runtime_handle
+            .clone()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+        {
             handle.spawn(async move {
                 if let Some(mut og) = overrides_guard {
-                    og.restore().await;
+                    let owns = senders
+                        .read()
+                        .await
+                        .get(&session_id)
+                        .is_some_and(|e| e.token == token);
+                    if owns {
+                        og.restore().await;
+                    } else {
+                        og.restored = true;
+                    }
                 }
                 SessionManager::remove_cancel_sender_if_token(
                     &senders,
@@ -610,6 +641,8 @@ impl Drop for CancelSenderGuard {
                 )
                 .await;
             });
+        } else if let Some(mut og) = overrides_guard {
+            og.restored = true;
         }
     }
 }
@@ -3127,8 +3160,21 @@ Assistant: {ar}\n"
         // Configure requested backend ONLY after acquiring the session busy lock
         // so rejected concurrent requests cannot mutate the active turn's backend.
         // Sticky `backend_id` persists on the session; ephemeral `turn_overrides.backend_id`
-        // is snapshotted and restored on completion, setup error, or early drop.
-        let mut prev_backend_binding = None;
+        // Attach an empty restore guard BEFORE mutating any backend or override
+        // state so even a cancel/drop mid-setup rolls back cleanly.
+        guard.attach_overrides_guard(TurnOverridesRestoreGuard {
+            agent: agent.clone(),
+            prev_suffix: None,
+            prev_thinking: None,
+            prev_reasoning_budget: None,
+            prev_max_tokens: None,
+            prev_backend_binding: None,
+            restored: false,
+        });
+
+        // Switch backend for this request when requested.
+        // An ephemeral `turn_overrides.backend_id` snapshots prior binding and
+        // restores on completion, setup error, or early drop.
         if let Some(backend) = backend_id {
             if let Err(e) = self
                 .configure_agent_by_backend_id(session_id, backend)
@@ -3148,21 +3194,19 @@ Assistant: {ar}\n"
             .filter(|s| !s.is_empty())
         {
             let snap = agent.llm_interface().snapshot_backend_binding().await;
-            match self
+            if let Some(og) = guard.overrides_guard_mut() {
+                og.prev_backend_binding = Some(snap);
+            }
+            if let Err(e) = self
                 .configure_agent_by_backend_id(session_id, backend)
                 .await
             {
-                Ok(()) => {
-                    prev_backend_binding = Some(snap);
-                }
-                Err(e) => {
-                    tracing::error!(
-                        session_id = %session_id,
-                        backend_id = %backend,
-                        error = %e,
-                        "Failed to configure ephemeral override backend for streaming — falling back to current runtime"
-                    );
-                }
+                tracing::error!(
+                    session_id = %session_id,
+                    backend_id = %backend,
+                    error = %e,
+                    "Failed to configure ephemeral override backend for streaming — falling back to current runtime"
+                );
             }
         }
 
@@ -3177,69 +3221,64 @@ Assistant: {ar}\n"
         };
 
         // Apply optional ephemeral per-turn overrides (suffix + thinking flag +
-        // token caps) under the session busy lock and guard restoration on exit or drop.
+        // token caps) under the session busy lock, recording each `prev_*`
+        // snapshot on the guard RIGHT BEFORE mutating `llm_interface()`.
         let mut max_tool_iterations_ov = None;
         let mut wall_clock_budget_ov = None;
         let mut skip_stop_gate_ov = false;
-        let overrides_guard = {
-            let mut prev_suffix = None;
-            let mut prev_thinking = None;
-            let mut prev_reasoning_budget = None;
-            let mut prev_max_tokens = None;
-            if let Some(ov) = turn_overrides {
-                max_tool_iterations_ov = ov.max_tool_iterations.filter(|&n| n > 0);
-                wall_clock_budget_ov = ov
-                    .turn_wall_clock_budget_secs
-                    .filter(|&s| s > 0)
-                    .map(std::time::Duration::from_secs);
-                skip_stop_gate_ov = ov.skip_semantic_stop_gate.unwrap_or(false);
-                if let Some(raw_suffix) = ov.system_prompt_suffix {
-                    let trimmed = raw_suffix.trim().to_string();
-                    if !trimmed.is_empty() {
-                        let existing = agent.llm_interface().get_system_prompt_suffix().await;
-                        let combined =
-                            match existing.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                                Some(base) => format!("{base}\n\n{trimmed}"),
-                                None => trimmed,
-                            };
-                        prev_suffix = Some(existing);
-                        agent
-                            .llm_interface()
-                            .set_system_prompt_suffix(Some(combined))
-                            .await;
+        if let Some(ov) = turn_overrides {
+            max_tool_iterations_ov = ov.max_tool_iterations.filter(|&n| n > 0);
+            wall_clock_budget_ov = ov
+                .turn_wall_clock_budget_secs
+                .filter(|&s| s > 0)
+                .map(std::time::Duration::from_secs);
+            skip_stop_gate_ov = ov.skip_semantic_stop_gate.unwrap_or(false);
+            if let Some(raw_suffix) = ov.system_prompt_suffix {
+                let trimmed = raw_suffix.trim().to_string();
+                if !trimmed.is_empty() {
+                    let existing = agent.llm_interface().get_system_prompt_suffix().await;
+                    let combined =
+                        match existing.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            Some(base) => format!("{base}\n\n{trimmed}"),
+                            None => trimmed,
+                        };
+                    if let Some(og) = guard.overrides_guard_mut() {
+                        og.prev_suffix = Some(existing);
                     }
-                }
-                if let Some(enabled) = ov.enable_thinking {
-                    prev_thinking = Some(agent.llm_interface().get_thinking_enabled().await);
-                    agent.llm_interface().set_thinking_enabled(enabled).await;
-                }
-                if let Some(budget) = ov.reasoning_budget.filter(|&b| b > 0) {
-                    prev_reasoning_budget =
-                        Some(agent.llm_interface().get_reasoning_budget_cap().await);
                     agent
                         .llm_interface()
-                        .set_reasoning_budget_cap(Some(budget))
-                        .await;
-                }
-                if let Some(max_tok) = ov.max_tokens.filter(|&n| n > 0) {
-                    prev_max_tokens = Some(agent.llm_interface().get_max_tokens_cap().await);
-                    agent
-                        .llm_interface()
-                        .set_max_tokens_cap(Some(max_tok))
+                        .set_system_prompt_suffix(Some(combined))
                         .await;
                 }
             }
-            TurnOverridesRestoreGuard {
-                agent: agent.clone(),
-                prev_suffix,
-                prev_thinking,
-                prev_reasoning_budget,
-                prev_max_tokens,
-                prev_backend_binding,
-                restored: false,
+            if let Some(enabled) = ov.enable_thinking {
+                let prev = agent.llm_interface().get_thinking_enabled().await;
+                if let Some(og) = guard.overrides_guard_mut() {
+                    og.prev_thinking = Some(prev);
+                }
+                agent.llm_interface().set_thinking_enabled(enabled).await;
             }
-        };
-        guard.attach_overrides_guard(overrides_guard);
+            if let Some(budget) = ov.reasoning_budget.filter(|&b| b > 0) {
+                let prev = agent.llm_interface().get_reasoning_budget_cap().await;
+                if let Some(og) = guard.overrides_guard_mut() {
+                    og.prev_reasoning_budget = Some(prev);
+                }
+                agent
+                    .llm_interface()
+                    .set_reasoning_budget_cap(Some(budget))
+                    .await;
+            }
+            if let Some(max_tok) = ov.max_tokens.filter(|&n| n > 0) {
+                let prev = agent.llm_interface().get_max_tokens_cap().await;
+                if let Some(og) = guard.overrides_guard_mut() {
+                    og.prev_max_tokens = Some(prev);
+                }
+                agent
+                    .llm_interface()
+                    .set_max_tokens_cap(Some(max_tok))
+                    .await;
+            }
+        }
 
         let safeguards = super::agent::StreamSafeguards::default()
             .with_interrupt_signal(cancel_rx)

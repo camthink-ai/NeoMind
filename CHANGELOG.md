@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.5.4] - 2026-12-22 — Storage quotas & S3 image offloading, extension runtime hardening & SDK 0.9.0, global overlay/settings host, per-turn overrides & RKNN3 eligibility
+## [1.5.4] - 2026-12-23 — Storage quotas & S3 image offloading, extension runtime hardening & SDK 0.9.0, global overlay/settings host, per-turn overrides & RKNN3 eligibility
 
 Patch release following `v1.5.3`. Adds storage quotas, disk watermark protection, and S3-compatible image offloading, hardens the extension runtime with atomic `.nep` upgrades, an extension-to-skill bridge, and `neomind-extension-sdk` **0.9.0**, expands the extension host with persistent global overlays, embedded Settings tabs, and page i18n, introduces generic opt-in per-turn `TurnOverrides` and cross-client `stream_resync` for extension-driven chat sessions, adds a per-turn same-URL `web_fetch` circuit breaker, hardens isolated extension process-group reaping, `ShellTool` dynamic port resolution, and RKNN3 hardware eligibility checks, and refines the built-in LLM management UI. Workspace/Web/Tauri/OpenAPI at **1.5.4** (SDK **0.9.0**, `.nep` **v3**).
 

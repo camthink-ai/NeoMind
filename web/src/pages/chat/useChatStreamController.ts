@@ -235,6 +235,10 @@ export function useChatStreamController({
     onStreamResyncRef.current = () => {
       if (!sessionId || !urlSessionId) return
       const targetSid = sessionId
+      const wasStreaming = stream.isStreamingRef.current
+      const startMsgs = useStore.getState().messages ?? []
+      const startLen = startMsgs.length
+      const startLastId = startMsgs[startLen - 1]?.id ?? null
       api.getPendingStream(targetSid).then((result) => {
         if (cancelled || activeSessionIdRef.current !== targetSid) return
         syncBackgroundTasks(result?.runningBackgroundTasks, result?.autoWakeSuppressed)
@@ -252,7 +256,14 @@ export function useChatStreamController({
             resumePending(targetSid, result.content || "", result.thinking || "", extras)
           }
         } else {
-          if (stream.isStreamingRef.current) {
+          const curMsgs = useStore.getState().messages ?? []
+          const curLastId = curMsgs[curMsgs.length - 1]?.id ?? null
+          const newLocalTurnStarted =
+            (!wasStreaming && stream.isStreamingRef.current) ||
+            curMsgs.length > startLen ||
+            (curLastId !== startLastId && curMsgs.length >= startLen)
+          if (newLocalTurnStarted) return
+          if (wasStreaming && stream.isStreamingRef.current) {
             setResumedPendingStream(null)
             hardReset()
           }

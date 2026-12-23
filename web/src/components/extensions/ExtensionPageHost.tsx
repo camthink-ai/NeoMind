@@ -22,6 +22,15 @@ export interface ExtensionPageHostProps {
   embedded?: boolean
 }
 
+function isValidReactExport(value: unknown): value is ComponentType<{ embedded?: boolean }> {
+  if (typeof value === 'function') return true
+  if (value && typeof value === 'object') {
+    const obj = value as { $$typeof?: symbol; render?: unknown }
+    return typeof obj.$$typeof === 'symbol' || typeof obj.render === 'function'
+  }
+  return false
+}
+
 export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostState> {
   // Class component on purpose: the function version gets a react-refresh
   // `_s()` signature sigil in dev, whose hook-collection window corrupts
@@ -32,6 +41,7 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
   // dev and production.
   state: HostState = { Component: null, error: null }
   private cancelled = false
+  private loadSeq = 0
 
   componentDidMount() {
     this.cancelled = false
@@ -43,14 +53,26 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
   }
 
   componentDidUpdate(prev: ExtensionPageHostProps) {
-    if (prev.bundleUrl !== this.props.bundleUrl) {
+    if (
+      prev.bundleUrl !== this.props.bundleUrl ||
+      prev.exportName !== this.props.exportName ||
+      prev.globalName !== this.props.globalName
+    ) {
       this.setState({ Component: null, error: null })
       this.load()
     }
   }
 
+  componentDidCatch(err: Error) {
+    this.setState({
+      Component: null,
+      error: err?.message || String(err),
+    })
+  }
+
   componentWillUnmount() {
     this.cancelled = true
+    this.loadSeq += 1
     window.removeEventListener('extensions-changed', this.handleExtensionsChanged)
   }
 
@@ -62,24 +84,27 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
 
   private load() {
     this.cancelled = false
+    const seq = ++this.loadSeq
     if (!this.props.globalName) {
       this.setState({ error: 'Page manifest lacks global_name' })
       return
     }
     loadExtensionUmd(this.props.bundleUrl, this.props.globalName)
       .then((global) => {
-        if (this.cancelled) return
+        if (this.cancelled || this.loadSeq !== seq) return
         const named = global[this.props.exportName]
         const def = typeof global === 'function' ? global : (global.default as unknown)
-        const resolved = (named ?? def) as ComponentType | undefined
-        if (typeof resolved === 'function' || (resolved && typeof resolved === 'object')) {
-          this.setState({ Component: resolved as ComponentType })
+        const resolved = named ?? def
+        if (isValidReactExport(resolved)) {
+          this.setState({ Component: resolved, error: null })
         } else {
           this.setState({ error: `Export "${this.props.exportName}" not found in bundle` })
         }
       })
       .catch((e) => {
-        if (!this.cancelled) this.setState({ error: e instanceof Error ? e.message : String(e) })
+        if (!this.cancelled && this.loadSeq === seq) {
+          this.setState({ error: e instanceof Error ? e.message : String(e) })
+        }
       })
   }
 

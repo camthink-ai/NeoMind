@@ -11,10 +11,12 @@
  */
 
 import { Component, type ComponentType } from 'react'
+import { createPortal } from 'react-dom'
 import i18n from 'i18next'
 import { getExtensionPageTitle, type ExtensionPage } from '@/hooks/useExtensionPages'
 import { useStore } from '@/store'
 import { api } from '@/lib/api'
+import { getPortalRoot } from '@/lib/portalRoot'
 import { fetchCache } from '@/lib/utils/async'
 import { loadExtensionUmd } from './loadExtensionUmd'
 
@@ -23,7 +25,19 @@ export const CHAT_SESSION_UPDATED_EVENT = 'neomind:chat-session-updated'
 
 export interface OpenOverlayEventDetail {
   extensionId: string
+  type?: string
   sessionId?: string | null
+}
+
+function isValidReactExport(
+  value: unknown,
+): value is ComponentType<ExtensionOverlayComponentProps> {
+  if (typeof value === 'function') return true
+  if (value && typeof value === 'object') {
+    const obj = value as { $$typeof?: symbol; render?: unknown }
+    return typeof obj.$$typeof === 'symbol' || typeof obj.render === 'function'
+  }
+  return false
 }
 
 export interface ExtensionOverlayComponentProps {
@@ -37,13 +51,14 @@ export interface ExtensionOverlayComponentProps {
 
 export function openExtensionOverlay(
   extensionId: string,
-  opts?: { sessionId?: string | null },
+  opts?: { type?: string; sessionId?: string | null },
 ) {
   if (typeof window === 'undefined') return
   window.dispatchEvent(
     new CustomEvent<OpenOverlayEventDetail>(OVERLAY_OPEN_EVENT, {
       detail: {
         extensionId,
+        ...(opts?.type ? { type: opts.type } : {}),
         sessionId: opts?.sessionId ?? null,
       },
     }),
@@ -86,6 +101,7 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
     window.addEventListener(OVERLAY_OPEN_EVENT, this.handleOpenEvent as EventListener)
     window.addEventListener(CHAT_SESSION_UPDATED_EVENT, this.handleChatSessionUpdated as EventListener)
     window.addEventListener('extensions-changed', this.handleExtensionsChanged)
+    window.addEventListener('keydown', this.handleKeyDown)
   }
 
   componentDidCatch(err: Error) {
@@ -101,9 +117,26 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
     window.removeEventListener(OVERLAY_OPEN_EVENT, this.handleOpenEvent as EventListener)
     window.removeEventListener(CHAT_SESSION_UPDATED_EVENT, this.handleChatSessionUpdated as EventListener)
     window.removeEventListener('extensions-changed', this.handleExtensionsChanged)
+    window.removeEventListener('keydown', this.handleKeyDown)
+    if (this.createdSessionId && !this.hadTurns) {
+      const unused = this.createdSessionId
+      this.createdSessionId = null
+      void api.deleteSession(unused).catch(() => {})
+    }
   }
 
-  private handleExtensionsChanged = () => {
+  private handleKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return
+    if (this.state.open && !this.state.minimized && (!this.state.Component || this.state.error)) {
+      this.handleClose()
+    }
+  }
+
+  private handleExtensionsChanged = (event: Event) => {
+    const extId = (event as CustomEvent<{ extensionId?: string }>).detail?.extensionId
+    if (typeof extId === 'string' && extId.trim() && extId.trim() !== this.props.page.extension_id) {
+      return
+    }
     const wasOpen = this.state.open
     this.setState({ Component: null, loading: false, error: null }, () => {
       if (wasOpen && !this.cancelled) {
@@ -112,25 +145,38 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
     })
   }
 
-  private syncChatHistory() {
+  private syncChatHistory(targetSessionId?: string | null) {
     fetchCache.invalidate('sessions')
     const store = useStore.getState()
-    void store.refreshCurrentSession()
+    if (!targetSessionId || store.sessionId === targetSessionId) {
+      void store.refreshCurrentSession()
+    }
     void store.loadSessions()
   }
 
   private handleChatSessionUpdated = (event: Event) => {
-    this.hadTurns = true
+    if (!this.state.open) return
     const detailSid = (event as CustomEvent<{ sessionId?: string | null }>).detail?.sessionId
-    if (!this.state.sessionId && typeof detailSid === 'string' && detailSid.trim().length > 0) {
-      this.setState({ sessionId: detailSid.trim() })
+    const cleanDetailSid =
+      typeof detailSid === 'string' && detailSid.trim().length > 0 ? detailSid.trim() : null
+    if (
+      cleanDetailSid &&
+      this.state.sessionId &&
+      cleanDetailSid !== this.state.sessionId
+    ) {
+      return
     }
-    this.syncChatHistory()
+    this.hadTurns = true
+    if (!this.state.sessionId && cleanDetailSid) {
+      this.setState({ sessionId: cleanDetailSid })
+    }
+    this.syncChatHistory(cleanDetailSid ?? this.state.sessionId)
   }
 
   private handleOpenEvent = (event: Event) => {
     const detail = (event as CustomEvent<OpenOverlayEventDetail>).detail
     if (!detail || detail.extensionId !== this.props.page.extension_id) return
+    if (detail.type && detail.type !== this.props.page.type) return
     if (!this.state.Component && !this.state.loading) {
       this.load()
     }
@@ -140,6 +186,11 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
         : null
     if (explicitSid) {
       this.openSeq += 1
+      this.creatingSession = false
+      const prevUnused = this.createdSessionId
+      if (prevUnused && prevUnused !== explicitSid && !this.hadTurns) {
+        void api.deleteSession(prevUnused).catch(() => {})
+      }
       this.createdSessionId = null
       this.hadTurns = false
       this.setState({
@@ -155,7 +206,6 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
       this.setState({
         open: true,
         minimized: false,
-        error: null,
       })
       return
     }
@@ -175,7 +225,6 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
           open: true,
           minimized: false,
           sessionId: res.sessionId,
-          error: null,
         })
       })
       .catch(() => {
@@ -186,7 +235,6 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
           open: true,
           minimized: false,
           sessionId: null,
-          error: null,
         })
       })
       .finally(() => {
@@ -209,9 +257,9 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
         if (this.cancelled) return
         const named = global[page.export_name]
         const def = typeof global === 'function' ? global : (global.default as unknown)
-        const resolved = (named ?? def) as ComponentType<ExtensionOverlayComponentProps> | undefined
-        if (typeof resolved === 'function' || (resolved && typeof resolved === 'object')) {
-          this.setState({ Component: resolved, loading: false })
+        const resolved = named ?? def
+        if (isValidReactExport(resolved)) {
+          this.setState({ Component: resolved, loading: false, error: null })
         } else {
           this.setState({
             error: `Export "${page.export_name}" not found in overlay bundle`,
@@ -236,7 +284,7 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
   private handleMinimize = () => {
     this.setState({ minimized: true })
     if (this.state.sessionId) {
-      this.syncChatHistory()
+      this.syncChatHistory(this.state.sessionId)
     }
   }
 
@@ -248,18 +296,25 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
     const hadTurns = this.hadTurns
     this.createdSessionId = null
     this.hadTurns = false
-    this.setState({ open: false, minimized: false, sessionId: null })
+    this.setState({
+      open: false,
+      minimized: false,
+      sessionId: null,
+      error: null,
+      Component: this.state.error ? null : this.state.Component,
+    })
     if (ownedFresh && !hadTurns) {
       void api.deleteSession(ownedFresh).catch(() => {})
     } else if (sid) {
-      this.syncChatHistory()
+      this.syncChatHistory(sid)
     }
   }
 
   render() {
     const { Component, open, minimized, sessionId, error } = this.state
-    if (error && open && !minimized) {
-      return (
+    if (error) {
+      if (!open || minimized) return null
+      return createPortal(
         <div
           role="dialog"
           aria-modal="true"
@@ -273,22 +328,31 @@ export class ExtensionOverlayHost extends Component<ExtensionOverlayHostProps, H
               onClick={this.handleClose}
               className="rounded-lg border border-border bg-background px-4 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
             >
-              OK
+              {i18n.t('common:ok', { defaultValue: 'OK' })}
             </button>
           </div>
-        </div>
+        </div>,
+        getPortalRoot(),
       )
     }
     if (!Component) {
       if (open && !minimized) {
-        return (
+        return createPortal(
           <div
             role="dialog"
             aria-modal="true"
-            className="fixed inset-0 z-[100] flex items-center justify-center bg-background p-6"
+            className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-3 bg-background p-6"
           >
             <div className="text-sm text-muted-foreground">{getExtensionPageTitle(this.props.page, i18n.language)}...</div>
-          </div>
+            <button
+              type="button"
+              onClick={this.handleClose}
+              className="rounded-lg border border-border bg-background px-4 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+            >
+              {i18n.t('common:cancel', { defaultValue: 'Cancel' })}
+            </button>
+          </div>,
+          getPortalRoot(),
         )
       }
       return null

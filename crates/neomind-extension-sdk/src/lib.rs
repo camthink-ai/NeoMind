@@ -62,22 +62,23 @@
 //! #[async_trait]
 //! impl Extension for MyExtension {
 //!     fn metadata(&self) -> &ExtensionMetadata {
-//!         static META: ExtensionMetadata = ExtensionMetadata::new(
-//!             "my-extension",
-//!             "My Extension",
-//!             "1.0.0",
-//!         );
-//!         &META
+//!         static_metadata!("my-extension", "My Extension", "1.0.0")
+//!     }
+//!
+//!     fn as_any(&self) -> &dyn std::any::Any {
+//!         self
 //!     }
 //!
 //!     fn metrics(&self) -> Vec<MetricDescriptor> {
 //!         vec![
-//!             MetricDescriptor::new("counter", "Counter", MetricDataType::Integer)
-//!                 .with_unit("count")
+//!             MetricBuilder::new("counter", "Counter")
+//!                 .integer()
+//!                 .unit("count")
+//!                 .build()
 //!         ]
 //!     }
 //!
-//!     fn commands(&self) -> Vec<ExtensionCommand> {
+//!     fn commands(&self) -> Vec<CommandDescriptor> {
 //!         vec![
 //!             CommandBuilder::new("increment")
 //!                 .display_name("Increment")
@@ -91,12 +92,12 @@
 //!         ]
 //!     }
 //!
-//!     async fn execute_command(&self, command: &str, args: &serde_json::Value) -> Result<serde_json::Value> {
+//!     async fn execute_command(&self, command: &str, args: &Value) -> Result<Value> {
 //!         match command {
 //!             "increment" => {
 //!                 let amount = args.get("amount").and_then(|v| v.as_i64()).unwrap_or(1);
 //!                 let new_value = self.counter.fetch_add(amount, std::sync::atomic::Ordering::SeqCst) + amount;
-//!                 Ok(serde_json::json!({ "counter": new_value }))
+//!                 Ok(json!({ "counter": new_value }))
 //!             }
 //!             _ => Err(ExtensionError::CommandNotFound(command.to_string())),
 //!         }
@@ -722,9 +723,13 @@ mod tests {
         assert_eq!(d_metrics[1].unit, "");
 
         let d_cmds = define_commands![
-            "set" => "Set": ["value": "Value": Integer]
+            "set" => "Set": ["value": "Value": Integer],
+            "multi" => "Multi": ["host": "Host": String, "port": "Port": Integer?]
         ];
-        assert_eq!(d_cmds.len(), 1);
+        assert_eq!(d_cmds.len(), 2);
         assert!(d_cmds[0].ai_exposed);
+        assert_eq!(d_cmds[1].parameters.len(), 2);
+        assert!(d_cmds[1].parameters[0].required);
+        assert!(!d_cmds[1].parameters[1].required);
     }
 }

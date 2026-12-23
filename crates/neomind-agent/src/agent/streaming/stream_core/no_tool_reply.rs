@@ -216,7 +216,12 @@ pub(super) fn run_no_tool_reply<'a>(
                 let is_degenerate = is_degenerate_final_output(&raw_response);
                 let is_repetitive = rt.stream_loop_aborted
                     || neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response);
-                let search_breaker_tripped = rt.web_search_tracker.lock().unwrap().tripped;
+                let search_breaker_tripped = rt.web_search_tracker.lock().unwrap().tripped
+                    || rt
+                        .web_fetch_tracker
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .tripped;
 
                 let soft_nudge_escalatable = rt.round_is_nudge
                     && rt.last_nudge_was_soft_stub
@@ -253,6 +258,7 @@ pub(super) fn run_no_tool_reply<'a>(
 
                 let skip_gate_for_phatic = rt.tool_iteration_count == 0
                     && !task_view.is_continuation
+                    && !rt.has_user_images
                     && super::super::turn_policy::is_pure_phatic_user_message(&rt.user_message)
                     && !rt.thinking_content.contains("<tool_call>")
                     && !raw_response.contains("<tool_call>");

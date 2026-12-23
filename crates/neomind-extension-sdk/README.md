@@ -10,7 +10,7 @@ Unified SDK for developing NeoMind Edge AI Platform **Native** extensions
 - **Unified Native SDK** — single trait/ABI surface for isolated dynamic-library extensions
 - **One-line FFI export** — `neomind_export!(MyExtension)` generates the whole FFI surface
 - **Process isolation** — every extension runs in its own runner process; crashes never take down the NeoMind core
-- **Capability system** — 23 built-in capabilities (devices, events, telemetry, agents, chat, rules, messages) plus custom capabilities
+- **Capability system** — 24 built-in capabilities (devices, events, telemetry, agents, chat, llm, rules, messages) plus custom capabilities
 - **Streaming & push mode** — pull/stateless/stateful sessions and continuous push output
 - **Zero-serialization push** (0.7) — the raw FFI writer moves binary payloads (video access units, 35–300 KB) from your `Vec<u8>` to the IPC segment **without JSON serialization or base64**; only the small metadata is JSON-encoded
 - **Segmented payload codec** (0.7) — `encode_segmented_payload` / `parse_response_payload` eliminate base64 on the runner→core leg too
@@ -61,6 +61,14 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 pub struct MyExtension {
     counter: AtomicI64,
+}
+
+impl MyExtension {
+    pub fn new() -> Self {
+        Self {
+            counter: AtomicI64::new(0),
+        }
+    }
 }
 
 #[async_trait]
@@ -217,7 +225,7 @@ device::write_virtual_metric(&context, "device-1", "calculated_value", &json!(42
 device::send_command(&context, "device-1", "set_level", &json!({"level": 80})).await?;
 
 // Publish an event
-event::publish(&context, event).await?;
+event::publish(&context, "sensor.reading", &json!({"value": 42.5})).await?;
 
 // Trigger an agent
 agent::trigger(&context, "analyzer-agent", &json!({"query": "analyze"})).await?;
@@ -246,10 +254,14 @@ Built-in capabilities:
 | ChatSessionSend | `chat_session_send` | Send a message to an open session |
 | ChatSessionClose | `chat_session_close` | Close a chat session |
 | ChatStreamCancelTurn | `chat_stream_cancel_turn` | Cancel the current turn only |
+| LlmComplete | `llm_complete` | One-shot LLM completion (no session or tools, optional images) |
 | RuleTrigger | `rule_trigger` | Trigger rules |
 | DeviceTemplateRegister | `device_template_register` | Register device type templates |
 | DeviceRegister | `device_register` | Register device instances |
 | DeviceUnregister | `device_unregister` | Unregister device instances |
+| DeviceList | `device_list` | List registered devices with optional filters |
+| DeviceStatusUpdate | `device_status_update` | Update device connection status (online/offline) |
+| MessageSend | `message_send` | Create and dispatch system/alert messages |
 
 Unknown capability names map to `ExtensionCapability::Custom`, so hosts can
 provide capabilities beyond the built-in set.
@@ -300,7 +312,7 @@ async fn test_analyze_command() {
     let mut kit = TestKit::new(MyExtension::new());
     kit.start().await;
 
-    let result = kit.execute_command("analyze", json!({"image": "..."})).await
+    let result = kit.execute_command("analyze", &json!({"image": "..."})).await
         .expect("command should complete within 5s");
     assert!(result["success"].as_bool().unwrap());
 

@@ -29,6 +29,8 @@ export interface NavItem {
   path: string
   icon: React.ComponentType<{ className?: string }>
   labelKey: string
+  /** Optional literal display label (bypasses i18n lookup for extension pages) */
+  label?: string
   /** Shorter label for mobile contexts (falls back to labelKey if not set) */
   mobileLabelKey?: string
 }
@@ -91,8 +93,8 @@ export function mergeExtensionNavItems(
   // inside SettingsDialog rather than as sidebar route links.
   const navPages = pages.filter(
     (p) =>
+      Boolean(p.route) &&
       p.nav_section &&
-      (p.nav_label || p.nav_label_i18n) &&
       p.nav_section !== 'add-device' &&
       p.nav_section !== 'overlay' &&
       p.nav_section !== 'settings' &&
@@ -101,12 +103,13 @@ export function mergeExtensionNavItems(
   if (navPages.length === 0) return base
   const merged = [...base]
   for (const page of navPages) {
+    const literalLabel = getExtensionPageLabel(page, lang)
     const item: NavItem = {
       id: `ext-${page.extension_id}-${page.type}`,
       path: page.route,
       icon: extensionIcon(page.icon),
-      // Literal label as pseudo-key: t() falls through to the key text.
-      labelKey: getExtensionPageLabel(page, lang),
+      labelKey: literalLabel,
+      label: literalLabel,
     }
     if (page.nav_section === "main") {
       merged.push(item)

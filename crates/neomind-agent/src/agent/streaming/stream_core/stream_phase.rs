@@ -33,9 +33,21 @@ pub(super) fn run_stream_phase<'a>(
             // zombie request blocking the backend's only slot while every
             // retry queued behind it).
             loop {
+                let remaining_turn = rt
+                    .turn_wall_clock_budget
+                    .saturating_sub(rt.turn_started_at.elapsed());
+                if remaining_turn.is_zero() {
+                    tracing::warn!(
+                        budget = ?rt.turn_wall_clock_budget,
+                        "Turn wall-clock budget exhausted before next stream chunk, forcing completion"
+                    );
+                    rt.stream = Box::pin(futures::stream::empty());
+                    break;
+                }
+                let chunk_wait_timeout = rt.safeguards.max_stream_duration.min(remaining_turn);
                 let result = match next_chunk_or_timeout_or_interrupt(
                     &mut rt.stream,
-                    rt.safeguards.max_stream_duration,
+                    chunk_wait_timeout,
                     rt.safeguards.interrupt_signal.as_ref(),
                 )
                 .await
@@ -76,7 +88,10 @@ pub(super) fn run_stream_phase<'a>(
                 let elapsed = rt.stream_start.elapsed();
 
                 // Check timeout with early warning at 80% of max duration
-                let timeout_threshold = rt.safeguards.max_stream_duration;
+                let timeout_threshold = rt
+                    .safeguards
+                    .max_stream_duration
+                    .min(rt.turn_wall_clock_budget);
                 let warning_threshold = timeout_threshold.mul_f32(0.8);
 
                 if elapsed > timeout_threshold {

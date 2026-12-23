@@ -70,6 +70,8 @@ interface TabItem {
   icon: LucideIcon
   labelKey: string
   descKey: string
+  label?: string
+  description?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -127,12 +129,18 @@ export function AddDeviceGlobalDialog({
   // via nav_section "add-device" render as a tab hosting their bundle.
   const extensionTabs: TabItem[] = extensionPages
     .filter((pg) => pg.nav_section === 'add-device')
-    .map((pg) => ({
-      value: `ext:${pg.extension_id}:${pg.type}`,
-      icon: EXT_TAB_ICONS[pg.icon?.toLowerCase() ?? ''] ?? Puzzle,
-      labelKey: getExtensionPageLabel(pg, i18n.language),
-      descKey: getExtensionPageDescription(pg, i18n.language),
-    }))
+    .map((pg) => {
+      const literalLabel = getExtensionPageLabel(pg, i18n.language)
+      const literalDesc = getExtensionPageDescription(pg, i18n.language)
+      return {
+        value: `ext:${pg.extension_id}:${pg.type}`,
+        icon: EXT_TAB_ICONS[pg.icon?.toLowerCase() ?? ''] ?? Puzzle,
+        labelKey: literalLabel,
+        descKey: literalDesc,
+        label: literalLabel,
+        description: literalDesc,
+      }
+    })
   const allTabs = [...TABS, ...extensionTabs]
 
   // Footer content supplied by the active tab
@@ -205,9 +213,9 @@ export function AddDeviceGlobalDialog({
                     <Icon className="h-4 w-4" />
                   </div>
                   <div className="min-w-0">
-                    <span className="truncate block">{t(tab.labelKey)}</span>
+                    <span className="truncate block">{tab.label ?? t(tab.labelKey)}</span>
                     <span className={cn(textMini, 'leading-tight block mt-0.5 truncate text-muted-foreground')}>
-                      {t(tab.descKey)}
+                      {tab.description ?? t(tab.descKey)}
                     </span>
                   </div>
                 </button>
@@ -220,7 +228,7 @@ export function AddDeviceGlobalDialog({
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {isMobile && (
             <MobileTabStrip
-              items={allTabs.map((tab) => ({ value: tab.value, label: t(tab.labelKey) }))}
+              items={allTabs.map((tab) => ({ value: tab.value, label: tab.label ?? t(tab.labelKey) }))}
               value={activeTab}
               onValueChange={setActiveTab}
               ariaLabel={t('devices:addDevice')}
@@ -297,6 +305,7 @@ export function AddDeviceGlobalDialog({
                   return (
                     <div className='flex-1 overflow-auto -mx-4 px-4 md:-mx-6 md:px-6'>
                       <ExtensionPageHost
+                        key={activeTab}
                         bundleUrl={pg.bundle_url}
                         exportName={pg.export_name}
                         globalName={pg.global_name}

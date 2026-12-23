@@ -143,7 +143,7 @@ export function AppSidebar() {
   const renderItem = (item: NavItem) => {
     const Icon = item.icon
     const isActive = isNavItemActive(item, location.pathname)
-    const label = t(item.labelKey)
+    const label = item.label ?? t(item.labelKey)
 
     if (expanded) {
       // Expanded: icon + label, full-width row, no tooltip needed.

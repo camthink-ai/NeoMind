@@ -5239,9 +5239,27 @@ mod p0_2_envelope_help_session_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn resolve_api_base_uses_bound_listen_port_when_env_unset() {
-        let prev_env = std::env::var("NEOMIND_API_BASE").ok();
-        let prev_port = neomind_core::advertise::http_listen_port();
+        struct RestoreGuard {
+            prev_env: Option<String>,
+            prev_port: u16,
+        }
+        impl Drop for RestoreGuard {
+            fn drop(&mut self) {
+                neomind_core::advertise::set_http_listen_port(self.prev_port);
+                unsafe {
+                    match self.prev_env.take() {
+                        Some(v) => std::env::set_var("NEOMIND_API_BASE", v),
+                        None => std::env::remove_var("NEOMIND_API_BASE"),
+                    }
+                }
+            }
+        }
+        let _restore = RestoreGuard {
+            prev_env: std::env::var("NEOMIND_API_BASE").ok(),
+            prev_port: neomind_core::advertise::http_listen_port(),
+        };
         unsafe {
             std::env::remove_var("NEOMIND_API_BASE");
         }
@@ -5257,12 +5275,5 @@ mod p0_2_envelope_help_session_tests {
             ShellTool::resolve_api_base().as_deref(),
             Some("http://127.0.0.1:28888/api")
         );
-        neomind_core::advertise::set_http_listen_port(prev_port);
-        unsafe {
-            match prev_env {
-                Some(v) => std::env::set_var("NEOMIND_API_BASE", v),
-                None => std::env::remove_var("NEOMIND_API_BASE"),
-            }
-        }
     }
 }

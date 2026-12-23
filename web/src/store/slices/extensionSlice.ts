@@ -186,6 +186,11 @@ export const createExtensionSlice: StateCreator<
           e.id === id ? { ...e, state: 'Stopped' } : e
         ),
       }))
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('extensions-changed', { detail: { extensionId: id } }),
+        )
+      }
       return true
     } catch (error) {
       logError(error, { operation: 'Stop extension' })
@@ -214,6 +219,11 @@ export const createExtensionSlice: StateCreator<
       // Refresh extension data after reload
       fetchCache.invalidate('extensions')
       await get().fetchExtensions()
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('extensions-changed', { detail: { extensionId: id } }),
+        )
+      }
       return true
     } catch (error) {
       logError(error, { operation: 'Reload extension' })

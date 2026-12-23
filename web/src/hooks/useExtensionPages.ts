@@ -58,9 +58,10 @@ export function resolveLocalizedText(
 export function getExtensionPageLabel(page: ExtensionPage, lang?: string): string {
   const fromNavI18n = resolveLocalizedText('', page.nav_label_i18n, lang)
   if (fromNavI18n) return fromNavI18n
+  if (page.nav_label) return page.nav_label
   const fromTitleI18n = resolveLocalizedText('', page.title_i18n, lang)
   if (fromTitleI18n) return fromTitleI18n
-  return page.nav_label || page.title
+  return page.title
 }
 
 export function getExtensionPageTitle(page: ExtensionPage, lang?: string): string {
@@ -190,7 +191,13 @@ function reconcileSharedAutoSync() {
   for (const ms of autoSyncRegistrations.values()) {
     if (ms > 0 && ms < minInterval) minInterval = ms
   }
-  if (Number.isFinite(minInterval) && minInterval !== sharedTimerInterval) {
+  if (!Number.isFinite(minInterval)) {
+    if (sharedTimer !== null) {
+      clearInterval(sharedTimer)
+      sharedTimer = null
+      sharedTimerInterval = null
+    }
+  } else if (minInterval !== sharedTimerInterval) {
     if (sharedTimer !== null) clearInterval(sharedTimer)
     sharedTimerInterval = minInterval
     sharedTimer = setInterval(() => void fetchExtensionPages(true), minInterval)

@@ -269,7 +269,7 @@ export function RuntimeUpgradeDialog({ open, onClose, runtime, onChanged }: Runt
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
           ) : stage === 'error' ? (
             <AlertCircle className="h-4 w-4 shrink-0 text-destructive" />
-          ) : info?.channel === 'unreachable' ? (
+          ) : info?.channel === 'unreachable' || info?.channel === 'unchecked' ? (
             <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
           ) : info?.update_available ? (
             <Download className="h-4 w-4 shrink-0 text-primary" />
@@ -287,7 +287,7 @@ export function RuntimeUpgradeDialog({ open, onClose, runtime, onChanged }: Runt
                     ? t('plugins:llm.runtimePhaseRestarting')
                     : stage === 'done'
                       ? t('plugins:llm.runtimeUpgraded', { tag: currentTag })
-                      : info?.channel === 'unreachable'
+                      : info?.channel === 'unreachable' || info?.channel === 'unchecked'
                         ? t('plugins:llm.runtimeChannelUnreachableShort')
                         : info?.update_available
                           ? t('plugins:llm.runtimeStatusUpdate', { tag: rec?.tag ?? '' })

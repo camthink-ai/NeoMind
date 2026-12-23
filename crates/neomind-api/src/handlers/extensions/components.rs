@@ -465,9 +465,15 @@ pub struct ExtensionPageDto {
 /// Convert a manifest page definition into an API DTO.
 fn page_def_to_dto(
     extension_id: &str,
+    version: &str,
     def: neomind_core::extension::package::ExtensionPageDef,
 ) -> ExtensionPageDto {
     let base_url = format!("/api/extensions/{}/assets", extension_id);
+    let version_suffix = if version.trim().is_empty() {
+        String::new()
+    } else {
+        format!("?v={}", urlencoding::encode(version))
+    };
     ExtensionPageDto {
         extension_id: extension_id.to_string(),
         page_type: def.page_type,
@@ -480,7 +486,12 @@ fn page_def_to_dto(
         nav_label: def.nav_label,
         nav_label_i18n: def.nav_label_i18n,
         icon: def.icon,
-        bundle_url: format!("{}/{}", base_url, def.bundle_path.trim_start_matches('/')),
+        bundle_url: format!(
+            "{}/{}{}",
+            base_url,
+            def.bundle_path.trim_start_matches('/'),
+            version_suffix
+        ),
         export_name: def.export_name,
         global_name: def.global_name,
     }
@@ -492,13 +503,14 @@ pub(crate) fn load_extension_pages(
     file_path: Option<&std::path::PathBuf>,
 ) -> Option<Vec<ExtensionPageDto>> {
     let manifest = load_extension_manifest(extension_id, file_path)?;
+    let version = manifest.version.clone();
     let pages = manifest.frontend.map(|f| f.pages).unwrap_or_default();
     if pages.is_empty() {
         return None;
     }
     let dtos = pages
         .into_iter()
-        .map(|def| page_def_to_dto(extension_id, def))
+        .map(|def| page_def_to_dto(extension_id, &version, def))
         .collect();
     Some(dtos)
 }
@@ -521,7 +533,9 @@ pub async fn get_extension_pages_handler(
     let all_extensions = state.extensions.runtime.list().await;
     for info in all_extensions {
         if let Some(pages) = load_extension_pages(&info.metadata.id, info.path.as_ref()) {
-            all_pages.extend(pages);
+            all_pages.extend(pages.into_iter().filter(|page| {
+                info.is_running || page.nav_section.as_deref() == Some("settings")
+            }));
         }
     }
     ok(all_pages)
@@ -873,13 +887,19 @@ mod asset_security_tests {
             }
         }"#;
         let manifest: ExtensionManifest = serde_json::from_str(with_i18n).unwrap();
+        let version = manifest.version.clone();
         let def = manifest.frontend.unwrap().pages.into_iter().next().unwrap();
-        let dto = page_def_to_dto("voice-assistant", def);
+        let dto = page_def_to_dto("voice-assistant", &version, def);
         let json = serde_json::to_value(&dto).unwrap();
         assert_eq!(json["title"], "Voice Chat");
         assert_eq!(json["title_i18n"]["zh"], "语音对话");
         assert_eq!(json["nav_label_i18n"]["en"], "Voice Chat");
         assert_eq!(json["description_i18n"]["zh"], "全局语音弹窗");
+        assert!(
+            dto.bundle_url.contains("?v="),
+            "bundle_url should carry version query: {}",
+            dto.bundle_url
+        );
 
         let legacy = r#"{
             "id": "legacy-ext",
@@ -900,6 +920,7 @@ mod asset_security_tests {
             }
         }"#;
         let legacy_manifest: ExtensionManifest = serde_json::from_str(legacy).unwrap();
+        let legacy_version = legacy_manifest.version.clone();
         let legacy_def = legacy_manifest
             .frontend
             .unwrap()
@@ -907,7 +928,7 @@ mod asset_security_tests {
             .into_iter()
             .next()
             .unwrap();
-        let legacy_dto = page_def_to_dto("legacy-ext", legacy_def);
+        let legacy_dto = page_def_to_dto("legacy-ext", &legacy_version, legacy_def);
         let legacy_json = serde_json::to_value(&legacy_dto).unwrap();
         assert!(legacy_json.get("title_i18n").is_none());
         assert!(legacy_json.get("nav_label_i18n").is_none());

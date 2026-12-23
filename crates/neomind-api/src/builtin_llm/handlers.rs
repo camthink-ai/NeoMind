@@ -1426,9 +1426,12 @@ async fn import_rknn3_from_dir(
         format: MODEL_FORMAT_RKNN3.to_string(),
         target_hardware: Some(vec![if device_id
             .as_deref()
-            .is_some_and(|d| d.eq_ignore_ascii_case("native"))
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case("native"))
         {
-            "rk3572".to_string()
+            detect_host_hardware()
+                .into_iter()
+                .find(|t| t.starts_with("rk") && t != "rknpu3" && t != "rk1828")
+                .unwrap_or_else(|| "rknpu3".to_string())
         } else {
             "rk1828".to_string()
         }]),
@@ -1439,7 +1442,10 @@ async fn import_rknn3_from_dir(
         default_ctx: ctx,
         max_ctx: Some(ctx),
         default_thinking,
-        min_ram_mb: if device_id.as_deref() == Some("native") {
+        min_ram_mb: if device_id
+            .as_deref()
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case("native"))
+        {
             768
         } else {
             512
@@ -2269,16 +2275,22 @@ pub async fn models_handler(
                     .unwrap_or(32768)
             };
             let size = m.total_disk_bytes(&mdir);
-            let eligible = m.is_rknn3() == active_rknn3;
-            let ineligible_reason = if eligible {
-                None
-            } else if m.is_rknn3() {
-                Some("Requires Rockchip RKNPU3/RK1828 hardware".to_string())
+            let (eligible, ineligible_reason) = if let Some(c) = cat_meta.as_ref() {
+                let elig = super::catalog::evaluate_model_eligibility(c, &host_hw, active_rknn3);
+                (elig.eligible, elig.reason)
             } else {
-                Some(
-                    "Host is using the Rockchip RKNN3 NPU runtime; select an RKNN3 model"
-                        .to_string(),
-                )
+                let ok = m.is_rknn3() == active_rknn3;
+                let reason = if ok {
+                    None
+                } else if m.is_rknn3() {
+                    Some("Requires Rockchip RKNPU3/RK1828 hardware".to_string())
+                } else {
+                    Some(
+                        "Host is using the Rockchip RKNN3 NPU runtime; select an RKNN3 model"
+                            .to_string(),
+                    )
+                };
+                (ok, reason)
             };
             models.push(json!({
                 "id": m.id,
@@ -2286,6 +2298,7 @@ pub async fn models_handler(
                 "file_name": m.file_name,
                 "quant": m.quant,
                 "format": m.format,
+                "target_hardware": cat_meta.as_ref().and_then(|c| c.target_hardware.clone()),
                 "eligible": eligible,
                 "ineligible_reason": ineligible_reason,
                 "size_bytes": size,
@@ -2398,7 +2411,8 @@ pub async fn download_handler(
         let cat = fetched_catalog
             .or_else(super::catalog::cached_catalog)
             .unwrap_or_default();
-        cat.iter()
+        let picked = cat
+            .iter()
             .find(|d| {
                 d.format == MODEL_FORMAT_RKNN3
                     && d.role.as_deref() != Some("vlm")
@@ -2414,7 +2428,13 @@ pub async fn download_handler(
                             .eligible
                 })
             })
-            .map(|d| d.id.clone())
+            .map(|d| d.id.clone());
+        if picked.is_none() {
+            return Err(ErrorResponse::bad_request(
+                "No eligible RKNN3 model found in catalog for this Rockchip NPU host",
+            ));
+        }
+        picked
     } else {
         None
     };
@@ -2462,14 +2482,14 @@ pub async fn download_handler(
         .ok()
         .flatten()
         .is_some_and(|m| m.all_required_files_exist(&mdir));
+    let elig = super::catalog::evaluate_model_eligibility(&def, &host_hw, active_rknn3);
+    if !elig.eligible {
+        return Err(ErrorResponse::bad_request(elig.reason.unwrap_or_else(
+            || "model is not compatible with this host hardware".into(),
+        )));
+    }
     let mut rknn3_plan: Vec<(ModelPackageFile, String)> = Vec::new();
     if !on_disk {
-        let elig = super::catalog::evaluate_model_eligibility(&def, &host_hw, active_rknn3);
-        if !elig.eligible {
-            return Err(ErrorResponse::bad_request(elig.reason.unwrap_or_else(
-                || "model is not compatible with this host hardware".into(),
-            )));
-        }
         if def.format == MODEL_FORMAT_RKNN3 {
             rknn3_plan = resolve_rknn3_download_plan(&def).map_err(ErrorResponse::bad_request)?;
         }
@@ -3213,7 +3233,12 @@ async fn spawn_companion_server(
     // on NPU DDR (external PCIe = 0 MB host RAM needed; native /dev/rknpu3 = 512 MB).
     const COMPANION_HEADROOM_MB: u64 = 768;
     let need_mb = if installed.manifest.is_rknn3() {
-        if installed.manifest.device_id.as_deref() == Some("native") {
+        if installed
+            .manifest
+            .device_id
+            .as_deref()
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case("native"))
+        {
             512
         } else {
             0

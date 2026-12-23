@@ -74,13 +74,15 @@ export function SettingsDialog() {
   useEffect(() => {
     const onOpenSettings = (event: Event) => {
       const detail = (event as CustomEvent<{ section?: SettingsSection }>).detail
+      const next = normalizeSettingsSection(detail?.section)
+      setActiveSection(!isAdmin && next === "web-search" ? "general" : next)
       openSettings(detail?.section)
     }
     window.addEventListener("neomind:open-settings", onOpenSettings as EventListener)
     return () => {
       window.removeEventListener("neomind:open-settings", onOpenSettings as EventListener)
     }
-  }, [openSettings])
+  }, [openSettings, isAdmin])
   useEffect(() => {
     if (!open) return
     const onOverlayOpen = () => {

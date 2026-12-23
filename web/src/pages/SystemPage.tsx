@@ -6,6 +6,7 @@ import { useStore } from "@/store"
 import { version as appVersion } from "../../package.json"
 import { MobilePageHeader } from "@/components/layout/MobilePageHeader"
 import { getExtensionPageLabel, useExtensionPages } from "@/hooks/useExtensionPages"
+import { openExtensionOverlay } from "@/components/extensions/ExtensionOverlayHost"
 import { useTheme } from "@/components/ui/themeContext"
 import { cn } from "@/lib/utils"
 
@@ -80,12 +81,14 @@ export default function SystemPage() {
   )
   const contributedPages = extensionPages.filter(
     (page) =>
+      Boolean(page.route) &&
       page.nav_section &&
       page.nav_section !== "add-device" &&
       page.nav_section !== "overlay" &&
       page.nav_section !== "settings" &&
       !page.nav_section.startsWith("settings:"),
   )
+  const overlayPages = extensionPages.filter((page) => page.nav_section === "overlay")
   const nextTheme = theme === "light" ? "dark" : theme === "dark" ? "system" : "light"
   const themeLabel = theme === "light"
     ? t("common:theme.light")
@@ -147,6 +150,15 @@ export default function SystemPage() {
                 description={t("common:system.extensionPage")}
                 trailing={<span className="flex items-center gap-2 text-xs text-muted-foreground">{t("common:nav.extensions")}<ChevronRight className="h-4 w-4" /></span>}
                 onClick={() => navigate(page.route)}
+              />
+            ))}
+            {overlayPages.map((page) => (
+              <MoreRow
+                key={`overlay-${page.extension_id}-${page.type}`}
+                title={getExtensionPageLabel(page, i18n.language)}
+                description={t("common:system.extensionPage")}
+                trailing={<span className="flex items-center gap-2 text-xs text-muted-foreground">{t("common:nav.extensions")}<ChevronRight className="h-4 w-4" /></span>}
+                onClick={() => openExtensionOverlay(page.extension_id, { type: page.type })}
               />
             ))}
           </Section>

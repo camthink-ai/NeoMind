@@ -125,9 +125,19 @@ impl ExtensionRuntime {
 
     /// Load an extension and register a streaming proxy if available.
     pub async fn load(&self, path: &Path) -> Result<ExtensionMetadata, ExtensionError> {
+        self.load_with_expected_id(path, None).await
+    }
+
+    /// Load an extension and register a streaming proxy, enforcing `expected_id`
+    /// against both the manifest and the binary's reported metadata ID.
+    pub async fn load_with_expected_id(
+        &self,
+        path: &Path,
+        expected_id: Option<&str>,
+    ) -> Result<ExtensionMetadata, ExtensionError> {
         let metadata = self
             .isolated_manager
-            .load(path)
+            .load_with_expected_id(path, expected_id)
             .await
             .map_err(|e| ExtensionError::LoadFailed(e.to_string()))?;
 

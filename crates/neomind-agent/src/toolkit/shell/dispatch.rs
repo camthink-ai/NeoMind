@@ -470,6 +470,9 @@ impl ShellTool {
         if let Some(key) = Self::resolve_api_key() {
             cmd.env("NEOMIND_API_KEY", key);
         }
+        if let Some(base) = Self::resolve_api_base() {
+            cmd.env("NEOMIND_API_BASE", base);
+        }
         cmd.env("NEOMIND_JSON", "1");
         cmd.env("NEOMIND_IMAGES_DIR", Self::resolve_images_dir());
         cmd.env("NEOMIND_DATA_DIR", Self::resolve_shell_data_dir());

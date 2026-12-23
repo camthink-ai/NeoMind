@@ -215,7 +215,8 @@ impl WebSearchTurnTracker {
     }
 }
 
-pub(crate) const MAX_WEB_FETCH_PER_URL: usize = 2;
+pub(crate) const MAX_WEB_FETCH_PER_URL: usize = 8;
+pub(crate) const MAX_WEB_FETCH_PER_REQUEST_KEY: usize = 2;
 
 /// Normalize a URL for per-turn duplicate `web_fetch` detection.
 ///
@@ -265,11 +266,50 @@ fn normalize_fetch_format(format: &str) -> String {
     }
 }
 
+fn normalize_fetch_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+/// Request-scoped key distinguishing pagination windows, extraction queries, and
+/// max_length caps on the same URL.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FetchRequestKey {
+    pub(crate) url: String,
+    pub(crate) format: String,
+    pub(crate) offset: u64,
+    pub(crate) query: String,
+    pub(crate) max_length: Option<u64>,
+}
+
+impl FetchRequestKey {
+    pub(crate) fn new(
+        url: &str,
+        format: &str,
+        offset: u64,
+        query: &str,
+        max_length: Option<u64>,
+    ) -> Self {
+        Self {
+            url: normalize_fetch_url(url),
+            format: normalize_fetch_format(format),
+            offset,
+            query: normalize_fetch_query(query),
+            max_length,
+        }
+    }
+}
+
 /// Per-turn circuit breaker for `web_fetch` to stop repeated fetches of the same URL.
 #[derive(Debug, Default)]
 pub(crate) struct WebFetchTurnTracker {
     url_counts: HashMap<String, usize>,
-    succeeded_pairs: HashSet<(String, String)>,
+    key_counts: HashMap<FetchRequestKey, usize>,
+    succeeded_requests: HashSet<FetchRequestKey>,
+    full_page_succeeded: HashSet<(String, String)>,
     pub tripped: bool,
 }
 
@@ -278,37 +318,62 @@ impl WebFetchTurnTracker {
         Self::default()
     }
 
-    pub fn check_and_reserve(&mut self, url: &str, format: &str) -> Result<(), String> {
-        if url.trim().is_empty() {
+    pub fn check_and_reserve(&mut self, key: &FetchRequestKey) -> Result<(), String> {
+        if key.url.trim().is_empty() {
             return Ok(());
         }
-        let norm_url = normalize_fetch_url(url);
-        let norm_fmt = normalize_fetch_format(format);
-        if self
-            .succeeded_pairs
-            .contains(&(norm_url.clone(), norm_fmt.clone()))
+        if self.succeeded_requests.contains(key) {
+            self.tripped = true;
+            return Err(format!(
+                "This exact web_fetch request ({}, format='{}', offset={}) was already fetched successfully in this turn. Answer using the content already retrieved instead of re-fetching it.",
+                key.url, key.format, key.offset
+            ));
+        }
+        if key.offset == 0
+            && key.query.is_empty()
+            && self
+                .full_page_succeeded
+                .contains(&(key.url.clone(), key.format.clone()))
         {
             self.tripped = true;
             return Err(format!(
-                "This exact URL ({norm_url}) with format '{norm_fmt}' was already fetched successfully in this turn. Answer using the content already retrieved instead of re-fetching it."
+                "This full page ({}) with format '{}' was already fetched completely in this turn. Answer using the content already retrieved instead of re-fetching it.",
+                key.url, key.format
             ));
         }
-        let count = self.url_counts.get(&norm_url).copied().unwrap_or(0);
-        if count >= MAX_WEB_FETCH_PER_URL {
+        let key_count = self.key_counts.get(key).copied().unwrap_or(0);
+        if key_count >= MAX_WEB_FETCH_PER_REQUEST_KEY {
             self.tripped = true;
             return Err(format!(
-                "Per-URL web_fetch limit ({MAX_WEB_FETCH_PER_URL}) reached for {norm_url} in this turn. Stop re-fetching this URL and answer from existing context or try a different URL."
+                "Per-request web_fetch limit ({MAX_WEB_FETCH_PER_REQUEST_KEY}) reached for {} (format='{}', offset={}) in this turn. Stop retrying this exact request and answer from existing context or change parameters.",
+                key.url, key.format, key.offset
             ));
         }
-        *self.url_counts.entry(norm_url).or_insert(0) += 1;
+        let url_count = self.url_counts.get(&key.url).copied().unwrap_or(0);
+        if url_count >= MAX_WEB_FETCH_PER_URL {
+            self.tripped = true;
+            return Err(format!(
+                "Per-URL web_fetch limit ({MAX_WEB_FETCH_PER_URL}) reached for {} in this turn. Stop re-fetching this URL and answer from existing context or try a different URL.",
+                key.url
+            ));
+        }
+        *self.key_counts.entry(key.clone()).or_insert(0) += 1;
+        *self.url_counts.entry(key.url.clone()).or_insert(0) += 1;
         Ok(())
     }
 
-    pub fn record_outcome(&mut self, url: &str, format: &str, usable_success: bool) {
-        if usable_success && !url.trim().is_empty() {
-            let norm_url = normalize_fetch_url(url);
-            let norm_fmt = normalize_fetch_format(format);
-            self.succeeded_pairs.insert((norm_url, norm_fmt));
+    pub fn record_outcome(
+        &mut self,
+        key: &FetchRequestKey,
+        truncated: bool,
+        usable_success: bool,
+    ) {
+        if usable_success && !key.url.trim().is_empty() {
+            self.succeeded_requests.insert(key.clone());
+            if key.offset == 0 && key.query.is_empty() && !truncated {
+                self.full_page_succeeded
+                    .insert((key.url.clone(), key.format.clone()));
+            }
         }
     }
 }
@@ -379,38 +444,71 @@ mod tests {
         let url = "https://tianqi.moji.com/weather/china/fujian/xm";
         let url_variant = "HTTPS://Tianqi.Moji.com/weather/china/fujian/xm/#top";
 
-        // 1st fetch succeeds -> duplicate (url, text) blocked immediately.
-        assert!(tracker.check_and_reserve(url, "text").is_ok());
-        tracker.record_outcome(url, "text", true);
-        assert!(tracker.check_and_reserve(url_variant, "").is_err());
+        let text_key = FetchRequestKey::new(url, "text", 0, "", None);
+        let variant_key = FetchRequestKey::new(url_variant, "", 0, "", None);
+        let raw_key = FetchRequestKey::new(url, "raw", 0, "", None);
+        let other_key = FetchRequestKey::new("https://example.com/other", "text", 0, "", None);
+
+        // 1st fetch succeeds completely -> duplicate (url, text) blocked immediately.
+        assert!(tracker.check_and_reserve(&text_key).is_ok());
+        tracker.record_outcome(&text_key, false, true);
+        assert!(tracker.check_and_reserve(&variant_key).is_err());
         assert!(tracker.tripped);
 
-        // Switching format (e.g. text -> raw) is allowed once (2nd total for URL).
-        assert!(tracker.check_and_reserve(url, "raw").is_ok());
-        tracker.record_outcome(url, "raw", false);
-        // 3rd attempt on the same normalized URL is blocked even with a new format.
-        assert!(tracker.check_and_reserve(url, "html").is_err());
+        // Switching format (e.g. text -> raw) is allowed.
+        assert!(tracker.check_and_reserve(&raw_key).is_ok());
+        tracker.record_outcome(&raw_key, false, false);
+        assert!(tracker.check_and_reserve(&raw_key).is_ok());
+        tracker.record_outcome(&raw_key, false, false);
+        // 3rd attempt on the same request key is blocked.
+        assert!(tracker.check_and_reserve(&raw_key).is_err());
 
         // Distinct URL remains unaffected.
-        assert!(
-            tracker
-                .check_and_reserve("https://example.com/other", "text")
-                .is_ok()
-        );
+        assert!(tracker.check_and_reserve(&other_key).is_ok());
     }
 
     #[test]
     fn web_fetch_tracker_allows_one_retry_after_failure_then_blocks_third() {
         let mut tracker = WebFetchTurnTracker::new();
-        let url = "https://example.com/flaky";
+        let key = FetchRequestKey::new("https://example.com/flaky", "text", 0, "", None);
 
-        assert!(tracker.check_and_reserve(url, "text").is_ok());
-        tracker.record_outcome(url, "text", false);
+        assert!(tracker.check_and_reserve(&key).is_ok());
+        tracker.record_outcome(&key, false, false);
         assert!(!tracker.tripped);
 
-        assert!(tracker.check_and_reserve(url, "text").is_ok());
-        tracker.record_outcome(url, "text", false);
-        assert!(tracker.check_and_reserve(url, "text").is_err());
+        assert!(tracker.check_and_reserve(&key).is_ok());
+        tracker.record_outcome(&key, false, false);
+        assert!(tracker.check_and_reserve(&key).is_err());
         assert!(tracker.tripped);
+    }
+
+    #[test]
+    fn web_fetch_tracker_distinguishes_pagination_query_and_max_length() {
+        let mut tracker = WebFetchTurnTracker::new();
+        let url = "https://example.com/long-doc";
+        let page0_4k = FetchRequestKey::new(url, "text", 0, "", Some(4000));
+        let page0_8k = FetchRequestKey::new(url, "text", 0, "", Some(8000));
+        let page4k_4k = FetchRequestKey::new(url, "text", 4000, "", Some(4000));
+        let q1 = FetchRequestKey::new(url, "text", 0, "  Rate  Limits ", None);
+        let q1_norm = FetchRequestKey::new(url, "text", 0, "rate limits", None);
+        let q2 = FetchRequestKey::new(url, "text", 0, "authentication", None);
+
+        // Truncated page at offset 0 succeeds, so next page (offset 4000) is allowed.
+        assert!(tracker.check_and_reserve(&page0_4k).is_ok());
+        tracker.record_outcome(&page0_4k, true, true);
+        // Exact same request is blocked.
+        assert!(tracker.check_and_reserve(&page0_4k).is_err());
+        // Larger max_length on offset 0 is allowed when prior fetch was truncated.
+        assert!(tracker.check_and_reserve(&page0_8k).is_ok());
+        tracker.record_outcome(&page0_8k, true, true);
+        // Next offset is allowed.
+        assert!(tracker.check_and_reserve(&page4k_4k).is_ok());
+        tracker.record_outcome(&page4k_4k, false, true);
+        // Query extraction on same URL is allowed and normalized by whitespace/case.
+        assert!(tracker.check_and_reserve(&q1).is_ok());
+        tracker.record_outcome(&q1, false, true);
+        assert!(tracker.check_and_reserve(&q1_norm).is_err());
+        // Different query is still allowed.
+        assert!(tracker.check_and_reserve(&q2).is_ok());
     }
 }

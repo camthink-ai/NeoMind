@@ -121,11 +121,21 @@ fn is_generic_extension_keyword(kw: &str) -> bool {
     )
 }
 
+/// Strip progressive-disclosure markers in a loop so nested constructs like
+/// `<!-- <!-- SKILL_REFERENCE -->SKILL_REFERENCE -->` cannot re-form after one pass.
+fn strip_skill_reference_markers(raw: &str) -> String {
+    let mut out = raw.to_string();
+    while out.contains("<!-- SKILL_REFERENCE -->") {
+        out = out.replace("<!-- SKILL_REFERENCE -->", " ");
+    }
+    out
+}
+
 /// Escape inline Markdown table cell content.
 fn md_cell(raw: &str) -> String {
-    raw.replace('|', "\\|")
+    strip_skill_reference_markers(raw)
+        .replace('|', "\\|")
         .replace(['\n', '\r'], " ")
-        .replace("<!-- SKILL_REFERENCE -->", "")
         .replace("```", "'''")
         .trim()
         .to_string()
@@ -136,9 +146,7 @@ fn md_cell(raw: &str) -> String {
 /// unclosed code fences.
 fn sanitize_markdown_text(raw: &str, max_chars: usize) -> String {
     let redacted = redact_secrets(raw);
-    let stripped = redacted
-        .replace("<!-- SKILL_REFERENCE -->", "")
-        .replace("```", "'''");
+    let stripped = strip_skill_reference_markers(&redacted).replace("```", "'''");
     let mut lines = Vec::new();
     for line in stripped.lines() {
         let trimmed_start = line.trim_start();
@@ -169,7 +177,7 @@ fn format_data_type(dt: &MetricDataType) -> String {
                 "enum".to_string()
             } else {
                 let clean: Vec<String> = options.iter().map(|o| md_cell(o)).collect();
-                format!("enum({})", clean.join("|"))
+                format!("enum({})", clean.join(" / "))
             }
         }
         MetricDataType::Binary => "binary".to_string(),
@@ -532,9 +540,8 @@ pub fn synthesize_extension_skill(
                 });
                 let example_json =
                     serde_json::to_string(&example).unwrap_or_else(|_| "{}".to_string());
-                let safe_example = redact_secrets(&example_json)
-                    .replace("<!-- SKILL_REFERENCE -->", "")
-                    .replace("```", "` ` `");
+                let safe_example = strip_skill_reference_markers(&redact_secrets(&example_json))
+                    .replace("```", "'''");
                 body.push_str(&format!("Example:\n```json\n{}\n```\n\n", safe_example));
             }
         }
@@ -943,7 +950,7 @@ aliases: [extension, ext]
             }],
             fixed_values: Default::default(),
             samples: vec![serde_json::json!({
-                "note": "```injected<!-- SKILL_REFERENCE -->"
+                "note": "`````injected<!-- <!-- SKILL_REFERENCE -->SKILL_REFERENCE -->"
             })],
             parameter_groups: vec![],
             ai_exposed: true,
@@ -959,6 +966,11 @@ aliases: [extension, ext]
             skill.body
         );
         assert!(
+            skill.body.contains("'''``injected"),
+            "5 backticks must have leading triple backticks neutralized: {}",
+            skill.body
+        );
+        assert!(
             !skill.body.contains("```injected"),
             "sample must not break out of json code fence: {}",
             skill.body
@@ -966,6 +978,11 @@ aliases: [extension, ext]
         assert!(
             !skill.body.contains("x|y"),
             "pipe in option must be escaped: {}",
+            skill.body
+        );
+        assert!(
+            skill.body.contains("enum(fast / "),
+            "enum options should be joined with ' / ': {}",
             skill.body
         );
     }

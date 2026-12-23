@@ -43,9 +43,19 @@ export function useDataChangeEvents() {
     const off = conn.on('DataChanged', (event) => {
       // The events channel wraps payloads: { id, type, timestamp, source,
       // data: { domain, method, path } }. Accept flat too, just in case.
-      const raw = event as unknown as { domain?: string; data?: { domain?: string } }
+      const raw = event as unknown as {
+        domain?: string
+        path?: string
+        data?: { domain?: string; path?: string }
+      }
       const domain = raw.domain ?? raw.data?.domain
       if (!domain) return
+      const eventPath = raw.path ?? raw.data?.path
+      const extMatch =
+        domain === 'extensions' && typeof eventPath === 'string'
+          ? eventPath.match(/\/extensions\/([^/?#]+)/)
+          : null
+      const changedExtensionId = extMatch ? decodeURIComponent(extMatch[1]) : undefined
 
       // Skip echoes of our own dashboard saves — refetching mid-edit would
       // clobber in-progress layout changes (same suppression as SSE echo).
@@ -70,6 +80,16 @@ export function useDataChangeEvents() {
               break
             case 'extensions':
               void s.fetchExtensions()
+              if (typeof window !== 'undefined') {
+                const detail =
+                  changedExtensionId &&
+                  !['pages', 'types', 'dashboard-components', 'install', 'marketplace'].includes(
+                    changedExtensionId,
+                  )
+                    ? { extensionId: changedExtensionId }
+                    : undefined
+                window.dispatchEvent(new CustomEvent('extensions-changed', { detail }))
+              }
               break
             case 'instances':
               void s.fetchInstances()

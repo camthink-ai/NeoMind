@@ -66,8 +66,6 @@ macro_rules! neomind_export_with_constructor {
 
             #[no_mangle]
             pub extern "C" fn neomind_extension_metadata() -> $crate::CExtensionMetadata {
-                use std::ffi::CStr;
-
                 // Initialize static storage once - this creates only ONE extension instance
                 // for the entire lifetime of the library to get metadata
                 let (id, name, version, description, author, metric_count, command_count) = METADATA_STORAGE.get_or_init(|| {
@@ -1026,9 +1024,9 @@ macro_rules! ext_error {
 ///     description: "A simple counter extension",
 ///
 ///     commands: [
-///         ("increment", "Increment Counter", [
-///             ("amount", "Amount", Integer, optional)
-///         ])
+///         "increment" : "Increment Counter" => [
+///             "amount" : "Amount" : Integer
+///         ]
 ///     ],
 ///
 ///     dispatch: {
@@ -1153,7 +1151,8 @@ macro_rules! neomind_extension {
                         $dispatch_cmd => {
                             let $dispatch_ext = self;
                             let $dispatch_args = args;
-                            $dispatch_body
+                            #[allow(unused_braces)]
+                            { $dispatch_body }
                         }
                     )*
                     _ => Err($crate::ExtensionError::CommandNotFound(command.to_string())),
@@ -1267,7 +1266,8 @@ macro_rules! neomind_simple_extension {
                         $dispatch_cmd => {
                             let $dispatch_ext = self;
                             let $dispatch_args = args;
-                            $dispatch_body
+                            #[allow(unused_braces)]
+                            { $dispatch_body }
                         }
                     )*
                     _ => Err($crate::ExtensionError::CommandNotFound(command.to_string())),
@@ -1332,7 +1332,7 @@ macro_rules! define_commands {
 #[macro_export]
 macro_rules! define_params {
     () => { Vec::new() };
-    ($name:literal : $display:literal : $type:ident $(, $rest:tt)*) => {
+    ($name:literal : $display:literal : $type:ident $(, $($rest:tt)*)?) => {
         {
             let mut params = vec![
                 $crate::ParameterDefinition {
@@ -1347,11 +1347,11 @@ macro_rules! define_params {
                     options: Vec::new(),
                 }
             ];
-            params.extend($crate::define_params!($($rest)*));
+            params.extend($crate::define_params!($($($rest)*)?));
             params
         }
     };
-    ($name:literal : $display:literal : $type:ident ? $(, $rest:tt)*) => {
+    ($name:literal : $display:literal : $type:ident ? $(, $($rest:tt)*)?) => {
         {
             let mut params = vec![
                 $crate::ParameterDefinition {
@@ -1366,7 +1366,7 @@ macro_rules! define_params {
                     options: Vec::new(),
                 }
             ];
-            params.extend($crate::define_params!($($rest)*));
+            params.extend($crate::define_params!($($($rest)*)?));
             params
         }
     };

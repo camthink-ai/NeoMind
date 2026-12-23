@@ -1194,7 +1194,10 @@ pub async fn install_marketplace_extension_handler(
                 );
 
                 // Load and register the extension binary (unified handles isolated/in-process)
-                match runtime.load(&result.binary_path).await {
+                match runtime
+                    .load_with_expected_id(&result.binary_path, Some(&ext_id))
+                    .await
+                {
                     Ok(ext_metadata) if ext_metadata.id != ext_id => {
                         let _ = runtime.unload(&ext_metadata.id).await;
                         let msg = format!(
@@ -1208,6 +1211,7 @@ pub async fn install_marketplace_extension_handler(
                             msg
                         );
                         let _ = state.extensions.store.update_error_status(&ext_id, &msg);
+                        state.refresh_extension_tools().await;
                         Err(ErrorResponse::bad_request(msg))
                     }
                     Ok(ext_metadata) => {
@@ -1468,7 +1472,10 @@ pub async fn install_marketplace_extension_handler(
 
         tracing::info!("Extension downloaded to: {:?}", file_path);
 
-        match runtime.load(&file_path).await {
+        match runtime
+            .load_with_expected_id(&file_path, Some(&req.id))
+            .await
+        {
             Ok(loaded_meta) if loaded_meta.id != req.id => {
                 let _ = runtime.unload(&loaded_meta.id).await;
                 let _ = std::fs::remove_file(&file_path);

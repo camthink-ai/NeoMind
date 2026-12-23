@@ -241,27 +241,78 @@ fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Remove `backup_dir` safely after swap commit without wiping any
-/// EXDEV/EBUSY-copied source entry or any mounted / bind-mounted subdirectory
-/// on a different filesystem.
+/// Outcome of removing a directory tree while preserving mountpoints and
+/// explicitly skipped paths.
+struct RemoveOutcome {
+    all_removed: bool,
+    first_error: Option<std::io::Error>,
+}
+
+impl RemoveOutcome {
+    fn ok() -> Self {
+        Self {
+            all_removed: true,
+            first_error: None,
+        }
+    }
+
+    fn skipped() -> Self {
+        Self {
+            all_removed: false,
+            first_error: None,
+        }
+    }
+
+    fn err(e: std::io::Error) -> Self {
+        Self {
+            all_removed: false,
+            first_error: Some(e),
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        if !other.all_removed {
+            self.all_removed = false;
+        }
+        if self.first_error.is_none() {
+            self.first_error = other.first_error;
+        }
+    }
+}
+
+/// Remove `path` safely without wiping any EXDEV/EBUSY-copied source entry or
+/// any mounted / bind-mounted subdirectory on a different filesystem.
+/// Distinguishes intentional skips (`all_removed == false, first_error == None`)
+/// from real I/O errors (`first_error.is_some()`).
 fn remove_dir_preserving_mounts(
     path: &Path,
     parent_dev: Option<u64>,
     skip_paths: &[std::path::PathBuf],
-) -> bool {
+) -> RemoveOutcome {
     if skip_paths.iter().any(|p| p == path) {
         tracing::warn!(
             path = %path.display(),
-            "Skipping deletion of backup entry after EXDEV/EBUSY copy (may be a mount/bind-mount)"
+            "Skipping deletion of entry (preserved data or EXDEV/EBUSY backup)"
         );
-        return false;
+        return RemoveOutcome::skipped();
     }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return true;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RemoveOutcome::ok(),
+        Err(e) => return RemoveOutcome::err(e),
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        let _ = std::fs::remove_file(path);
-        return true;
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut res = std::fs::remove_file(path);
+        #[cfg(windows)]
+        if res.is_err() && meta.file_type().is_symlink() {
+            res = std::fs::remove_dir(path);
+        }
+        return match res {
+            Ok(()) => RemoveOutcome::ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => RemoveOutcome::ok(),
+            Err(e) => RemoveOutcome::err(e),
+        };
     }
     #[cfg(unix)]
     let child_parent_dev = {
@@ -272,9 +323,9 @@ fn remove_dir_preserving_mounts(
         {
             tracing::warn!(
                 path = %path.display(),
-                "Skipping deletion of backup directory on a different filesystem (mount/bind-mount)"
+                "Skipping deletion of directory on a different filesystem (mount/bind-mount)"
             );
-            return false;
+            return RemoveOutcome::skipped();
         }
         Some(dev)
     };
@@ -284,24 +335,52 @@ fn remove_dir_preserving_mounts(
         None
     };
 
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return false;
+    let entries = match std::fs::read_dir(path) {
+        Ok(e) => e,
+        Err(e) => return RemoveOutcome::err(e),
     };
-    let mut all_removed = true;
-    for entry in entries.flatten() {
-        if !remove_dir_preserving_mounts(&entry.path(), child_parent_dev, skip_paths) {
-            all_removed = false;
+    let mut outcome = RemoveOutcome::ok();
+    for entry_res in entries {
+        match entry_res {
+            Ok(entry) => {
+                outcome.merge(remove_dir_preserving_mounts(
+                    &entry.path(),
+                    child_parent_dev,
+                    skip_paths,
+                ));
+            }
+            Err(e) => outcome.merge(RemoveOutcome::err(e)),
         }
     }
-    if all_removed {
-        std::fs::remove_dir(path).is_ok()
-    } else {
-        false
+    if outcome.all_removed {
+        if let Err(e) = std::fs::remove_dir(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            outcome.merge(RemoveOutcome::err(e));
+        }
     }
+    outcome
 }
 
 fn remove_backup_dir_safely(backup_dir: &Path, copied_backup_paths: &[std::path::PathBuf]) {
-    let _ = remove_dir_preserving_mounts(backup_dir, None, copied_backup_paths);
+    let outcome = remove_dir_preserving_mounts(backup_dir, None, copied_backup_paths);
+    if let Some(e) = outcome.first_error {
+        tracing::warn!(
+            path = %backup_dir.display(),
+            error = %e,
+            "Failed to clean up backup directory after swap commit"
+        );
+    }
+}
+
+fn is_reserved_data_rel_path(rel_path: &str) -> bool {
+    Path::new(rel_path)
+        .components()
+        .find_map(|c| match c {
+            std::path::Component::Normal(os) => os.to_str(),
+            _ => None,
+        })
+        .is_some_and(|first| first.eq_ignore_ascii_case("data"))
 }
 
 fn is_valid_extension_id(id: &str) -> bool {
@@ -312,6 +391,30 @@ fn is_valid_extension_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+#[cfg(unix)]
+fn has_descendant_mountpoint(dir: &Path, parent_dev: u64) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let child = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if meta.dev() != parent_dev {
+            return true;
+        }
+        if has_descendant_mountpoint(&child, parent_dev) {
+            return true;
+        }
+    }
+    false
+}
+
 fn has_child_mountpoint(ext_dir: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -319,17 +422,7 @@ fn has_child_mountpoint(ext_dir: &Path) -> bool {
         let Ok(parent_meta) = std::fs::symlink_metadata(ext_dir) else {
             return false;
         };
-        let parent_dev = parent_meta.dev();
-        for name in ["data", "models"] {
-            let child = ext_dir.join(name);
-            if let Ok(meta) = std::fs::symlink_metadata(&child)
-                && meta.is_dir()
-                && meta.dev() != parent_dev
-            {
-                return true;
-            }
-        }
-        false
+        has_descendant_mountpoint(ext_dir, parent_meta.dev())
     }
     #[cfg(not(unix))]
     {
@@ -340,17 +433,42 @@ fn has_child_mountpoint(ext_dir: &Path) -> bool {
 
 fn merge_staged_dir_over(src_dir: &Path, dst_dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst_dir)?;
+    #[cfg(unix)]
+    let dst_dev = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(dst_dir).ok().map(|m| m.dev())
+    };
+    #[cfg(not(unix))]
+    let dst_dev: Option<u64> = None;
+
     for entry in std::fs::read_dir(src_dir)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
         let src_child = entry.path();
         let dst_child = dst_dir.join(entry.file_name());
         let dst_meta = std::fs::symlink_metadata(&dst_child);
-        if file_type.is_dir() && dst_meta.as_ref().map(|m| m.is_dir()).unwrap_or(false) {
+        if file_type.is_dir()
+            && dst_meta
+                .as_ref()
+                .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                .unwrap_or(false)
+        {
             merge_staged_dir_over(&src_child, &dst_child)?;
         } else {
             if dst_meta.is_ok() {
-                let _ = remove_dir_preserving_mounts(&dst_child, None, &[]);
+                let outcome = remove_dir_preserving_mounts(&dst_child, dst_dev, &[]);
+                if let Some(err) = outcome.first_error {
+                    return Err(err);
+                }
+                if !outcome.all_removed {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "Refusing to overwrite mountpoint at {}",
+                            dst_child.display()
+                        ),
+                    ));
+                }
             }
             preserve_entry(&src_child, &dst_child)?;
         }
@@ -359,8 +477,9 @@ fn merge_staged_dir_over(src_dir: &Path, dst_dir: &Path) -> std::io::Result<()> 
 }
 
 /// Swap `staging_dir` into `ext_dir` in-place when `ext_dir` hosts a mounted
-/// child volume (`data/` or `models/`), keeping the active mountpoints intact
-/// instead of renaming `ext_dir` away from them.
+/// child volume (at any depth), keeping active mountpoints intact instead of
+/// renaming `ext_dir` away from them. Moves replaced top-level entries to a
+/// sibling backup dir and rolls back on error.
 fn swap_in_place_preserving_mounts(ext_dir: &Path, staging_dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     let ext_dev = {
@@ -370,53 +489,135 @@ fn swap_in_place_preserving_mounts(ext_dir: &Path, staging_dir: &Path) -> std::i
     #[cfg(not(unix))]
     let ext_dev: Option<u64> = None;
 
-    for entry in std::fs::read_dir(ext_dir)? {
-        let entry = entry?;
-        let file_name = entry.file_name();
-        if file_name == "data" || file_name == "models" {
-            continue;
+    let backup_parent = ext_dir.parent().unwrap_or(ext_dir);
+    let ext_name = ext_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ext");
+    let backup_dir = backup_parent.join(format!(".{}.backup.{}", ext_name, uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&backup_dir)?;
+
+    let mut moved_to_backup: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut placed_paths: Vec<PathBuf> = Vec::new();
+    let mut copied_backup_paths: Vec<PathBuf> = Vec::new();
+
+    let rollback = |placed: &[PathBuf], moved: &[(PathBuf, PathBuf)], backup: &Path| {
+        for p in placed.iter().rev() {
+            let _ = remove_dir_preserving_mounts(p, ext_dev, &[]);
         }
-        let entry_path = entry.path();
-        #[cfg(unix)]
-        if let Some(pdev) = ext_dev {
-            use std::os::unix::fs::MetadataExt;
-            if let Ok(meta) = std::fs::symlink_metadata(&entry_path)
-                && meta.is_dir()
-                && meta.dev() != pdev
+        let mut all_restored = true;
+        for (orig_path, backup_path) in moved.iter().rev() {
+            if let Err(re) = preserve_entry(backup_path, orig_path) {
+                tracing::error!(
+                    orig = %orig_path.display(),
+                    backup = %backup_path.display(),
+                    error = %re,
+                    "Failed to roll back in-place upgrade entry"
+                );
+                all_restored = false;
+            }
+        }
+        if all_restored {
+            let _ = remove_dir_preserving_mounts(backup, None, &[]);
+        } else {
+            tracing::error!(
+                backup = %backup.display(),
+                "In-place rollback incomplete — keeping backup directory for manual recovery"
+            );
+        }
+    };
+
+    // Loop 1: move old non-mount, non-preserved entries into sibling backup_dir.
+    let loop1_res: std::io::Result<()> = (|| {
+        for entry in std::fs::read_dir(ext_dir)? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            if file_name == "data" || file_name == "models" {
+                continue;
+            }
+            let entry_path = entry.path();
+            #[cfg(unix)]
+            if let Some(pdev) = ext_dev {
+                use std::os::unix::fs::MetadataExt;
+                if let Ok(meta) = std::fs::symlink_metadata(&entry_path)
+                    && !meta.file_type().is_symlink()
+                    && meta.is_dir()
+                    && (meta.dev() != pdev || has_descendant_mountpoint(&entry_path, pdev))
+                {
+                    continue;
+                }
+            }
+            let file_type = entry.file_type()?;
+            if file_type.is_file()
+                && let Some(name) = file_name.to_str()
+                && is_legacy_root_state_file(ext_dir, name)
+                && std::fs::symlink_metadata(staging_dir.join(&file_name)).is_err()
             {
                 continue;
             }
-        }
-        let file_type = entry.file_type()?;
-        if file_type.is_file()
-            && let Some(name) = file_name.to_str()
-            && is_legacy_root_state_file(ext_dir, name)
-            && std::fs::symlink_metadata(staging_dir.join(&file_name)).is_err()
-        {
-            continue;
-        }
-        let _ = remove_dir_preserving_mounts(&entry_path, ext_dev, &[]);
-    }
-
-    for entry in std::fs::read_dir(staging_dir)? {
-        let entry = entry?;
-        let file_name = entry.file_name();
-        let staged_child = entry.path();
-        let ext_child = ext_dir.join(&file_name);
-        if file_name == "models"
-            && std::fs::symlink_metadata(&ext_child)
-                .map(|m| m.is_dir())
-                .unwrap_or(false)
-        {
-            merge_staged_dir_over(&staged_child, &ext_child)?;
-        } else {
-            if std::fs::symlink_metadata(&ext_child).is_ok() {
-                let _ = remove_dir_preserving_mounts(&ext_child, ext_dev, &[]);
+            let backup_entry = backup_dir.join(&file_name);
+            let outcome = preserve_entry(&entry_path, &backup_entry)?;
+            if matches!(outcome, DataMoveOutcome::Copied) {
+                copied_backup_paths.push(backup_entry.clone());
             }
-            preserve_entry(&staged_child, &ext_child)?;
+            moved_to_backup.push((entry_path, backup_entry));
         }
+        Ok(())
+    })();
+    if let Err(e) = loop1_res {
+        rollback(&placed_paths, &moved_to_backup, &backup_dir);
+        return Err(e);
     }
 
+    // Loop 2: install staged entries, skipping `data/` and merging into any existing dir.
+    let loop2_res: std::io::Result<()> = (|| {
+        for entry in std::fs::read_dir(staging_dir)? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            if file_name == "data" {
+                continue;
+            }
+            let staged_child = entry.path();
+            let ext_child = ext_dir.join(&file_name);
+            let staged_meta = std::fs::symlink_metadata(&staged_child)?;
+            let ext_meta = std::fs::symlink_metadata(&ext_child);
+            if !staged_meta.file_type().is_symlink()
+                && staged_meta.is_dir()
+                && ext_meta
+                    .as_ref()
+                    .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                    .unwrap_or(false)
+            {
+                merge_staged_dir_over(&staged_child, &ext_child)?;
+            } else {
+                if ext_meta.is_ok() {
+                    let outcome = remove_dir_preserving_mounts(&ext_child, ext_dev, &[]);
+                    if let Some(err) = outcome.first_error {
+                        return Err(err);
+                    }
+                    if !outcome.all_removed {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!(
+                                "Refusing to overwrite mountpoint at {}",
+                                ext_child.display()
+                            ),
+                        ));
+                    }
+                }
+                preserve_entry(&staged_child, &ext_child)?;
+                placed_paths.push(ext_child);
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = loop2_res {
+        rollback(&placed_paths, &moved_to_backup, &backup_dir);
+        return Err(e);
+    }
+
+    // Commit succeeded — clean up backup dir.
+    remove_backup_dir_safely(&backup_dir, &copied_backup_paths);
     Ok(())
 }
 
@@ -625,6 +826,7 @@ pub struct ExtensionPageDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_i18n: Option<std::collections::HashMap<String, String>>,
     /// Route path inside the main app, e.g. "/devices/wifi-onboarding"
+    #[serde(default)]
     pub route: String,
     /// Nav placement: "main" appends to the primary group, a known section
     /// id (e.g. "devices") inserts after that item. Empty = route only.
@@ -984,6 +1186,16 @@ impl ExtensionPackage {
             ));
         }
 
+        // Reject binary paths targeting the reserved persistent `data/` directory.
+        for (platform_key, rel_path) in &manifest.binaries {
+            if is_reserved_data_rel_path(rel_path) {
+                return Err(PackageError::InvalidManifest(format!(
+                    "Binary path '{}' for platform '{}' must not reside under reserved 'data/' directory",
+                    rel_path, platform_key
+                )));
+            }
+        }
+
         // Enforce optional `neomind.min_version` semver requirement (fail closed).
         if let Some(min_ver_raw) = manifest
             .neomind
@@ -1274,6 +1486,13 @@ impl ExtensionPackage {
                     available_platforms.join(", ")
                 ))
             })?;
+
+        if is_reserved_data_rel_path(&binary_rel_path) {
+            return Err(PackageError::InvalidManifest(format!(
+                "Binary path '{}' must not reside under reserved 'data/' directory",
+                binary_rel_path
+            )));
+        }
 
         tracing::info!("install: platform {} -> {}", platform, binary_rel_path);
 
@@ -2072,11 +2291,14 @@ impl ExtensionPackage {
                 "uninstall: removing extension directory while preserving data/ and mounts: {}",
                 ext_dir.display()
             );
-            tokio::task::spawn_blocking(move || {
-                remove_dir_preserving_mounts(&ext_dir, None, &[data_dir]);
+            let outcome = tokio::task::spawn_blocking(move || {
+                remove_dir_preserving_mounts(&ext_dir, None, &[data_dir])
             })
             .await
             .map_err(|e| PackageError::Io(std::io::Error::other(e.to_string())))?;
+            if let Some(err) = outcome.first_error {
+                return Err(PackageError::Io(err));
+            }
         }
 
         Ok(())
@@ -3370,6 +3592,92 @@ mod tests {
             b"sub-keep"
         );
         assert!(!ext_dir.join("resources").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_validate_manifest_rejects_data_binary_path() {
+        let mut manifest = ExtensionPackageManifest {
+            format: PACKAGE_FORMAT.to_string(),
+            format_version: None,
+            abi_version: CURRENT_ABI_VERSION,
+            id: "bad-data-bin".to_string(),
+            name: "Bad Data Bin".to_string(),
+            description: None,
+            version: "1.0.0".to_string(),
+            author: None,
+            license: None,
+            homepage: None,
+            repository: None,
+            neomind: None,
+            binaries: std::collections::HashMap::from([(
+                detect_platform(),
+                "Data/libext.dylib".to_string(),
+            )]),
+            frontend: None,
+            capabilities: None,
+            permissions: Vec::new(),
+            extension_type: "native".to_string(),
+            env_hints: None,
+        };
+        let err = ExtensionPackage::validate_manifest(&manifest).unwrap_err();
+        assert!(err.to_string().contains("reserved 'data/'"));
+
+        manifest.binaries.insert(detect_platform(), "data/libext.so".to_string());
+        assert!(ExtensionPackage::validate_manifest(&manifest).is_err());
+
+        manifest
+            .binaries
+            .insert(detect_platform(), "binaries/darwin_aarch64/libext.dylib".to_string());
+        assert!(ExtensionPackage::validate_manifest(&manifest).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_swap_in_place_preserving_mounts_rolls_back_on_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let nonce = unique_nonce();
+        let root = std::env::temp_dir().join(format!("neomind-test-inplace-rb-{}", nonce));
+        let ext_dir = root.join("ext");
+        let staging_dir = root.join("staging");
+        let ro_dir = ext_dir.join("models/locked");
+        std::fs::create_dir_all(ext_dir.join("data")).unwrap();
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        std::fs::create_dir_all(staging_dir.join("models")).unwrap();
+
+        std::fs::write(ext_dir.join("data/state.json"), b"keep-data").unwrap();
+        std::fs::write(ext_dir.join("manifest.json"), b"v1-manifest").unwrap();
+        std::fs::write(ext_dir.join("old_only.txt"), b"v1-only").unwrap();
+        std::fs::write(ro_dir.join("keep.bin"), b"keep-locked").unwrap();
+
+        // Trigger a merge failure by placing a regular file in staging matching a read-only dir.
+        std::fs::write(staging_dir.join("manifest.json"), b"v2-manifest").unwrap();
+        std::fs::write(staging_dir.join("new_only.txt"), b"v2-only").unwrap();
+        std::fs::write(staging_dir.join("models/locked"), b"conflict").unwrap();
+
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let res = swap_in_place_preserving_mounts(&ext_dir, &staging_dir);
+        // Always restore write permission before assertions/cleanup.
+        let _ = std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755));
+
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(res.is_err(), "expected permission error triggering rollback");
+            assert_eq!(
+                std::fs::read(ext_dir.join("manifest.json")).unwrap(),
+                b"v1-manifest"
+            );
+            assert_eq!(
+                std::fs::read(ext_dir.join("old_only.txt")).unwrap(),
+                b"v1-only"
+            );
+            assert!(!ext_dir.join("new_only.txt").exists());
+            assert_eq!(
+                std::fs::read(ext_dir.join("data/state.json")).unwrap(),
+                b"keep-data"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

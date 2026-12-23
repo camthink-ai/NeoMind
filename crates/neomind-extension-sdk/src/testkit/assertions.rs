@@ -12,7 +12,7 @@ use std::time::Duration;
 #[macro_export]
 macro_rules! assert_completes_within {
     ($timeout:expr, $future:expr, $context:expr) => {
-        match tokio::time::timeout($timeout, $future).await {
+        match $crate::__private::tokio::time::timeout($timeout, $future).await {
             Ok(result) => result,
             Err(_) => panic!(
                 "TIMING VIOLATION: {} did not complete within {:?} — \
@@ -22,7 +22,7 @@ macro_rules! assert_completes_within {
         }
     };
     ($timeout:expr, $future:expr) => {
-        assert_completes_within!($timeout, $future, "operation")
+        $crate::assert_completes_within!($timeout, $future, "operation")
     };
 }
 
@@ -31,10 +31,11 @@ macro_rules! assert_completes_within {
 #[macro_export]
 macro_rules! assert_no_deadlock {
     ($first_op:expr, $second_op:expr, $context:expr) => {{
-        let first = tokio::spawn($first_op);
+        let first = $crate::__private::tokio::spawn($first_op);
         // Give the first operation time to acquire its locks
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let second = tokio::time::timeout(std::time::Duration::from_secs(3), $second_op);
+        $crate::__private::tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let second =
+            $crate::__private::tokio::time::timeout(std::time::Duration::from_secs(3), $second_op);
         let _ = first.await;
         match second.await {
             Ok(result) => result,

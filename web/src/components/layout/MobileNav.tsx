@@ -69,6 +69,7 @@ interface NavEntry {
   path: string
   icon: LucideIcon
   labelKey: string
+  label?: string
 }
 
 const BASE_PRIMARY: NavEntry[] = [
@@ -192,7 +193,7 @@ export function MobileNav() {
             active ? "font-medium text-foreground" : "text-muted-foreground",
           )}
         >
-          {t(entry.labelKey)}
+          {entry.label ?? t(entry.labelKey)}
         </span>
         {entry.id === "messages" && unreadCount > 0 && (
           <Badge variant="destructive" className="h-5 min-w-5 justify-center px-1 text-xs">

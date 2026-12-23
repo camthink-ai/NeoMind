@@ -166,11 +166,7 @@ pub(crate) unsafe extern "C" fn push_output_raw_writer(
                 return -3;
             }
         };
-        if 4usize
-            .saturating_add(header_bytes.len())
-            .saturating_add(bytes.len())
-            > max_ipc
-        {
+        if !segmented_frame_fits_ipc(header_bytes.len(), bytes.len(), max_ipc) {
             warn!(
                 header_len = header_bytes.len(),
                 data_len = bytes.len(),
@@ -203,6 +199,15 @@ pub(crate) unsafe extern "C" fn push_output_raw_writer(
             -99
         }
     }
+}
+
+/// Return whether a segmented push frame (`[4-byte header_len][header][data]`)
+/// fits within `max_ipc` without overflowing `usize`.
+fn segmented_frame_fits_ipc(header_len: usize, data_len: usize, max_ipc: usize) -> bool {
+    4usize
+        .checked_add(header_len)
+        .and_then(|n| n.checked_add(data_len))
+        .is_some_and(|total| total <= max_ipc)
 }
 
 pub(crate) unsafe extern "C" fn push_output_writer(data: *const u8, len: usize) -> i32 {
@@ -294,6 +299,15 @@ pub(crate) unsafe extern "C" fn push_output_writer(data: *const u8, len: usize) 
             Ok(p) => p,
             Err(_) => return -3,
         };
+        if !segmented_frame_fits_ipc(header.len(), decoded.len(), max_ipc) {
+            warn!(
+                header_len = header.len(),
+                data_len = decoded.len(),
+                max_ipc,
+                "PushOutputWriter: total segmented frame exceeds max IPC message size"
+            );
+            return -4;
+        }
         let encoded = neomind_extension_sdk::encode_segmented_frame(&header, &decoded);
 
         // Enqueue into bounded buffer (non-blocking).
@@ -481,5 +495,12 @@ mod tests {
             };
             assert_eq!(rc_over, -4);
         }
+    }
+
+    #[test]
+    fn test_segmented_frame_fits_ipc() {
+        assert!(segmented_frame_fits_ipc(100, 200, 304));
+        assert!(!segmented_frame_fits_ipc(100, 201, 304));
+        assert!(!segmented_frame_fits_ipc(usize::MAX - 2, 10, usize::MAX));
     }
 }

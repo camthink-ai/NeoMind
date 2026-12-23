@@ -31,7 +31,7 @@ declare global {
     ReactDOM?: typeof ReactDOM
     jsxRuntime?: typeof jsxRuntime
     neomind?: NeoMindWindowBridge
-    NeoMindStream?: { urlFor: (path: string) => string }
+    NeoMindStream?: { urlFor: (extensionId: string) => string | null }
     neomindStore?: unknown
     __TAURI_INTERNALS__?: unknown
   }

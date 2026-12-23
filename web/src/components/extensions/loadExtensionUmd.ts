@@ -15,24 +15,72 @@
 import { getServerOrigin } from '@/lib/api'
 
 const loadedGlobals = new Set<string>()
-const inflightLoads = new Map<string, Promise<Record<string, unknown>>>()
+const loadedBundleUrlByGlobal = new Map<string, string>()
+const inflightByGlobal = new Map<string, Promise<Record<string, unknown>>>()
 let bundleEpoch = 0
 let listenerInstalled = false
+
+class ScriptNetworkError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ScriptNetworkError'
+  }
+}
+
+function isAllowedExtensionBundleUrl(bundleUrl: string): boolean {
+  return bundleUrl.startsWith('/api/extensions/')
+}
+
+function urlBelongsToExtension(url: string, extensionId: string): boolean {
+  return (
+    url.startsWith(`/api/extensions/${extensionId}/`) ||
+    url.startsWith(`/api/extensions/${encodeURIComponent(extensionId)}/`)
+  )
+}
 
 function ensureInvalidationListener(): void {
   if (listenerInstalled || typeof window === 'undefined') return
   listenerInstalled = true
-  window.addEventListener('extensions-changed', () => {
-    invalidateExtensionUmdCache()
+  window.addEventListener('extensions-changed', (event: Event) => {
+    const extId = (event as CustomEvent<{ extensionId?: string }>).detail?.extensionId
+    invalidateExtensionUmdCache(
+      typeof extId === 'string' && extId.trim().length > 0 ? extId.trim() : undefined,
+    )
   })
 }
 
 ensureInvalidationListener()
 
-export function invalidateExtensionUmdCache(): void {
+function removeExtensionStyleElements(targetExtensionId?: string): void {
+  if (typeof document === 'undefined') return
+  const selector = targetExtensionId
+    ? `style[data-neomind-ext="${targetExtensionId.replace(/["\\]/g, '\\$&')}"]`
+    : 'style[data-neomind-ext]'
+  document.querySelectorAll(selector).forEach((el) => el.remove())
+}
+
+export function invalidateExtensionUmdCache(targetExtensionId?: string): void {
   bundleEpoch += 1
-  if (typeof window !== 'undefined') {
-    const w = window as unknown as Record<string, unknown>
+  const w = typeof window !== 'undefined' ? (window as unknown as Record<string, unknown>) : null
+  if (targetExtensionId) {
+    for (const [globalName, url] of Array.from(loadedBundleUrlByGlobal.entries())) {
+      if (!urlBelongsToExtension(url, targetExtensionId)) continue
+      if (w) {
+        try {
+          delete w[globalName]
+        } catch {
+          w[globalName] = undefined
+        }
+      }
+      loadedGlobals.delete(globalName)
+      loadedBundleUrlByGlobal.delete(globalName)
+      inflightByGlobal.delete(globalName)
+    }
+    removeExtensionStyleElements(targetExtensionId)
+    return
+  }
+
+  if (w) {
     for (const globalName of loadedGlobals) {
       try {
         delete w[globalName]
@@ -42,7 +90,9 @@ export function invalidateExtensionUmdCache(): void {
     }
   }
   loadedGlobals.clear()
-  inflightLoads.clear()
+  loadedBundleUrlByGlobal.clear()
+  inflightByGlobal.clear()
+  removeExtensionStyleElements()
 }
 
 function resolveVersionedUrl(bundleUrl: string): string {
@@ -70,17 +120,31 @@ function lookupGlobal(globalName: string): Record<string, unknown> | null {
   return g ? (g as Record<string, unknown>) : null
 }
 
-function loadViaScriptTag(url: string, globalName: string): Promise<Record<string, unknown>> {
+function loadViaScriptTag(
+  url: string,
+  globalName: string,
+  bundleUrl: string,
+  epochAtStart: number,
+): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    if (epochAtStart !== bundleEpoch) {
+      reject(new Error(`Bundle load superseded for "${globalName}"`))
+      return
+    }
     const script = document.createElement('script')
     script.src = url
     script.async = true
     script.dataset.extBundle = globalName
     script.onload = () => {
       script.remove()
+      if (epochAtStart !== bundleEpoch) {
+        reject(new Error(`Bundle load superseded for "${globalName}"`))
+        return
+      }
       const g = lookupGlobal(globalName)
       if (g) {
         loadedGlobals.add(globalName)
+        loadedBundleUrlByGlobal.set(globalName, bundleUrl)
         resolve(g)
       } else {
         reject(new Error(`Bundle loaded but global "${globalName}" is missing`))
@@ -88,21 +152,32 @@ function loadViaScriptTag(url: string, globalName: string): Promise<Record<strin
     }
     script.onerror = () => {
       script.remove()
-      reject(new Error(`Failed to load bundle: ${url}`))
+      reject(new ScriptNetworkError(`Failed to load bundle: ${url}`))
     }
     document.head.appendChild(script)
   })
 }
 
-async function loadViaFetchBlob(url: string, globalName: string): Promise<Record<string, unknown>> {
+async function loadViaFetchBlob(
+  url: string,
+  globalName: string,
+  bundleUrl: string,
+  epochAtStart: number,
+): Promise<Record<string, unknown>> {
   const res = await fetch(url, { cache: 'no-store' })
+  if (epochAtStart !== bundleEpoch) {
+    throw new Error(`Bundle load superseded for "${globalName}"`)
+  }
   if (!res.ok) {
     throw new Error(`Failed to fetch bundle (${res.status}): ${url}`)
   }
   const source = await res.text()
+  if (epochAtStart !== bundleEpoch) {
+    throw new Error(`Bundle load superseded for "${globalName}"`)
+  }
   const blobUrl = URL.createObjectURL(new Blob([source], { type: 'application/javascript' }))
   try {
-    return await loadViaScriptTag(blobUrl, globalName)
+    return await loadViaScriptTag(blobUrl, globalName, bundleUrl, epochAtStart)
   } finally {
     URL.revokeObjectURL(blobUrl)
   }
@@ -113,31 +188,55 @@ export function loadExtensionUmd(
   globalName: string,
 ): Promise<Record<string, unknown>> {
   ensureInvalidationListener()
+  if (!isAllowedExtensionBundleUrl(bundleUrl)) {
+    return Promise.reject(
+      new Error(`Refusing to load extension bundle from disallowed URL: ${bundleUrl}`),
+    )
+  }
+
+  const cachedUrl = loadedBundleUrlByGlobal.get(globalName)
   const existing = lookupGlobal(globalName)
-  if (existing && loadedGlobals.has(globalName)) {
+  if (existing && loadedGlobals.has(globalName) && cachedUrl === bundleUrl) {
     return Promise.resolve(existing)
   }
-  const epochAtStart = bundleEpoch
-  const cacheKey = `${epochAtStart}:${globalName}:${bundleUrl}`
-  const pending = inflightLoads.get(cacheKey)
-  if (pending) return pending
 
+  const previous = inflightByGlobal.get(globalName)
+  const epochAtStart = bundleEpoch
   const versionedUrl = resolveVersionedUrl(bundleUrl)
-  const task = (async () => {
+
+  const run = async (): Promise<Record<string, unknown>> => {
+    if (previous) {
+      await previous.catch(() => {})
+      if (epochAtStart !== bundleEpoch) {
+        throw new Error(`Bundle load superseded for "${globalName}"`)
+      }
+      const afterWait = lookupGlobal(globalName)
+      if (
+        afterWait &&
+        loadedGlobals.has(globalName) &&
+        loadedBundleUrlByGlobal.get(globalName) === bundleUrl
+      ) {
+        return afterWait
+      }
+    }
     if (isRemoteCrossOrigin(versionedUrl)) {
-      return loadViaFetchBlob(versionedUrl, globalName)
+      return loadViaFetchBlob(versionedUrl, globalName, bundleUrl, epochAtStart)
     }
     try {
-      return await loadViaScriptTag(versionedUrl, globalName)
-    } catch {
-      return await loadViaFetchBlob(versionedUrl, globalName)
+      return await loadViaScriptTag(versionedUrl, globalName, bundleUrl, epochAtStart)
+    } catch (err) {
+      if (err instanceof ScriptNetworkError) {
+        return loadViaFetchBlob(versionedUrl, globalName, bundleUrl, epochAtStart)
+      }
+      throw err
     }
-  })()
+  }
 
-  inflightLoads.set(cacheKey, task)
+  const task = run()
+  inflightByGlobal.set(globalName, task)
   task.finally(() => {
-    if (inflightLoads.get(cacheKey) === task) {
-      inflightLoads.delete(cacheKey)
+    if (inflightByGlobal.get(globalName) === task) {
+      inflightByGlobal.delete(globalName)
     }
   })
   return task

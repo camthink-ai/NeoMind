@@ -178,9 +178,9 @@ export function getSettingsNavGroups(
     },
   ]
 
-  const extSettingsPages = (options?.extensionPages ?? []).filter((p) =>
-    isExtensionSettingsNavSection(p.nav_section),
-  )
+  const extSettingsPages = options?.isAdmin
+    ? (options?.extensionPages ?? []).filter((p) => isExtensionSettingsNavSection(p.nav_section))
+    : []
   const usedIds = new Set<string>()
   for (const page of extSettingsPages) {
     const primaryId = `ext:${page.extension_id}`

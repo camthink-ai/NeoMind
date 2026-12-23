@@ -1016,7 +1016,7 @@ pub(super) fn run_tool_batch<'a>(
                                 return finish_breaker_refused(arguments, msg, None);
                             }
                         }
-                        if real_name == "web_fetch" {
+                        let wf_key = (real_name == "web_fetch").then(|| {
                             let wf_url = arguments
                                 .get("url")
                                 .and_then(|v| v.as_str())
@@ -1025,19 +1025,38 @@ pub(super) fn run_tool_batch<'a>(
                                 .get("format")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("text");
-                            if let Err(msg) = wf_tracker
+                            let wf_offset = arguments
+                                .get("offset")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let wf_query = arguments
+                                .get("query")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let wf_max_length =
+                                arguments.get("max_length").and_then(|v| v.as_u64());
+                            super::super::dedup::FetchRequestKey::new(
+                                wf_url,
+                                wf_format,
+                                wf_offset,
+                                wf_query,
+                                wf_max_length,
+                            )
+                        });
+                        if let Some(ref key) = wf_key
+                            && let Err(msg) = wf_tracker
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .check_and_reserve(wf_url, wf_format)
-                            {
-                                tracing::warn!(
-                                    tool = %name,
-                                    url = %wf_url,
-                                    format = %wf_format,
-                                    "web_fetch circuit breaker refused execution"
-                                );
-                                return finish_breaker_refused(arguments, msg, None);
-                            }
+                                .check_and_reserve(key)
+                        {
+                            tracing::warn!(
+                                tool = %name,
+                                url = %key.url,
+                                format = %key.format,
+                                offset = key.offset,
+                                "web_fetch circuit breaker refused execution"
+                            );
+                            return finish_breaker_refused(arguments, msg, None);
                         }
                         let mut exec_args = arguments.clone();
                         crate::agent::task_continuity::strip_new_operation_flag(
@@ -1107,15 +1126,18 @@ pub(super) fn run_tool_batch<'a>(
                             );
                             ws_tracker.lock().unwrap().record_outcome(usable_ok);
                         }
-                        if real_name == "web_fetch" {
-                            let wf_url = arguments
-                                .get("url")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            let wf_format = arguments
-                                .get("format")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("text");
+                        if let Some(ref key) = wf_key {
+                            let wf_truncated = result.as_ref().is_ok_and(|out| {
+                                out.data
+                                    .get("truncated")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
+                                    || out
+                                        .data
+                                        .get("download_truncated")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false)
+                            });
                             let usable_ok = result.as_ref().is_ok_and(|out| {
                                 out.success
                                     && out.error.is_none()
@@ -1124,7 +1146,7 @@ pub(super) fn run_tool_batch<'a>(
                             wf_tracker
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .record_outcome(wf_url, wf_format, usable_ok);
+                                .record_outcome(key, wf_truncated, usable_ok);
                         }
                         {
                             let failed_now: Option<String> = match &result {

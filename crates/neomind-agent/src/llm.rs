@@ -751,8 +751,11 @@ impl LlmInterface {
         &self,
     ) -> (Option<bool>, Option<neomind_core::ThinkingEffort>) {
         let local_thinking = *self.thinking_enabled.read().await;
-        if let Some(local) = local_thinking {
-            // A local override pins both: effort derives from the bool.
+        if let Some(local) = local_thinking
+            && (local || !self.active_thinking_is_integral().await)
+        {
+            // A local override pins both: effort derives from the bool,
+            // except disabling thinking on integral-thinking models (e.g. LFM2.5).
             return (
                 Some(local),
                 Some(neomind_core::ThinkingEffort::from_bool(local)),
@@ -4018,11 +4021,16 @@ impl LlmInterface {
             *self.reasoning_budget_cap.read().await,
             thinking_enabled,
         );
+        let max_tokens_cap = *self.max_tokens_cap.read().await;
         let params = neomind_core::llm::backend::GenerationParams {
             temperature: Some(eff_temp),
             top_p: Some(eff_top_p),
             top_k: Some(eff_top_k as u32),
-            max_tokens: *self.max_tokens_cap.read().await,
+            max_tokens: effective_max_tokens_with_reasoning(
+                max_tokens_cap,
+                thinking_enabled,
+                round_reasoning_budget,
+            ),
             stop: None,
             frequency_penalty: None,
             presence_penalty: None,
@@ -4151,13 +4159,23 @@ impl LlmInterface {
                                 replay_reasoning,
                             );
                             *raw_estimate_tracker.lock().await = Some(retry_raw_est);
+                            let retry_reasoning_budget = apply_reasoning_budget_cap(
+                                resolve_round_reasoning_budget(false, false, retry_thinking.0),
+                                *iface.reasoning_budget_cap.read().await,
+                                retry_thinking.0,
+                            );
+                            let retry_max_tokens = effective_max_tokens_with_reasoning(
+                                *iface.max_tokens_cap.read().await,
+                                retry_thinking.0,
+                                retry_reasoning_budget,
+                            );
                             let retry_input = LlmInput {
                                 messages: retry_messages,
                                 params: neomind_core::llm::backend::GenerationParams {
                                     temperature: Some(eff_temp),
                                     top_p: Some(eff_top_p),
                                     top_k: Some(eff_top_k as u32),
-                                    max_tokens: None,
+                                    max_tokens: retry_max_tokens,
                                     stop: None,
                                     frequency_penalty: None,
                                     presence_penalty: None,
@@ -4166,11 +4184,7 @@ impl LlmInterface {
                                     max_context: Some(max_ctx),
                                     json_mode: None,
                                     cache_prompt: None,
-                                    reasoning_budget: resolve_round_reasoning_budget(
-                                        false,
-                                        false,
-                                        retry_thinking.0,
-                                    ),
+                                    reasoning_budget: retry_reasoning_budget,
                                     grammar: None,
                                 },
                                 model: Some(model.clone()),
@@ -4607,11 +4621,16 @@ impl LlmInterface {
             thinking_enabled,
         );
 
+        let max_tokens_cap = *self.max_tokens_cap.read().await;
         let params = neomind_core::llm::backend::GenerationParams {
             temperature: Some(eff_temp),
             top_p: Some(eff_top_p),
             top_k: Some(eff_top_k as u32),
-            max_tokens: *self.max_tokens_cap.read().await,
+            max_tokens: effective_max_tokens_with_reasoning(
+                max_tokens_cap,
+                thinking_enabled,
+                round_reasoning_budget,
+            ),
             stop: None,
             frequency_penalty: None,
             presence_penalty: None,
@@ -4795,13 +4814,23 @@ impl LlmInterface {
                                     replay_reasoning,
                                 );
                             *raw_estimate_tracker.lock().await = Some(retry_raw_est);
+                            let retry_reasoning_budget = apply_reasoning_budget_cap(
+                                resolve_round_reasoning_budget(false, false, retry_thinking.0),
+                                *iface.reasoning_budget_cap.read().await,
+                                retry_thinking.0,
+                            );
+                            let retry_max_tokens = effective_max_tokens_with_reasoning(
+                                *iface.max_tokens_cap.read().await,
+                                retry_thinking.0,
+                                retry_reasoning_budget,
+                            );
                             let retry_input = LlmInput {
                                 messages: retry_messages,
                                 params: neomind_core::llm::backend::GenerationParams {
                                     temperature: Some(eff_temp),
                                     top_p: Some(eff_top_p),
                                     top_k: Some(eff_top_k as u32),
-                                    max_tokens: None,
+                                    max_tokens: retry_max_tokens,
                                     stop: None,
                                     frequency_penalty: None,
                                     presence_penalty: None,
@@ -4810,11 +4839,7 @@ impl LlmInterface {
                                     max_context: Some(max_ctx),
                                     json_mode: None,
                                     cache_prompt: None,
-                                    reasoning_budget: resolve_round_reasoning_budget(
-                                        false,
-                                        false,
-                                        retry_thinking.0,
-                                    ),
+                                    reasoning_budget: retry_reasoning_budget,
                                     grammar: None,
                                 },
                                 model: Some(model.clone()),
@@ -5033,6 +5058,23 @@ pub(crate) fn apply_reasoning_budget_cap(
         Some(b) if b > 0 => Some(b.min(cap)),
         Some(b) => Some(b), // preserve summary budget 0
         None => Some(cap),  // cap even when env sets unlimited
+    }
+}
+
+/// Add the effective positive reasoning budget to `max_tokens` when thinking is
+/// enabled so thinking tokens never starve visible answer output.
+pub(crate) fn effective_max_tokens_with_reasoning(
+    cap: Option<usize>,
+    thinking_enabled: Option<bool>,
+    reasoning_budget: Option<i32>,
+) -> Option<usize> {
+    let base = cap?;
+    if thinking_enabled != Some(false)
+        && let Some(b) = reasoning_budget.filter(|&b| b > 0)
+    {
+        Some(base.saturating_add(b as usize))
+    } else {
+        Some(base)
     }
 }
 
@@ -6593,6 +6635,34 @@ mod tests {
         assert_eq!(iface.get_reasoning_budget_cap().await, Some(384));
         iface.set_reasoning_budget_cap(None).await;
         assert_eq!(iface.get_reasoning_budget_cap().await, None);
+    }
+
+    #[test]
+    fn effective_max_tokens_adds_reasoning_budget_only_when_thinking_enabled() {
+        assert_eq!(
+            effective_max_tokens_with_reasoning(None, Some(true), Some(256)),
+            None
+        );
+        assert_eq!(
+            effective_max_tokens_with_reasoning(Some(512), Some(true), Some(256)),
+            Some(768)
+        );
+        assert_eq!(
+            effective_max_tokens_with_reasoning(Some(512), None, Some(256)),
+            Some(768)
+        );
+        assert_eq!(
+            effective_max_tokens_with_reasoning(Some(512), Some(false), Some(256)),
+            Some(512)
+        );
+        assert_eq!(
+            effective_max_tokens_with_reasoning(Some(512), Some(true), Some(0)),
+            Some(512)
+        );
+        assert_eq!(
+            effective_max_tokens_with_reasoning(Some(usize::MAX), Some(true), Some(16)),
+            Some(usize::MAX)
+        );
     }
 
     #[tokio::test]

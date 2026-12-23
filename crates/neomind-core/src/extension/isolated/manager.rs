@@ -753,35 +753,29 @@ impl IsolatedExtensionManager {
     /// This is used to acquire a loading lock BEFORE spawning to prevent
     /// race conditions where multiple concurrent loads could spawn duplicate processes.
     fn read_extension_id_from_manifest(path: &Path) -> Option<String> {
-        // Try to find manifest.json in the extension directory
-        // For .nep packages: path is binaries/<platform>/extension.dylib, manifest is at root
-        // For legacy: path is extension.dylib, manifest is in same dir
-
-        // Try different possible locations for manifest.json
-        let possible_manifest_paths = vec![
-            // .nep format: go up 3 levels from extension binary
-            path.parent()?.parent()?.parent()?.join("manifest.json"),
-            // Legacy format: same directory as extension binary
-            path.parent()?.join("manifest.json"),
-        ];
-
-        for manifest_path in possible_manifest_paths {
-            if !manifest_path.exists() {
-                continue;
+        // Walk up to 4 ancestor dirs so both .nep layouts
+        // (binaries/<platform>/ext.dylib) and legacy layouts (ext.dylib) are found
+        // without aborting early if a shallow path has fewer ancestors.
+        let mut dir = path.parent();
+        for _ in 0..4 {
+            let current = match dir {
+                Some(d) => d,
+                None => break,
+            };
+            let manifest_path = current.join("manifest.json");
+            if manifest_path.is_file()
+                && let Ok(content) = std::fs::read_to_string(&manifest_path)
+                && let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&content)
+                && let Some(id) = manifest.get("id").and_then(|v| v.as_str())
+            {
+                tracing::debug!(
+                    manifest_path = %manifest_path.display(),
+                    extension_id = %id,
+                    "Read extension ID from manifest.json for loading lock"
+                );
+                return Some(id.to_string());
             }
-
-            if let Ok(content) = std::fs::read_to_string(&manifest_path) {
-                if let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if let Some(id) = manifest.get("id").and_then(|v| v.as_str()) {
-                        tracing::debug!(
-                            manifest_path = %manifest_path.display(),
-                            extension_id = %id,
-                            "Read extension ID from manifest.json for loading lock"
-                        );
-                        return Some(id.to_string());
-                    }
-                }
-            }
+            dir = current.parent();
         }
 
         None
@@ -792,14 +786,26 @@ impl IsolatedExtensionManager {
     /// This method uses a per-extension loading lock to prevent race conditions
     /// where multiple concurrent requests could spawn duplicate extension processes.
     pub async fn load(&self, path: &Path) -> IsolatedResult<ExtensionMetadata> {
+        self.load_with_expected_id(path, None).await
+    }
+
+    /// Load an extension in isolated mode, verifying the binary metadata ID
+    /// against `expected_id` (falling back to `manifest.json` when `None`).
+    pub async fn load_with_expected_id(
+        &self,
+        path: &Path,
+        expected_id: Option<&str>,
+    ) -> IsolatedResult<ExtensionMetadata> {
         tracing::debug!(
             path = %path.display(),
+            expected_id = ?expected_id,
             "Loading extension in isolated mode"
         );
 
-        // 🔒 CRITICAL: Try to get extension ID from manifest BEFORE spawning
-        // This allows us to acquire a lock early and prevent duplicate spawns
-        let preloaded_id = Self::read_extension_id_from_manifest(path);
+        // 🔒 CRITICAL: Acquire a per-extension loading lock BEFORE spawning.
+        let preloaded_id = expected_id
+            .map(str::to_string)
+            .or_else(|| Self::read_extension_id_from_manifest(path));
 
         if let Some(ref id) = preloaded_id {
             // Check if already loaded before acquiring lock (fast path)
@@ -842,7 +848,8 @@ impl IsolatedExtensionManager {
             }
 
             // Now safe to spawn - we hold the lock and extension is not loaded
-            let result = self.load_internal(path, Some(id.as_str())).await;
+            let effective_expected = expected_id.or(Some(id.as_str()));
+            let result = self.load_internal(path, effective_expected).await;
             if result.is_err() {
                 // Clean up loading lock on failure only while still holding the guard
                 // and only if no concurrent waiter holds a reference to this mutex.
@@ -857,7 +864,7 @@ impl IsolatedExtensionManager {
             path = %path.display(),
             "Could not read extension ID from manifest.json, loading without pre-lock (may have race condition)"
         );
-        self.load_internal(path, None).await
+        self.load_internal(path, expected_id).await
     }
 
     /// Internal load implementation - called after lock is acquired

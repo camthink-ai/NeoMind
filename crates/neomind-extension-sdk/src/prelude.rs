@@ -24,10 +24,11 @@ pub use crate::host::{
 
 // IPC types (stable ABI)
 pub use crate::ipc_types::{
-    CExtensionMetadata, CommandDefinition, ExtensionCommand, ExtensionDescriptor, ExtensionError,
-    ExtensionMetadata, ExtensionMetricValue, ExtensionRuntimeState, ExtensionStats, MetricDataType,
-    MetricDescriptor, ParamMetricValue, ParameterDefinition, ParameterGroup, PushOutputMessage,
-    Result, ValidationRule, ABI_VERSION,
+    CExtensionMetadata, CommandDefinition, CommandDescriptor, ExtensionCommand,
+    ExtensionDescriptor, ExtensionError, ExtensionMetadata, ExtensionMetricValue,
+    ExtensionRuntimeState, ExtensionStats, MetricDataType, MetricDescriptor, MetricValue,
+    ParamMetricValue, ParameterDefinition, ParameterGroup, PushOutputMessage, Result,
+    ValidationRule, ABI_VERSION,
 };
 
 // SDK helper types (for backward compatibility)
@@ -42,12 +43,13 @@ pub use crate::ipc_types::{
 pub use crate::FrontendManifest;
 
 // Helper types
-pub use crate::{CommandBuilder, MetricBuilder};
+pub use crate::{CommandBuilder, MetricBuilder, ParamBuilder};
 
 // Macros
 pub use crate::{
     ext_debug, ext_error, ext_info, ext_log, ext_warn, metric_bool, metric_float, metric_int,
-    metric_string, metric_value, neomind_export, static_commands, static_metadata, static_metrics,
+    metric_string, metric_value, neomind_export, neomind_extension, neomind_simple_extension,
+    static_commands, static_metadata, static_metrics,
 };
 
 // SDK constants

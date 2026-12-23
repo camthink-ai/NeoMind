@@ -102,7 +102,10 @@ pub async fn upload_extension_package_handler(
     );
 
     // Load and register the extension binary (handles both isolated and in-process)
-    let loaded_meta = match runtime.load(&install_result.binary_path).await {
+    let loaded_meta = match runtime
+        .load_with_expected_id(&install_result.binary_path, Some(&ext_id))
+        .await
+    {
         Ok(meta) => meta,
         Err(e) => {
             let msg = format!("Failed to load extension binary: {}", e);
@@ -565,7 +568,10 @@ pub async fn upload_extension_file_handler(
     };
 
     // Step 4: Load and register the extension binary with process isolation.
-    let metadata = match runtime.load(&install_result.binary_path).await {
+    let metadata = match runtime
+        .load_with_expected_id(&install_result.binary_path, Some(&ext_id))
+        .await
+    {
         Ok(meta) => meta,
         Err(e) => {
             let msg = format!("Failed to load extension binary: {}", e);
@@ -712,7 +718,7 @@ pub(crate) async fn register_installed_package(
     }
 
     let metadata = runtime
-        .load(&pkg.binary_path)
+        .load_with_expected_id(&pkg.binary_path, Some(&pkg.extension_id))
         .await
         .map_err(|e| format!("failed to load extension: {e}"))?;
     if metadata.id != pkg.extension_id {

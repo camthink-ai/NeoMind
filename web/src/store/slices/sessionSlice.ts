@@ -508,8 +508,11 @@ export const createSessionSlice: StateCreator<
   },
 
   refreshCurrentSession: async () => {
-    const { sessionId } = get()
+    const { sessionId, messages: startMessagesRaw } = get()
     if (!sessionId) return
+    const startMessages = startMessagesRaw ?? []
+    const startLen = startMessages.length
+    const startLastId = startMessages[startLen - 1]?.id ?? null
     try {
       const historyResult = await api.getSessionHistory(
         sessionId,
@@ -517,10 +520,18 @@ export const createSessionSlice: StateCreator<
         { skipErrorToast: true },
       )
       if (!historyResult) return
-      // Fetch raced a session switch — applying A's history over B's view
-      // is the cross-session bleed loadSession guards against; same
-      // still-current re-check, the slice's house pattern.
-      if (get().sessionId !== sessionId) return
+      // Fetch raced a session switch or a new local turn — never clobber
+      // another session's view or newly appended local messages.
+      const current = get()
+      if (current.sessionId !== sessionId) return
+      const curMsgs = current.messages ?? []
+      const curLastId = curMsgs[curMsgs.length - 1]?.id ?? null
+      if (
+        curMsgs.length > startLen ||
+        (curLastId !== startLastId && curMsgs.length >= startLen)
+      ) {
+        return
+      }
       const mergedMessages = mergeAssistantMessages(historyResult.messages || [])
       set({
         messages: mergedMessages,
